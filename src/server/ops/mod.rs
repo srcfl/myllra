@@ -12,6 +12,7 @@ pub mod hooks;
 pub mod messages;
 pub mod people;
 pub mod render;
+pub mod webhooks;
 pub mod write;
 
 use super::error::{ApiError, ApiResult};

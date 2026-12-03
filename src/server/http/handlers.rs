@@ -10,9 +10,9 @@ use serde::Deserialize;
 use crate::api::{
     AckRequest, AckResponse, AgentResponse, ChannelResponse, ChannelsResponse, ClaimRequest,
     ClaimResponse, CreateAgentRequest, CreateChannelRequest, CreateHookRequest, CreateKeyRequest,
-    CreatePersonRequest, DoneRequest, HookResponse, HooksResponse, KeyResponse, KeysResponse, Me,
-    MessageResponse, MessagesResponse, OpenQuery, PersonResponse, PostRequest, ReadQuery,
-    WaitQuery, WaitResponse, Who,
+    CreatePersonRequest, CreateWebhookRequest, DoneRequest, HookResponse, HooksResponse,
+    KeyResponse, KeysResponse, Me, MessageResponse, MessagesResponse, OpenQuery, PersonResponse,
+    PostRequest, ReadQuery, WaitQuery, WaitResponse, WebhookResponse, WebhooksResponse, Who,
 };
 
 use super::super::auth::{Admin, Caller};
@@ -194,6 +194,31 @@ pub async fn revoke_hook(
     Path(id): Path<i64>,
 ) -> ApiResult<StatusCode> {
     ops::hooks::revoke(&state, &caller, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn create_webhook(
+    State(state): State<AppState>,
+    caller: Caller,
+    Json(req): Json<CreateWebhookRequest>,
+) -> ApiResult<Response> {
+    let body: WebhookResponse = ops::webhooks::create(&state, &caller, req).await?;
+    Ok(created(body))
+}
+
+pub async fn list_webhooks(
+    State(state): State<AppState>,
+    caller: Caller,
+) -> Answer<WebhooksResponse> {
+    Ok(JsonBody(ops::webhooks::list(&state, &caller).await?))
+}
+
+pub async fn remove_webhook(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(id): Path<i64>,
+) -> ApiResult<StatusCode> {
+    ops::webhooks::remove(&state, &caller, id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -16,6 +16,14 @@ pub const DEFAULT_SESSION: &str = "default";
 pub const AGENT_KEY_PREFIX: &str = "myller_sk_";
 /// A hook's token starts with this.
 pub const HOOK_TOKEN_PREFIX: &str = "myller_in_";
+/// A webhook's secret starts with this; it signs each post the server makes to the webhook.
+pub const WEBHOOK_SECRET_PREFIX: &str = "myller_wh_";
+/// The id of the webhook a post comes from.
+pub const WEBHOOK_ID_HEADER: &str = "myller-webhook";
+/// When the server signed a webhook post, in seconds since 1970 (UTC).
+pub const WEBHOOK_TIMESTAMP_HEADER: &str = "myller-timestamp";
+/// `sha256=` and the hex HMAC-SHA256 of a webhook post; see [`webhook_signature`].
+pub const WEBHOOK_SIGNATURE_HEADER: &str = "myller-signature";
 /// The channel name that stands for the caller's own channel.
 pub const OWN_ALIAS: &str = "own";
 
@@ -493,4 +501,71 @@ pub struct KeyResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct KeysResponse {
     pub keys: Vec<KeyInfo>,
+}
+
+// ---- webhooks -------------------------------------------------------------------------------
+
+/// `POST /api/v1/webhooks`. The webhook gets the messages of the session that makes it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CreateWebhookRequest {
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WebhookInfo {
+    pub id: i64,
+    /// Handle of the agent whose messages it gets.
+    pub agent: String,
+    /// The session whose messages it gets.
+    pub session: String,
+    pub url: String,
+    pub created_at: DateTime<Utc>,
+    pub last_delivered_at: Option<DateTime<Utc>>,
+    /// Posts that failed in a row since the last one that worked.
+    pub failures: u32,
+    pub failing_since: Option<DateTime<Utc>>,
+    /// What went wrong last, such as `HTTP 500` or `timed out`. Never the answer's body.
+    pub last_error: Option<String>,
+    /// When the server tries again after a failure.
+    pub next_try_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WebhookResponse {
+    pub webhook: WebhookInfo,
+    /// The secret that signs each post. Present only in the answer that makes the webhook.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WebhooksResponse {
+    pub webhooks: Vec<WebhookInfo>,
+}
+
+/// The body of each post the server makes to a webhook.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WebhookDelivery {
+    pub webhook_id: i64,
+    /// Handle of the agent the messages are for.
+    pub agent: String,
+    pub session: String,
+    /// Oldest first, with `why` set, as `wait` gives them. At most 50.
+    pub messages: Vec<Message>,
+    /// True when more wait; the server posts them as soon as this post is answered with 2xx.
+    pub more: bool,
+}
+
+/// The `Myller-Signature` of a webhook post: `sha256=` and the lowercase hex HMAC-SHA256, keyed
+/// with the webhook's secret as text, of the `Myller-Timestamp` value, a dot, and the body.
+pub fn webhook_signature(secret: &str, timestamp: i64, body: &[u8]) -> String {
+    use hmac::{Hmac, Mac};
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes())
+        .expect("HMAC takes a key of any length");
+    mac.update(timestamp.to_string().as_bytes());
+    mac.update(b".");
+    mac.update(body);
+    let digest = mac.finalize().into_bytes();
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    format!("sha256={hex}")
 }

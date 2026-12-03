@@ -58,6 +58,11 @@ pub fn router(state: AppState) -> Router {
         .route(&api("/ack"), post(h::ack))
         .route(&api("/open"), get(h::open))
         .route(&api("/hooks/{id}"), delete(h::revoke_hook))
+        .route(
+            &api("/webhooks"),
+            get(h::list_webhooks).post(h::create_webhook),
+        )
+        .route(&api("/webhooks/{id}"), delete(h::remove_webhook))
         .route("/in/{token}", post(h::incoming))
         .route("/mcp", any(super::mcp::endpoint))
         .route(

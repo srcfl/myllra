@@ -5,14 +5,14 @@ use std::io::{IsTerminal, Read};
 use std::time::Duration;
 
 use crate::api::{
-    ClaimRequest, CreateChannelRequest, CreateHookRequest, DoneRequest, MAX_CLAIM_SECONDS,
-    MIN_CLAIM_SECONDS, OpenQuery, PostRequest, ReadQuery,
+    ClaimRequest, CreateChannelRequest, CreateHookRequest, CreateWebhookRequest, DoneRequest,
+    MAX_CLAIM_SECONDS, MIN_CLAIM_SECONDS, OpenQuery, PostRequest, ReadQuery,
 };
 use crate::cli::client::Client;
 use crate::cli::config::{self, Env};
 use crate::cli::{
     ClaimArgs, DoneArgs, Fail, FollowArgs, Global, HookCommand, Outcome, PostArgs, ReadArgs,
-    Result, emit, note, render, show_done, show_reply,
+    Result, WebhookCommand, emit, note, render, show_done, show_reply,
 };
 
 /// The pause before `post` tries a failed send again.
@@ -321,6 +321,49 @@ pub(crate) async fn hook(global: &Global, env: Env<'_>, command: HookCommand) ->
         HookCommand::Rm { id } => {
             client.delete_hook(id).await?;
             show_done(global, format!("revoked hook {id}\n"))
+        }
+    }
+}
+
+pub(crate) async fn webhook(
+    global: &Global,
+    env: Env<'_>,
+    command: WebhookCommand,
+) -> Result<Outcome> {
+    let client = agent_client(global, env)?;
+    match command {
+        WebhookCommand::Add { address } => {
+            let request = CreateWebhookRequest { url: address };
+            let reply = client.create_webhook(&request).await;
+            if global.json {
+                return show_reply(global, reply, |_| String::new());
+            }
+            let reply = reply?;
+            let hook = &reply.value.webhook;
+            let secret = reply.value.secret.as_deref().ok_or_else(|| {
+                Fail(format!(
+                    "the server made webhook {} but sent no secret",
+                    hook.id
+                ))
+            })?;
+            note(&format!(
+                "Made webhook {} for session \"{}\": messages for it go to {}. The secret below \
+                 signs each post and is shown only this once.",
+                hook.id,
+                render::clean_line(&hook.session),
+                render::clean_line(&hook.url)
+            ));
+            // Alone on its line, so that secret=$(myller webhook add ...) gets just the secret.
+            emit(&format!("{}\n", render::clean_line(secret)))?;
+            Ok(Outcome::Done)
+        }
+        WebhookCommand::List => {
+            let reply = client.webhooks().await;
+            show_reply(global, reply, |r| render::webhooks(&r.webhooks))
+        }
+        WebhookCommand::Rm { id } => {
+            client.delete_webhook(id).await?;
+            show_done(global, format!("removed webhook {id}\n"))
         }
     }
 }

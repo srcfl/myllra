@@ -1,0 +1,138 @@
+//! Outgoing webhooks: make, list and remove them. `server::outgoing` does the posting.
+
+use chrono::{DateTime, Utc};
+
+use crate::api::{CreateWebhookRequest, WebhookInfo, WebhookResponse, WebhooksResponse};
+
+use super::super::auth::Caller;
+use super::super::error::{ApiError, ApiResult, is_unique_violation};
+use super::super::state::AppState;
+use super::super::{outgoing, rules, tokens};
+use super::delivery;
+
+/// Webhooks one agent may have at most.
+pub const MAX_PER_AGENT: i64 = 10;
+
+const SELECT: &str = "
+select w.id, a.handle as agent, w.session, w.url, w.created_at, w.last_delivered_at,
+       w.failures, w.failing_since, w.last_error, w.next_try_at
+  from webhooks w join agents a on a.id = w.agent_id";
+
+#[derive(sqlx::FromRow)]
+struct Row {
+    id: i64,
+    agent: String,
+    session: String,
+    url: String,
+    created_at: DateTime<Utc>,
+    last_delivered_at: Option<DateTime<Utc>>,
+    failures: i32,
+    failing_since: Option<DateTime<Utc>>,
+    last_error: Option<String>,
+    next_try_at: Option<DateTime<Utc>>,
+}
+
+impl From<Row> for WebhookInfo {
+    fn from(r: Row) -> Self {
+        Self {
+            id: r.id,
+            agent: r.agent,
+            session: r.session,
+            url: r.url,
+            created_at: r.created_at,
+            last_delivered_at: r.last_delivered_at,
+            failures: u32::try_from(r.failures).unwrap_or(0),
+            failing_since: r.failing_since,
+            last_error: r.last_error,
+            next_try_at: r.next_try_at,
+        }
+    }
+}
+
+/// `POST /api/v1/webhooks`: the caller's session gets a webhook. The answer holds the secret,
+/// this one time.
+pub async fn create(
+    state: &AppState,
+    caller: &Caller,
+    req: CreateWebhookRequest,
+) -> ApiResult<WebhookResponse> {
+    rules::no_nul(&req.url, "url")?;
+    let url = outgoing::check_url(req.url.trim(), state.webhooks_local)
+        .map_err(ApiError::invalid)?
+        .to_string();
+    let count: i64 = sqlx::query_scalar("select count(*) from webhooks where agent_id = $1")
+        .bind(caller.agent_id)
+        .fetch_one(&state.db)
+        .await?;
+    if count >= MAX_PER_AGENT {
+        return Err(ApiError::conflict(format!(
+            "An agent has at most {MAX_PER_AGENT} webhooks; remove one first."
+        )));
+    }
+    let secret = tokens::new_webhook_secret().map_err(|err| {
+        tracing::error!(error = %err, "the OS random source failed");
+        ApiError::internal()
+    })?;
+    let inserted: Result<i64, sqlx::Error> = sqlx::query_scalar(
+        "insert into webhooks (agent_id, session, url, secret) values ($1, $2, $3, $4)
+         returning id",
+    )
+    .bind(caller.agent_id)
+    .bind(&caller.session)
+    .bind(&url)
+    .bind(&secret.value)
+    .fetch_one(&state.db)
+    .await;
+    let id = match inserted {
+        Ok(id) => id,
+        Err(err) if is_unique_violation(&err) => {
+            return Err(ApiError::conflict(format!(
+                "The session \"{}\" has a webhook already; remove it first, or make this one \
+                 from another session.",
+                caller.session
+            )));
+        }
+        Err(err) => return Err(err.into()),
+    };
+    // A session that never waited starts from now, as it would with `wait`.
+    delivery::cursor_of(&state.db, caller.agent_id, &caller.session).await?;
+    let row: Row = sqlx::query_as(&format!("{SELECT} where w.id = $1"))
+        .bind(id)
+        .fetch_one(&state.db)
+        .await?;
+    Ok(WebhookResponse {
+        webhook: row.into(),
+        secret: Some(secret.value),
+    })
+}
+
+/// `GET /api/v1/webhooks`: the webhooks of every agent of the caller's person, without secrets.
+pub async fn list(state: &AppState, caller: &Caller) -> ApiResult<WebhooksResponse> {
+    let rows: Vec<Row> = sqlx::query_as(&format!("{SELECT} where a.owner_id = $1 order by w.id"))
+        .bind(caller.owner_id)
+        .fetch_all(&state.db)
+        .await?;
+    Ok(WebhooksResponse {
+        webhooks: rows.into_iter().map(WebhookInfo::from).collect(),
+    })
+}
+
+/// `DELETE /api/v1/webhooks/{id}`: any agent of the same person may remove it. The session's
+/// cursor stays where the webhook left it, so `wait` there goes on from that point.
+pub async fn remove(state: &AppState, caller: &Caller, id: i64) -> ApiResult<()> {
+    let gone = sqlx::query(
+        "delete from webhooks w using agents a
+          where w.id = $1 and a.id = w.agent_id and a.owner_id = $2",
+    )
+    .bind(id)
+    .bind(caller.owner_id)
+    .execute(&state.db)
+    .await?
+    .rows_affected();
+    if gone == 0 {
+        return Err(ApiError::not_found(format!(
+            "No webhook {id} of yours or of another agent of your person."
+        )));
+    }
+    Ok(())
+}

@@ -16,10 +16,11 @@ use serde_json::Value;
 use crate::api::{
     API_PREFIX, AckRequest, AckResponse, AgentResponse, ChannelResponse, ChannelsResponse,
     ClaimRequest, ClaimResponse, ClaimState, CreateAgentRequest, CreateChannelRequest,
-    CreateHookRequest, CreateKeyRequest, CreatePersonRequest, DoneRequest, DoneResponse, ErrorBody,
-    ErrorDetail, HookResponse, HooksResponse, KeyResponse, KeysResponse, Me, MessageResponse,
-    MessagesResponse, OpenQuery, PersonResponse, PostRequest, PostResponse, ReadQuery,
-    SESSION_HEADER, WaitQuery, WaitResponse, Who, Why,
+    CreateHookRequest, CreateKeyRequest, CreatePersonRequest, CreateWebhookRequest, DoneRequest,
+    DoneResponse, ErrorBody, ErrorDetail, HookResponse, HooksResponse, KeyResponse, KeysResponse,
+    Me, MessageResponse, MessagesResponse, OpenQuery, PersonResponse, PostRequest, PostResponse,
+    ReadQuery, SESSION_HEADER, WaitQuery, WaitResponse, WebhookResponse, WebhooksResponse, Who,
+    Why,
 };
 use crate::cli::render;
 
@@ -409,6 +410,25 @@ impl Client {
     /// `DELETE /api/v1/hooks/{id}`
     pub async fn delete_hook(&self, id: i64) -> Result<(), Error> {
         self.call_empty(self.request(Method::DELETE, &["hooks", &id.to_string()])?)
+            .await
+    }
+
+    /// `POST /api/v1/webhooks`
+    pub async fn create_webhook(
+        &self,
+        request: &CreateWebhookRequest,
+    ) -> Result<Reply<WebhookResponse>, Error> {
+        self.post_json(&["webhooks"], request).await
+    }
+
+    /// `GET /api/v1/webhooks`
+    pub async fn webhooks(&self) -> Result<Reply<WebhooksResponse>, Error> {
+        self.get(&["webhooks"]).await
+    }
+
+    /// `DELETE /api/v1/webhooks/{id}`
+    pub async fn delete_webhook(&self, id: i64) -> Result<(), Error> {
+        self.call_empty(self.request(Method::DELETE, &["webhooks", &id.to_string()])?)
             .await
     }
 

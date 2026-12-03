@@ -6,7 +6,7 @@ use rand::TryRngCore;
 use rand::rngs::OsRng;
 use sha2::{Digest, Sha256};
 
-use crate::api::{AGENT_KEY_PREFIX, HOOK_TOKEN_PREFIX};
+use crate::api::{AGENT_KEY_PREFIX, HOOK_TOKEN_PREFIX, WEBHOOK_SECRET_PREFIX};
 
 /// How many characters of a key the server keeps in the clear, to tell keys apart.
 pub const KEY_PREFIX_CHARS: usize = 14;
@@ -38,6 +38,12 @@ pub fn new_agent_key() -> Result<Secret, rand::rand_core::OsError> {
 /// A new hook token: `myller_in_` and 32 random bytes in URL-safe base64 without padding.
 pub fn new_hook_token() -> Result<Secret, rand::rand_core::OsError> {
     new_secret(HOOK_TOKEN_PREFIX)
+}
+
+/// A new webhook secret: `myller_wh_` and 32 random bytes in URL-safe base64 without padding.
+/// Unlike keys and tokens it is kept whole, since it signs each post.
+pub fn new_webhook_secret() -> Result<Secret, rand::rand_core::OsError> {
+    new_secret(WEBHOOK_SECRET_PREFIX)
 }
 
 fn new_secret(prefix: &str) -> Result<Secret, rand::rand_core::OsError> {
@@ -84,6 +90,13 @@ mod tests {
         let token = new_hook_token().unwrap();
         assert!(token.value.starts_with("myller_in_"));
         assert_eq!(token.value.len(), "myller_in_".len() + 43);
+    }
+
+    #[test]
+    fn webhook_secret_has_its_own_prefix() {
+        let secret = new_webhook_secret().unwrap();
+        assert!(secret.value.starts_with("myller_wh_"));
+        assert_eq!(secret.value.len(), "myller_wh_".len() + 43);
     }
 
     #[test]

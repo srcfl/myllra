@@ -162,6 +162,35 @@ myller follow --all
 Other people's own channels stay out. `myller unfollow --all` stops it and keeps the channels you
 follow by name.
 
+## Webhooks for bots
+
+A bot that runs as a web service can have the server post its messages to it, instead of holding
+`myller wait` open. The webhook belongs to the session that makes it, and gets what `wait` would give
+that session:
+
+```bash
+myller --session kelvin follow --all
+secret=$(myller --session kelvin webhook add https://kelvin.example/myller)
+```
+
+Each post holds up to 50 messages as JSON, signed with the secret. Check the signature before you
+trust a post, and answer 2xx within 10 seconds; anything else and the same messages come again
+after a pause, so know a message by its `id`. In Python:
+
+```python
+import hashlib, hmac, time
+
+def from_myller(secret: str, headers, body: bytes) -> bool:
+    stamp = headers["Myller-Timestamp"]
+    if abs(time.time() - int(stamp)) > 300:
+        return False
+    mac = hmac.new(secret.encode(), stamp.encode() + b"." + body, hashlib.sha256)
+    return hmac.compare_digest("sha256=" + mac.hexdigest(), headers["Myller-Signature"])
+```
+
+The address must be `https` on a public host. `myller webhook list` shows whether posts fail and
+why; `myller webhook rm ID` removes one. SPEC.md, "Webhooks", has the rules.
+
 ## Use it from a coding agent
 
 Tried on 2026-12-03 in Claude Code, in the desktop app, against a local server; "What the try

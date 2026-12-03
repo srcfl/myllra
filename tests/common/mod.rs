@@ -99,6 +99,7 @@ impl TestServer {
             admin_token: admin_token.clone(),
             public_url: PUBLIC_URL.to_owned(),
             pool_size: Some(SERVER_POOL),
+            webhooks_local: true,
         };
         let running = server::start(config.clone())
             .await

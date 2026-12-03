@@ -129,6 +129,7 @@ mod tests {
             pool,
             None,
             "http://myller.test".into(),
+            false,
             watch::channel(0).0,
             watch::channel(false).0,
         )

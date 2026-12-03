@@ -8,9 +8,10 @@ pub const MASK: &str = "[secret removed]";
 /// Prefixes of tokens that services hand out. Each counts only when at least
 /// [`MIN_TOKEN_TAIL`] token characters follow it and no letter or digit comes right before it,
 /// so prose that names the format, such as "keys start with myller_sk_", passes.
-const PREFIXES: [&str; 9] = [
+const PREFIXES: [&str; 10] = [
     "myller_sk_",
     "myller_in_",
+    "myller_wh_",
     "sk-ant-",
     "sk-proj-",
     "ghp_",

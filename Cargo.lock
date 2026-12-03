@@ -1089,6 +1089,7 @@ dependencies = [
  "chrono",
  "clap",
  "gethostname",
+ "hmac",
  "rand 0.9.5",
  "reqwest",
  "serde",

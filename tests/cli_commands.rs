@@ -737,6 +737,92 @@ fn hook_list_and_rm() {
     single(&fake, "DELETE", "/api/v1/hooks/7");
 }
 
+// ---- webhooks ---------------------------------------------------------------------------------
+
+fn webhook_info(failing: bool) -> WebhookInfo {
+    WebhookInfo {
+        id: 3,
+        agent: "fredrik-claude".into(),
+        session: "kelvin".into(),
+        url: "https://bots.example/myller".into(),
+        created_at: at(9, 0),
+        last_delivered_at: Some(at(9, 30)),
+        failures: if failing { 4 } else { 0 },
+        failing_since: failing.then(|| at(10, 0)),
+        last_error: failing.then(|| "HTTP 500".to_owned()),
+        next_try_at: failing.then(|| at(10, 2)),
+    }
+}
+
+#[test]
+fn webhook_add_prints_the_secret_alone_on_standard_output() {
+    let home = TempDir::new();
+    let fake = Fake::start();
+    let secret = "myller_wh_secret";
+    fake.reply(
+        "POST",
+        "/api/v1/webhooks",
+        201,
+        &WebhookResponse {
+            webhook: webhook_info(false),
+            secret: Some(secret.into()),
+        },
+    );
+    let run = Myller::new(&fake, &home)
+        .args(&[
+            "--session",
+            "kelvin",
+            "webhook",
+            "add",
+            "https://bots.example/myller",
+        ])
+        .run();
+    assert_eq!(run.code, Some(0), "{run:#?}");
+    assert_eq!(run.stdout, format!("{secret}\n"));
+    assert!(run.stderr.contains("shown only this once"), "{run:#?}");
+    assert!(!run.stderr.contains("myller_wh_"), "{run:#?}");
+    // The webhook is for the session the command runs in.
+    let seen = fake.only();
+    assert_eq!(
+        (seen.method.as_str(), seen.path.as_str()),
+        ("POST", "/api/v1/webhooks")
+    );
+    assert_eq!(seen.json(), json!({"url": "https://bots.example/myller"}));
+    assert_headers(&seen, KEY, "kelvin");
+}
+
+#[test]
+fn webhook_list_and_rm() {
+    let home = TempDir::new();
+    let fake = Fake::start();
+    fake.reply(
+        "GET",
+        "/api/v1/webhooks",
+        200,
+        &WebhooksResponse {
+            webhooks: vec![webhook_info(false), webhook_info(true)],
+        },
+    );
+    let run = Myller::new(&fake, &home).args(&["webhook", "list"]).run();
+    run.ok();
+    assert_eq!(
+        run.stdout,
+        "3 fredrik-claude session kelvin -> https://bots.example/myller, last delivered 2026-12-03 09:30Z\n\
+         3 fredrik-claude session kelvin -> https://bots.example/myller, failing since 2026-12-03 10:00Z, \
+         4 tries, last: HTTP 500, next try 2026-12-03 10:02Z\n"
+    );
+    single(&fake, "GET", "/api/v1/webhooks");
+
+    let fake = Fake::start();
+    fake.reply_empty("DELETE", "/api/v1/webhooks/3", 204);
+    let run = Myller::new(&fake, &home)
+        .args(&["webhook", "rm", "3"])
+        .run();
+    run.ok();
+    assert_eq!(run.stdout, "removed webhook 3\n");
+    single(&fake, "DELETE", "/api/v1/webhooks/3");
+}
+
 // ---- errors -----------------------------------------------------------------------------------
 
 #[test]

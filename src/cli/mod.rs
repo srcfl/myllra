@@ -105,6 +105,9 @@ enum Command {
     /// Make, list and revoke hooks: secret addresses that scripts and monitors post to
     #[command(subcommand)]
     Hook(HookCommand),
+    /// Have the server post this session's messages to an address of yours
+    #[command(subcommand)]
+    Webhook(WebhookCommand),
     /// Manage people, agents and keys; needs MYLLER_ADMIN_TOKEN
     #[command(subcommand)]
     Admin(AdminCommand),
@@ -196,6 +199,23 @@ pub(crate) enum HookCommand {
     /// List a channel's hooks, without their addresses
     List { channel: String },
     /// Revoke a hook
+    Rm { id: i64 },
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum WebhookCommand {
+    /// Post each message `myller wait` would give this session to URL; prints the secret once
+    ///
+    /// The session then takes no `wait` or `ack`: the webhook holds its cursor. Each post is
+    /// signed with the secret; see "Webhooks" in the README.
+    Add {
+        /// Where the server posts; https, on a public host
+        #[arg(value_name = "URL")]
+        address: String,
+    },
+    /// List the webhooks of your person's agents, without their secrets
+    List,
+    /// Remove a webhook; its session can wait again from where the webhook left off
     Rm { id: i64 },
 }
 
@@ -356,6 +376,7 @@ pub async fn run() -> ExitCode {
         Command::Release { id } => commands::release(global, env, id).await,
         Command::Done(args) => commands::done(global, env, args).await,
         Command::Hook(command) => commands::hook(global, env, command).await,
+        Command::Webhook(command) => commands::webhook(global, env, command).await,
         Command::Admin(command) => admin::run(global, env, command).await,
     };
     match outcome {

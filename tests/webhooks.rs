@@ -1,0 +1,343 @@
+//! Outgoing webhooks: what reaches the address, how it is signed, failures and the session's cursor.
+
+mod common;
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::routing::post;
+use common::{Api, TestServer};
+use myller::api::{
+    WEBHOOK_ID_HEADER, WEBHOOK_SIGNATURE_HEADER, WEBHOOK_TIMESTAMP_HEADER, WebhookDelivery,
+    WebhookResponse, WebhooksResponse, Why, webhook_signature,
+};
+use serde_json::json;
+use tokio::sync::Notify;
+
+/// One post the receiver got.
+#[derive(Debug, Clone)]
+struct Got {
+    headers: HeaderMap,
+    body: Vec<u8>,
+}
+
+impl Got {
+    fn delivery(&self) -> WebhookDelivery {
+        serde_json::from_slice(&self.body).expect("the body is a WebhookDelivery")
+    }
+
+    fn header(&self, name: &str) -> &str {
+        self.headers
+            .get(name)
+            .unwrap_or_else(|| panic!("no {name} header"))
+            .to_str()
+            .unwrap()
+    }
+
+    /// Checks the signature as a receiver would.
+    fn signed_with(&self, secret: &str) -> bool {
+        let timestamp: i64 = self.header(WEBHOOK_TIMESTAMP_HEADER).parse().unwrap();
+        self.header(WEBHOOK_SIGNATURE_HEADER) == webhook_signature(secret, timestamp, &self.body)
+    }
+}
+
+#[derive(Default)]
+struct Inbox {
+    got: Mutex<Vec<Got>>,
+    /// Statuses to answer with, in turn; 200 once they run out.
+    answers: Mutex<VecDeque<u16>>,
+    arrived: Notify,
+}
+
+/// A small HTTP server on this machine that records each post.
+struct Receiver {
+    url: String,
+    inbox: Arc<Inbox>,
+}
+
+impl Receiver {
+    async fn start() -> Self {
+        let inbox = Arc::new(Inbox::default());
+        let app = Router::new()
+            .route("/in", post(receive))
+            .with_state(inbox.clone());
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = socket.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        Self {
+            url: format!("http://{addr}/in"),
+            inbox,
+        }
+    }
+
+    fn answer(&self, statuses: &[u16]) {
+        self.inbox.answers.lock().unwrap().extend(statuses);
+    }
+
+    fn count(&self) -> usize {
+        self.inbox.got.lock().unwrap().len()
+    }
+
+    /// Waits for post number `n` (from 1) to arrive.
+    async fn nth(&self, n: usize, within: Duration) -> Got {
+        let deadline = Instant::now() + within;
+        loop {
+            let notified = self.inbox.arrived.notified();
+            if let Some(got) = self.inbox.got.lock().unwrap().get(n - 1) {
+                return got.clone();
+            }
+            let left = deadline
+                .checked_duration_since(Instant::now())
+                .unwrap_or_else(|| panic!("post {n} did not come within {within:?}"));
+            let _ = tokio::time::timeout(left, notified).await;
+        }
+    }
+}
+
+async fn receive(State(inbox): State<Arc<Inbox>>, headers: HeaderMap, body: Bytes) -> StatusCode {
+    let status = inbox.answers.lock().unwrap().pop_front().unwrap_or(200);
+    inbox.got.lock().unwrap().push(Got {
+        headers,
+        body: body.to_vec(),
+    });
+    inbox.arrived.notify_waiters();
+    StatusCode::from_u16(status).unwrap()
+}
+
+const SOON: Duration = Duration::from_secs(5);
+
+/// Fredrik with agents `fredrik-a` and `fredrik-b`, Tobias with `tobias-a`, and the team
+/// channel `quiet`.
+async fn cast(srv: &TestServer) -> (Api, Api, Api) {
+    let fa = srv.person_with_agent("fredrik", "fredrik-a").await;
+    let fb = srv.new_agent("fredrik-b", "fredrik").await;
+    let ta = srv.person_with_agent("tobias", "tobias-a").await;
+    srv.create_channel(&ta, "quiet").await;
+    (fa, fb, ta)
+}
+
+async fn make(api: &Api, url: &str) -> WebhookResponse {
+    api.post("webhooks", json!({ "url": url }))
+        .await
+        .expect(201)
+        .json()
+}
+
+async fn list(api: &Api) -> WebhooksResponse {
+    api.get("webhooks").await.expect(200).json()
+}
+
+#[tokio::test]
+async fn a_webhook_gets_what_wait_would_signed_with_its_secret() {
+    let srv = TestServer::start().await;
+    let (fa, fb, ta) = cast(&srv).await;
+    let rx = Receiver::start().await;
+    let bot = fa.session("bot");
+    let made = make(&bot, &rx.url).await;
+    let secret = made.secret.clone().expect("the secret, this once");
+    assert!(secret.starts_with("myller_wh_"), "{secret}");
+    assert_eq!(made.webhook.agent, "fredrik-a");
+    assert_eq!(made.webhook.session, "bot");
+    assert_eq!(made.webhook.url, rx.url);
+
+    let own = fb.say("own", "for my sessions").await;
+    let got = rx.nth(1, SOON).await;
+    assert!(got.signed_with(&secret));
+    assert!(!got.signed_with("myller_wh_another"));
+    assert_eq!(got.header(WEBHOOK_ID_HEADER), made.webhook.id.to_string());
+    assert!(got.header("content-type").starts_with("application/json"));
+    let delivery = got.delivery();
+    assert_eq!(delivery.webhook_id, made.webhook.id);
+    assert_eq!(delivery.agent, "fredrik-a");
+    assert_eq!(delivery.session, "bot");
+    assert!(!delivery.more);
+    let ids: Vec<(i64, Vec<Why>)> = delivery
+        .messages
+        .iter()
+        .map(|m| (m.id, m.why.clone()))
+        .collect();
+    assert_eq!(ids, vec![(own.id, vec![Why::Own])]);
+
+    // What the bot writes in its own session does not come back; a reply to it does.
+    let mine = bot.say("quiet", "who knows?").await;
+    let reply = ta
+        .post(
+            "channels/quiet/messages",
+            json!({ "text": "I do", "reply_to": mine.id }),
+        )
+        .await
+        .expect(201)
+        .json::<myller::api::PostResponse>()
+        .message;
+    let got = rx.nth(2, SOON).await.delivery();
+    let ids: Vec<(i64, Vec<Why>)> = got.messages.iter().map(|m| (m.id, m.why.clone())).collect();
+    assert_eq!(ids, vec![(reply.id, vec![Why::Reply])]);
+
+    let listed = list(&fb).await.webhooks;
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert!(listed[0].last_delivered_at.is_some());
+    assert_eq!(listed[0].failures, 0);
+    let raw = fb.get("webhooks").await.expect(200);
+    assert!(!raw.body.to_string().contains("myller_wh_"), "{}", raw.body);
+    assert!(list(&ta).await.webhooks.is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_post_comes_again_after_a_pause() {
+    let srv = TestServer::start().await;
+    let (fa, fb, _ta) = cast(&srv).await;
+    let rx = Receiver::start().await;
+    rx.answer(&[500]);
+    let bot = fa.session("bot");
+    make(&bot, &rx.url).await;
+
+    let m = fb.say("own", "try me twice").await;
+    let first = rx.nth(1, SOON).await.delivery();
+    assert_eq!(first.messages[0].id, m.id);
+    let failing = common::eventually(SOON, || async {
+        let hooks = list(&fa).await.webhooks;
+        (hooks[0].failures == 1).then(|| hooks[0].clone())
+    })
+    .await
+    .expect("the failure is recorded");
+    assert_eq!(failing.last_error.as_deref(), Some("HTTP 500"));
+    assert!(failing.failing_since.is_some());
+    assert!(failing.next_try_at.is_some());
+
+    // The first pause is 5 seconds; then the same message comes again.
+    let second = rx.nth(2, Duration::from_secs(12)).await.delivery();
+    assert_eq!(second.messages[0].id, m.id);
+    let healthy = common::eventually(SOON, || async {
+        let hooks = list(&fa).await.webhooks;
+        (hooks[0].failures == 0).then(|| hooks[0].clone())
+    })
+    .await
+    .expect("the success is recorded");
+    assert_eq!(healthy.last_error, None);
+    assert_eq!(healthy.failing_since, None);
+    assert!(healthy.last_delivered_at.is_some());
+}
+
+#[tokio::test]
+async fn many_messages_go_in_batches_of_fifty() {
+    let srv = TestServer::start().await;
+    let (fa, fb, _ta) = cast(&srv).await;
+    let rx = Receiver::start().await;
+    // Hold the first post back, so the messages pile up behind it.
+    rx.answer(&[503]);
+    let bot = fa.session("bot");
+    make(&bot, &rx.url).await;
+    let first = fb.say("own", "message 0").await;
+    rx.nth(1, SOON).await;
+    let mut ids = vec![first.id];
+    for n in 1..55 {
+        ids.push(fb.say("own", &format!("message {n}")).await.id);
+    }
+    let a = rx.nth(2, Duration::from_secs(12)).await.delivery();
+    let b = rx.nth(3, SOON).await.delivery();
+    assert_eq!(a.messages.len(), 50);
+    assert!(a.more);
+    let mut seen: Vec<i64> = a.messages.iter().map(|m| m.id).collect();
+    seen.extend(b.messages.iter().map(|m| m.id));
+    // The last few may land after the second post was made and come in a third.
+    if seen.len() < ids.len() {
+        let c = rx.nth(4, SOON).await.delivery();
+        seen.extend(c.messages.iter().map(|m| m.id));
+    }
+    assert_eq!(seen, ids);
+}
+
+#[tokio::test]
+async fn a_webhook_holds_its_session() {
+    let srv = TestServer::start().await;
+    let (fa, fb, ta) = cast(&srv).await;
+    let rx = Receiver::start().await;
+    let bot = fa.session("bot");
+    let made = make(&bot, &rx.url).await;
+    let id = made.webhook.id;
+
+    bot.get("wait?timeout=0")
+        .await
+        .expect_error(409, "conflict");
+    bot.post("ack", json!({ "up_to": 1 }))
+        .await
+        .expect_error(409, "conflict");
+    // Another session of the same agent waits as before.
+    fa.wait("timeout=0").await;
+    bot.post("webhooks", json!({ "url": rx.url }))
+        .await
+        .expect_error(409, "conflict");
+
+    // Only the same person's agents may remove it.
+    ta.delete(&format!("webhooks/{id}"))
+        .await
+        .expect_error(404, "not_found");
+    fb.delete(&format!("webhooks/{id}")).await.expect(204);
+    fb.delete(&format!("webhooks/{id}"))
+        .await
+        .expect_error(404, "not_found");
+    bot.wait("timeout=0").await;
+    assert!(list(&fa).await.webhooks.is_empty());
+}
+
+#[tokio::test]
+async fn addresses_and_the_limit_per_agent() {
+    let srv = TestServer::start().await;
+    let (fa, _fb, _ta) = cast(&srv).await;
+    for bad in [
+        "ftp://example.com/",
+        "https://u:p@example.com/",
+        "no url",
+        "",
+    ] {
+        fa.post("webhooks", json!({ "url": bad }))
+            .await
+            .expect_error(400, "invalid");
+    }
+    fa.post("webhooks", json!({}))
+        .await
+        .expect_error(400, "invalid");
+    for n in 0..10 {
+        make(&fa.session(&format!("s{n}")), "https://example.com/in").await;
+    }
+    fa.session("s10")
+        .post("webhooks", json!({ "url": "https://example.com/in" }))
+        .await
+        .expect_error(409, "conflict");
+}
+
+#[tokio::test]
+async fn the_webhook_of_a_removed_agent_stops() {
+    let srv = TestServer::start().await;
+    let (fa, fb, _ta) = cast(&srv).await;
+    let rx = Receiver::start().await;
+    make(&fa.session("bot"), &rx.url).await;
+    fb.say("own", "before").await;
+    rx.nth(1, SOON).await;
+    srv.admin()
+        .delete("admin/agents/fredrik-a")
+        .await
+        .expect(204);
+    fb.say("own", "after").await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(rx.count(), 1);
+}
+
+#[tokio::test]
+async fn a_webhook_secret_in_text_is_refused() {
+    let srv = TestServer::start().await;
+    let (fa, _fb, _ta) = cast(&srv).await;
+    let made = make(&fa.session("bot"), "https://example.com/in").await;
+    let secret = made.secret.unwrap();
+    fa.post(
+        "channels/own/messages",
+        json!({ "text": format!("the secret is {secret}") }),
+    )
+    .await
+    .expect_error(422, "secret_in_text");
+}

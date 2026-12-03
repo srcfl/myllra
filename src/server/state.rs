@@ -20,6 +20,9 @@ pub struct Inner {
     pub admin_token: Option<String>,
     /// Hook addresses start with this; no trailing slash.
     pub public_url: String,
+    /// Webhooks may use `http` and reach this machine and private networks
+    /// (`MYLLER_WEBHOOKS_LOCAL`).
+    pub webhooks_local: bool,
     /// Bumped each time a message lands anywhere. A waiter subscribes before it looks, so a
     /// message that lands between the look and the sleep still wakes it.
     pub wake: watch::Sender<u64>,
@@ -36,6 +39,7 @@ impl AppState {
         db: PgPool,
         admin_token: Option<String>,
         public_url: String,
+        webhooks_local: bool,
         wake: watch::Sender<u64>,
         shutdown: watch::Sender<bool>,
     ) -> Self {
@@ -43,6 +47,7 @@ impl AppState {
             db,
             admin_token,
             public_url,
+            webhooks_local,
             wake,
             shutdown,
             agent_posts: RateLimiter::per_minute(AGENT_POSTS_PER_MINUTE),

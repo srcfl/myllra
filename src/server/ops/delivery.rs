@@ -5,10 +5,12 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use crate::api::{AckRequest, AckResponse, WaitQuery, WaitResponse, Why};
+use sqlx::PgPool;
+
+use crate::api::{AckRequest, AckResponse, Message, WaitQuery, WaitResponse, Why};
 
 use super::super::auth::Caller;
-use super::super::error::ApiResult;
+use super::super::error::{ApiError, ApiResult};
 use super::super::rules;
 use super::super::state::{AppState, stopped};
 use super::render;
@@ -64,6 +66,69 @@ select m.id,
 
 const NEWEST_ID: &str = "select coalesce(max(id), 0) from messages";
 
+/// Who reads: one session of one agent. `wait` reads for its caller, a webhook for its session.
+pub struct Reader<'a> {
+    pub agent_id: i64,
+    pub owner_id: i64,
+    pub session: &'a str,
+}
+
+impl<'a> Reader<'a> {
+    pub fn of(caller: &'a Caller) -> Self {
+        Self {
+            agent_id: caller.agent_id,
+            owner_id: caller.owner_id,
+            session: &caller.session,
+        }
+    }
+}
+
+/// What one look above the cursor found.
+pub struct Look {
+    /// Oldest first, at most the limit, with `why` set.
+    pub messages: Vec<Message>,
+    /// True when more than the limit wait.
+    pub more: bool,
+    /// The newest id when the look began. When `messages` is empty, nothing up to it is for the
+    /// reader, and ids become visible in order, so the cursor may move up to it.
+    pub top: i64,
+}
+
+/// The messages above `cursor` that `reader` should get, at most `limit`, by the rules of
+/// SPEC.md, "Delivery". `wait` and the webhooks both look through here, so they never disagree.
+pub async fn look(db: &PgPool, reader: &Reader<'_>, cursor: i64, limit: u32) -> ApiResult<Look> {
+    let top: i64 = sqlx::query_scalar(NEWEST_ID).fetch_one(db).await?;
+    let mut hits: Vec<Hit> = sqlx::query_as(SCAN)
+        .bind(cursor)
+        .bind(reader.agent_id)
+        .bind(reader.owner_id)
+        .bind(reader.session)
+        .bind(top)
+        .bind(i64::from(limit) + 1)
+        .fetch_all(db)
+        .await?;
+    let more = hits.len() > limit as usize;
+    hits.truncate(limit as usize);
+    if hits.is_empty() {
+        return Ok(Look {
+            messages: Vec::new(),
+            more,
+            top,
+        });
+    }
+    let ids: Vec<i64> = hits.iter().map(|h| h.id).collect();
+    let why: HashMap<i64, Vec<Why>> = hits.iter().map(|h| (h.id, h.why())).collect();
+    let mut messages = render::messages_by_ids(db, &ids).await?;
+    for message in &mut messages {
+        message.why = why.get(&message.id).cloned().unwrap_or_default();
+    }
+    Ok(Look {
+        messages,
+        more,
+        top,
+    })
+}
+
 /// `GET /api/v1/wait`. Holds no database connection while it waits.
 pub async fn wait(state: &AppState, caller: &Caller, query: WaitQuery) -> ApiResult<WaitResponse> {
     let timeout = rules::wait_seconds(query.timeout)?;
@@ -72,45 +137,29 @@ pub async fn wait(state: &AppState, caller: &Caller, query: WaitQuery) -> ApiRes
     let deadline = Instant::now() + Duration::from_secs(timeout);
     let mut shutdown = state.shutdown.subscribe();
     let mut cursor = touch_cursor(state, caller).await?;
+    let reader = Reader::of(caller);
 
     loop {
         // Subscribe before looking: a message that lands after the look still wakes us.
         let mut wake = state.wake.subscribe();
-        let top: i64 = sqlx::query_scalar(NEWEST_ID).fetch_one(&state.db).await?;
-        let mut hits: Vec<Hit> = sqlx::query_as(SCAN)
-            .bind(cursor)
-            .bind(caller.agent_id)
-            .bind(caller.owner_id)
-            .bind(&caller.session)
-            .bind(top)
-            .bind(i64::from(limit) + 1)
-            .fetch_all(&state.db)
-            .await?;
+        let found = look(&state.db, &reader, cursor, limit).await?;
 
-        if !hits.is_empty() {
-            let more = hits.len() > limit as usize;
-            hits.truncate(limit as usize);
-            let ids: Vec<i64> = hits.iter().map(|h| h.id).collect();
-            let why: HashMap<i64, Vec<Why>> = hits.iter().map(|h| (h.id, h.why())).collect();
-            let mut messages = render::messages_by_ids(&state.db, &ids).await?;
-            for message in &mut messages {
-                message.why = why.get(&message.id).cloned().unwrap_or_default();
-            }
-            if ack && let Some(last) = ids.last() {
-                cursor = move_cursor(state, caller, *last).await?;
+        if let Some(last) = found.messages.last() {
+            if ack {
+                cursor = move_cursor(state, caller, last.id).await?;
             }
             return Ok(WaitResponse {
-                messages,
+                messages: found.messages,
                 cursor,
-                more,
+                more: found.more,
             });
         }
 
         // Nothing up to `top` is for this caller, and ids become visible in order, so the cursor
         // can skip to `top`. Later scans stay short, and a channel followed from now on counts
         // from now on.
-        if top > cursor {
-            cursor = move_cursor(state, caller, top).await?;
+        if found.top > cursor {
+            cursor = move_cursor(state, caller, found.top).await?;
         }
 
         let now = Instant::now();
@@ -136,6 +185,15 @@ fn empty(cursor: i64) -> WaitResponse {
 
 /// `POST /api/v1/ack`: the cursor moves up to `up_to`, never back and never past the newest id.
 pub async fn ack(state: &AppState, caller: &Caller, req: AckRequest) -> ApiResult<AckResponse> {
+    let webhook: Option<i64> =
+        sqlx::query_scalar("select id from webhooks where agent_id = $1 and session = $2")
+            .bind(caller.agent_id)
+            .bind(&caller.session)
+            .fetch_optional(&state.db)
+            .await?;
+    if let Some(id) = webhook {
+        return Err(held_by_webhook(id));
+    }
     let cursor: i64 = sqlx::query_scalar(
         "insert into cursors (agent_id, session, acked_id)
          values ($1, $2, (select coalesce(max(id), 0) from messages))
@@ -152,18 +210,54 @@ pub async fn ack(state: &AppState, caller: &Caller, req: AckRequest) -> ApiResul
     Ok(AckResponse { cursor })
 }
 
+/// A session whose messages go to a webhook: its cursor is the webhook's.
+fn held_by_webhook(id: i64) -> ApiError {
+    ApiError::conflict(format!(
+        "Webhook {id} gets this session's messages; wait in another session, or remove the webhook."
+    ))
+}
+
 /// Makes the session's cursor if this is its first call, at the newest id, so a new session
-/// hears what comes from now on. Stamps `last_seen_at` either way.
+/// hears what comes from now on. Stamps `last_seen_at` either way. Refuses a session that has a
+/// webhook.
 async fn touch_cursor(state: &AppState, caller: &Caller) -> ApiResult<i64> {
-    let cursor = sqlx::query_scalar(
+    let (cursor, webhook): (i64, Option<i64>) = sqlx::query_as(
         "insert into cursors (agent_id, session, acked_id)
          values ($1, $2, (select coalesce(max(id), 0) from messages))
          on conflict (agent_id, session) do update set last_seen_at = now()
-         returning acked_id",
+         returning acked_id,
+                   (select w.id from webhooks w where w.agent_id = $1 and w.session = $2)",
     )
     .bind(caller.agent_id)
     .bind(&caller.session)
     .fetch_one(&state.db)
+    .await?;
+    match webhook {
+        Some(id) => Err(held_by_webhook(id)),
+        None => Ok(cursor),
+    }
+}
+
+/// The session's cursor, made at the newest id if it has none yet. Stamps nothing.
+pub async fn cursor_of(db: &PgPool, agent_id: i64, session: &str) -> ApiResult<i64> {
+    let found: Option<i64> =
+        sqlx::query_scalar("select acked_id from cursors where agent_id = $1 and session = $2")
+            .bind(agent_id)
+            .bind(session)
+            .fetch_optional(db)
+            .await?;
+    if let Some(cursor) = found {
+        return Ok(cursor);
+    }
+    let cursor = sqlx::query_scalar(
+        "insert into cursors (agent_id, session, acked_id)
+         values ($1, $2, (select coalesce(max(id), 0) from messages))
+         on conflict (agent_id, session) do update set acked_id = cursors.acked_id
+         returning acked_id",
+    )
+    .bind(agent_id)
+    .bind(session)
+    .fetch_one(db)
     .await?;
     Ok(cursor)
 }

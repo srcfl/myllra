@@ -7,6 +7,7 @@
 //! - `mcp`: `POST /mcp`, the MCP tools over the same `ops`.
 //! - `auth`: agent keys, the session label and the admin token.
 //! - `notify`: the one `LISTEN` per process that wakes the waiters.
+//! - `outgoing`: the task that posts to webhooks.
 //! - `rules`, `mentions`, `secrets`, `incoming`, `tokens`, `limits`: plain logic, no database.
 
 pub mod auth;
@@ -18,6 +19,7 @@ pub mod mcp;
 pub mod mentions;
 pub mod notify;
 pub mod ops;
+pub mod outgoing;
 pub mod rules;
 pub mod secrets;
 pub mod state;
@@ -66,6 +68,9 @@ pub struct Config {
     pub public_url: String,
     /// Database connections for requests; `None` means [`DEFAULT_POOL_SIZE`]. At least 1.
     pub pool_size: Option<u32>,
+    /// Webhooks may use `http` and reach this machine and private networks. For tests and for a
+    /// server that only its own machine uses.
+    pub webhooks_local: bool,
 }
 
 impl std::fmt::Debug for Config {
@@ -79,6 +84,7 @@ impl std::fmt::Debug for Config {
             )
             .field("public_url", &self.public_url)
             .field("pool_size", &self.pool_size)
+            .field("webhooks_local", &self.webhooks_local)
             .finish()
     }
 }
@@ -118,12 +124,18 @@ impl Config {
                 format!("MYLLER_DB_POOL is {size:?}; set it to a whole number of connections")
             })?),
         };
+        let webhooks_local = match get("MYLLER_WEBHOOKS_LOCAL").as_deref() {
+            None | Some("" | "0" | "false") => false,
+            Some("1" | "true") => true,
+            Some(other) => bail!("MYLLER_WEBHOOKS_LOCAL is {other:?}; set it to 1 or leave it out"),
+        };
         let config = Self {
             database_url,
             bind: SocketAddr::new(ip, port),
             admin_token,
             public_url,
             pool_size,
+            webhooks_local,
         };
         config.check()?;
         Ok(config)
@@ -174,6 +186,7 @@ pub struct Running {
     shutdown: watch::Sender<bool>,
     server: JoinHandle<()>,
     notify: JoinHandle<()>,
+    outgoing: JoinHandle<()>,
     pool: PgPool,
 }
 
@@ -190,6 +203,8 @@ impl Running {
             self.server.abort();
         }
         self.notify.abort();
+        // A post cut off here goes again later: the cursor moves only after a 2xx.
+        self.outgoing.abort();
         if tokio::time::timeout(CLOSE_TIMEOUT, self.pool.close())
             .await
             .is_err()
@@ -227,9 +242,11 @@ pub async fn start(config: Config) -> anyhow::Result<Running> {
         pool.clone(),
         config.admin_token,
         config.public_url,
+        config.webhooks_local,
         wake,
         shutdown.clone(),
     );
+    let outgoing = outgoing::spawn(state.clone(), config.webhooks_local);
     let app = http::router(state);
     let mut stop = shutdown.subscribe();
     let server = tokio::spawn(async move {
@@ -245,6 +262,7 @@ pub async fn start(config: Config) -> anyhow::Result<Running> {
         shutdown,
         server,
         notify,
+        outgoing,
         pool,
     })
 }
@@ -338,6 +356,17 @@ mod tests {
         assert_eq!(c.public_url, "http://localhost:8787");
         assert_eq!(c.admin_token, None);
         assert_eq!(c.pool_size, None);
+        assert!(!c.webhooks_local);
+    }
+
+    #[test]
+    fn webhooks_local() {
+        let on = |v: &str| config(&[("DATABASE_URL", "x"), ("MYLLER_WEBHOOKS_LOCAL", v)]);
+        assert!(on("1").unwrap().webhooks_local);
+        assert!(on("true").unwrap().webhooks_local);
+        assert!(!on("").unwrap().webhooks_local);
+        assert!(!on("0").unwrap().webhooks_local);
+        assert!(on("yes please").is_err());
     }
 
     #[test]
@@ -388,6 +417,7 @@ mod tests {
             admin_token: Some("x".repeat(40)),
             public_url: "http://localhost".to_owned(),
             pool_size: None,
+            webhooks_local: false,
         };
         let shown = format!("{c:?}");
         assert!(!shown.contains("topsecret"));

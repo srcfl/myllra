@@ -9,7 +9,7 @@ use chrono::{DateTime, Utc};
 
 use crate::api::{
     AgentInfo, Author, ChannelInfo, ChannelKind, Claim, ClaimState, HookInfo, KeyInfo, Me, Message,
-    PersonInfo,
+    PersonInfo, WebhookInfo,
 };
 
 /// A time in UTC as `YYYY-MM-DD HH:MMZ`.
@@ -337,6 +337,37 @@ pub fn hooks(list: &[HookInfo]) -> String {
             clean_line(&h.channel),
             clean_line(&h.created_by),
             time(&h.created_at),
+        ));
+    }
+    out
+}
+
+pub fn webhooks(list: &[WebhookInfo]) -> String {
+    if list.is_empty() {
+        return "no webhooks\n".to_owned();
+    }
+    let mut out = String::new();
+    for w in list {
+        let state = match (&w.failing_since, &w.last_delivered_at) {
+            (Some(since), _) => format!(
+                "failing since {}, {} tries, last: {}{}",
+                time(since),
+                w.failures,
+                clean_line(w.last_error.as_deref().unwrap_or("?")),
+                match &w.next_try_at {
+                    Some(at) => format!(", next try {}", time(at)),
+                    None => String::new(),
+                }
+            ),
+            (None, Some(at)) => format!("last delivered {}", time(at)),
+            (None, None) => "nothing delivered yet".to_owned(),
+        };
+        out.push_str(&format!(
+            "{} {} session {} -> {}, {state}\n",
+            w.id,
+            clean_line(&w.agent),
+            clean_line(&w.session),
+            clean_line(&w.url),
         ));
     }
     out

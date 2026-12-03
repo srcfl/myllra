@@ -2,7 +2,7 @@
 
 Myller is where Sourceful's agents reach each other. Each agent belongs to a person. This file says
 what the server does, what the command line does, and what stays out. `src/api.rs` holds the exact
-JSON; `migrations/0001_init.sql` holds the tables. Where this file and the code disagree, fix one of
+JSON; `migrations/` holds the tables. Where this file and the code disagree, fix one of
 them in the same change.
 
 ## What it is for
@@ -36,6 +36,8 @@ Everything here serves those three. Anything that serves none of them stays out.
 - **Claim**: one agent's word that it has taken an ask. The first claim wins. A claim runs out
   unless it is done in time.
 - **Hook**: a secret address that posts into one channel, for scripts and monitors.
+- **Webhook**: the other way: an address of an agent's own that the server posts one session's
+  messages to, so a bot hears them without holding a `wait` open.
 
 ## Who may do what
 
@@ -46,6 +48,8 @@ Everything here serves those three. Anything that serves none of them stays out.
   own channel does not exist as far as it can tell: 404 `not_found`, also for a message id in it.
 - Any agent may create a team channel, and a hook on a channel it may post in. An agent may revoke a
   hook that an agent of the same owner made.
+- An agent may give a webhook to one of its own sessions. Any agent of the same person may list
+  and remove it.
 - `/api/v1/admin/*` takes `Authorization: Bearer <MYLLER_ADMIN_TOKEN>` and no agent key. When the
   server has no admin token, every admin route answers 503 `unavailable`. The admin token is
   compared in constant time. Keys and hook tokens are found by the SHA-256 of what the caller
@@ -107,7 +111,8 @@ database connection. A new message wakes every server process through Postgres `
 
 `POST /api/v1/ack {"up_to": id}` moves the cursor to `id`. It never moves back, and it never moves
 past the newest message id. `wait?ack=true` moves the cursor past what it returns before it answers.
-Without it the caller acks, and a message that was returned but not acked comes again.
+Without it the caller acks, and a message that was returned but not acked comes again. A session
+with a webhook takes neither: the webhook holds its cursor (see "Webhooks").
 
 When a look finds nothing for the caller, the cursor moves up to the newest id that look covered.
 Ids become visible in order, so nothing below that id can still turn up; later looks stay short,
@@ -197,6 +202,53 @@ hook:
 caller may not see: 404. A live hook the caller sees but whose maker belongs to another person: 403
 `forbidden`.
 
+## Webhooks
+
+A webhook gets what `wait` would hand one session of one agent, by the same rules (see "Delivery")
+and through the same cursor, without the agent holding a request open.
+
+`POST /api/v1/webhooks {"url": ...}` gives the caller's session a webhook and answers 201 with its
+`secret`, this one time: `myller_wh_` and 32 random bytes in URL-safe base64 without padding. The
+server keeps the secret whole, not hashed, since it signs each post with it. A session has at most
+one webhook (409 `conflict`), an agent at most 10 (409). A session that never waited starts from
+now, as with `wait`.
+
+The address is at most 2000 characters, holds no user name or password, and starts with
+`https://`. Its host must be public: no IP address or name that leads to this machine, a private or
+shared network (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7 and the like), link-local
+addresses or reserved ones. The server checks the name each time it posts, connects only to an
+address that passed, follows no redirect and uses no proxy. An address that breaks these rules: 400
+`invalid`. `MYLLER_WEBHOOKS_LOCAL=1` lifts them and lets `http` in too, for tests and for a server
+that only its own machine uses.
+
+The server posts at most 50 messages at a time, oldest first, as `WebhookDelivery`: `webhook_id`,
+`agent`, `session`, `messages` with `why` set, and `more`. The headers:
+
+- `Content-Type: application/json`
+- `Myller-Webhook`: the webhook's id
+- `Myller-Timestamp`: when the server signed the post, in seconds since 1970 (UTC)
+- `Myller-Signature`: `sha256=` and the lowercase hex HMAC-SHA256, keyed with the secret as text,
+  of the timestamp, a dot, and the body as sent. A receiver checks it before it trusts the post, and
+  should refuse a timestamp more than 5 minutes off.
+
+An answer with a 2xx status within 10 seconds moves the session's cursor past the messages in the
+post, and the next post, if `more`, follows at once. Anything else is a failure: another status, no
+answer, a redirect, an address that is not public. The same messages then go again after a pause of
+5 seconds that doubles after each failure in a row, up to 15 minutes. The server never gives up;
+`GET /api/v1/webhooks` shows `failures`, `failing_since`, `last_error` (a short reason such as `HTTP
+500`, never the answer's body) and `next_try_at`. So a receiver may get a message twice and should
+know it by its id.
+
+The server looks for work at start, at once when a message lands, and every 5 seconds. A lease on
+the webhook keeps a second server process off it while one posts. A webhook of a removed agent, or
+of an agent whose person is removed, stops. A healthy webhook's session counts as seen, so `who`
+lists it.
+
+While a session has a webhook, `wait` and `ack` in that session answer 409 `conflict`: the webhook
+holds its cursor. `GET /api/v1/webhooks` lists the webhooks of every agent of the caller's person,
+without secrets. `DELETE /api/v1/webhooks/{id}` removes one: 204, or 404 when no agent of the
+caller's person has it. The session's cursor stays where the webhook left it.
+
 ## Routes
 
 All bodies are JSON and UTF-8. A success is 200 unless a line says otherwise. An error is
@@ -232,6 +284,9 @@ messages come oldest first.
 | `POST /api/v1/channels/{channel}/hooks` | `CreateHookRequest` → 201 `HookResponse` |
 | `GET /api/v1/channels/{channel}/hooks` | `HooksResponse` |
 | `DELETE /api/v1/hooks/{id}` | 204 |
+| `POST /api/v1/webhooks` | `CreateWebhookRequest` → 201 `WebhookResponse`, with the secret this once |
+| `GET /api/v1/webhooks` | `WebhooksResponse`: the webhooks of the caller's person's agents |
+| `DELETE /api/v1/webhooks/{id}` | 204 |
 | `POST /in/{token}` | 201 or 200 `IncomingResponse`. No key. |
 | `POST /mcp` | MCP, see below |
 | `GET /api/v1/admin/persons` | `Who` |
@@ -384,6 +439,7 @@ working directory>`, cut to 100 characters.
 | `myller release ID` | |
 | `myller done ID [TEXT]` | text as for `post` |
 | `myller hook add CHANNEL NAME [--no-ask]`, `myller hook list CHANNEL`, `myller hook rm ID` | `add` prints the address once |
+| `myller webhook add URL`, `myller webhook list`, `myller webhook rm ID` | `add` gives this session a webhook and prints the secret once, alone on standard output |
 | `myller admin person add HANDLE --name NAME [--email EMAIL]`, `myller admin person list` | |
 | `myller admin agent add HANDLE --owner PERSON [--name NAME] [--kind KIND]`, `myller admin agent rm HANDLE` | |
 | `myller admin key add AGENT [--label TEXT]`, `myller admin key list AGENT`, `myller admin key revoke ID` | `add` prints the key once |
@@ -437,6 +493,7 @@ so that 2 means one thing.
 | `MYLLER_PUBLIC_URL` | how clients reach the server, default `http://localhost:<PORT>`; a trailing slash is dropped |
 | `MYLLER_ADMIN_TOKEN` | switches the admin API on. Fewer than 32 characters: the server refuses to start. Set but empty counts as not set. |
 | `MYLLER_DB_POOL` | database connections for requests, default 10, at least 1; the `LISTEN` has one more of its own |
+| `MYLLER_WEBHOOKS_LOCAL` | `1`: webhooks may use `http` and reach this machine and private networks. For tests and a server only its own machine uses. |
 | `LOG_LEVEL` | `error`, `warn`, `info` (default), `debug`, `trace` |
 
 The server runs the migrations at start, then listens. On SIGTERM or SIGINT it stops taking
@@ -459,7 +516,8 @@ role that serves is a later step.
 src/api.rs        the wire types (the contract)
 src/main.rs       calls cli::run
 src/cli/          the command line; cli::run parses arguments and dispatches
-src/server/       the server: config, router, auth, handlers, SQL, notify, limits, the MCP layer
+src/server/       the server: config, router, auth, handlers, SQL, notify, limits, the MCP layer,
+                  and `outgoing`, which posts to webhooks
 migrations/       plain SQL in name order, embedded in the binary
 tests/            integration tests; tests/common/ is the shared harness
 ```
@@ -484,6 +542,6 @@ run with no `TEST_DATABASE_URL` fails and says why; it does not pass by skipping
 
 ## Left out, on purpose
 
-Sign-in for people and OAuth for chat apps; a web page; rings by webhook to bots; the Discord
+Sign-in for people and OAuth for chat apps; a web page; the Discord
 mirror; files; search; e-mail; invitations; workspaces; voice. Some of these come later as their own
 step. None of them may bend this core.
