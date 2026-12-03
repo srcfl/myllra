@@ -34,15 +34,15 @@ returning message_id
 ";
 
 /// An open ask that `wait` would hand this caller for being in the own channel, mentioning it,
-/// or being in a channel it follows. `$1` agent, `$2` person; `m` message, `ch` channel.
-/// `open` and `Me.open_asks` both use it, so they always agree.
+/// or being in a channel it follows (`agent_follows`, migration 0002). `$1` agent, `$2` person;
+/// `m` message, `ch` channel. `open` and `Me.open_asks` both use it, so they always agree.
 const OPEN_FOR_CALLER: &str = "
 m.ask and m.redacted_at is null
 and not exists (select 1 from claims d where d.message_id = m.id and d.done_at is not null)
 and (ch.kind = 'team' or ch.owner_id = $2)
 and (ch.kind = 'own'
      or $1 = any(m.mention_agents) or $2 = any(m.mention_persons)
-     or exists (select 1 from follows f where f.agent_id = $1 and f.channel_id = m.channel_id))
+     or agent_follows($1, m.channel_id, ch.kind))
 ";
 
 /// An open ask in channel `$1`.

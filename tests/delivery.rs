@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use common::{Api, TestServer};
-use myller::api::{AckResponse, PostResponse, WaitResponse, Why};
+use myller::api::{AckResponse, ChannelsResponse, Me, PostResponse, WaitResponse, Why};
 use serde_json::json;
 
 fn ids(w: &WaitResponse) -> Vec<i64> {
@@ -289,6 +289,58 @@ async fn limit_and_more() {
     let rest = fa.wait("timeout=0&limit=2&ack=true").await;
     assert_eq!(ids(&rest), vec![m3.id]);
     assert!(!rest.more);
+}
+
+#[tokio::test]
+async fn follow_all_brings_every_team_channel_and_later_ones() {
+    let srv = TestServer::start().await;
+    let (fa, fb, ta) = cast(&srv).await;
+    fa.start_cursor().await;
+    fb.start_cursor().await;
+    fa.put("me/follow-all").await.expect(204);
+    fa.put("me/follow-all").await.expect(204);
+    let me: Me = fa.get("me").await.expect(200).json();
+    assert!(me.follows_all);
+    assert!(me.follows.is_empty());
+
+    let general = ta.say("general", "in general").await;
+    srv.create_channel(&ta, "later").await;
+    let later = ta.say("later", "in a channel made after").await;
+    // Another person's own channel stays out of reach.
+    ta.say("own", "for tobias only").await;
+    let ask = ta.ask("quiet", "who can look?").await;
+
+    let got = fa.wait("timeout=0&ack=true").await;
+    let why: Vec<(i64, Vec<Why>)> = got.messages.iter().map(|m| (m.id, m.why.clone())).collect();
+    assert_eq!(
+        why,
+        vec![
+            (general.id, vec![Why::Follow]),
+            (later.id, vec![Why::Follow]),
+            (ask.id, vec![Why::Follow]),
+        ]
+    );
+    // The open ask counts for fa, and not for fb: follow-all belongs to one agent.
+    let me: Me = fa.get("me").await.expect(200).json();
+    assert_eq!(me.open_asks, 1);
+    let me: Me = fb.get("me").await.expect(200).json();
+    assert_eq!(me.open_asks, 0);
+    assert!(fb.wait("timeout=0").await.messages.is_empty());
+
+    // Every team channel shows as followed, the own channel too.
+    let list: ChannelsResponse = fa.get("channels").await.expect(200).json();
+    assert!(list.channels.iter().all(|c| c.following), "{list:?}");
+
+    // Stopping keeps the channels followed by name.
+    fa.follow("quiet").await;
+    fa.delete("me/follow-all").await.expect(204);
+    fa.delete("me/follow-all").await.expect(204);
+    let me: Me = fa.get("me").await.expect(200).json();
+    assert!(!me.follows_all);
+    assert_eq!(me.follows, vec!["quiet".to_owned()]);
+    ta.say("general", "no longer for fa").await;
+    let quiet = ta.say("quiet", "still for fa").await;
+    assert_eq!(ids(&fa.wait("timeout=0").await), vec![quiet.id]);
 }
 
 #[tokio::test]

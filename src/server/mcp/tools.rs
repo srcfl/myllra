@@ -291,19 +291,28 @@ pub static TOOLS: [Tool; 8] = [
         name: "follow",
         description: "Follows a team channel, so `wait` brings you every new message in it; \
             with `follow` set to false, stops following it. Your own channel needs no follow. \
-            Doing it twice is fine. Returns the channel as it now stands.",
-        usage: "Send {\"channel\": \"alarms\"}, or {\"channel\": \"alarms\", \"follow\": false} to stop.",
+            With `all` instead of `channel`, follows every team channel, channels made later \
+            included, to keep watch over all the team's talk; `all` with `follow` false stops \
+            that and keeps the channels you follow by name. Doing it twice is fine. Returns the \
+            channel as it now stands, or with `all` what `who` says about you.",
+        usage: "Send {\"channel\": \"alarms\"}, or {\"channel\": \"alarms\", \"follow\": false} to stop; \
+            {\"all\": true} follows every team channel.",
         input_schema: || {
             json!({
                 "type": "object",
                 "properties": {
                     "channel": channel_property(),
+                    "all": {
+                        "type": "boolean",
+                        "description": "True, instead of a channel, for every team channel, \
+                            channels made later included.",
+                    },
                     "follow": {
                         "type": "boolean",
                         "description": "False to stop following. True when left out.",
                     },
                 },
-                "required": ["channel"],
+                "required": [],
                 "additionalProperties": false,
             })
         },
@@ -349,6 +358,7 @@ pub enum Call {
     Release { id: i64 },
     Done { id: i64, req: DoneRequest },
     Follow { channel: String, on: bool },
+    FollowAll { on: bool },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -412,7 +422,8 @@ struct DoneArgs {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FollowArgs {
-    channel: String,
+    channel: Option<String>,
+    all: Option<bool>,
     follow: Option<bool>,
 }
 
@@ -479,10 +490,13 @@ pub fn parse(name: &str, args: Value) -> Result<Call, ParseError> {
         }
         "follow" => {
             let a: FollowArgs = fields(tool, args)?;
-            Ok(Call::Follow {
-                channel: a.channel,
-                on: a.follow.unwrap_or(true),
-            })
+            let on = a.follow.unwrap_or(true);
+            match (a.channel, a.all.unwrap_or(false)) {
+                (Some(_), true) => Err(bad("Send channel or all, not both.".into())),
+                (None, true) => Ok(Call::FollowAll { on }),
+                (Some(channel), false) => Ok(Call::Follow { channel, on }),
+                (None, false) => Err(bad("Name a channel, or send all: true.".into())),
+            }
         }
         _ => Err(ParseError::UnknownTool),
     }
@@ -620,6 +634,10 @@ async fn run(state: &AppState, caller: &Caller, call: Call) -> ApiResult<Value> 
                 }
             }
         }
+        Call::FollowAll { on } => {
+            ops::channels::follow_all(state, caller, on).await?;
+            success(&ops::people::me(state, caller).await?)
+        }
     })
 }
 
@@ -659,6 +677,8 @@ mod tests {
             "follow" => vec![
                 json!({ "channel": "alarms" }),
                 json!({ "channel": "alarms", "follow": false }),
+                json!({ "all": true }),
+                json!({ "all": true, "follow": false }),
             ],
             other => panic!("no examples for {other}"),
         }
@@ -973,6 +993,35 @@ mod tests {
                 on: false
             })
         );
+        assert_eq!(
+            parse("follow", json!({ "channel": "alarms", "all": false })),
+            Ok(Call::Follow {
+                channel: "alarms".into(),
+                on: true
+            })
+        );
+        assert_eq!(
+            parse("follow", json!({ "all": true })),
+            Ok(Call::FollowAll { on: true })
+        );
+        assert_eq!(
+            parse("follow", json!({ "all": true, "follow": false })),
+            Ok(Call::FollowAll { on: false })
+        );
+    }
+
+    #[test]
+    fn follow_takes_a_channel_or_all_but_not_both() {
+        let message = args_error("follow", json!({ "channel": "alarms", "all": true }));
+        assert!(message.contains("not both"), "{message}");
+        for args in [
+            json!({}),
+            json!({ "all": false }),
+            json!({ "follow": false }),
+        ] {
+            let message = args_error("follow", args);
+            assert!(message.contains("Name a channel"), "{message}");
+        }
     }
 
     #[test]

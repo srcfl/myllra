@@ -29,6 +29,10 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(h::healthz))
         .route(&api("/me"), get(h::me))
+        .route(
+            &api("/me/follow-all"),
+            put(h::follow_all).delete(h::unfollow_all),
+        )
         .route(&api("/who"), get(h::who))
         .route(
             &api("/channels"),

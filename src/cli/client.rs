@@ -308,6 +308,18 @@ impl Client {
             .await
     }
 
+    /// `PUT /api/v1/me/follow-all`
+    pub async fn follow_all(&self) -> Result<(), Error> {
+        self.call_empty(self.request(Method::PUT, &["me", "follow-all"])?)
+            .await
+    }
+
+    /// `DELETE /api/v1/me/follow-all`
+    pub async fn unfollow_all(&self) -> Result<(), Error> {
+        self.call_empty(self.request(Method::DELETE, &["me", "follow-all"])?)
+            .await
+    }
+
     /// `POST /api/v1/channels/{channel}/messages`
     pub async fn post(
         &self,

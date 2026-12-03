@@ -131,6 +131,10 @@ pub async fn me(state: &AppState, caller: &Caller) -> ApiResult<Me> {
     .bind(caller.agent_id)
     .fetch_all(&state.db)
     .await?;
+    let follows_all: bool = sqlx::query_scalar("select follows_all from agents where id = $1")
+        .bind(caller.agent_id)
+        .fetch_one(&state.db)
+        .await?;
     let open_asks = claims::open_count(state, caller).await?;
     Ok(Me {
         agent,
@@ -138,6 +142,7 @@ pub async fn me(state: &AppState, caller: &Caller) -> ApiResult<Me> {
         session: caller.session.clone(),
         own_channel: caller.own_channel.clone(),
         follows,
+        follows_all,
         open_asks,
     })
 }

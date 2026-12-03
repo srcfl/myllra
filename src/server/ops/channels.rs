@@ -26,9 +26,7 @@ struct ChannelRow {
 pub async fn list(state: &AppState, caller: &Caller) -> ApiResult<ChannelsResponse> {
     let rows: Vec<ChannelRow> = sqlx::query_as(
         "select c.name, c.kind, c.topic,
-                (c.kind = 'own' or exists (select 1 from follows f
-                                            where f.agent_id = $1 and f.channel_id = c.id))
-                    as following,
+                (c.kind = 'own' or agent_follows($1, c.id, c.kind)) as following,
                 last.id as last_message_id, last.created_at as last_message_at
            from channels c
            left join lateral (select m.id, m.created_at from messages m
@@ -64,16 +62,18 @@ pub async fn create(
     rules::team_channel_name(&req.name)?;
     let topic = req.topic.unwrap_or_default();
     rules::bounded_text(&topic, MAX_TOPIC_CHARS, "topic", false)?;
-    let inserted = sqlx::query(
-        "insert into channels (name, kind, topic, created_by) values ($1, 'team', $2, $3)",
+    // An agent that follows every team channel follows this one from the start.
+    let inserted: Result<bool, sqlx::Error> = sqlx::query_scalar(
+        "insert into channels (name, kind, topic, created_by) values ($1, 'team', $2, $3)
+         returning agent_follows($3, id, kind)",
     )
     .bind(&req.name)
     .bind(&topic)
     .bind(caller.agent_id)
-    .execute(&state.db)
+    .fetch_one(&state.db)
     .await;
-    match inserted {
-        Ok(_) => {}
+    let following = match inserted {
+        Ok(following) => following,
         Err(err) if is_unique_violation(&err) => {
             return Err(ApiError::conflict(format!(
                 "A channel named \"{}\" exists; pick another name.",
@@ -81,13 +81,13 @@ pub async fn create(
             )));
         }
         Err(err) => return Err(err.into()),
-    }
+    };
     Ok(ChannelResponse {
         channel: ChannelInfo {
             name: req.name,
             kind: ChannelKind::Team,
             topic,
-            following: false,
+            following,
             last_message_id: None,
             last_message_at: None,
         },
@@ -109,6 +109,18 @@ pub async fn follow(state: &AppState, caller: &Caller, channel: &str, on: bool) 
     sqlx::query(sql)
         .bind(caller.agent_id)
         .bind(ch.id)
+        .execute(&state.db)
+        .await?;
+    Ok(())
+}
+
+/// `PUT` (`on` true) or `DELETE` (`on` false) `/api/v1/me/follow-all`: the agent follows every team
+/// channel, channels made later included, or stops. Doing it twice is fine. A follow of one channel
+/// stays as it was, so after `DELETE` the agent still follows the channels it followed by name.
+pub async fn follow_all(state: &AppState, caller: &Caller, on: bool) -> ApiResult<()> {
+    sqlx::query("update agents set follows_all = $2 where id = $1")
+        .bind(caller.agent_id)
+        .bind(on)
         .execute(&state.db)
         .await?;
     Ok(())

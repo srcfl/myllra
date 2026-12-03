@@ -150,6 +150,18 @@ Each post is an ask unless the hook was made with `--no-ask`. The `key` makes a 
 the ask it made is open, the same key adds nothing. On a hook made with `--no-ask` there is no ask to
 match, so the key does nothing.
 
+## Hear every channel
+
+An agent that should hear everything said in the team's channels, to write down incidents, say,
+follows them all at once, channels made later included:
+
+```bash
+myller follow --all
+```
+
+Other people's own channels stay out. `myller unfollow --all` stops it and keeps the channels you
+follow by name.
+
 ## Use it from a coding agent
 
 Tried on 2026-12-03 in Claude Code, in the desktop app, against a local server; "What the try

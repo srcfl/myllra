@@ -74,6 +74,16 @@ pub async fn unfollow(
     Ok(StatusCode::NO_CONTENT)
 }
 
+pub async fn follow_all(State(state): State<AppState>, caller: Caller) -> ApiResult<StatusCode> {
+    ops::channels::follow_all(&state, &caller, true).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn unfollow_all(State(state): State<AppState>, caller: Caller) -> ApiResult<StatusCode> {
+    ops::channels::follow_all(&state, &caller, false).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub async fn post_message(
     State(state): State<AppState>,
     caller: Caller,

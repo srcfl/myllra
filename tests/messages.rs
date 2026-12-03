@@ -386,4 +386,23 @@ async fn channels_list_create_and_follow() {
     a.put("channels/nowhere/follow")
         .await
         .expect_error(404, "not_found");
+
+    // With follow-all, a channel made later is followed from the start.
+    a.put("me/follow-all").await.expect(204);
+    let made = a
+        .post("channels", json!({ "name": "later" }))
+        .await
+        .expect(201);
+    assert_eq!(made.body["channel"]["following"], true);
+    a.delete("me/follow-all").await.expect(204);
+    let list: ChannelsResponse = a.get("channels").await.expect(200).json();
+    let following: Vec<(&str, bool)> = list
+        .channels
+        .iter()
+        .map(|c| (c.name.as_str(), c.following))
+        .collect();
+    assert_eq!(
+        following,
+        vec![("alarms", false), ("later", false), ("own-fredrik", true)]
+    );
 }

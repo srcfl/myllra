@@ -67,10 +67,10 @@ enum Command {
     /// Make channels
     #[command(subcommand)]
     Channel(ChannelCommand),
-    /// Follow a channel: its messages come to `myller wait`
-    Follow { channel: String },
-    /// Stop following a channel
-    Unfollow { channel: String },
+    /// Follow a channel, or with --all every team channel: their messages come to `myller wait`
+    Follow(FollowArgs),
+    /// Stop following a channel, or with --all stop following every team channel
+    Unfollow(FollowArgs),
     /// Post a message
     ///
     /// Without TEXT, or with -, reads the text from standard input.
@@ -119,6 +119,15 @@ pub(crate) enum ChannelCommand {
         #[arg(long, value_name = "TEXT")]
         topic: Option<String>,
     },
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct FollowArgs {
+    #[arg(required_unless_present = "all", conflicts_with = "all")]
+    channel: Option<String>,
+    /// Every team channel, channels made later included
+    #[arg(long)]
+    all: bool,
 }
 
 #[derive(Debug, Args)]
@@ -336,8 +345,8 @@ pub async fn run() -> ExitCode {
         Command::Channel(ChannelCommand::Add { name, topic }) => {
             commands::channel_add(global, env, name, topic).await
         }
-        Command::Follow { channel } => commands::follow(global, env, &channel, true).await,
-        Command::Unfollow { channel } => commands::follow(global, env, &channel, false).await,
+        Command::Follow(args) => commands::follow(global, env, args, true).await,
+        Command::Unfollow(args) => commands::follow(global, env, args, false).await,
         Command::Post(args) => commands::post(global, env, args).await,
         Command::Read(args) => commands::read(global, env, args).await,
         Command::Show { id } => commands::show(global, env, id).await,

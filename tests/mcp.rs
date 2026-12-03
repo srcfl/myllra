@@ -951,6 +951,25 @@ async fn follow_and_stop_following() {
 }
 
 #[tokio::test]
+async fn follow_all_and_stop() {
+    let srv = TestServer::start().await;
+    let (fa, _fb, ta) = cast(&srv).await;
+    srv.create_channel(&ta.rest, "alarms").await;
+    fa.mcp.ok("follow", json!({ "channel": "alarms" })).await;
+
+    let me: Me = of(&fa.mcp.ok("follow", json!({ "all": true })).await);
+    assert!(me.follows_all);
+    assert_eq!(me.follows, ["alarms"]);
+
+    let me: Me = of(&fa
+        .mcp
+        .ok("follow", json!({ "all": true, "follow": false }))
+        .await);
+    assert!(!me.follows_all);
+    assert_eq!(me.follows, ["alarms"]);
+}
+
+#[tokio::test]
 async fn argument_errors_are_tool_errors_the_model_can_fix() {
     let srv = TestServer::start().await;
     let (fa, _fb, _ta) = cast(&srv).await;

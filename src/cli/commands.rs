@@ -11,8 +11,8 @@ use crate::api::{
 use crate::cli::client::Client;
 use crate::cli::config::{self, Env};
 use crate::cli::{
-    ClaimArgs, DoneArgs, Fail, Global, HookCommand, Outcome, PostArgs, ReadArgs, Result, emit,
-    note, render, show_done, show_reply,
+    ClaimArgs, DoneArgs, Fail, FollowArgs, Global, HookCommand, Outcome, PostArgs, ReadArgs,
+    Result, emit, note, render, show_done, show_reply,
 };
 
 /// The pause before `post` tries a failed send again.
@@ -110,10 +110,23 @@ pub(crate) async fn channel_add(
 pub(crate) async fn follow(
     global: &Global,
     env: Env<'_>,
-    channel: &str,
+    args: FollowArgs,
     on: bool,
 ) -> Result<Outcome> {
     let client = agent_client(global, env)?;
+    // clap lets CHANNEL be missing only with --all.
+    let Some(channel) = args.channel.as_deref() else {
+        return if on {
+            client.follow_all().await?;
+            show_done(global, "following every team channel\n".to_owned())
+        } else {
+            client.unfollow_all().await?;
+            show_done(
+                global,
+                "stopped following every team channel; those you follow by name stay\n".to_owned(),
+            )
+        };
+    };
     let name = render::clean_line(channel);
     if on {
         client.follow(channel).await?;

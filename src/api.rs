@@ -329,8 +329,12 @@ pub struct Me {
     pub session: String,
     /// The real name of the caller's own channel.
     pub own_channel: String,
-    /// Names of the channels the agent follows.
+    /// Names of the channels the agent follows by name.
     pub follows: Vec<String>,
+    /// Whether the agent follows every team channel, channels made later included
+    /// (`PUT /api/v1/me/follow-all`). [`Me::follows`] still lists only the channels followed by name.
+    #[serde(default)]
+    pub follows_all: bool,
     /// How many asks `GET /api/v1/open` would list.
     pub open_asks: i64,
 }

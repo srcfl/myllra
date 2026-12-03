@@ -232,14 +232,17 @@ fn agent_line(agent: &AgentInfo) -> String {
 }
 
 pub fn me(me: &Me) -> String {
-    let follows = if me.follows.is_empty() {
-        "nothing".to_owned()
-    } else {
-        me.follows
-            .iter()
-            .map(|c| format!("#{}", clean_line(c)))
-            .collect::<Vec<_>>()
-            .join(", ")
+    let by_name = me
+        .follows
+        .iter()
+        .map(|c| format!("#{}", clean_line(c)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let follows = match (me.follows_all, by_name.is_empty()) {
+        (false, true) => "nothing".to_owned(),
+        (false, false) => by_name,
+        (true, true) => "every team channel".to_owned(),
+        (true, false) => format!("every team channel (by name: {by_name})"),
     };
     format!(
         "agent: {}\nowner: {} ({})\nsession: {}\nown channel: #{}\nfollows: {}\nopen asks: {}\n",

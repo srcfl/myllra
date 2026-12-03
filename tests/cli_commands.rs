@@ -32,6 +32,7 @@ fn me_value() -> Me {
         session: SESSION.into(),
         own_channel: "own-fredrik".into(),
         follows: vec!["alarms".into(), "general".into()],
+        follows_all: false,
         open_asks: 2,
     }
 }
@@ -313,6 +314,65 @@ fn follow_and_unfollow() {
     // A 204 has no body; --json still prints one document.
     assert_eq!(run.stdout, "{}\n");
     single(&fake, "DELETE", "/api/v1/channels/ops/follow");
+}
+
+#[test]
+fn follow_and_unfollow_all() {
+    let home = TempDir::new();
+    let fake = Fake::start();
+    fake.reply_empty("PUT", "/api/v1/me/follow-all", 204);
+    let run = Myller::new(&fake, &home).args(&["follow", "--all"]).run();
+    run.ok();
+    assert_eq!(run.stdout, "following every team channel\n");
+    let seen = single(&fake, "PUT", "/api/v1/me/follow-all");
+    assert_eq!(seen.body, "");
+
+    let fake = Fake::start();
+    fake.reply_empty("DELETE", "/api/v1/me/follow-all", 204);
+    let run = Myller::new(&fake, &home).args(&["unfollow", "--all"]).run();
+    run.ok();
+    assert_eq!(
+        run.stdout,
+        "stopped following every team channel; those you follow by name stay\n"
+    );
+    single(&fake, "DELETE", "/api/v1/me/follow-all");
+}
+
+#[test]
+fn follow_takes_a_channel_or_all_but_not_both() {
+    let home = TempDir::new();
+    for args in [
+        &["follow"][..],
+        &["unfollow"],
+        &["follow", "ops", "--all"],
+        &["unfollow", "ops", "--all"],
+    ] {
+        let run = Myller::bare(&home).args(args).run();
+        run.failed();
+    }
+}
+
+#[test]
+fn me_says_when_the_agent_follows_every_team_channel() {
+    let home = TempDir::new();
+    for (follows, line) in [
+        (vec![], "follows: every team channel\n"),
+        (
+            vec!["ops".to_owned()],
+            "follows: every team channel (by name: #ops)\n",
+        ),
+    ] {
+        let fake = Fake::start();
+        let me = Me {
+            follows,
+            follows_all: true,
+            ..me_value()
+        };
+        fake.reply("GET", "/api/v1/me", 200, &me);
+        let run = Myller::new(&fake, &home).args(&["me"]).run();
+        run.ok();
+        assert!(run.stdout.contains(line), "{run:#?}");
+    }
 }
 
 #[test]
