@@ -2,7 +2,7 @@
 //! lock every other writer waits for until the transaction ends, so callers keep their
 //! transactions short and never send an id.
 
-use sqlx::{PgConnection, PgExecutor};
+use sqlx::{PgConnection, PgPool};
 
 use super::super::error::ApiResult;
 use super::super::mentions;
@@ -19,7 +19,9 @@ pub enum NewAuthor {
 pub struct Mentions {
     pub agent_ids: Vec<i64>,
     pub person_ids: Vec<i64>,
-    /// `@names` that match no live agent and no live person, in text order.
+    /// Skills a session seen in the last day has, in text order. A name may be a handle too.
+    pub skills: Vec<String>,
+    /// `@names` that match no live agent, no live person and no such skill, in text order.
     pub unknown: Vec<String>,
 }
 
@@ -42,8 +44,9 @@ struct Named {
     handle: String,
 }
 
-/// Looks up the handles the text names among live agents and live persons.
-pub async fn resolve_mentions(db: impl PgExecutor<'_>, text: &str) -> ApiResult<Mentions> {
+/// Looks up the names the text mentions among live agents, live persons, and the skills of
+/// sessions seen in the last day (as `who` lists them).
+pub async fn resolve_mentions(db: &PgPool, text: &str) -> ApiResult<Mentions> {
     let handles = mentions::parse(text);
     if handles.is_empty() {
         return Ok(Mentions::default());
@@ -58,8 +61,26 @@ pub async fn resolve_mentions(db: impl PgExecutor<'_>, text: &str) -> ApiResult<
     .bind(&handles)
     .fetch_all(db)
     .await?;
-    let (_, unknown) = mentions::split_known(&handles, |h| named.iter().any(|n| n.handle == h));
+    let skills: Vec<String> = sqlx::query_scalar(
+        "select distinct k.name from skills k
+           join cursors c on c.agent_id = k.agent_id and c.session = k.session
+           join agents a on a.id = k.agent_id
+           join persons p on p.id = a.owner_id
+          where k.name = any($1) and c.last_seen_at > now() - interval '24 hours'
+            and a.removed_at is null and p.removed_at is null",
+    )
+    .bind(&handles)
+    .fetch_all(db)
+    .await?;
+    let (_, unknown) = mentions::split_known(&handles, |h| {
+        named.iter().any(|n| n.handle == h) || skills.iter().any(|s| s == h)
+    });
     let mut out = Mentions {
+        skills: handles
+            .iter()
+            .filter(|h| skills.contains(h))
+            .cloned()
+            .collect(),
         unknown,
         ..Mentions::default()
     };
@@ -86,8 +107,8 @@ pub async fn insert(conn: &mut PgConnection, msg: &NewMessage) -> ApiResult<Opti
     let id: Option<i64> = sqlx::query_scalar(
         "insert into messages
              (channel_id, agent_id, hook_id, session, text, reply_to, ask,
-              mention_agents, mention_persons, client_id, dedup_key)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+              mention_agents, mention_persons, mention_skills, client_id, dedup_key)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
          on conflict (agent_id, client_id) where client_id is not null do nothing
          returning id",
     )
@@ -100,6 +121,7 @@ pub async fn insert(conn: &mut PgConnection, msg: &NewMessage) -> ApiResult<Opti
     .bind(msg.ask)
     .bind(&msg.mentions.agent_ids)
     .bind(&msg.mentions.person_ids)
+    .bind(&msg.mentions.skills)
     .bind(&msg.client_id)
     .bind(&msg.dedup_key)
     .fetch_optional(&mut *conn)

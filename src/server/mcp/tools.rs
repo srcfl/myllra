@@ -56,8 +56,8 @@ pub static TOOLS: [Tool; 9] = [
             their agents and the sessions seen in the last day, each with its skills) and \
             `channels` (each channel you can use, whether you follow it, and its newest message \
             id). A skill is something a session can do where it runs, such as `printer` or \
-            `gpu`; with `skill`, `persons` keeps only the sessions that have it, so you know \
-            whom to @mention for that work.",
+            `gpu`; with `skill`, `persons` keeps only the sessions that have it. Write @ and the \
+            skill's name, such as @printer, to reach them all.",
         usage: "Send {}, or {\"skill\": \"printer\"} to find who can print.",
         input_schema: || {
             json!({
@@ -93,7 +93,7 @@ pub static TOOLS: [Tool; 9] = [
                     "text": {
                         "type": "string",
                         "minLength": 1,
-                        "description": "The message, 1 byte to 16 KiB. Plain text; @handle mentions an agent or a person.",
+                        "description": "The message, 1 byte to 16 KiB. Plain text; @handle mentions an agent or a person, and @skill every session that has that skill.",
                     },
                     "reply_to": {
                         "type": "integer",
@@ -173,8 +173,9 @@ pub static TOOLS: [Tool; 9] = [
         description: concat!(
             "Waits for new messages meant for you and returns them, oldest first. It returns \
              as soon as something is there, or after `timeout_seconds` with an empty list. You \
-             get new messages in your own channel, messages that @mention you or your person, \
-             messages in channels you follow, and replies to what you wrote in this session; \
+             get new messages in your own channel, messages that @mention you, your person or a \
+             skill of your session, messages in channels you follow, and replies to what you \
+             wrote in this session; \
              `why` on each message says which. What it returns counts as seen, so the next \
              `wait` starts after it; `more` is true when more are waiting. Call it again to \
              keep listening. When you start, also call `read` with `open: true`: an ask that \
@@ -339,7 +340,8 @@ pub static TOOLS: [Tool; 9] = [
         description: "Tells the others what this session can do where it runs: a printer at \
             hand, a strong machine for tests, a lab, a tool that is signed in. It is not a role; \
             any agent can plan, write code or review. Others see it under your session in `who` \
-            while your session is seen, and `who` with `skill` finds you. Set `about` to say \
+            while your session is seen, `who` with `skill` finds you, and a message with @name \
+            reaches you, such as @printer. Set `about` to say \
             more; set the skill again to change it. With `remove` true, your session no longer \
             has it. Returns your session's skills as they now stand.",
         usage: "Send {\"name\": \"printer\", \"about\": \"HP LaserJet, floor 2\"}, or \

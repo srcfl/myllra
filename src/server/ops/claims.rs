@@ -33,15 +33,17 @@ on conflict (message_id) do update
 returning message_id
 ";
 
-/// An open ask that `wait` would hand this caller for being in the own channel, mentioning it,
-/// or being in a channel it follows (`agent_follows`, migration 0002). `$1` agent, `$2` person;
-/// `m` message, `ch` channel. `open` and `Me.open_asks` both use it, so they always agree.
+/// An open ask that `wait` would hand this caller for being in the own channel, mentioning it or
+/// a skill of its session (`session_has_skill`, migration 0005), or being in a channel it follows
+/// (`agent_follows`, migration 0002). `$1` agent, `$2` person, `$3` session; `m` message, `ch`
+/// channel. `open` and `Me.open_asks` both use it, so they always agree.
 const OPEN_FOR_CALLER: &str = "
 m.ask and m.redacted_at is null
 and not exists (select 1 from claims d where d.message_id = m.id and d.done_at is not null)
 and (ch.kind = 'team' or ch.owner_id = $2)
 and (ch.kind = 'own'
      or $1 = any(m.mention_agents) or $2 = any(m.mention_persons)
+     or session_has_skill($1, $3, m.mention_skills)
      or agent_follows($1, m.channel_id, ch.kind))
 ";
 
@@ -235,10 +237,11 @@ pub async fn open(
                 .await?
         }
         None => {
-            let sql = format!("{MESSAGE_SELECT} where {OPEN_FOR_CALLER} order by m.id limit $3");
+            let sql = format!("{MESSAGE_SELECT} where {OPEN_FOR_CALLER} order by m.id limit $4");
             sqlx::query_as(&sql)
                 .bind(caller.agent_id)
                 .bind(caller.owner_id)
+                .bind(&caller.session)
                 .bind(MAX_OPEN)
                 .fetch_all(&state.db)
                 .await?
@@ -258,6 +261,7 @@ pub async fn open_count(state: &AppState, caller: &Caller) -> ApiResult<i64> {
     let count = sqlx::query_scalar(&sql)
         .bind(caller.agent_id)
         .bind(caller.owner_id)
+        .bind(&caller.session)
         .fetch_one(&state.db)
         .await?;
     Ok(count)

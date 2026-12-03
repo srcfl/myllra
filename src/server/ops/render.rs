@@ -18,7 +18,9 @@ select m.id, ch.name as channel,
        m.text, m.reply_to, m.ask, m.created_at, (m.redacted_at is not null) as redacted,
        array(select x.handle from agents x where x.id = any(m.mention_agents)
              union all
-             select y.handle from persons y where y.id = any(m.mention_persons)) as mention_handles,
+             select y.handle from persons y where y.id = any(m.mention_persons)
+             union all
+             select unnest(m.mention_skills)) as mention_handles,
        cl.message_id as claim_message_id, ca.handle as claim_agent, cp.handle as claim_owner,
        cl.session as claim_session,
        case when cl.done_at is not null then 'done'
@@ -105,7 +107,8 @@ impl MessageRow {
             }),
             _ => None,
         };
-        // The database keeps mentions as two id lists; the text gives their order.
+        // The database keeps mentions as two id lists and a list of skills; the text gives their
+        // order, and a name that is both a handle and a skill comes once.
         let mentions = mentions::in_text_order(&self.text, &self.mention_handles);
         Message {
             id: self.id,

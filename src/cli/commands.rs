@@ -194,7 +194,10 @@ pub(crate) async fn post(global: &Global, env: Env<'_>, args: PostArgs) -> Resul
                 .iter()
                 .map(|h| format!("@{}", render::clean_line(h)))
                 .collect();
-            out.push_str(&format!("no one is called {}\n", names.join(", ")));
+            out.push_str(&format!(
+                "{} reached no one: no agent or person has that handle, and no session seen in the last day has that skill\n",
+                names.join(", ")
+            ));
         }
         out
     })

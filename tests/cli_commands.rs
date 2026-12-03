@@ -531,7 +531,10 @@ fn post_sends_text_ask_reply_and_a_client_id() {
         .args(&["post", "alarms", "Look at @bob", "--ask", "--reply", "412"])
         .run();
     run.ok();
-    assert_eq!(run.stdout, "posted 420 in #alarms\nno one is called @bob\n");
+    assert_eq!(
+        run.stdout,
+        "posted 420 in #alarms\n@bob reached no one: no agent or person has that handle, and no session seen in the last day has that skill\n"
+    );
     let seen = single(&fake, "POST", "/api/v1/channels/alarms/messages");
     let body = seen.json();
     assert_eq!(body["text"], "Look at @bob");

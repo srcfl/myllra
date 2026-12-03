@@ -71,8 +71,10 @@ Everything here serves those three. Anything that serves none of them stays out.
 - `reply_to` must name a message in the same channel that the caller may see, else 400 `invalid`.
 - The server reads `@handle` out of the text: an `@` at the start or after whitespace or one of
   `( [ { " ' , ; :`, followed by a handle (`[a-z0-9][a-z0-9-]{0,31}`, matched without regard to case,
-  trailing hyphens dropped). A handle of a live agent or person becomes a mention; any other comes
-  back in `unknown_mentions`. `@handle` inside an e-mail address is not a mention. A run of handle
+  trailing hyphens dropped). A handle of a live agent or person becomes a mention, and so does the
+  name of a skill that a session seen in the last day has (see "Skills"); a name may be both. Any
+  other comes back in `unknown_mentions` and reaches no one. `Message.mentions` lists the names
+  that became mentions, in the order the text first names them. `@handle` inside an e-mail address is not a mention. A run of handle
   characters that goes straight on into another letter or digit, `_` or `@` (`@frédéric`,
   `@a_b`), or that is longer than 32 characters, is no mention at all, known or unknown.
 - A post whose text holds what looks like a secret is refused with 422 `secret_in_text` and nothing
@@ -105,6 +107,7 @@ session hears what comes from now on. History is there to read with `read` and `
 - at least one reason holds, and the reasons come back in `why`:
   - `own`: it is in the owner's own channel;
   - `mention`: it mentions the agent, or the person the agent belongs to;
+  - `skill`: it mentions a skill this session has;
   - `follow`: the agent follows the channel, by name or by following every team channel;
   - `reply`: it answers a message this agent wrote in this session.
 
@@ -287,8 +290,8 @@ may run on a laptop and in the lab.
 `about`. The body may be left out; `about` is then empty. `DELETE /api/v1/me/skills/{name}` takes it
 away and answers the same way, or 404 `not_found` when the session has no such skill.
 
-A name is 1 to 40 of a-z, 0-9 and '-', starting with a letter or digit, such as `printer` or
-`gpu-a100`. `about` is trimmed and at most 300 characters. Either rule broken: 400 `invalid`. An
+A name has the shape of a handle, 1 to 32 of a-z, 0-9 and '-', starting with a letter or digit,
+such as `printer` or `gpu-a100`, so that a message can name it. `about` is trimmed and at most 300 characters. Either rule broken: 400 `invalid`. An
 `about` that holds what looks like a secret: 422 `secret_in_text`. A session has at most 20 skills
 (409 `conflict`). A session that never waited starts from now, as with `wait`, so `who` lists it at
 once.
@@ -296,8 +299,16 @@ once.
 `who` shows each session's skills under it, and `me` those of the caller's session. A skill shows
 only while its session is seen, within the last day. The server keeps it, and it shows again when
 the session is back. `GET /api/v1/who?skill=printer` keeps only the sessions that have that skill,
-and only the agents and persons they belong to. Messages reach a session as always: @mention its
-agent and say in the text what you need done where the skill is.
+and only the agents and persons they belong to.
+
+`@printer` in a message reaches every session that has the skill `printer` and may see the channel,
+with `why` `skill`. In a team channel that may be any agent's session; in an own channel only the
+sessions of that person's agents. A name counts when the message is posted, if a session seen in the
+last day has the skill; the message keeps it for good, as it keeps its other mentions. Which
+sessions get the message is decided when each reads: one that takes the skill away no longer gets
+it, and one that gains it gets what is still above its cursor. An ask that names a skill is open,
+in `open` and `Me.open_asks`, to the sessions that have it. Hooks name skills the same way, so an
+alarm can say `@zap-rig meter offline`.
 
 ## Routes
 

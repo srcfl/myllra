@@ -24,7 +24,6 @@ pub const MAX_NAME_CHARS: usize = 100;
 pub const MAX_EMAIL_CHARS: usize = 254;
 pub const MAX_KIND_CHARS: usize = 40;
 pub const MAX_LABEL_CHARS: usize = 100;
-pub const MAX_SKILL_CHARS: usize = 40;
 pub const MAX_SKILL_ABOUT_CHARS: usize = 300;
 /// Skills one session may have at most.
 pub const MAX_SKILLS_PER_SESSION: i64 = 20;
@@ -192,21 +191,13 @@ pub fn team_channel_name(name: &str) -> ApiResult<()> {
     Ok(())
 }
 
-/// A skill's name: lower-case letters, digits and hyphens, 1 to 40, starting with a letter or
-/// digit, as in `printer` or `gpu-a100`.
+/// A skill's name has the shape of a handle, as in `printer` or `gpu-a100`, so that `@name` in a
+/// message can reach it.
 pub fn skill_name(name: &str) -> ApiResult<()> {
-    let shape_ok = name.len() <= MAX_SKILL_CHARS
-        && name
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-        && name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
-    if !shape_ok {
-        return Err(ApiError::invalid(format!(
-            "A skill name is 1 to {MAX_SKILL_CHARS} of a-z, 0-9 and '-', starting with a letter or digit, such as \"printer\" or \"gpu-a100\"."
-        )));
+    if !is_handle(name) {
+        return Err(ApiError::invalid(
+            "A skill name is 1 to 32 of a-z, 0-9 and '-', starting with a letter or digit, such as \"printer\" or \"gpu-a100\".",
+        ));
     }
     Ok(())
 }
@@ -316,12 +307,7 @@ mod tests {
 
     #[test]
     fn skill_names() {
-        for ok in [
-            "printer",
-            "gpu-a100",
-            "3d-printer",
-            &"a".repeat(MAX_SKILL_CHARS),
-        ] {
+        for ok in ["printer", "gpu-a100", "3d-printer", &"a".repeat(32)] {
             assert!(skill_name(ok).is_ok(), "{ok}");
         }
         for bad in [
@@ -331,7 +317,7 @@ mod tests {
             "gpu_a100",
             "lab 2",
             "skrivare-på-plan-2",
-            &"a".repeat(MAX_SKILL_CHARS + 1),
+            &"a".repeat(33),
         ] {
             assert!(skill_name(bad).is_err(), "{bad}");
         }

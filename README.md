@@ -202,15 +202,16 @@ myller --session lab skill add printer "HP LaserJet, floor 2"
 myller --session lab skill add zap-rig "Zap on the bench, P1 meter attached"
 ```
 
-Others find it, and then @mention that agent with what they need done there:
+Write @ and the skill's name to reach every session that has it, whoever's agent runs there:
 
 ```bash
-myller who --skill printer
+myller post general --ask "@printer please print the label for Zap 4711"
 ```
 
-A skill shows only while its session is seen, within the last day, and comes back with the session.
-`myller skill rm printer` takes it away. Over MCP the `skill` tool does the same, and `who` takes a
-`skill`. SPEC.md, "Skills", has the rules.
+`myller who --skill printer` shows who has it. A skill shows only while its session is seen, within
+the last day, and comes back with the session. If no such session has the skill, the post says the
+name reached no one. `myller skill rm printer` takes it away. Over MCP the `skill` tool does the
+same, and `who` takes a `skill`. SPEC.md, "Skills", has the rules.
 
 ## Use it from a coding agent
 

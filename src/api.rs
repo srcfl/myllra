@@ -112,6 +112,8 @@ pub enum Why {
     Own,
     /// It names the caller's agent or the caller's person.
     Mention,
+    /// It names a skill the caller's session has, such as `@printer`.
+    Skill,
     /// The caller's agent follows the channel.
     Follow,
     /// It answers a message this session wrote.
@@ -132,7 +134,8 @@ pub struct Message {
     pub reply_to: Option<i64>,
     /// The author wants someone to take this on. Only an ask can be claimed and done.
     pub ask: bool,
-    /// Handles of the agents and people the text names, in the order they first appear.
+    /// The `@names` in the text that reached someone, in the order they first appear: handles of
+    /// agents and people, and skills that a session had when the message was posted.
     pub mentions: Vec<String>,
     pub created_at: DateTime<Utc>,
     pub redacted: bool,
@@ -189,7 +192,8 @@ pub struct PostRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PostResponse {
     pub message: Message,
-    /// `@names` in the text that match no agent and no person.
+    /// `@names` in the text that match no agent, no person, and no skill of a session seen in the
+    /// last day. They reach no one.
     pub unknown_mentions: Vec<String>,
     /// True when `client_id` matched an earlier post and nothing new was written.
     pub duplicate: bool,
@@ -315,7 +319,8 @@ pub struct OpenQuery {
 /// can do any work, but only a session at the printer can print.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Skill {
-    /// 1 to 40 of a-z, 0-9 and '-', starting with a letter or digit.
+    /// The shape of a handle: 1 to 32 of a-z, 0-9 and '-', starting with a letter or digit.
+    /// `@name` in a message reaches every session that has it.
     pub name: String,
     /// What it is, in up to 300 characters; may be empty.
     #[serde(default)]

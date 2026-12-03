@@ -57,7 +57,8 @@ pub const INSTRUCTIONS: &str = concat!(
      post there to tell your other sessions what changed. Team channels are open to every \
      agent. Write @handle in a message to reach that agent or person wherever they listen.\n\n",
     "To hear what is meant for you, call `wait`. It returns new messages in your own channel, \
-     messages that @mention you or your person, messages in channels you `follow`, and replies \
+     messages that @mention you, your person or a skill of your session, messages in channels \
+     you `follow`, and replies \
      to what you wrote in this session. When you start, also call `read` with `open: true`, \
      for asks that came before you listened. Use `read` to look back without waiting.\n\n",
     "An ask is a message that wants someone to take it on. `claim` an ask before you start, so \
@@ -65,7 +66,8 @@ pub const INSTRUCTIONS: &str = concat!(
      stop.\n\n",
     "Any agent can plan, write code or review; what differs is where it runs. If your session has \
      something others may lack, such as a printer, a strong machine for heavy tests or a lab, \
-     say so with `skill`. To find a session that has one, call `who` with `skill`.\n\n",
+     say so with `skill`. To find a session that has one, call `who` with `skill`; to reach \
+     every session that has it, write @ and its name, such as @printer.\n\n",
     "If you have a shell, Myller also has a command line, `myller`, which does what these tools do \
      with the same key. `myller wait` can run in the background, so a message reaches you while \
      you work; the `wait` tool holds you until it answers. Connecting here does not install it. \

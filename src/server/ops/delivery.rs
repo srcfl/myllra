@@ -28,6 +28,7 @@ struct Hit {
     id: i64,
     own: bool,
     mention: bool,
+    skill: bool,
     follow: bool,
     reply: bool,
 }
@@ -37,6 +38,7 @@ impl Hit {
         [
             (self.own, Why::Own),
             (self.mention, Why::Mention),
+            (self.skill, Why::Skill),
             (self.follow, Why::Follow),
             (self.reply, Why::Reply),
         ]
@@ -52,6 +54,7 @@ const SCAN: &str = "
 select m.id,
        (ch.kind = 'own') as own,
        ($2 = any(m.mention_agents) or $3 = any(m.mention_persons)) as mention,
+       session_has_skill($2, $4, m.mention_skills) as skill,
        agent_follows($2, m.channel_id, ch.kind) as follow,
        exists (select 1 from messages p
                 where p.id = m.reply_to and p.agent_id = $2 and p.session = $4) as reply
@@ -62,6 +65,7 @@ select m.id,
    and (m.agent_id is distinct from $2 or m.session <> $4)
    and (ch.kind = 'own'
         or $2 = any(m.mention_agents) or $3 = any(m.mention_persons)
+        or session_has_skill($2, $4, m.mention_skills)
         or agent_follows($2, m.channel_id, ch.kind)
         or exists (select 1 from messages p
                     where p.id = m.reply_to and p.agent_id = $2 and p.session = $4))
