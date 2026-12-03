@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
+use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use sqlx::PgPool;
@@ -17,6 +18,10 @@ use super::render;
 
 /// A waiter looks again this often even with no notification, in case one was lost.
 pub const RECHECK_EVERY: Duration = Duration::from_secs(5);
+/// Messages a stream takes from the database at a time.
+const STREAM_BATCH: u32 = 100;
+/// A stream stamps its session as seen at most this often.
+const STREAM_SEEN_EVERY: Duration = Duration::from_secs(60);
 
 #[derive(sqlx::FromRow)]
 struct Hit {
@@ -208,6 +213,101 @@ pub async fn ack(state: &AppState, caller: &Caller, req: AckRequest) -> ApiResul
     .fetch_one(&state.db)
     .await?;
     Ok(AckResponse { cursor })
+}
+
+/// `GET /api/v1/stream`, before the first event: refuses a session that has a webhook, makes the
+/// cursor if the session has none, and acks up to `last_event_id`. Gives the cursor to start from.
+pub async fn open_stream(
+    state: &AppState,
+    caller: &Caller,
+    last_event_id: Option<i64>,
+) -> ApiResult<i64> {
+    let cursor = touch_cursor(state, caller).await?;
+    match last_event_id {
+        Some(id) if id > cursor => Ok(ack(state, caller, AckRequest { up_to: id }).await?.cursor),
+        _ => Ok(cursor),
+    }
+}
+
+/// `GET /api/v1/stream`, after `open_stream`: sends each message for the caller into `out`, as
+/// `wait` would hand it, until the client goes away (`out` closes) or the server stops. Holds no
+/// database connection while nothing comes.
+///
+/// `from` is how far this stream has sent. The cursor moves past a message only with `ack`, the
+/// client's own `POST /ack`, or `Last-Event-ID` when it comes back; and up to the newest id
+/// after a look that finds nothing, as with `wait`, but only when the client has acked all it got.
+pub async fn run_stream(
+    state: AppState,
+    caller: Caller,
+    start: i64,
+    ack: bool,
+    out: mpsc::Sender<Message>,
+) {
+    if let Err(err) = stream_loop(&state, &caller, start, ack, &out).await {
+        tracing::warn!(error = %err.message, "a stream stopped");
+    }
+}
+
+async fn stream_loop(
+    state: &AppState,
+    caller: &Caller,
+    start: i64,
+    ack: bool,
+    out: &mpsc::Sender<Message>,
+) -> ApiResult<()> {
+    let reader = Reader::of(caller);
+    let mut shutdown = state.shutdown.subscribe();
+    let mut from = start;
+    let mut sent = start;
+    let mut stamped = Instant::now();
+    loop {
+        // Subscribe before looking: a message that lands after the look still wakes us.
+        let mut wake = state.wake.subscribe();
+        let cursor = if stamped.elapsed() >= STREAM_SEEN_EVERY {
+            stamped = Instant::now();
+            sqlx::query_scalar(
+                "update cursors set last_seen_at = now() where agent_id = $1 and session = $2
+                 returning acked_id",
+            )
+        } else {
+            sqlx::query_scalar("select acked_id from cursors where agent_id = $1 and session = $2")
+        }
+        .bind(caller.agent_id)
+        .bind(&caller.session)
+        .fetch_one(&state.db)
+        .await?;
+        // A client may ack past what this stream sent, from elsewhere; go on from there.
+        from = from.max(cursor);
+        let found = look(&state.db, &reader, from, STREAM_BATCH).await?;
+        if let Some(last) = found.messages.last().map(|m| m.id) {
+            for message in found.messages {
+                if out.send(message).await.is_err() {
+                    return Ok(());
+                }
+            }
+            from = last;
+            sent = last;
+            if ack {
+                move_cursor(state, caller, last).await?;
+            }
+            continue;
+        }
+        if found.top > from {
+            from = found.top;
+            if ack || cursor >= sent {
+                move_cursor(state, caller, found.top).await?;
+            }
+        }
+        if *shutdown.borrow() {
+            return Ok(());
+        }
+        tokio::select! {
+            _ = wake.changed() => {}
+            () = tokio::time::sleep(RECHECK_EVERY) => {}
+            () = out.closed() => return Ok(()),
+            () = stopped(&mut shutdown) => return Ok(()),
+        }
+    }
 }
 
 /// A session whose messages go to a webhook: its cursor is the webhook's.

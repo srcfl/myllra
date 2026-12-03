@@ -56,6 +56,7 @@ pub fn router(state: AppState) -> Router {
         .route(&api("/messages/{id}/release"), post(h::release))
         .route(&api("/wait"), get(h::wait))
         .route(&api("/ack"), post(h::ack))
+        .route(&api("/stream"), get(h::stream))
         .route(&api("/open"), get(h::open))
         .route(&api("/hooks/{id}"), delete(h::revoke_hook))
         .route(

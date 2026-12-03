@@ -250,6 +250,17 @@ pub struct WaitResponse {
     pub more: bool,
 }
 
+/// `GET /api/v1/stream`: Server-Sent Events, one `message` event per message, with the message's
+/// id as the event id and the message (with `why`) as JSON in `data`. A `Last-Event-ID` header
+/// acks up to that id first, so a client that comes back goes on after the last event it got.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct StreamQuery {
+    /// True: the server moves the cursor past each message as it sends it. False or missing: the
+    /// cursor moves with `ack` or with `Last-Event-ID` when the client comes back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ack: Option<bool>,
+}
+
 /// `POST /api/v1/ack`
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AckRequest {

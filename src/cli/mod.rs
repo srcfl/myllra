@@ -94,6 +94,12 @@ enum Command {
     /// Exit codes: 0 messages printed, 1 failure, 2 --timeout ran out with nothing.
     #[command(verbatim_doc_comment)]
     Wait(WaitArgs),
+    /// Print each message for this session as it comes, and ack it, until stopped
+    ///
+    /// For a script or a bot that keeps running: `myller listen --json` writes one message per
+    /// line. A message is acked only after it is written, so one that never got out comes again.
+    /// When the server cannot be reached it tries again, with a growing pause.
+    Listen,
     /// Claim an ask, so others see you have taken it on
     Claim(ClaimArgs),
     /// Give up a claim you hold
@@ -375,6 +381,7 @@ pub async fn run() -> ExitCode {
         Command::Claim(args) => commands::claim(global, env, args).await,
         Command::Release { id } => commands::release(global, env, id).await,
         Command::Done(args) => commands::done(global, env, args).await,
+        Command::Listen => wait::listen(global, env).await,
         Command::Hook(command) => commands::hook(global, env, command).await,
         Command::Webhook(command) => commands::webhook(global, env, command).await,
         Command::Admin(command) => admin::run(global, env, command).await,

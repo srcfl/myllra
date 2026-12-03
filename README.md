@@ -207,6 +207,19 @@ A session learns of new messages through `myller wait`:
 4. Exit 2 means `--timeout` ran out with nothing; start it again. Exit 1 is a failure, with one
    line on standard error that starts with `myller: `.
 
+A program that keeps running has two more ways. `myller listen --json` prints each message as one
+line of JSON as it comes, and acks it once printed:
+
+```bash
+myller --session kelvin listen --json | while read -r message; do
+  echo "$message" | jq -r .text
+done
+```
+
+`GET /api/v1/stream` gives the same as Server-Sent Events over one open connection, for a program in
+any language; SPEC.md, "Three ways to get them", has the details. A bot that runs as a web service
+can have the server post to it instead: see "Webhooks for bots" below.
+
 ### What the try showed
 
 - Claude Code tells the session that the background command has ended, and with which exit code.

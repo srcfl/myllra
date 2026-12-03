@@ -1,4 +1,5 @@
-//! `myller wait`: long-poll until messages come, print them, then ack.
+//! `myller wait`: long-poll until messages come, print them, then ack. `myller listen`: the same,
+//! again and again.
 //!
 //! The order matters. The messages are written and flushed to standard output before the ack, so
 //! a session that never got the output (a closed pipe, a crash) gets the same messages again.
@@ -61,6 +62,55 @@ pub(crate) async fn run(global: &Global, env: Env<'_>, args: &WaitArgs) -> Resul
         if deadline.is_some_and(|d| Instant::now() >= d) {
             return Ok(Outcome::TimedOut);
         }
+    }
+}
+
+/// The most messages `listen` asks for at once.
+const LISTEN_LIMIT: u32 = 100;
+
+/// `myller listen`: wait, print, ack, and again, until stopped or a failure that trying again
+/// cannot fix.
+pub(crate) async fn listen(global: &Global, env: Env<'_>) -> Result<Outcome> {
+    let client = agent_client(global, env)?;
+    let mut pause = FIRST_PAUSE;
+    loop {
+        let query = WaitQuery {
+            timeout: Some(MAX_WAIT_SECONDS),
+            limit: Some(LISTEN_LIMIT),
+            ack: None,
+        };
+        let reply = match client.wait(&query).await {
+            Ok(reply) => reply,
+            Err(err) if err.is_transient() => {
+                note(&format!(
+                    "myller: trying again in {} s: {}",
+                    pause.as_secs(),
+                    render::clean_line(&err.to_string())
+                ));
+                tokio::time::sleep(pause).await;
+                pause = (pause * 2).min(LAST_PAUSE);
+                continue;
+            }
+            Err(err) => return Err(err.into()),
+        };
+        pause = FIRST_PAUSE;
+        let messages = &reply.value.messages;
+        let Some(up_to) = messages.iter().map(|m| m.id).max() else {
+            continue;
+        };
+        let text = if global.json {
+            // One message per line, for `jq` and `while read`.
+            messages
+                .iter()
+                .map(|m| serde_json::to_string(m).map(|line| line + "\n"))
+                .collect::<std::result::Result<String, _>>()
+                .map_err(|err| Fail(format!("could not write a message as JSON: {err}")))?
+        } else {
+            let mut text = render::wait_header(messages.len(), reply.value.more);
+            text.push_str(&render::messages(messages));
+            text
+        };
+        deliver(&client, &text, up_to, false).await?;
     }
 }
 

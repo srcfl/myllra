@@ -12,7 +12,8 @@ use crate::api::{
     ClaimResponse, CreateAgentRequest, CreateChannelRequest, CreateHookRequest, CreateKeyRequest,
     CreatePersonRequest, CreateWebhookRequest, DoneRequest, HookResponse, HooksResponse,
     KeyResponse, KeysResponse, Me, MessageResponse, MessagesResponse, OpenQuery, PersonResponse,
-    PostRequest, ReadQuery, WaitQuery, WaitResponse, WebhookResponse, WebhooksResponse, Who,
+    PostRequest, ReadQuery, StreamQuery, WaitQuery, WaitResponse, WebhookResponse,
+    WebhooksResponse, Who,
 };
 
 use super::super::auth::{Admin, Caller};
@@ -195,6 +196,45 @@ pub async fn revoke_hook(
 ) -> ApiResult<StatusCode> {
     ops::hooks::revoke(&state, &caller, id).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Comments keep a quiet stream's connection open through proxies that close idle ones.
+const STREAM_KEEP_ALIVE: std::time::Duration = std::time::Duration::from_secs(15);
+
+pub async fn stream(
+    State(state): State<AppState>,
+    caller: Caller,
+    Query(query): Query<StreamQuery>,
+    headers: axum::http::HeaderMap,
+) -> ApiResult<Response> {
+    use axum::response::sse::{Event, KeepAlive, Sse};
+    // A Last-Event-ID that is not a number is ignored, as if the client sent none.
+    let last_event_id = headers
+        .get("last-event-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<i64>().ok());
+    let start = ops::delivery::open_stream(&state, &caller, last_event_id).await?;
+    let (tx, rx) = tokio::sync::mpsc::channel(64);
+    tokio::spawn(ops::delivery::run_stream(
+        state.clone(),
+        caller,
+        start,
+        query.ack.unwrap_or(false),
+        tx,
+    ));
+    let events = futures_util::stream::unfold(rx, |mut rx| async move {
+        let message = rx.recv().await?;
+        // A Message always turns into JSON; the text escapes its own line breaks.
+        let data = serde_json::to_string(&message).unwrap_or_default();
+        let event = Event::default()
+            .id(message.id.to_string())
+            .event("message")
+            .data(data);
+        Some((Ok::<Event, std::convert::Infallible>(event), rx))
+    });
+    Ok(Sse::new(events)
+        .keep_alive(KeepAlive::new().interval(STREAM_KEEP_ALIVE))
+        .into_response())
 }
 
 pub async fn create_webhook(

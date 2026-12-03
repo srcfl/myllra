@@ -1088,6 +1088,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "clap",
+ "futures-util",
  "gethostname",
  "hmac",
  "rand 0.9.5",

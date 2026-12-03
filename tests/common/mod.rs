@@ -356,6 +356,21 @@ impl Api {
         }
     }
 
+    /// A GET whose answer the test reads as it comes, such as `stream`. Extra headers go too.
+    pub async fn open(&self, path: &str, headers: &[(&str, &str)]) -> reqwest::Response {
+        let mut req = self.http.get(self.url(path));
+        if let Some(token) = &self.token {
+            req = req.bearer_auth(token);
+        }
+        if let Some(session) = &self.session {
+            req = req.header("myller-session", session.as_bytes());
+        }
+        for (name, value) in headers {
+            req = req.header(*name, *value);
+        }
+        req.send().await.expect("the request reaches the server")
+    }
+
     pub async fn get(&self, path: &str) -> Resp {
         self.send(Method::GET, path, None).await
     }
