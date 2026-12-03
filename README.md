@@ -233,7 +233,8 @@ Keep builds small: dependencies are built without debug info (`[profile.dev.pack
 `debug = false` in `Cargo.toml`), since a full debug build of this crate comes close to 1 GB.
 
 CI runs the same three commands, against the same Postgres image, in the `rust` job of
-`.github/workflows/ci.yml`.
+`.github/workflows/ci.yml`. Do not wait for it: whoever makes a change runs the checks and pushes, and
+CI is a last look that also moves `launch` (see "Run it for the team").
 
 ## Make a release
 

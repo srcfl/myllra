@@ -30,9 +30,14 @@ The tests refuse a database whose name does not end in `_test`. New code needs t
 ## Working here
 
 - Everyone on the team pushes to `main` directly. Keep each commit one change, with a message that
-  says what it does and why. Open a pull request when you want a second pair of eyes.
-- `main` must stay green: run the checks above before you push. Only a commit that passes CI moves
-  the branch `launch`, which the team's Myller is built from. Never commit to `launch` by hand.
+  says what it does and why.
+- Whoever makes a change, a person or an agent, runs the checks above on their own machine and then
+  pushes to `main` themselves. Do not wait for GitHub's CI: it runs the same checks again, as a last
+  look. If that run fails, whoever pushed fixes `main` at once.
+- Only a commit that passes GitHub's CI moves the branch `launch`, which the team's Myller is built
+  from. Never commit to `launch` by hand.
+- Open a pull request only when you want someone to read the change first. Once they have and your
+  checks pass, merge it yourself.
 - A migration that has run cannot change. Add a new file instead.
 - Release: README.md, "Make a release". Deploy: README.md, "Run it for the team".
 
