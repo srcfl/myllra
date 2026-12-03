@@ -67,8 +67,9 @@ gh api repos/srcfl/myller/contents/install.sh -H "Accept: application/vnd.github
 ```
 
 That runs [install.sh](install.sh), which is short enough to read first. It changes nothing but
-that one file. Put `MYLLER_VERSION=0.1.0` before `sh` to pin a release, `MYLLER_INSTALL_DIR=...`
-to change the folder, or `MYLLER_SKIP_ATTESTATION=1` only if running on an older `gh` CLI offline.
+that one file. Put `MYLLER_VERSION=0.2.0` before `sh` to pin a release, `MYLLER_INSTALL_DIR=...`
+to change the folder, `MYLLER_REQUIRE_ATTESTATION=1` to require GitHub SLSA attestation even when
+absent on private org plans, or `MYLLER_SKIP_ATTESTATION=1` to skip attestation checks offline.
 Run the line again to upgrade. If `~/.local/bin` is not on your `PATH`, the script prints the line
 to add.
 

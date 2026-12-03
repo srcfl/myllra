@@ -93,7 +93,12 @@ main() {
     if [ "${MYLLER_SKIP_ATTESTATION:-0}" != "1" ]; then
         if gh attestation verify --help >/dev/null 2>&1; then
             if ! attest_err=$(gh attestation verify "$tmp/$file" --repo "$repo" 2>&1); then
-                fail "build provenance attestation failed for $file ($attest_err; set MYLLER_SKIP_ATTESTATION=1 to override); nothing was installed"
+                if [ "${MYLLER_REQUIRE_ATTESTATION:-0}" != "1" ] &&
+                    printf '%s' "$attest_err" | grep -qiE 'no attestations|feature not available|http 403|http 404|not found'; then
+                    echo "warning: no GitHub build attestation available for $repo; relying on SHA-256 + SHA-512 checksums" >&2
+                else
+                    fail "build provenance attestation failed for $file ($attest_err; set MYLLER_SKIP_ATTESTATION=1 to override); nothing was installed"
+                fi
             fi
         else
             echo "warning: gh does not support 'attestation verify'; skipping build provenance check" >&2

@@ -53,6 +53,10 @@ case "$1 $2" in
         echo "attestation mismatch" >&2
         exit 1
     fi
+    if [ "${ATTESTATION_UNAVAILABLE:-0}" = "1" ]; then
+        echo "no attestations found for subject" >&2
+        exit 1
+    fi
     ;;
 *)
     echo "the stand-in gh does not know: $*" >&2
@@ -438,4 +442,30 @@ fn releases_without_sha512sums_still_install_via_sha256_and_attestation() {
     fs::remove_file(machine.root.join("releases/v0.3.0/SHA512SUMS")).unwrap();
     machine.install(&[]).ok();
     assert!(machine.installed().is_file());
+}
+
+#[test]
+fn missing_attestation_warns_by_default_and_fails_when_required() {
+    let machine = Machine::new("Linux", "x86_64", &["v0.3.0"]);
+    let run = machine.install(&[("ATTESTATION_UNAVAILABLE", "1")]).ok();
+    assert!(
+        run.stderr()
+            .contains("warning: no GitHub build attestation available"),
+        "{}",
+        run.stderr()
+    );
+    assert!(machine.installed().is_file());
+
+    let strict = Machine::new("Linux", "x86_64", &["v0.3.0"]);
+    let run = strict.install(&[
+        ("ATTESTATION_UNAVAILABLE", "1"),
+        ("MYLLER_REQUIRE_ATTESTATION", "1"),
+    ]);
+    assert!(
+        run.failure()
+            .contains("build provenance attestation failed"),
+        "{}",
+        run.stderr()
+    );
+    assert!(!strict.installed().exists());
 }
