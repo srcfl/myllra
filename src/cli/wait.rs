@@ -6,9 +6,10 @@
 
 use std::time::Duration;
 
+use futures_util::StreamExt;
 use tokio::time::Instant;
 
-use crate::api::{MAX_WAIT_SECONDS, WaitQuery, WaitResponse};
+use crate::api::{MAX_WAIT_SECONDS, Message, WaitQuery, WaitResponse};
 use crate::cli::client::{self, Client, Reply};
 use crate::cli::commands::agent_client;
 use crate::cli::config::Env;
@@ -65,22 +66,15 @@ pub(crate) async fn run(global: &Global, env: Env<'_>, args: &WaitArgs) -> Resul
     }
 }
 
-/// The most messages `listen` asks for at once.
-const LISTEN_LIMIT: u32 = 100;
-
-/// `myller listen`: wait, print, ack, and again, until stopped or a failure that trying again
-/// cannot fix.
+/// `myller listen`: streams messages over Server-Sent Events (`GET /api/v1/stream`), prints
+/// each message, and acks it, reconnecting with `Last-Event-ID` if the connection drops.
 pub(crate) async fn listen(global: &Global, env: Env<'_>) -> Result<Outcome> {
     let client = agent_client(global, env)?;
     let mut pause = FIRST_PAUSE;
+    let mut last_event_id: Option<i64> = None;
     loop {
-        let query = WaitQuery {
-            timeout: Some(MAX_WAIT_SECONDS),
-            limit: Some(LISTEN_LIMIT),
-            ack: None,
-        };
-        let reply = match client.wait(&query).await {
-            Ok(reply) => reply,
+        let response = match client.stream_events(last_event_id).await {
+            Ok(resp) => resp,
             Err(err) if err.is_transient() => {
                 note(&format!(
                     "myller: trying again in {} s: {}",
@@ -94,24 +88,75 @@ pub(crate) async fn listen(global: &Global, env: Env<'_>) -> Result<Outcome> {
             Err(err) => return Err(err.into()),
         };
         pause = FIRST_PAUSE;
-        let messages = &reply.value.messages;
-        let Some(up_to) = messages.iter().map(|m| m.id).max() else {
-            continue;
-        };
-        let text = if global.json {
-            // One message per line, for `jq` and `while read`.
-            messages
-                .iter()
-                .map(|m| serde_json::to_string(m).map(|line| line + "\n"))
-                .collect::<std::result::Result<String, _>>()
-                .map_err(|err| Fail(format!("could not write a message as JSON: {err}")))?
-        } else {
-            let mut text = render::wait_header(messages.len(), reply.value.more);
-            text.push_str(&render::messages(messages));
-            text
-        };
-        deliver(&client, &text, up_to, false).await?;
+        let mut stream = response.bytes_stream();
+        let mut buf = String::new();
+        while let Some(chunk) = stream.next().await {
+            let bytes = match chunk {
+                Ok(b) => b,
+                Err(err) => {
+                    note(&format!(
+                        "myller: stream closed, reconnecting: {}",
+                        render::clean_line(&err.to_string())
+                    ));
+                    break;
+                }
+            };
+            let text = match std::str::from_utf8(&bytes) {
+                Ok(t) => t,
+                Err(_) => continue,
+            };
+            buf.push_str(text);
+            // Normalize CRLF to LF for standard SSE framing.
+            if buf.contains('\r') {
+                buf = buf.replace("\r\n", "\n");
+            }
+            while let Some(at) = buf.find("\n\n") {
+                let block: String = buf.drain(..at + 2).collect();
+                if let Some((id, message)) = parse_sse_message(&block) {
+                    let out = if global.json {
+                        let raw = serde_json::to_string(&message).map_err(|err| {
+                            Fail(format!("could not write a message as JSON: {err}"))
+                        })?;
+                        format!("{raw}\n")
+                    } else {
+                        let mut out = render::wait_header(1, false);
+                        out.push_str(&render::message(&message));
+                        out
+                    };
+                    deliver(&client, &out, id, false).await?;
+                    last_event_id = Some(id);
+                }
+            }
+        }
+        tokio::time::sleep(pause).await;
+        pause = (pause * 2).min(LAST_PAUSE);
     }
+}
+
+fn parse_sse_message(block: &str) -> Option<(i64, Message)> {
+    let mut id: Option<i64> = None;
+    let mut event_kind = String::new();
+    let mut data = String::new();
+    for line in block.lines() {
+        if line.starts_with(':') {
+            continue;
+        }
+        if let Some(v) = line.strip_prefix("id:") {
+            id = v.trim().parse::<i64>().ok();
+        } else if let Some(v) = line.strip_prefix("event:") {
+            event_kind = v.trim().to_owned();
+        } else if let Some(v) = line.strip_prefix("data:") {
+            if !data.is_empty() {
+                data.push('\n');
+            }
+            data.push_str(v.strip_prefix(' ').unwrap_or(v));
+        }
+    }
+    if data.is_empty() || (!event_kind.is_empty() && event_kind != "message") {
+        return None;
+    }
+    let message: Message = serde_json::from_str(&data).ok()?;
+    Some((id.unwrap_or(message.id), message))
 }
 
 /// How long to ask the server to hold: 25 seconds, or less when the deadline is nearer. Rounded

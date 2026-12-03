@@ -10,12 +10,13 @@ from a chat, through its MCP server. This script calls the same tools from a she
 admin token is made, kept and sent without passing through a chat. README.md, "Run it for the
 team", says when to run what.
 
-    ./launcher.py up          first start, safe to run again: deploy, database, settings
-    ./launcher.py redeploy    build the branch launch again and roll to it
+    ./launcher.py up                 first start, safe to run again: deploy, database, settings
+    ./launcher.py sync-env           push hardened runtime settings (encryption key, trust proxy)
+    ./launcher.py redeploy [--wait]  build launch again, roll to it, optionally wait for /healthz
     ./launcher.py status
-    ./launcher.py logs [N]    the last N lines, 50 unless given
-    ./launcher.py stop        no container runs; the address, the settings and the database stay
-    ./launcher.py start       runs it again after a stop
+    ./launcher.py logs [N]           the last N lines, 50 unless given
+    ./launcher.py stop               no container runs; the address, settings and database stay
+    ./launcher.py start              runs it again after a stop
 
 It reads the launcher's token from LAUNCHER_TOKEN, else asks for it without showing it. The token
 is a core-api admin token: keep it out of files and chats.
@@ -23,9 +24,13 @@ is a core-api admin token: keep it out of files and chats.
 
 import asyncio
 import getpass
+import json
 import os
+import re
 import secrets
 import sys
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 from mcp import ClientSession
@@ -40,28 +45,96 @@ GIT_REF = "launch"
 PORT = 8787
 # Tools that take the slug and nothing else. Each is a command here under the launcher's own name.
 PLAIN = ("redeploy", "status", "stop", "start")
-# Where Myller's admin token is kept on this machine. MYLLER_ADMIN_TOKEN_FILE names another place.
-ADMIN_TOKEN_FILE = Path(os.environ.get("MYLLER_ADMIN_TOKEN_FILE") or Path.home() / ".config" / "myller" / "admin-token")
+# Where Myller's secrets are kept locally (mode 0600). Env vars can override file paths or values.
+CONFIG_DIR = Path.home() / ".config" / "myller"
+ADMIN_TOKEN_FILE = Path(os.environ.get("MYLLER_ADMIN_TOKEN_FILE") or CONFIG_DIR / "admin-token")
+ENCRYPTION_KEY_FILE = Path(os.environ.get("MYLLER_ENCRYPTION_KEY_FILE") or CONFIG_DIR / "encryption-key")
 
 
 class Failed(Exception):
     pass
 
 
-def admin_token() -> str:
-    """The admin token from its file. Makes both on first use: 64 hex characters, mode 0600."""
-    if ADMIN_TOKEN_FILE.exists():
-        token = ADMIN_TOKEN_FILE.read_text().strip()
+def read_or_create_secret(path: Path, label: str, env_var: str | None = None) -> str:
+    """Loads a secret from env_var/file, or creates 64 hex chars on disk (mode 0600)."""
+    if env_var:
+        from_env = os.environ.get(env_var, "").strip()
+        if from_env:
+            if len(from_env) < 32:
+                raise Failed(f"{env_var} holds fewer than 32 characters")
+            return from_env
+    if path.exists():
+        token = path.read_text().strip()
         if len(token) < 32:
-            raise Failed(f"{ADMIN_TOKEN_FILE} holds fewer than 32 characters; delete it to make a new token")
+            raise Failed(f"{path} holds fewer than 32 characters; delete it to make a new one")
         return token
-    ADMIN_TOKEN_FILE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     token = secrets.token_hex(32)
-    fd = os.open(ADMIN_TOKEN_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w") as f:
         f.write(token + "\n")
-    print(f"made an admin token in {ADMIN_TOKEN_FILE}")
+    print(f"made {label} in {path}")
     return token
+
+
+def admin_token() -> str:
+    return read_or_create_secret(ADMIN_TOKEN_FILE, "an admin token", "MYLLER_ADMIN_TOKEN")
+
+
+def existing_admin_token() -> str | None:
+    from_env = os.environ.get("MYLLER_ADMIN_TOKEN", "").strip()
+    if from_env:
+        if len(from_env) < 32:
+            raise Failed("MYLLER_ADMIN_TOKEN holds fewer than 32 characters")
+        return from_env
+    if ADMIN_TOKEN_FILE.exists():
+        return admin_token()
+    return None
+
+
+def encryption_key() -> str:
+    return read_or_create_secret(ENCRYPTION_KEY_FILE, "an encryption key", "MYLLER_ENCRYPTION_KEY")
+
+
+def extract_observed_state(status_text: str) -> str | None:
+    try:
+        data = json.loads(status_text)
+        if isinstance(data, dict) and isinstance(data.get("observed_state"), str):
+            return data["observed_state"].strip().lower()
+    except json.JSONDecodeError:
+        pass
+    m = re.search(r'"?observed_state"?\s*[:=]\s*"?([a-zA-Z0-9_-]+)"?', status_text, re.IGNORECASE)
+    return m.group(1).strip().lower() if m else None
+
+
+async def wait_ready(session: ClientSession, timeout_secs: int = 900) -> None:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_secs
+    await asyncio.sleep(5)
+    while True:
+        status_text = await call(session, "status", slug=SLUG)
+        state = extract_observed_state(status_text)
+        print(f"status: observed_state={state or 'unknown'}")
+        if state == "ready":
+            break
+        if state in ("failed", "error", "crashloopbackoff"):
+            raise Failed(f"deployment entered {state}:\n{status_text}")
+        if loop.time() >= deadline:
+            raise Failed(f"timed out after {timeout_secs}s waiting for observed_state=ready:\n{status_text}")
+        await asyncio.sleep(10)
+
+    for attempt in range(6):
+        try:
+            with urllib.request.urlopen(f"{PUBLIC_URL}/healthz", timeout=10) as resp:
+                body = resp.read().decode("utf-8", errors="replace")
+                if resp.status == 200 and '"ok":true' in body.replace(" ", ""):
+                    print(f"healthy: {PUBLIC_URL}/healthz -> {body.strip()}")
+                    return
+        except (urllib.error.URLError, TimeoutError) as err:
+            if attempt == 5:
+                raise Failed(f"{PUBLIC_URL}/healthz did not become healthy: {err}") from err
+        await asyncio.sleep(5)
+    raise Failed(f"{PUBLIC_URL}/healthz did not return {{\"ok\":true}}")
 
 
 async def call(session: ClientSession, tool: str, **args) -> str:
@@ -86,16 +159,40 @@ async def up(session: ClientSession) -> None:
     await call(session, "enable_database", slug=SLUG)
     print("the database is on; the launcher sets DATABASE_URL")
     # One call, so the pod rolls once. The answer names the keys, never the values.
-    values = {"MYLLER_PUBLIC_URL": PUBLIC_URL, "MYLLER_ADMIN_TOKEN": admin_token()}
+    values = {
+        "MYLLER_PUBLIC_URL": PUBLIC_URL,
+        "MYLLER_ADMIN_TOKEN": admin_token(),
+        "MYLLER_ENCRYPTION_KEY": encryption_key(),
+        "MYLLER_TRUST_PROXY": "true",
+    }
     print(await call(session, "set_env_bulk", slug=SLUG, values=values))
     print(await call(session, "status", slug=SLUG))
     print(f"\nThe build takes some minutes. Follow it with `{sys.argv[0]} status`, then try {PUBLIC_URL}/healthz")
 
 
+async def sync_env(session: ClientSession) -> None:
+    """Pushes runtime hardening settings without overwriting an unknown existing admin token."""
+    values = {
+        "MYLLER_PUBLIC_URL": PUBLIC_URL,
+        "MYLLER_ENCRYPTION_KEY": encryption_key(),
+        "MYLLER_TRUST_PROXY": "true",
+    }
+    tok = existing_admin_token()
+    if tok:
+        values["MYLLER_ADMIN_TOKEN"] = tok
+    print(await call(session, "set_env_bulk", slug=SLUG, values=values))
+
+
 async def run(argv: list[str]) -> None:
     command = argv[0] if argv else ""
-    if command not in ("up", "logs", *PLAIN):
-        raise Failed("give one of: up, redeploy, status, logs [N], stop, start")
+    if command not in ("up", "sync-env", "logs", *PLAIN):
+        raise Failed("give one of: up, sync-env, redeploy [--wait], status, logs [N], stop, start")
+    wait_after = False
+    if command == "redeploy" and len(argv) > 1:
+        if argv[1:] == ["--wait"]:
+            wait_after = True
+        else:
+            raise Failed("redeploy takes at most --wait")
     tail = 50
     if command == "logs" and len(argv) > 1:
         if not argv[1].isdigit():
@@ -116,10 +213,14 @@ async def run(argv: list[str]) -> None:
         await session.initialize()
         if command == "up":
             await up(session)
+        elif command == "sync-env":
+            await sync_env(session)
         elif command == "logs":
             print(await call(session, "logs", slug=SLUG, tail=tail))
         else:
             print(await call(session, command, slug=SLUG))
+            if wait_after:
+                await wait_ready(session)
 
 
 def causes(e: BaseException) -> list[BaseException]:

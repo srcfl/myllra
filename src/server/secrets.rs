@@ -8,23 +8,50 @@ pub const MASK: &str = "[secret removed]";
 /// Prefixes of tokens that services hand out. Each counts only when at least
 /// [`MIN_TOKEN_TAIL`] token characters follow it and no letter or digit comes right before it,
 /// so prose that names the format, such as "keys start with myller_sk_", passes.
-const PREFIXES: [&str; 10] = [
+const PREFIXES: [&str; 25] = [
     "myller_sk_",
     "myller_in_",
     "myller_wh_",
     "sk-ant-",
     "sk-proj-",
+    "sk-svcacct-",
+    "sk-admin-",
+    "xai-",
     "ghp_",
     "github_pat_",
     "gho_",
+    "ghs_",
+    "ghu_",
+    "ghr_",
+    "sk_live_",
+    "rk_live_",
     "xoxb-",
     "xoxp-",
+    "xapp-",
+    "xoxe-",
+    "sbp_",
+    "hf_",
+    "npm_",
+    "pypi-",
+    "gsk_",
 ];
 
 pub const MIN_TOKEN_TAIL: usize = 16;
 
 const AWS_PREFIX: &str = "AKIA";
+const AWS_STS_PREFIX: &str = "ASIA";
 const AWS_TAIL: usize = 16;
+const GOOGLE_PREFIX: &str = "AIza";
+const GOOGLE_TAIL: usize = 35;
+const DB_SCHEMES: [&str; 7] = [
+    "postgres://",
+    "postgresql://",
+    "mysql://",
+    "redis://",
+    "rediss://",
+    "mongodb://",
+    "mongodb+srv://",
+];
 const PEM_BEGIN: &str = "-----BEGIN ";
 const PEM_DASHES: &str = "-----";
 /// The longest label between `-----BEGIN ` and `PRIVATE KEY-----` worth looking at.
@@ -106,17 +133,46 @@ fn match_at(text: &str, i: usize) -> Option<Found> {
                 }
             }
         }
-        if rest.starts_with(AWS_PREFIX.as_bytes()) {
-            let tail = &rest[AWS_PREFIX.len()..];
-            if tail.len() >= AWS_TAIL
-                && tail[..AWS_TAIL]
-                    .iter()
-                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        for (prefix, shape) in [
+            (AWS_PREFIX, "AWS access key id (AKIA...)"),
+            (AWS_STS_PREFIX, "AWS STS access key id (ASIA...)"),
+        ] {
+            if rest.starts_with(prefix.as_bytes()) {
+                let tail = &rest[prefix.len()..];
+                if tail.len() >= AWS_TAIL
+                    && tail[..AWS_TAIL]
+                        .iter()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+                {
+                    return Some(Found {
+                        start: i,
+                        end: i + prefix.len() + AWS_TAIL,
+                        shape,
+                    });
+                }
+            }
+        }
+        if rest.starts_with(GOOGLE_PREFIX.as_bytes()) {
+            let tail = rest[GOOGLE_PREFIX.len()..]
+                .iter()
+                .take_while(|b| is_token_byte(**b))
+                .count();
+            if tail >= GOOGLE_TAIL {
+                return Some(Found {
+                    start: i,
+                    end: i + GOOGLE_PREFIX.len() + tail,
+                    shape: "Google API key (AIza...)",
+                });
+            }
+        }
+        for scheme in DB_SCHEMES {
+            if rest.starts_with(scheme.as_bytes())
+                && let Some(end) = match_db_url_password(&text[i..], scheme.len())
             {
                 return Some(Found {
                     start: i,
-                    end: i + AWS_PREFIX.len() + AWS_TAIL,
-                    shape: "AWS access key id (AKIA...)",
+                    end: i + end,
+                    shape: "database URL with password",
                 });
             }
         }
@@ -149,6 +205,28 @@ fn match_at(text: &str, i: usize) -> Option<Found> {
 
 fn is_token_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
+/// Returns the byte length of the `scheme://user:pass@host...` token if it holds a non-empty,
+/// non-redacted password before `@` in the authority.
+fn match_db_url_password(slice: &str, scheme_len: usize) -> Option<usize> {
+    let url_end = slice
+        .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')' | ']'))
+        .unwrap_or(slice.len());
+    let candidate = &slice[..url_end];
+    let after_scheme = &candidate[scheme_len..];
+    let authority_end = after_scheme
+        .find(['/', '?', '#'])
+        .unwrap_or(after_scheme.len());
+    let authority = &after_scheme[..authority_end];
+    let at = authority.rfind('@')?;
+    let user_info = &authority[..at];
+    let colon = user_info.find(':')?;
+    let pass = &user_info[colon + 1..];
+    if pass.is_empty() || pass.chars().all(|c| c == '*') {
+        return None;
+    }
+    Some(url_end)
 }
 
 #[cfg(test)]
@@ -222,7 +300,34 @@ mod tests {
     #[test]
     fn clean_text_passes() {
         assert_eq!(first_shape("Disk on db-1 is 91 % full. @fredrik"), None);
+        assert_eq!(first_shape("postgres://myller:***@db:5432/myller"), None);
+        assert_eq!(first_shape("postgres://myller@db:5432/myller"), None);
         assert_eq!(first_shape(""), None);
+    }
+
+    #[test]
+    fn modern_ai_cloud_and_db_secrets_are_found() {
+        assert_eq!(
+            first_shape("key AIzaSyA1234567890_abcdefghijklmnopqrstu here"),
+            Some("Google API key (AIza...)")
+        );
+        assert_eq!(
+            first_shape("sts ASIAIOSFODNN7EXAMPLE"),
+            Some("AWS STS access key id (ASIA...)")
+        );
+        assert_eq!(first_shape("xai-1234567890abcdefghij"), Some("xai-"));
+        assert_eq!(
+            first_shape("sk_live_51AbCdEfGhIjKlMnOpQr"),
+            Some("sk_live_")
+        );
+        assert_eq!(
+            first_shape("DATABASE_URL=postgres://user:supersecret@db.internal:5432/app"),
+            Some("database URL with password")
+        );
+        assert_eq!(
+            mask("connect redis://default:topsecret123@redis:6379/0 now"),
+            "connect [secret removed] now"
+        );
     }
 
     #[test]

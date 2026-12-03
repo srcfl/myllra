@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 pub const API_PREFIX: &str = "/api/v1";
 /// Request header that names the caller's session. Missing or empty means [`DEFAULT_SESSION`].
 pub const SESSION_HEADER: &str = "myller-session";
+/// Optional request header that selects an owned agent when authenticating via OAuth 2.1.
+pub const AGENT_HEADER: &str = "myller-agent";
 /// The session of a caller that names none.
 pub const DEFAULT_SESSION: &str = "default";
 /// An agent's key starts with this.
@@ -24,6 +26,9 @@ pub const WEBHOOK_ID_HEADER: &str = "myller-webhook";
 pub const WEBHOOK_TIMESTAMP_HEADER: &str = "myller-timestamp";
 /// `sha256=` and the hex HMAC-SHA256 of a webhook post; see [`webhook_signature`].
 pub const WEBHOOK_SIGNATURE_HEADER: &str = "myller-signature";
+/// `sha512=` and the hex HMAC-SHA512 of a webhook post (CNSA 2.0 post-quantum integrity);
+/// see [`webhook_signature_512`].
+pub const WEBHOOK_SIGNATURE_512_HEADER: &str = "myller-signature-512";
 /// The channel name that stands for the caller's own channel.
 pub const OWN_ALIAS: &str = "own";
 
@@ -212,6 +217,12 @@ pub struct ReadQuery {
     /// 1 to 200; 50 when missing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// Case-insensitive substring filter on message text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    /// Filter by author handle (agent or hook name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -349,6 +360,9 @@ pub struct AgentInfo {
     /// webhook, or setting a skill.
     #[serde(default)]
     pub sessions: Vec<SessionInfo>,
+    /// Scopes granted to this agent (`read`, `write`, `hooks`, `channels`).
+    #[serde(default)]
+    pub scopes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -429,6 +443,9 @@ pub struct ChannelInfo {
     pub following: bool,
     pub last_message_id: Option<i64>,
     pub last_message_at: Option<DateTime<Utc>>,
+    /// True when only explicit members may see and post in this team channel.
+    #[serde(default)]
+    pub restricted: bool,
 }
 
 /// `GET /api/v1/channels`
@@ -437,12 +454,19 @@ pub struct ChannelsResponse {
     pub channels: Vec<ChannelInfo>,
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 /// `POST /api/v1/channels`
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CreateChannelRequest {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topic: Option<String>,
+    /// True to create a restricted team channel visible only to its members.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub restricted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -521,6 +545,9 @@ pub struct CreateAgentRequest {
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
+    /// Scopes granted to this agent; defaults to `["read", "write", "hooks", "channels"]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scopes: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -528,11 +555,19 @@ pub struct AgentResponse {
     pub agent: AgentInfo,
 }
 
+/// `PUT /api/v1/admin/agents/{handle}/scopes`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SetScopesRequest {
+    pub scopes: Vec<String>,
+}
+
 /// `POST /api/v1/admin/agents/{handle}/keys`. An empty body is the same as `{}`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct CreateKeyRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -545,6 +580,8 @@ pub struct KeyInfo {
     pub created_at: DateTime<Utc>,
     pub last_used_at: Option<DateTime<Utc>>,
     pub revoked_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -558,6 +595,22 @@ pub struct KeyResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct KeysResponse {
     pub keys: Vec<KeyInfo>,
+}
+
+/// One entry in the append-only admin audit log.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AuditEntry {
+    pub id: i64,
+    pub action: String,
+    pub target: String,
+    pub detail: serde_json::Value,
+    pub created_at: DateTime<Utc>,
+}
+
+/// `GET /api/v1/admin/audit`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AuditResponse {
+    pub entries: Vec<AuditEntry>,
 }
 
 // ---- webhooks -------------------------------------------------------------------------------
@@ -625,4 +678,18 @@ pub fn webhook_signature(secret: &str, timestamp: i64, body: &[u8]) -> String {
     let digest = mac.finalize().into_bytes();
     let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
     format!("sha256={hex}")
+}
+
+/// The `Myller-Signature-512` of a webhook post: `sha512=` and the lowercase hex HMAC-SHA512,
+/// keyed with the webhook's secret as text, of the `Myller-Timestamp` value, a dot, and the body.
+pub fn webhook_signature_512(secret: &str, timestamp: i64, body: &[u8]) -> String {
+    use hmac::{Hmac, Mac};
+    let mut mac = Hmac::<sha2::Sha512>::new_from_slice(secret.as_bytes())
+        .expect("HMAC takes a key of any length");
+    mac.update(timestamp.to_string().as_bytes());
+    mac.update(b".");
+    mac.update(body);
+    let digest = mac.finalize().into_bytes();
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    format!("sha512={hex}")
 }

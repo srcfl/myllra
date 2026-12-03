@@ -1,14 +1,29 @@
 //! What every request shares: the pool, the settings, the wake-up signal and the limits.
 
+use std::net::IpAddr;
 use std::ops::Deref;
 use std::sync::Arc;
 
 use sqlx::PgPool;
 use tokio::sync::watch;
 
+use crate::crypto::SecretCipher;
+
 use super::limits::{
-    AGENT_POSTS_PER_MINUTE, HOOK_POSTS_PER_MINUTE, RateLimiter, SEEN_EVERY, Throttle,
+    AGENT_POSTS_PER_MINUTE, CHANNEL_CREATES_PER_MINUTE, DEFAULT_AUTH_FAIL_PER_MINUTE,
+    HOOK_CREATES_PER_MINUTE, HOOK_POSTS_PER_MINUTE, MAX_SSE_STREAMS_PER_AGENT, Metrics,
+    RateLimiter, SEEN_EVERY, StreamTracker, Throttle,
 };
+use super::oauth::SharedOAuth;
+
+/// Signal published on every Postgres `LISTEN` notification (or reconnect).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WakeSignal {
+    pub seq: u64,
+    /// The newest message id from `NOTIFY`, or `i64::MAX` when a reconnect requires every waiter
+    /// to re-check Postgres.
+    pub latest_id: i64,
+}
 
 /// Cheap to clone; every handler and operation takes it.
 #[derive(Clone)]
@@ -23,13 +38,26 @@ pub struct Inner {
     /// Webhooks may use `http` and reach this machine and private networks
     /// (`MYLLER_WEBHOOKS_LOCAL`).
     pub webhooks_local: bool,
+    /// Optional at-rest AEAD cipher (`MYLLER_ENCRYPTION_KEY`) for webhook signing secrets.
+    pub cipher: Option<SecretCipher>,
+    /// Whether `X-Forwarded-For` is trusted for client IP rate limiting (`MYLLER_TRUST_PROXY`).
+    pub trust_proxy: bool,
+    /// Additional allowed browser `Origin` headers for `/mcp` (`MYLLER_ALLOWED_ORIGINS`).
+    pub allowed_origins: Vec<String>,
+    /// Optional OAuth 2.1 validator (`MYLLER_OAUTH_ISSUER`).
+    pub oauth: Option<SharedOAuth>,
     /// Bumped each time a message lands anywhere. A waiter subscribes before it looks, so a
     /// message that lands between the look and the sleep still wakes it.
-    pub wake: watch::Sender<u64>,
+    pub wake: watch::Sender<WakeSignal>,
     /// Turns true once, when the server begins to stop.
     pub shutdown: watch::Sender<bool>,
     pub agent_posts: RateLimiter<i64>,
     pub hook_posts: RateLimiter<i64>,
+    pub channel_creates: RateLimiter<i64>,
+    pub hook_creates: RateLimiter<i64>,
+    pub auth_failures: RateLimiter<IpAddr>,
+    pub streams: StreamTracker,
+    pub metrics: Metrics,
     pub agent_seen: Throttle,
     pub key_seen: Throttle,
 }
@@ -40,7 +68,36 @@ impl AppState {
         admin_token: Option<String>,
         public_url: String,
         webhooks_local: bool,
-        wake: watch::Sender<u64>,
+        wake: watch::Sender<WakeSignal>,
+        shutdown: watch::Sender<bool>,
+    ) -> Self {
+        Self::with_options(
+            db,
+            admin_token,
+            public_url,
+            webhooks_local,
+            None,
+            false,
+            Vec::new(),
+            DEFAULT_AUTH_FAIL_PER_MINUTE,
+            None,
+            wake,
+            shutdown,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_options(
+        db: PgPool,
+        admin_token: Option<String>,
+        public_url: String,
+        webhooks_local: bool,
+        cipher: Option<SecretCipher>,
+        trust_proxy: bool,
+        allowed_origins: Vec<String>,
+        auth_fail_limit: usize,
+        oauth: Option<SharedOAuth>,
+        wake: watch::Sender<WakeSignal>,
         shutdown: watch::Sender<bool>,
     ) -> Self {
         Self(Arc::new(Inner {
@@ -48,10 +105,19 @@ impl AppState {
             admin_token,
             public_url,
             webhooks_local,
+            cipher,
+            trust_proxy,
+            allowed_origins,
+            oauth,
             wake,
             shutdown,
             agent_posts: RateLimiter::per_minute(AGENT_POSTS_PER_MINUTE),
             hook_posts: RateLimiter::per_minute(HOOK_POSTS_PER_MINUTE),
+            channel_creates: RateLimiter::per_minute(CHANNEL_CREATES_PER_MINUTE),
+            hook_creates: RateLimiter::per_minute(HOOK_CREATES_PER_MINUTE),
+            auth_failures: RateLimiter::per_minute(auth_fail_limit),
+            streams: StreamTracker::new(MAX_SSE_STREAMS_PER_AGENT),
+            metrics: Metrics::default(),
             agent_seen: Throttle::new(SEEN_EVERY),
             key_seen: Throttle::new(SEEN_EVERY),
         }))

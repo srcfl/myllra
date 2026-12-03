@@ -12,6 +12,7 @@ use super::delivery;
 
 /// Webhooks one agent may have at most.
 pub const MAX_PER_AGENT: i64 = 10;
+const WEBHOOKS_LOCK_NAMESPACE: i32 = 7_586_004;
 
 const SELECT: &str = "
 select w.id, a.handle as agent, w.session, w.url, w.created_at, w.last_delivered_at,
@@ -56,23 +57,42 @@ pub async fn create(
     caller: &Caller,
     req: CreateWebhookRequest,
 ) -> ApiResult<WebhookResponse> {
+    caller.require_scope("read")?;
     rules::no_nul(&req.url, "url")?;
     let url = outgoing::check_url(req.url.trim(), state.webhooks_local)
         .map_err(ApiError::invalid)?
         .to_string();
+    let secret = tokens::new_webhook_secret().map_err(|err| {
+        tracing::error!(error = %err, "the OS random source failed");
+        ApiError::internal()
+    })?;
+    let stored_secret = match &state.cipher {
+        Some(cipher) => {
+            let aad = format!("webhook:{}:{}", caller.agent_id, caller.session);
+            cipher
+                .encrypt(&secret.value, aad.as_bytes())
+                .map_err(|err| {
+                    tracing::error!(error = %err, "could not encrypt webhook secret");
+                    ApiError::internal()
+                })?
+        }
+        None => secret.value.clone(),
+    };
+    let mut tx = state.db.begin().await?;
+    sqlx::query("select pg_advisory_xact_lock($1, $2)")
+        .bind(WEBHOOKS_LOCK_NAMESPACE)
+        .bind((caller.agent_id & 0x7fff_ffff) as i32)
+        .execute(&mut *tx)
+        .await?;
     let count: i64 = sqlx::query_scalar("select count(*) from webhooks where agent_id = $1")
         .bind(caller.agent_id)
-        .fetch_one(&state.db)
+        .fetch_one(&mut *tx)
         .await?;
     if count >= MAX_PER_AGENT {
         return Err(ApiError::conflict(format!(
             "An agent has at most {MAX_PER_AGENT} webhooks; remove one first."
         )));
     }
-    let secret = tokens::new_webhook_secret().map_err(|err| {
-        tracing::error!(error = %err, "the OS random source failed");
-        ApiError::internal()
-    })?;
     let inserted: Result<i64, sqlx::Error> = sqlx::query_scalar(
         "insert into webhooks (agent_id, session, url, secret) values ($1, $2, $3, $4)
          returning id",
@@ -80,8 +100,8 @@ pub async fn create(
     .bind(caller.agent_id)
     .bind(&caller.session)
     .bind(&url)
-    .bind(&secret.value)
-    .fetch_one(&state.db)
+    .bind(&stored_secret)
+    .fetch_one(&mut *tx)
     .await;
     let id = match inserted {
         Ok(id) => id,
@@ -94,6 +114,7 @@ pub async fn create(
         }
         Err(err) => return Err(err.into()),
     };
+    tx.commit().await?;
     // A session that never waited starts from now, as it would with `wait`.
     delivery::cursor_of(&state.db, caller.agent_id, &caller.session).await?;
     let row: Row = sqlx::query_as(&format!("{SELECT} where w.id = $1"))
@@ -102,12 +123,13 @@ pub async fn create(
         .await?;
     Ok(WebhookResponse {
         webhook: row.into(),
-        secret: Some(secret.value),
+        secret: Some(secret.value.clone()),
     })
 }
 
 /// `GET /api/v1/webhooks`: the webhooks of every agent of the caller's person, without secrets.
 pub async fn list(state: &AppState, caller: &Caller) -> ApiResult<WebhooksResponse> {
+    caller.require_scope("read")?;
     let rows: Vec<Row> = sqlx::query_as(&format!("{SELECT} where a.owner_id = $1 order by w.id"))
         .bind(caller.owner_id)
         .fetch_all(&state.db)
@@ -120,6 +142,7 @@ pub async fn list(state: &AppState, caller: &Caller) -> ApiResult<WebhooksRespon
 /// `DELETE /api/v1/webhooks/{id}`: any agent of the same person may remove it. The session's
 /// cursor stays where the webhook left it, so `wait` there goes on from that point.
 pub async fn remove(state: &AppState, caller: &Caller, id: i64) -> ApiResult<()> {
+    caller.require_scope("read")?;
     let gone = sqlx::query(
         "delete from webhooks w using agents a
           where w.id = $1 and a.id = w.agent_id and a.owner_id = $2",

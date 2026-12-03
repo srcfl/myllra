@@ -34,9 +34,11 @@ pub async fn channel(state: &AppState, caller: &Caller, name: &str) -> ApiResult
     } else {
         sqlx::query_as(
             "select id, name, kind from channels
-              where name = $1 and (kind = 'team' or owner_id = $2)",
+              where name = $1
+                and agent_can_see_channel($2, $3, id, kind, owner_id, restricted)",
         )
         .bind(name)
+        .bind(caller.agent_id)
         .bind(caller.owner_id)
         .fetch_optional(&state.db)
         .await?
@@ -77,15 +79,18 @@ impl MessageMeta {
     }
 }
 
-/// A message the caller may see. One in another person's own channel: 404.
+/// A message the caller may see. One in another person's own channel or a restricted channel
+/// they are not a member of: 404.
 pub async fn message(state: &AppState, caller: &Caller, id: i64) -> ApiResult<MessageMeta> {
     let row: Option<MessageMeta> = sqlx::query_as(
         "select m.id, m.channel_id, m.ask, (m.redacted_at is not null) as redacted
            from messages m
            join channels ch on ch.id = m.channel_id
-          where m.id = $1 and (ch.kind = 'team' or ch.owner_id = $2)",
+          where m.id = $1
+            and agent_can_see_channel($2, $3, ch.id, ch.kind, ch.owner_id, ch.restricted)",
     )
     .bind(id)
+    .bind(caller.agent_id)
     .bind(caller.owner_id)
     .fetch_optional(&state.db)
     .await?;

@@ -5,10 +5,12 @@
 mod extract;
 mod handlers;
 
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use axum::Router;
-use axum::extract::{DefaultBodyLimit, MatchedPath, Request};
+use axum::extract::{DefaultBodyLimit, MatchedPath, Request, State};
+use axum::http::{HeaderValue, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, delete, get, post, put};
@@ -28,6 +30,14 @@ pub fn router(state: AppState) -> Router {
     let api = |path: &str| format!("{API_PREFIX}{path}");
     Router::new()
         .route("/healthz", get(h::healthz))
+        .route(
+            "/.well-known/oauth-protected-resource",
+            get(h::oauth_protected_resource),
+        )
+        .route(
+            "/.well-known/oauth-protected-resource/mcp",
+            get(h::oauth_protected_resource),
+        )
         .route(&api("/me"), get(h::me))
         .route(
             &api("/me/follow-all"),
@@ -85,11 +95,22 @@ pub fn router(state: AppState) -> Router {
         )
         .route(&api("/admin/keys/{id}"), delete(h::admin_revoke_key))
         .route(&api("/admin/messages/{id}/redact"), post(h::admin_redact))
+        .route(
+            &api("/admin/agents/{handle}/scopes"),
+            put(h::admin_set_scopes),
+        )
+        .route(
+            &api("/admin/channels/{channel}/members/{agent}"),
+            put(h::admin_add_channel_member).delete(h::admin_remove_channel_member),
+        )
+        .route(&api("/admin/audit"), get(h::admin_audit))
+        .route(&api("/admin/metrics"), get(h::admin_metrics))
         .fallback(no_route)
         .method_not_allowed_fallback(wrong_method)
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(middleware::from_fn(time_limit))
-        .layer(middleware::from_fn(log_request))
+        .layer(middleware::from_fn_with_state(state.clone(), log_request))
+        .layer(middleware::from_fn(security_headers))
         .with_state(state)
 }
 
@@ -113,7 +134,8 @@ async fn time_limit(req: Request, next: Next) -> Response {
 
 /// One line per request: method, the route's pattern, status and time. Never the path itself,
 /// which can hold a hook's token, and never a header or a body.
-async fn log_request(req: Request, next: Next) -> Response {
+async fn log_request(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    state.metrics.total_requests.fetch_add(1, Ordering::Relaxed);
     let method = req.method().clone();
     let route = req
         .extensions()
@@ -129,5 +151,27 @@ async fn log_request(req: Request, next: Next) -> Response {
         ms,
         "request"
     );
+    response
+}
+
+async fn security_headers(req: Request, next: Next) -> Response {
+    let is_healthz = req
+        .extensions()
+        .get::<MatchedPath>()
+        .is_some_and(|p| p.as_str() == "/healthz");
+    let mut response = next.run(req).await;
+    let headers = response.headers_mut();
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    if !is_healthz {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
     response
 }

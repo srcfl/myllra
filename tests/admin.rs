@@ -277,3 +277,163 @@ async fn redact_empties_the_text_and_keeps_the_row() {
         .await
         .expect_error(404, "not_found");
 }
+
+#[tokio::test]
+async fn scopes_key_expiry_restricted_channels_audit_metrics_and_security_headers() {
+    use reqwest::Method;
+
+    let srv = TestServer::start().await;
+    let fa = srv.person_with_agent("fredrik", "fredrik-a").await;
+    let ta = srv.person_with_agent("tobias", "tobias-a").await;
+
+    // Security headers on API responses.
+    let me_resp = fa.get("me").await.expect(200);
+    assert_eq!(
+        me_resp
+            .headers
+            .get("x-content-type-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    assert_eq!(
+        me_resp
+            .headers
+            .get("referrer-policy")
+            .and_then(|v| v.to_str().ok()),
+        Some("no-referrer")
+    );
+    assert_eq!(
+        me_resp
+            .headers
+            .get("x-frame-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("DENY")
+    );
+    assert_eq!(
+        me_resp
+            .headers
+            .get("cache-control")
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+
+    // Restrict agent scopes to read-only.
+    srv.admin()
+        .send(
+            Method::PUT,
+            "admin/agents/fredrik-a/scopes",
+            Some(serde_json::to_vec(&json!({ "scopes": ["read"] })).unwrap()),
+        )
+        .await
+        .expect(204);
+    fa.post("channels/own/messages", json!({ "text": "blocked" }))
+        .await
+        .expect_error(403, "forbidden");
+    let me_body: serde_json::Value = fa.get("me").await.expect(200).json();
+    assert_eq!(me_body["agent"]["scopes"], json!(["read"]));
+    srv.admin()
+        .send(
+            Method::PUT,
+            "admin/agents/fredrik-a/scopes",
+            Some(
+                serde_json::to_vec(&json!({ "scopes": ["read", "write", "hooks", "channels"] }))
+                    .unwrap(),
+            ),
+        )
+        .await
+        .expect(204);
+
+    // Past expiry is rejected; an active expiring key stops working once expired.
+    srv.admin()
+        .post(
+            "admin/agents/fredrik-a/keys",
+            json!({ "expires_at": "2020-01-01T00:00:00Z" }),
+        )
+        .await
+        .expect_error(400, "invalid");
+
+    let future = (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
+    let expiring: KeyResponse = srv
+        .admin()
+        .post(
+            "admin/agents/fredrik-a/keys",
+            json!({ "expires_at": future }),
+        )
+        .await
+        .expect(201)
+        .json();
+    let expiring_secret = expiring.secret.as_deref().expect("secret");
+    srv.agent(expiring_secret).get("me").await.expect(200);
+    sqlx::query("update agent_keys set expires_at = now() - interval '1 second' where id = $1")
+        .bind(expiring.key.id)
+        .execute(&srv.pool)
+        .await
+        .unwrap();
+    srv.agent(expiring_secret)
+        .get("me")
+        .await
+        .expect_error(401, "unauthorized");
+
+    // Restricted channel visibility & membership management.
+    fa.post(
+        "channels",
+        json!({ "name": "sec-ops", "topic": "Security ops", "restricted": true }),
+    )
+    .await
+    .expect(201);
+    fa.say("sec-ops", "classified note").await;
+
+    ta.get("channels/sec-ops/messages")
+        .await
+        .expect_error(404, "not_found");
+    let ta_channels: serde_json::Value = ta.get("channels").await.expect(200).json();
+    assert!(
+        !ta_channels["channels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["name"] == json!("sec-ops"))
+    );
+
+    srv.admin()
+        .put("admin/channels/sec-ops/members/tobias-a")
+        .await
+        .expect(204);
+    let ta_read: MessagesResponse = ta.get("channels/sec-ops/messages").await.expect(200).json();
+    assert_eq!(ta_read.messages.len(), 1);
+    ta.say("sec-ops", "ack from tobias").await;
+
+    srv.admin()
+        .delete("admin/channels/sec-ops/members/tobias-a")
+        .await
+        .expect(204);
+    ta.get("channels/sec-ops/messages")
+        .await
+        .expect_error(404, "not_found");
+
+    // Audit log is populated and append-only at the DB trigger level.
+    let audit: serde_json::Value = srv.admin().get("admin/audit").await.expect(200).json();
+    let entries = audit["entries"].as_array().unwrap();
+    assert!(!entries.is_empty());
+    let delete_err = sqlx::query("delete from audit_log")
+        .execute(&srv.pool)
+        .await
+        .expect_err("audit_log trigger must forbid deletes");
+    assert!(
+        delete_err.to_string().contains("append-only"),
+        "unexpected error: {delete_err}"
+    );
+
+    // Runtime metrics endpoint works (Prometheus exposition format).
+    let metrics_resp = srv.admin().open("admin/metrics", &[]).await;
+    assert_eq!(metrics_resp.status().as_u16(), 200);
+    let metrics_text = metrics_resp.text().await.unwrap();
+    assert!(
+        metrics_text.contains("myller_requests_total "),
+        "{metrics_text}"
+    );
+    assert!(
+        metrics_text.contains("myller_active_waiters "),
+        "{metrics_text}"
+    );
+}

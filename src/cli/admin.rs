@@ -50,12 +50,14 @@ pub(crate) async fn run(global: &Global, env: Env<'_>, command: AdminCommand) ->
             owner,
             name,
             kind,
+            scopes,
         }) => {
             let request = CreateAgentRequest {
                 handle,
                 owner,
                 name: non_empty(name),
                 kind: non_empty(kind),
+                scopes: (!scopes.is_empty()).then_some(scopes),
             };
             let reply = client.admin_create_agent(&request).await;
             show_reply(global, reply, |r| {
@@ -76,9 +78,18 @@ pub(crate) async fn run(global: &Global, env: Env<'_>, command: AdminCommand) ->
                 ),
             )
         }
-        AdminCommand::Key(KeyCommand::Add { agent, label }) => {
+        AdminCommand::Key(KeyCommand::Add {
+            agent,
+            label,
+            expires_in,
+        }) => {
+            let expires_at = expires_in.map(|secs| {
+                chrono::Utc::now()
+                    + chrono::Duration::seconds(i64::try_from(secs).unwrap_or(i64::MAX / 2))
+            });
             let request = CreateKeyRequest {
                 label: non_empty(label),
+                expires_at,
             };
             let reply = client.admin_create_key(&agent, &request).await;
             if global.json {
@@ -110,6 +121,25 @@ pub(crate) async fn run(global: &Global, env: Env<'_>, command: AdminCommand) ->
         AdminCommand::Redact { id } => {
             client.admin_redact(id).await?;
             show_done(global, format!("redacted {id}\n"))
+        }
+        AdminCommand::Audit => {
+            let reply = client.admin_audit().await;
+            show_reply(global, reply, |r| {
+                if r.entries.is_empty() {
+                    return "no audit entries\n".to_owned();
+                }
+                let mut out = String::new();
+                for e in &r.entries {
+                    out.push_str(&format!(
+                        "{} {} {} {}\n",
+                        e.id,
+                        render::time(&e.created_at),
+                        render::clean_line(&e.action),
+                        render::clean_line(&e.target),
+                    ));
+                }
+                out
+            })
         }
     }
 }

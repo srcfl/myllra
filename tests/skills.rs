@@ -345,3 +345,12 @@ async fn a_hook_can_name_a_skill() {
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].1, vec![Why::Skill]);
 }
+
+#[tokio::test]
+async fn removing_a_skill_with_nul_in_name_is_400_not_500() {
+    let srv = TestServer::start().await;
+    let fa = srv.person_with_agent("fredrik", "fredrik-a").await;
+    fa.delete("me/skills/bad%00name")
+        .await
+        .expect_error(400, "invalid");
+}

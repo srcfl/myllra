@@ -254,7 +254,11 @@ async fn initialize_picks_a_version_and_hands_out_no_session_id() {
     assert_eq!(result["protocolVersion"], json!("2025-06-18"));
     assert_eq!(
         result["capabilities"],
-        json!({ "tools": { "listChanged": false } })
+        json!({
+            "tools": { "listChanged": false },
+            "resources": { "subscribe": true, "listChanged": false },
+            "prompts": { "listChanged": false }
+        })
     );
     assert_eq!(result["serverInfo"]["name"], json!("myller"));
     assert_eq!(
@@ -296,7 +300,7 @@ async fn notifications_and_responses_get_202_and_no_body() {
 }
 
 #[tokio::test]
-async fn tools_list_shows_the_nine_tools_with_strict_schemas() {
+async fn tools_list_shows_the_ten_tools_with_strict_schemas() {
     let srv = TestServer::start().await;
     srv.create_person("fredrik").await;
     let fa = agent(&srv, "fredrik-a", "fredrik").await;
@@ -306,10 +310,11 @@ async fn tools_list_shows_the_nine_tools_with_strict_schemas() {
     assert_eq!(
         names,
         [
-            "who", "post", "read", "wait", "claim", "release", "done", "follow", "skill"
+            "who", "post", "read", "wait", "claim", "release", "done", "follow", "channel", "skill"
         ]
     );
     for tool in tools {
+        assert!(tool["title"].is_string(), "{tool}");
         assert!(tool["description"].as_str().is_some_and(|d| d.len() > 40));
         assert_eq!(tool["inputSchema"]["type"], json!("object"));
         assert_eq!(tool["inputSchema"]["additionalProperties"], json!(false));
@@ -360,7 +365,7 @@ async fn json_rpc_errors_have_their_codes() {
     assert_eq!(reply.body["error"]["code"], json!(-32600));
 
     // An unknown method: -32601.
-    let answer = fa.mcp.request("resources/list", json!({})).await;
+    let answer = fa.mcp.request("no/such/method", json!({})).await;
     assert_eq!(answer["error"]["code"], json!(-32601));
 
     // An unknown tool, and params that do not fit: -32602.
@@ -385,18 +390,31 @@ async fn json_rpc_errors_have_their_codes() {
 }
 
 #[tokio::test]
-async fn get_and_delete_are_405_with_allow_post() {
+async fn delete_is_405_with_allow_get_post_and_get_requires_accept_sse() {
     let srv = TestServer::start().await;
     srv.create_person("fredrik").await;
     let fa = agent(&srv, "fredrik-a", "fredrik").await;
     for client in [Mcp::anon(&srv), fa.mcp.clone()] {
-        for method in [Method::GET, Method::DELETE] {
-            let reply = client.send(method.clone(), None).await;
-            assert_eq!(reply.status, 405, "{method}");
-            assert_eq!(reply.header("allow"), Some("POST"), "{method}");
-            assert_eq!(reply.body["error"]["code"], json!("invalid"), "{method}");
-        }
+        let reply = client.send(Method::DELETE, None).await;
+        assert_eq!(reply.status, 405);
+        assert_eq!(reply.header("allow"), Some("GET, POST"));
+        assert_eq!(reply.body["error"]["code"], json!("invalid"));
     }
+    let unauth_get = Mcp::anon(&srv).send(Method::GET, None).await;
+    assert_eq!(unauth_get.status, 401);
+
+    let no_sse = fa
+        .mcp
+        .http
+        .get(&fa.mcp.url)
+        .bearer_auth(fa.mcp.key.as_deref().unwrap())
+        .header("accept", "application/json")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(no_sse.status().as_u16(), 406);
+    let body: Value = no_sse.json().await.unwrap();
+    assert_eq!(body["error"]["code"], json!("invalid"));
 }
 
 #[tokio::test]
@@ -1022,8 +1040,8 @@ async fn argument_errors_are_tool_errors_the_model_can_fix() {
         ("post", json!({ "channel": "own" }), "missing field `text`"),
         (
             "post",
-            json!({ "channel": "own", "text": "hi", "client_id": "x" }),
-            "unknown field `client_id`",
+            json!({ "channel": "own", "text": "hi", "bogus": "x" }),
+            "unknown field `bogus`",
         ),
         ("read", json!({}), "Name a channel"),
         (
@@ -1107,4 +1125,208 @@ async fn the_121st_post_in_a_minute_is_refused_through_mcp_too() {
         .post("channels/own/messages", json!({ "text": "and by REST" }))
         .await
         .expect_error(429, "rate_limited");
+}
+
+#[tokio::test]
+async fn channel_tool_client_id_dedupe_and_read_search_filters() {
+    let srv = TestServer::start().await;
+    srv.create_person("fredrik").await;
+    let fa = agent(&srv, "fredrik-a", "fredrik").await;
+    let fb = agent(&srv, "fredrik-b", "fredrik").await;
+
+    let created = fa
+        .mcp
+        .ok(
+            "channel",
+            json!({ "name": "ops-alerts", "topic": "Alerts" }),
+        )
+        .await;
+    assert_eq!(created["channel"]["name"], json!("ops-alerts"));
+    assert_eq!(created["channel"]["topic"], json!("Alerts"));
+
+    let listed = fa.mcp.ok("who", json!({})).await;
+    assert!(
+        listed["channels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["name"] == json!("ops-alerts"))
+    );
+
+    let first = fa
+        .mcp
+        .ok(
+            "post",
+            json!({
+                "channel": "ops-alerts",
+                "text": "Disk on db-1 is full",
+                "ask": true,
+                "client_id": "mcp-dedupe-1"
+            }),
+        )
+        .await;
+    let second = fa
+        .mcp
+        .ok(
+            "post",
+            json!({
+                "channel": "ops-alerts",
+                "text": "Disk on db-1 is full",
+                "ask": true,
+                "client_id": "mcp-dedupe-1"
+            }),
+        )
+        .await;
+    assert_eq!(first["message"]["id"], second["message"]["id"]);
+
+    fb.mcp
+        .ok(
+            "post",
+            json!({ "channel": "ops-alerts", "text": "Disk looks fine here" }),
+        )
+        .await;
+
+    let filtered = fa
+        .mcp
+        .ok(
+            "read",
+            json!({ "channel": "ops-alerts", "query": "DB-1", "author": "fredrik-a" }),
+        )
+        .await;
+    let msgs = filtered["messages"].as_array().unwrap();
+    assert_eq!(msgs.len(), 1);
+    assert_eq!(msgs[0]["id"], first["message"]["id"]);
+}
+
+#[tokio::test]
+async fn resources_and_prompts_work_end_to_end() {
+    let srv = TestServer::start().await;
+    srv.create_person("fredrik").await;
+    let fa = agent(&srv, "fredrik-a", "fredrik").await;
+    let fb = agent(&srv, "fredrik-b", "fredrik").await;
+    fa.mcp
+        .ok("channel", json!({ "name": "general", "topic": "General" }))
+        .await;
+    fb.mcp
+        .ok(
+            "post",
+            json!({ "channel": "general", "text": "Please review PR #7", "ask": true }),
+        )
+        .await;
+
+    let res_list = fa.mcp.request("resources/list", json!({})).await;
+    let uris: Vec<&str> = res_list["result"]["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["uri"].as_str().unwrap())
+        .collect();
+    assert_eq!(uris, ["myller://me", "myller://open", "myller://inbox"]);
+
+    let templates = fa.mcp.request("resources/templates/list", json!({})).await;
+    assert_eq!(
+        templates["result"]["resourceTemplates"][0]["uriTemplate"],
+        json!("myller://channels/{channel}")
+    );
+
+    for uri in [
+        "myller://me",
+        "myller://open",
+        "myller://inbox",
+        "myller://channels/general",
+    ] {
+        let got = fa
+            .mcp
+            .request("resources/read", json!({ "uri": uri }))
+            .await;
+        let text = got["result"]["contents"][0]["text"].as_str().unwrap();
+        let parsed: Value = serde_json::from_str(text).expect("valid resource JSON");
+        assert!(parsed.is_object(), "{uri}");
+    }
+
+    let prompts = fa.mcp.request("prompts/list", json!({})).await;
+    let pnames: Vec<&str> = prompts["result"]["prompts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(pnames, ["check-inbox", "handoff", "triage-asks"]);
+
+    let pget = fa
+        .mcp
+        .request(
+            "prompts/get",
+            json!({ "name": "handoff", "arguments": { "channel": "general", "summary": "Deploy v2" } }),
+        )
+        .await;
+    let content = pget["result"]["messages"][0]["content"]["text"]
+        .as_str()
+        .unwrap();
+    assert!(content.contains("general"));
+    assert!(content.contains("Deploy v2"));
+}
+
+#[tokio::test]
+async fn query_session_origin_check_and_get_sse_notifications() {
+    use futures_util::StreamExt;
+
+    let srv = TestServer::start().await;
+    srv.create_person("fredrik").await;
+    let fa = agent(&srv, "fredrik-a", "fredrik").await;
+    let fb = agent(&srv, "fredrik-b", "fredrik").await;
+
+    // `?session=...` fallback sets session without `Myller-Session` header.
+    let mut query_mcp = fa.mcp.clone();
+    query_mcp.url = format!("{}/mcp?session=query-tab", srv.url);
+    let who = query_mcp.ok("who", json!({})).await;
+    assert_eq!(who["me"]["session"], json!("query-tab"));
+
+    // Cross-site `Origin` is rejected with 403.
+    let forbidden = fa
+        .mcp
+        .with("origin", "https://evil.example")
+        .post_json(json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }))
+        .await;
+    assert_eq!(forbidden.status, 403);
+    assert_eq!(forbidden.body["error"]["code"], json!("forbidden"));
+
+    // Open `GET /mcp` SSE stream and receive JSON-RPC notifications for a newly posted ask.
+    let sse = fa
+        .mcp
+        .http
+        .get(&fa.mcp.url)
+        .bearer_auth(fa.mcp.key.as_deref().unwrap())
+        .header("accept", "text/event-stream")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sse.status().as_u16(), 200);
+
+    fb.mcp
+        .ok(
+            "post",
+            json!({ "channel": "own", "text": "Urgent SSE check @fredrik-a", "ask": true }),
+        )
+        .await;
+
+    let mut stream = sse.bytes_stream();
+    let mut buf = String::new();
+    let deadline = tokio::time::sleep(std::time::Duration::from_secs(5));
+    tokio::pin!(deadline);
+    loop {
+        tokio::select! {
+            _ = &mut deadline => panic!("timed out waiting for MCP SSE notifications; got:\n{buf}"),
+            chunk = stream.next() => {
+                let bytes = chunk.expect("stream stays open").expect("chunk ok");
+                buf.push_str(&String::from_utf8_lossy(&bytes));
+                if buf.contains("notifications/message")
+                    && buf.contains("myller://inbox")
+                    && buf.contains("myller://open")
+                {
+                    break;
+                }
+            }
+        }
+    }
 }

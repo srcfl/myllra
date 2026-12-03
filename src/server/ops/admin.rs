@@ -1,15 +1,19 @@
 //! The operator's work: persons, agents, keys and redaction. Every function here needs the
 //! [`Admin`] proof that the caller showed the admin token.
 
+use std::sync::atomic::Ordering;
+
 use chrono::{DateTime, Utc};
+use serde_json::json;
 use sqlx::PgConnection;
 
 use crate::api::{
-    AgentInfo, AgentResponse, CreateAgentRequest, CreateKeyRequest, CreatePersonRequest, KeyInfo,
-    KeyResponse, KeysResponse, PersonInfo, PersonResponse, Who,
+    AgentInfo, AgentResponse, AuditEntry, AuditResponse, CreateAgentRequest, CreateKeyRequest,
+    CreatePersonRequest, KeyInfo, KeyResponse, KeysResponse, PersonInfo, PersonResponse,
+    SetScopesRequest, Who,
 };
 
-use super::super::auth::Admin;
+use super::super::auth::{self, Admin};
 use super::super::error::{ApiError, ApiResult, is_unique_violation};
 use super::super::rules::{self, MAX_EMAIL_CHARS, MAX_KIND_CHARS, MAX_LABEL_CHARS, MAX_NAME_CHARS};
 use super::super::state::AppState;
@@ -18,6 +22,21 @@ use super::people;
 
 /// Held while a handle is checked and taken, so persons and agents share one namespace.
 const HANDLES_LOCK: i64 = 7_586_002;
+
+async fn write_audit(
+    conn: &mut PgConnection,
+    action: &str,
+    target: &str,
+    detail: serde_json::Value,
+) -> ApiResult<()> {
+    sqlx::query("insert into audit_log (action, target, detail) values ($1, $2, $3)")
+        .bind(action)
+        .bind(target)
+        .bind(detail)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
 
 /// `GET /api/v1/admin/persons`.
 pub async fn persons(state: &AppState, _: Admin) -> ApiResult<Who> {
@@ -80,6 +99,13 @@ pub async fn create_person(
         .bind(person_id)
         .execute(&mut *tx)
         .await?;
+    write_audit(
+        &mut tx,
+        "person.create",
+        &req.handle,
+        json!({ "name": req.name }),
+    )
+    .await?;
     tx.commit().await?;
     Ok(PersonResponse {
         person: PersonInfo {
@@ -101,6 +127,13 @@ pub async fn create_agent(
     rules::bounded_text(&name, MAX_NAME_CHARS, "name", true)?;
     let kind = req.kind.unwrap_or_default();
     rules::bounded_text(&kind, MAX_KIND_CHARS, "kind", false)?;
+    let scopes = match req.scopes {
+        Some(s) => {
+            auth::validate_scopes(&s)?;
+            s
+        }
+        None => auth::default_scopes(),
+    };
 
     rules::no_nul(&req.owner, "owner")?;
     let mut tx = state.db.begin().await?;
@@ -116,13 +149,23 @@ pub async fn create_agent(
             req.owner
         ))
     })?;
-    sqlx::query("insert into agents (handle, name, kind, owner_id) values ($1, $2, $3, $4)")
-        .bind(&req.handle)
-        .bind(&name)
-        .bind(&kind)
-        .bind(owner_id)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "insert into agents (handle, name, kind, owner_id, scopes) values ($1, $2, $3, $4, $5)",
+    )
+    .bind(&req.handle)
+    .bind(&name)
+    .bind(&kind)
+    .bind(owner_id)
+    .bind(&scopes)
+    .execute(&mut *tx)
+    .await?;
+    write_audit(
+        &mut tx,
+        "agent.create",
+        &req.handle,
+        json!({ "owner": req.owner, "kind": kind, "scopes": scopes }),
+    )
+    .await?;
     tx.commit().await?;
     Ok(AgentResponse {
         agent: AgentInfo {
@@ -132,6 +175,7 @@ pub async fn create_agent(
             owner: req.owner,
             last_seen_at: None,
             sessions: Vec::new(),
+            scopes,
         },
     })
 }
@@ -162,6 +206,7 @@ pub async fn remove_agent(state: &AppState, _: Admin, handle: &str) -> ApiResult
         .bind(agent_id)
         .execute(&mut *tx)
         .await?;
+    write_audit(&mut tx, "agent.remove", handle, json!({})).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -174,6 +219,7 @@ struct KeyRow {
     created_at: DateTime<Utc>,
     last_used_at: Option<DateTime<Utc>>,
     revoked_at: Option<DateTime<Utc>>,
+    expires_at: Option<DateTime<Utc>>,
 }
 
 impl KeyRow {
@@ -186,6 +232,7 @@ impl KeyRow {
             created_at: self.created_at,
             last_used_at: self.last_used_at,
             revoked_at: self.revoked_at,
+            expires_at: self.expires_at,
         }
     }
 }
@@ -201,7 +248,7 @@ pub async fn list_keys(state: &AppState, _: Admin, handle: &str) -> ApiResult<Ke
     let agent_id = agent_id
         .ok_or_else(|| ApiError::not_found(format!("No agent has the handle \"{handle}\".")))?;
     let rows: Vec<KeyRow> = sqlx::query_as(
-        "select id, prefix, label, created_at, last_used_at, revoked_at
+        "select id, prefix, label, created_at, last_used_at, revoked_at, expires_at
            from agent_keys where agent_id = $1 order by id",
     )
     .bind(agent_id)
@@ -222,6 +269,11 @@ pub async fn create_key(
     rules::no_nul(handle, "The handle")?;
     let label = req.label.unwrap_or_default();
     rules::bounded_text(&label, MAX_LABEL_CHARS, "label", false)?;
+    if let Some(exp) = req.expires_at
+        && exp <= Utc::now()
+    {
+        return Err(ApiError::invalid("expires_at must be in the future."));
+    }
     let agent_id: Option<i64> =
         sqlx::query_scalar("select id from agents where handle = $1 and removed_at is null")
             .bind(handle)
@@ -234,32 +286,46 @@ pub async fn create_key(
         tracing::error!(error = %err, "the OS random source failed");
         ApiError::internal()
     })?;
+    let mut tx = state.db.begin().await?;
     let row: KeyRow = sqlx::query_as(
-        "insert into agent_keys (agent_id, hash, prefix, label) values ($1, $2, $3, $4)
-         returning id, prefix, label, created_at, last_used_at, revoked_at",
+        "insert into agent_keys (agent_id, hash, prefix, label, expires_at)
+         values ($1, $2, $3, $4, $5)
+         returning id, prefix, label, created_at, last_used_at, revoked_at, expires_at",
     )
     .bind(agent_id)
     .bind(key.hash.as_slice())
     .bind(key.prefix())
     .bind(&label)
-    .fetch_one(&state.db)
+    .bind(req.expires_at)
+    .fetch_one(&mut *tx)
     .await?;
+    write_audit(
+        &mut tx,
+        "key.create",
+        handle,
+        json!({ "key_id": row.id, "prefix": row.prefix, "label": label, "expires_at": req.expires_at }),
+    )
+    .await?;
+    tx.commit().await?;
     Ok(KeyResponse {
         key: row.into_info(handle),
-        secret: Some(key.value),
+        secret: Some(key.value.clone()),
     })
 }
 
 /// `DELETE /api/v1/admin/keys/{id}`. Revoking a revoked key again is fine.
 pub async fn revoke_key(state: &AppState, _: Admin, id: i64) -> ApiResult<()> {
+    let mut tx = state.db.begin().await?;
     let done =
         sqlx::query("update agent_keys set revoked_at = coalesce(revoked_at, now()) where id = $1")
             .bind(id)
-            .execute(&state.db)
+            .execute(&mut *tx)
             .await?;
     if done.rows_affected() == 0 {
         return Err(ApiError::not_found(format!("No key has the id {id}.")));
     }
+    write_audit(&mut tx, "key.revoke", &id.to_string(), json!({})).await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -275,14 +341,179 @@ pub async fn redact(state: &AppState, _: Admin, id: i64) -> ApiResult<()> {
         None => Err(ApiError::not_found(format!("No message has the id {id}."))),
         Some(true) => Ok(()),
         Some(false) => {
+            let mut tx = state.db.begin().await?;
             sqlx::query(
                 "update messages set text = '', redacted_at = now()
                   where id = $1 and redacted_at is null",
             )
             .bind(id)
-            .execute(&state.db)
+            .execute(&mut *tx)
             .await?;
+            write_audit(&mut tx, "message.redact", &id.to_string(), json!({})).await?;
+            tx.commit().await?;
             Ok(())
         }
     }
+}
+
+/// `PUT /api/v1/admin/agents/{handle}/scopes`.
+pub async fn set_agent_scopes(
+    state: &AppState,
+    _: Admin,
+    handle: &str,
+    req: SetScopesRequest,
+) -> ApiResult<()> {
+    rules::no_nul(handle, "The handle")?;
+    auth::validate_scopes(&req.scopes)?;
+    let mut tx = state.db.begin().await?;
+    let updated =
+        sqlx::query("update agents set scopes = $2 where handle = $1 and removed_at is null")
+            .bind(handle)
+            .bind(&req.scopes)
+            .execute(&mut *tx)
+            .await?;
+    if updated.rows_affected() == 0 {
+        return Err(ApiError::not_found(format!(
+            "No live agent has the handle \"{handle}\"."
+        )));
+    }
+    write_audit(
+        &mut tx,
+        "agent.scopes",
+        handle,
+        json!({ "scopes": req.scopes }),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// `PUT` (`add = true`) or `DELETE` (`add = false`) `/api/v1/admin/channels/{channel}/members/{agent}`.
+pub async fn set_channel_member(
+    state: &AppState,
+    _: Admin,
+    channel: &str,
+    agent: &str,
+    add: bool,
+) -> ApiResult<()> {
+    rules::no_nul(channel, "The channel name")?;
+    rules::no_nul(agent, "The agent handle")?;
+    let channel_id: Option<i64> =
+        sqlx::query_scalar("select id from channels where name = $1 and kind = 'team'")
+            .bind(channel)
+            .fetch_optional(&state.db)
+            .await?;
+    let channel_id = channel_id
+        .ok_or_else(|| ApiError::not_found(format!("No team channel named \"{channel}\".")))?;
+    let agent_id: Option<i64> =
+        sqlx::query_scalar("select id from agents where handle = $1 and removed_at is null")
+            .bind(agent)
+            .fetch_optional(&state.db)
+            .await?;
+    let agent_id = agent_id
+        .ok_or_else(|| ApiError::not_found(format!("No live agent has the handle \"{agent}\".")))?;
+    let mut tx = state.db.begin().await?;
+    if add {
+        sqlx::query(
+            "insert into channel_members (channel_id, agent_id) values ($1, $2)
+             on conflict do nothing",
+        )
+        .bind(channel_id)
+        .bind(agent_id)
+        .execute(&mut *tx)
+        .await?;
+        write_audit(
+            &mut tx,
+            "channel.member.add",
+            channel,
+            json!({ "agent": agent }),
+        )
+        .await?;
+    } else {
+        sqlx::query("delete from channel_members where channel_id = $1 and agent_id = $2")
+            .bind(channel_id)
+            .bind(agent_id)
+            .execute(&mut *tx)
+            .await?;
+        write_audit(
+            &mut tx,
+            "channel.member.remove",
+            channel,
+            json!({ "agent": agent }),
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+#[derive(sqlx::FromRow)]
+struct AuditRow {
+    id: i64,
+    action: String,
+    target: String,
+    detail: serde_json::Value,
+    created_at: DateTime<Utc>,
+}
+
+/// `GET /api/v1/admin/audit`: the newest 100 audit log entries, newest first.
+pub async fn audit(state: &AppState, _: Admin) -> ApiResult<AuditResponse> {
+    let rows: Vec<AuditRow> = sqlx::query_as(
+        "select id, action, target, detail, created_at
+           from audit_log
+          order by id desc
+          limit 100",
+    )
+    .fetch_all(&state.db)
+    .await?;
+    Ok(AuditResponse {
+        entries: rows
+            .into_iter()
+            .map(|r| AuditEntry {
+                id: r.id,
+                action: r.action,
+                target: r.target,
+                detail: r.detail,
+                created_at: r.created_at,
+            })
+            .collect(),
+    })
+}
+
+/// `GET /api/v1/admin/metrics`: Prometheus text exposition format.
+pub fn metrics(state: &AppState, _: Admin) -> String {
+    let active_waiters = state.metrics.active_waiters.load(Ordering::Relaxed);
+    let active_streams = state.streams.total_active();
+    let total_requests = state.metrics.total_requests.load(Ordering::Relaxed);
+    let auth_rate_limited = state.metrics.auth_rate_limited.load(Ordering::Relaxed);
+    let webhook_deliveries = state.metrics.webhook_deliveries.load(Ordering::Relaxed);
+    let webhook_failures = state.metrics.webhook_failures.load(Ordering::Relaxed);
+    let db_size = state.db.size();
+    let db_idle = state.db.num_idle();
+    format!(
+        "# HELP myller_active_waiters Number of held wait calls.\n\
+         # TYPE myller_active_waiters gauge\n\
+         myller_active_waiters {active_waiters}\n\
+         # HELP myller_active_streams Number of active SSE streams.\n\
+         # TYPE myller_active_streams gauge\n\
+         myller_active_streams {active_streams}\n\
+         # HELP myller_requests_total Total HTTP requests handled.\n\
+         # TYPE myller_requests_total counter\n\
+         myller_requests_total {total_requests}\n\
+         # HELP myller_auth_rate_limited_total Total requests rejected by IP auth-failure rate limit.\n\
+         # TYPE myller_auth_rate_limited_total counter\n\
+         myller_auth_rate_limited_total {auth_rate_limited}\n\
+         # HELP myller_webhook_deliveries_total Successful outgoing webhook deliveries.\n\
+         # TYPE myller_webhook_deliveries_total counter\n\
+         myller_webhook_deliveries_total {webhook_deliveries}\n\
+         # HELP myller_webhook_failures_total Failed outgoing webhook deliveries.\n\
+         # TYPE myller_webhook_failures_total counter\n\
+         myller_webhook_failures_total {webhook_failures}\n\
+         # HELP myller_db_pool_connections Open Postgres pool connections.\n\
+         # TYPE myller_db_pool_connections gauge\n\
+         myller_db_pool_connections {db_size}\n\
+         # HELP myller_db_pool_idle Idle Postgres pool connections.\n\
+         # TYPE myller_db_pool_idle gauge\n\
+         myller_db_pool_idle {db_idle}\n"
+    )
 }

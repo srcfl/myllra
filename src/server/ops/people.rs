@@ -28,6 +28,7 @@ struct AgentRow {
     owner_id: i64,
     owner: String,
     last_seen_at: Option<DateTime<Utc>>,
+    scopes: Vec<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -52,40 +53,39 @@ async fn persons(
     only: Option<i64>,
     skill: Option<&str>,
 ) -> ApiResult<Vec<PersonInfo>> {
-    let persons: Vec<PersonRow> = sqlx::query_as(
+    let persons_fut = sqlx::query_as::<_, PersonRow>(
         "select id, handle, name from persons
           where removed_at is null and ($1::bigint is null or id = $1)
           order by handle",
     )
     .bind(only)
-    .fetch_all(db)
-    .await?;
-    let agents: Vec<AgentRow> = sqlx::query_as(
-        "select a.id, a.handle, a.name, a.kind, a.owner_id, p.handle as owner, a.last_seen_at
+    .fetch_all(db);
+    let agents_fut = sqlx::query_as::<_, AgentRow>(
+        "select a.id, a.handle, a.name, a.kind, a.owner_id, p.handle as owner, a.last_seen_at,
+                a.scopes
            from agents a join persons p on p.id = a.owner_id
           where a.removed_at is null and p.removed_at is null
             and ($1::bigint is null or a.owner_id = $1)
           order by a.handle",
     )
     .bind(only)
-    .fetch_all(db)
-    .await?;
+    .fetch_all(db);
+    let (persons, agents) = tokio::try_join!(persons_fut, agents_fut)?;
     let agent_ids: Vec<i64> = agents.iter().map(|a| a.id).collect();
-    let sessions: Vec<SessionRow> = sqlx::query_as(
+    let sessions_fut = sqlx::query_as::<_, SessionRow>(
         "select agent_id, session, last_seen_at from cursors
           where agent_id = any($1) and last_seen_at > now() - interval '24 hours'
           order by last_seen_at desc, session",
     )
     .bind(&agent_ids)
-    .fetch_all(db)
-    .await?;
-    let skill_rows: Vec<SkillRow> = sqlx::query_as(
+    .fetch_all(db);
+    let skills_fut = sqlx::query_as::<_, SkillRow>(
         "select agent_id, session, name, about from skills
           where agent_id = any($1) order by name",
     )
     .bind(&agent_ids)
-    .fetch_all(db)
-    .await?;
+    .fetch_all(db);
+    let (sessions, skill_rows) = tokio::try_join!(sessions_fut, skills_fut)?;
 
     let session_info = |s: &SessionRow| SessionInfo {
         session: s.session.clone(),
@@ -123,6 +123,7 @@ async fn persons(
                 owner: a.owner.clone(),
                 last_seen_at: a.last_seen_at,
                 sessions: agent_sessions,
+                scopes: a.scopes.clone(),
             });
         }
         if skill.is_some() && person_agents.is_empty() {
@@ -149,15 +150,42 @@ pub async fn who(state: &AppState, query: WhoQuery) -> ApiResult<Who> {
 
 /// `GET /api/v1/me`.
 pub async fn me(state: &AppState, caller: &Caller) -> ApiResult<Me> {
-    let owner = persons(&state.db, Some(caller.owner_id), None)
-        .await?
-        .into_iter()
-        .next()
-        .unwrap_or_else(|| PersonInfo {
-            handle: caller.owner_handle.clone(),
-            name: caller.owner_name.clone(),
-            agents: Vec::new(),
-        });
+    let owner_fut = async { persons(&state.db, Some(caller.owner_id), None).await };
+    let follows_fut = async {
+        Ok::<_, super::super::error::ApiError>(
+            sqlx::query_scalar::<_, String>(
+                "select c.name from follows f join channels c on c.id = f.channel_id
+                  where f.agent_id = $1 order by c.name",
+            )
+            .bind(caller.agent_id)
+            .fetch_all(&state.db)
+            .await?,
+        )
+    };
+    let follows_all_fut = async {
+        Ok::<_, super::super::error::ApiError>(
+            sqlx::query_scalar::<_, bool>("select follows_all from agents where id = $1")
+                .bind(caller.agent_id)
+                .fetch_one(&state.db)
+                .await?,
+        )
+    };
+    let open_asks_fut = claims::open_count(state, caller);
+    let skills_fut = skills::of_session(&state.db, caller.agent_id, &caller.session);
+
+    let (owner_list, follows, follows_all, open_asks, skills) = tokio::try_join!(
+        owner_fut,
+        follows_fut,
+        follows_all_fut,
+        open_asks_fut,
+        skills_fut
+    )?;
+
+    let owner = owner_list.into_iter().next().unwrap_or_else(|| PersonInfo {
+        handle: caller.owner_handle.clone(),
+        name: caller.owner_name.clone(),
+        agents: Vec::new(),
+    });
     let agent = owner
         .agents
         .iter()
@@ -170,20 +198,8 @@ pub async fn me(state: &AppState, caller: &Caller) -> ApiResult<Me> {
             owner: caller.owner_handle.clone(),
             last_seen_at: None,
             sessions: Vec::new(),
+            scopes: caller.scopes.clone(),
         });
-    let follows: Vec<String> = sqlx::query_scalar(
-        "select c.name from follows f join channels c on c.id = f.channel_id
-          where f.agent_id = $1 order by c.name",
-    )
-    .bind(caller.agent_id)
-    .fetch_all(&state.db)
-    .await?;
-    let follows_all: bool = sqlx::query_scalar("select follows_all from agents where id = $1")
-        .bind(caller.agent_id)
-        .fetch_one(&state.db)
-        .await?;
-    let open_asks = claims::open_count(state, caller).await?;
-    let skills = skills::of_session(&state.db, caller.agent_id, &caller.session).await?;
     Ok(Me {
         agent,
         owner,

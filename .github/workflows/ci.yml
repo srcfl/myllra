@@ -8,6 +8,7 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -44,6 +45,7 @@ jobs:
         with:
           persist-credentials: false
       # The runner's rustup installs the compiler and components that rust-toolchain.toml names.
+      - run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends cmake
       - run: rustup toolchain install
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
@@ -59,10 +61,9 @@ jobs:
       - run: docker build --tag myller .
 
   # The launcher (srcfl/srcful-launcher) builds the Dockerfile at the root of the branch launch. Main
-  # takes pushes that have not passed CI yet, so only a commit that passes moves launch. Nothing
-  # deploys from this: someone asks the launcher to (README.md, "Run it for the team").
+  # takes pushes that have not passed CI yet, so only a commit that passes moves launch.
   launch:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     needs: [rust, image]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -90,3 +91,25 @@ jobs:
           fi
           echo "::error::could not move launch to $GITHUB_SHA"
           exit 1
+
+  # Triggers the launcher rollout when LAUNCHER_TOKEN repository secret is configured.
+  deploy:
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    needs: [launch]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Trigger launcher redeploy
+        env:
+          LAUNCHER_TOKEN: ${{ secrets.LAUNCHER_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$LAUNCHER_TOKEN" ]; then
+            echo "::notice::LAUNCHER_TOKEN secret is not set; launch branch updated — run 'deploy/launcher.py redeploy --wait' or set secret LAUNCHER_TOKEN."
+            exit 0
+          fi
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          "$HOME/.local/bin/uv" run --script deploy/launcher.py redeploy --wait

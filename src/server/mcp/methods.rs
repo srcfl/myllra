@@ -8,11 +8,11 @@ use super::super::auth::Caller;
 use super::super::state::AppState;
 use super::jsonrpc::{METHOD_NOT_FOUND, RpcError};
 use super::tools::{self, ParseError, TOOLS};
-use super::{INSTRUCTIONS, SERVER_NAME, results, version};
+use super::{INSTRUCTIONS, SERVER_NAME, resources, results, version};
 
 pub const INITIALIZE: &str = "initialize";
 
-/// Answers one request. Only `tools/call` touches the database.
+/// Answers one request. Only `tools/call` and `resources/read` touch the database.
 pub async fn answer(
     state: &AppState,
     caller: &Caller,
@@ -24,11 +24,19 @@ pub async fn answer(
         "ping" => Ok(json!({})),
         "tools/list" => list_tools(params),
         "tools/call" => call_tool(state, caller, params).await,
+        "resources/list" => Ok(resources::list()),
+        "resources/templates/list" => Ok(resources::templates_list()),
+        "resources/read" => resources::read(state, caller, params).await,
+        "resources/subscribe" => resources::subscribe(params, "resources/subscribe"),
+        "resources/unsubscribe" => resources::subscribe(params, "resources/unsubscribe"),
+        "prompts/list" => Ok(resources::prompts_list()),
+        "prompts/get" => resources::prompts_get(params),
         other => Err(RpcError::new(
             METHOD_NOT_FOUND,
             format!(
-                "This server has no method \"{other}\"; it answers initialize, ping, tools/list \
-                 and tools/call."
+                "This server has no method \"{other}\"; it answers initialize, ping, tools/list, \
+                 tools/call, resources/list, resources/templates/list, resources/read, \
+                 resources/subscribe, resources/unsubscribe, prompts/list and prompts/get."
             ),
         )),
     }
@@ -48,7 +56,11 @@ pub fn initialize(params: Option<Value>) -> Result<Value, RpcError> {
     )?;
     Ok(json!({
         "protocolVersion": version::negotiate(&params.protocol_version),
-        "capabilities": { "tools": { "listChanged": false } },
+        "capabilities": {
+            "tools": { "listChanged": false },
+            "resources": { "subscribe": true, "listChanged": false },
+            "prompts": { "listChanged": false },
+        },
         "serverInfo": { "name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION") },
         "instructions": INSTRUCTIONS,
     }))
@@ -143,7 +155,11 @@ mod tests {
         assert_eq!(got["protocolVersion"], json!("2025-06-18"));
         assert_eq!(
             got["capabilities"],
-            json!({ "tools": { "listChanged": false } })
+            json!({
+                "tools": { "listChanged": false },
+                "resources": { "subscribe": true, "listChanged": false },
+                "prompts": { "listChanged": false },
+            })
         );
         assert_eq!(got["serverInfo"]["name"], json!("myller"));
         assert_eq!(
@@ -174,7 +190,7 @@ mod tests {
     }
 
     #[test]
-    fn tools_list_lists_the_nine_tools() {
+    fn tools_list_lists_the_ten_tools() {
         let got = list_tools(None).unwrap();
         let names: Vec<&str> = got["tools"]
             .as_array()
@@ -185,7 +201,8 @@ mod tests {
         assert_eq!(
             names,
             [
-                "who", "post", "read", "wait", "claim", "release", "done", "follow", "skill"
+                "who", "post", "read", "wait", "claim", "release", "done", "follow", "channel",
+                "skill"
             ]
         );
         for tool in got["tools"].as_array().unwrap() {
@@ -222,7 +239,7 @@ mod tests {
         assert!(err.message.contains("\"shout\""));
         assert!(
             err.message
-                .contains("who, post, read, wait, claim, release, done, follow, skill")
+                .contains("who, post, read, wait, claim, release, done, follow, channel, skill")
         );
         let err = read_call(Some(json!({ "name": "who", "arguments": "{}" }))).unwrap_err();
         assert_eq!(err.code, INVALID_PARAMS);

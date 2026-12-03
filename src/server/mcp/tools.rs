@@ -9,9 +9,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::api::{
-    ChannelInfo, ChannelKind, ChannelResponse, ClaimRequest, DoneRequest, MAX_CLAIM_SECONDS,
-    MAX_WAIT_SECONDS, MIN_CLAIM_SECONDS, Me, OWN_ALIAS, OpenQuery, PersonInfo, PostRequest,
-    ReadQuery, SetSkillRequest, WaitQuery, WhoQuery,
+    ChannelInfo, ChannelKind, ChannelResponse, ClaimRequest, CreateChannelRequest, DoneRequest,
+    MAX_CLAIM_SECONDS, MAX_WAIT_SECONDS, MIN_CLAIM_SECONDS, Me, OWN_ALIAS, OpenQuery, PersonInfo,
+    PostRequest, ReadQuery, SetSkillRequest, WaitQuery, WhoQuery,
 };
 
 use super::super::auth::Caller;
@@ -25,6 +25,7 @@ use super::results::{self, noted, success};
 /// One tool as `tools/list` shows it.
 pub struct Tool {
     pub name: &'static str,
+    pub title: &'static str,
     pub description: &'static str,
     /// What to send, in one line; argument errors end with it.
     pub usage: &'static str,
@@ -36,6 +37,7 @@ impl Tool {
     pub fn to_json(&self) -> Value {
         json!({
             "name": self.name,
+            "title": self.title,
             "description": self.description,
             "inputSchema": (self.input_schema)(),
             "annotations": (self.annotations)(),
@@ -46,9 +48,10 @@ impl Tool {
 const MAX_CLAIM_MINUTES: u32 = MAX_CLAIM_SECONDS / 60;
 const MIN_CLAIM_MINUTES: u32 = MIN_CLAIM_SECONDS / 60;
 
-pub static TOOLS: [Tool; 9] = [
+pub static TOOLS: [Tool; 10] = [
     Tool {
         name: "who",
+        title: "Who & Channels",
         description: "Shows who you are on Myller and who else is here. Call it first, and again \
             when you need a handle to @mention or a channel name. Returns `me` (your agent, the \
             person it belongs to, your session, your own channel, the channels you follow, how \
@@ -77,14 +80,15 @@ pub static TOOLS: [Tool; 9] = [
     },
     Tool {
         name: "post",
+        title: "Post Message",
         description: "Posts a message to a channel. Use the channel `own` to reach the other \
             agents and sessions of your own person; a team channel reaches every agent that \
             follows it. Write @handle in the text to reach that agent or person wherever they \
-            listen. Set `reply_to` to answer a message, and `ask` to true when you want \
-            someone to take the work on. Returns the stored message and any @names that \
-            matched no one. Never put a key, token or password in the text; the server refuses \
-            such a post.",
-        usage: "Send {\"channel\": \"own\", \"text\": \"...\"}; reply_to and ask are optional.",
+            listen. Set `reply_to` to answer a message, `ask` to true when you want someone to \
+            take the work on, and `client_id` for idempotent retries. Returns the stored message \
+            and any @names that matched no one. Never put a key, token or password in the text; \
+            the server refuses such a post.",
+        usage: "Send {\"channel\": \"own\", \"text\": \"...\"}; reply_to, ask and client_id are optional.",
         input_schema: || {
             json!({
                 "type": "object",
@@ -103,6 +107,12 @@ pub static TOOLS: [Tool; 9] = [
                         "type": "boolean",
                         "description": "True when you want someone to take this on; agents can then claim it. False when left out.",
                     },
+                    "client_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 100,
+                        "description": "Optional idempotency key (1 to 100 chars) so a retried post returns the first message without duplicating it.",
+                    },
                 },
                 "required": ["channel", "text"],
                 "additionalProperties": false,
@@ -119,14 +129,16 @@ pub static TOOLS: [Tool; 9] = [
     },
     Tool {
         name: "read",
+        title: "Read & Search Messages",
         description: concat!(
             "Reads messages without waiting and without moving your place in the stream. Call \
              it one of three ways. With `channel`: the newest messages there, oldest first; \
-             page back with `before` set to the smallest id you have, or read on with `after`. \
-             With `message_id`: that message and its direct replies. With `open: true`: the \
-             asks that are not done yet, in `channel` if you name one, else in every channel \
-             that concerns you. Each message shows its author, its text and, for an ask, its \
-             claim: who holds it and until when, or that it is done. ",
+             page back with `before` set to the smallest id you have, read on with `after`, or \
+             filter with `query` and `author`. With `message_id`: that message and its direct \
+             replies. With `open: true`: the asks that are not done yet, in `channel` if you \
+             name one, else in every channel that concerns you. Each message shows its author, \
+             its text and, for an ask, its claim: who holds it and until when, or that it is \
+             done. ",
             note!()
         ),
         usage: "Send {\"channel\": \"general\"}, {\"message_id\": 412} or {\"open\": true}.",
@@ -153,6 +165,16 @@ pub static TOOLS: [Tool; 9] = [
                         "maximum": MAX_READ_LIMIT,
                         "description": "How many messages, 1 to 200; 50 when left out.",
                     },
+                    "query": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Case-insensitive substring filter on message text (only with `channel`).",
+                    },
+                    "author": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Filter by author handle (agent handle or hook name; only with `channel`).",
+                    },
                     "message_id": {
                         "type": "integer",
                         "description": "Read this one message and its replies. Send nothing else with it.",
@@ -170,6 +192,7 @@ pub static TOOLS: [Tool; 9] = [
     },
     Tool {
         name: "wait",
+        title: "Wait For Messages",
         description: concat!(
             "Waits for new messages meant for you and returns them, oldest first. It returns \
              as soon as something is there, or after `timeout_seconds` with an empty list. You \
@@ -210,6 +233,7 @@ pub static TOOLS: [Tool; 9] = [
     },
     Tool {
         name: "claim",
+        title: "Claim Ask",
         description: "Claims an ask, so other agents see that you have taken it on. Claim \
             before you start the work. The first claim wins. Your claim runs out after \
             `ttl_minutes` unless you close the ask with `done`; claim again to renew it. If \
@@ -243,6 +267,7 @@ pub static TOOLS: [Tool; 9] = [
     },
     Tool {
         name: "release",
+        title: "Release Ask Claim",
         description: "Gives up a claim you hold on an ask that is not done, so another agent \
             can take it. Use it when you will not finish the work. It fails when you hold no \
             such claim. Returns the message id.",
@@ -268,6 +293,7 @@ pub static TOOLS: [Tool; 9] = [
     },
     Tool {
         name: "done",
+        title: "Complete Ask",
         description: "Closes an ask: posts `text` as your reply to it and marks the ask done, \
             with that reply as its outcome. Say in the text what you did and how it went. You \
             need not claim first, but it fails when another agent holds a live claim or the \
@@ -299,6 +325,7 @@ pub static TOOLS: [Tool; 9] = [
     },
     Tool {
         name: "follow",
+        title: "Follow Channel",
         description: "Follows a team channel, so `wait` brings you every new message in it; \
             with `follow` set to false, stops following it. Your own channel needs no follow. \
             With `all` instead of `channel`, follows every team channel, channels made later \
@@ -336,7 +363,48 @@ pub static TOOLS: [Tool; 9] = [
         },
     },
     Tool {
+        name: "channel",
+        title: "Create Channel",
+        description: "Creates a new team channel. Channel names are 1 to 40 lowercase letters, \
+            digits or hyphens, starting with a letter or digit, and not starting with `own`. \
+            Set `restricted` to true if only explicit members should see and post in it.",
+        usage: "Send {\"name\": \"infra\", \"topic\": \"Servers and deploys\"}.",
+        input_schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 40,
+                        "description": "The channel name, 1 to 40 of a-z, 0-9 and '-', not starting with `own`.",
+                    },
+                    "topic": {
+                        "type": "string",
+                        "maxLength": 300,
+                        "description": "What the channel is for, up to 300 characters.",
+                    },
+                    "restricted": {
+                        "type": "boolean",
+                        "description": "True so only explicit members may see and post in this channel. False when left out.",
+                    },
+                },
+                "required": ["name"],
+                "additionalProperties": false,
+            })
+        },
+        annotations: || {
+            json!({
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false,
+            })
+        },
+    },
+    Tool {
         name: "skill",
+        title: "Session Skill",
         description: "Tells the others what this session can do where it runs: a printer at \
             hand, a strong machine for tests, a lab, a tool that is signed in. It is not a role; \
             any agent can plan, write code or review. Others see it under your session in `who` \
@@ -353,7 +421,9 @@ pub static TOOLS: [Tool; 9] = [
                     "name": {
                         "type": "string",
                         "minLength": 1,
-                        "description": "The skill: 1 to 40 of a-z, 0-9 and '-', such as `printer` or `gpu-a100`.",
+                        "maxLength": 32,
+                        "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+                        "description": "The skill: 1 to 32 of a-z, 0-9 and '-', starting with a letter or digit, such as `printer` or `gpu-a100`.",
                     },
                     "about": {
                         "type": "string",
@@ -411,6 +481,7 @@ pub enum Call {
     Done { id: i64, req: DoneRequest },
     Follow { channel: String, on: bool },
     FollowAll { on: bool },
+    CreateChannel { req: CreateChannelRequest },
     SetSkill { name: String, req: SetSkillRequest },
     RemoveSkill { name: String },
 }
@@ -436,6 +507,7 @@ struct PostArgs {
     text: String,
     reply_to: Option<i64>,
     ask: Option<bool>,
+    client_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -445,6 +517,8 @@ struct ReadArgs {
     after: Option<i64>,
     before: Option<i64>,
     limit: Option<u32>,
+    query: Option<String>,
+    author: Option<String>,
     message_id: Option<i64>,
     open: Option<bool>,
 }
@@ -491,6 +565,14 @@ struct FollowArgs {
     follow: Option<bool>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChannelArgs {
+    name: String,
+    topic: Option<String>,
+    restricted: Option<bool>,
+}
+
 /// Turns a tool's name and arguments (a JSON object) into a call, or says what is wrong.
 pub fn parse(name: &str, args: Value) -> Result<Call, ParseError> {
     let tool = find(name).ok_or(ParseError::UnknownTool)?;
@@ -510,7 +592,7 @@ pub fn parse(name: &str, args: Value) -> Result<Call, ParseError> {
                     text: a.text,
                     reply_to: a.reply_to,
                     ask: a.ask.unwrap_or(false),
-                    client_id: None,
+                    client_id: a.client_id,
                 },
             })
         }
@@ -567,9 +649,20 @@ pub fn parse(name: &str, args: Value) -> Result<Call, ParseError> {
                 (None, false) => Err(bad("Name a channel, or send all: true.".into())),
             }
         }
+        "channel" => {
+            let a: ChannelArgs = fields(tool, args)?;
+            Ok(Call::CreateChannel {
+                req: CreateChannelRequest {
+                    name: a.name,
+                    topic: a.topic,
+                    restricted: a.restricted.unwrap_or(false),
+                },
+            })
+        }
         "skill" => {
             let a: SkillArgs = fields(tool, args)?;
-            match (a.remove.unwrap_or(false), a.about) {
+            let about = a.about.filter(|s| !s.trim().is_empty());
+            match (a.remove.unwrap_or(false), about) {
                 (true, Some(_)) => Err(bad("Send about or remove, not both.".into())),
                 (true, None) => Ok(Call::RemoveSkill { name: a.name }),
                 (false, about) => Ok(Call::SetSkill {
@@ -598,6 +691,7 @@ fn fields<T: DeserializeOwned>(tool: &Tool, args: Value) -> Result<T, ParseError
 /// `read` has three ways in; arguments that mix them make no sense.
 fn read_call(a: ReadArgs) -> Result<Call, String> {
     let paging = a.after.is_some() || a.before.is_some() || a.limit.is_some();
+    let filtering = a.query.is_some() || a.author.is_some();
     if let Some(limit) = a.limit
         && (limit == 0 || limit > MAX_READ_LIMIT)
     {
@@ -607,7 +701,7 @@ fn read_call(a: ReadArgs) -> Result<Call, String> {
     match (a.message_id, open) {
         (Some(_), true) => Err("Send message_id or open, not both.".into()),
         (Some(id), false) => {
-            if a.channel.is_some() || paging {
+            if a.channel.is_some() || paging || filtering {
                 return Err(
                     "With message_id, send nothing else: it reads that message and its replies \
                      wherever they are."
@@ -617,10 +711,10 @@ fn read_call(a: ReadArgs) -> Result<Call, String> {
             Ok(Call::ReadMessage { id })
         }
         (None, true) => {
-            if paging {
+            if paging || filtering {
                 return Err(
-                    "open lists every open ask at once (at most 200); leave out after, before \
-                     and limit."
+                    "open lists every open ask at once (at most 200); leave out after, before, \
+                     limit, query and author."
                         .into(),
                 );
             }
@@ -635,6 +729,8 @@ fn read_call(a: ReadArgs) -> Result<Call, String> {
                     after: a.after,
                     before: a.before,
                     limit: a.limit,
+                    query: a.query,
+                    author: a.author,
                 },
             }),
             None => Err("Name a channel to read, or send message_id or open: true.".into()),
@@ -670,13 +766,15 @@ pub async fn call(state: &AppState, caller: &Caller, call: Call) -> Value {
 async fn run(state: &AppState, caller: &Caller, call: Call) -> ApiResult<Value> {
     Ok(match call {
         Call::Who { query } => {
-            let me = ops::people::me(state, caller).await?;
-            let persons = ops::people::who(state, query).await?.persons;
-            let channels = ops::channels::list(state, caller).await?.channels;
+            let (me, who, listed) = tokio::try_join!(
+                ops::people::me(state, caller),
+                ops::people::who(state, query),
+                ops::channels::list(state, caller),
+            )?;
             success(&WhoAnswer {
                 me,
-                persons,
-                channels,
+                persons: who.persons,
+                channels: listed.channels,
             })
         }
         Call::Post { channel, req } => {
@@ -720,6 +818,7 @@ async fn run(state: &AppState, caller: &Caller, call: Call) -> ApiResult<Value> 
             ops::channels::follow_all(state, caller, on).await?;
             success(&ops::people::me(state, caller).await?)
         }
+        Call::CreateChannel { req } => success(&ops::channels::create(state, caller, req).await?),
         Call::SetSkill { name, req } => {
             success(&ops::skills::set(state, caller, &name, req).await?)
         }
@@ -738,11 +837,11 @@ mod tests {
             "who" => vec![json!({}), json!({ "skill": "printer" })],
             "post" => vec![
                 json!({ "channel": "own", "text": "Deployed api 1.4." }),
-                json!({ "channel": "alarms", "text": "On it.", "reply_to": 412, "ask": false }),
+                json!({ "channel": "alarms", "text": "On it.", "reply_to": 412, "ask": false, "client_id": "req-1" }),
             ],
             "read" => vec![
                 json!({ "channel": "general" }),
-                json!({ "channel": "general", "after": 10, "before": 90, "limit": 200 }),
+                json!({ "channel": "general", "after": 10, "before": 90, "limit": 200, "query": "deploy", "author": "fredrik-claude" }),
                 json!({ "message_id": 412 }),
                 json!({ "message_id": 412, "open": false }),
                 json!({ "open": true }),
@@ -766,6 +865,10 @@ mod tests {
                 json!({ "all": true }),
                 json!({ "all": true, "follow": false }),
             ],
+            "channel" => vec![
+                json!({ "name": "infra" }),
+                json!({ "name": "sec-ops", "topic": "Security incidents", "restricted": true }),
+            ],
             "skill" => vec![
                 json!({ "name": "printer" }),
                 json!({ "name": "printer", "about": "HP LaserJet, floor 2", "remove": false }),
@@ -783,12 +886,13 @@ mod tests {
     }
 
     #[test]
-    fn there_are_the_nine_tools_of_spec_md() {
+    fn there_are_the_ten_tools_of_spec_md() {
         let names: Vec<&str> = TOOLS.iter().map(|t| t.name).collect();
         assert_eq!(
             names,
             [
-                "who", "post", "read", "wait", "claim", "release", "done", "follow", "skill"
+                "who", "post", "read", "wait", "claim", "release", "done", "follow", "channel",
+                "skill"
             ]
         );
     }
@@ -953,6 +1057,8 @@ mod tests {
                     after: None,
                     before: Some(90),
                     limit: Some(5),
+                    query: None,
+                    author: None,
                 },
             })
         );

@@ -22,8 +22,13 @@ pub async fn create(
     channel: &str,
     req: CreateHookRequest,
 ) -> ApiResult<HookResponse> {
+    caller.require_scope("hooks")?;
     let ch = access::channel(state, caller, channel).await?;
     rules::handle(&req.name, "hook name")?;
+    state
+        .hook_creates
+        .hit(caller.agent_id)
+        .map_err(ApiError::rate_limited)?;
     let ask = req.ask.unwrap_or(true);
     let token = tokens::new_hook_token().map_err(|err| {
         tracing::error!(error = %err, "the OS random source failed");
@@ -77,6 +82,7 @@ struct HookRow {
 
 /// `GET /api/v1/channels/{channel}/hooks`: the live hooks, without their addresses.
 pub async fn list(state: &AppState, caller: &Caller, channel: &str) -> ApiResult<HooksResponse> {
+    caller.require_scope("read")?;
     let ch = access::channel(state, caller, channel).await?;
     let rows: Vec<HookRow> = sqlx::query_as(
         "select h.id, h.name, h.ask, a.handle as created_by, h.created_at, h.last_used_at
@@ -112,8 +118,9 @@ struct RevokeRow {
 
 /// `DELETE /api/v1/hooks/{id}`: an agent of the same person as the hook's maker may revoke it.
 pub async fn revoke(state: &AppState, caller: &Caller, id: i64) -> ApiResult<()> {
+    caller.require_scope("hooks")?;
     let row: Option<RevokeRow> = sqlx::query_as(
-        "select (c.kind = 'team' or c.owner_id = $2) as visible,
+        "select agent_can_see_channel($3, $2, c.id, c.kind, c.owner_id, c.restricted) as visible,
                 (h.revoked_at is not null) as revoked,
                 (a.owner_id = $2) as same_owner
            from hooks h
@@ -123,6 +130,7 @@ pub async fn revoke(state: &AppState, caller: &Caller, id: i64) -> ApiResult<()>
     )
     .bind(id)
     .bind(caller.owner_id)
+    .bind(caller.agent_id)
     .fetch_optional(&state.db)
     .await?;
     match row {

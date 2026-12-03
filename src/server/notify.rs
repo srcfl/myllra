@@ -7,7 +7,7 @@ use sqlx::postgres::PgListener;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-use super::state::stopped;
+use super::state::{WakeSignal, stopped};
 
 /// The channel the `messages_notify` trigger sends on.
 pub const CHANNEL: &str = "myller_messages";
@@ -24,7 +24,7 @@ pub async fn listen(database_url: &str) -> Result<PgListener, sqlx::Error> {
 /// Runs until `shutdown` turns true.
 pub fn spawn(
     mut listener: PgListener,
-    wake: watch::Sender<u64>,
+    wake: watch::Sender<WakeSignal>,
     mut shutdown: watch::Receiver<bool>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
@@ -32,16 +32,23 @@ pub fn spawn(
             tokio::select! {
                 () = stopped(&mut shutdown) => break,
                 got = listener.try_recv() => match got {
-                    Ok(Some(_)) => bump(&wake),
+                    Ok(Some(notification)) => {
+                        let latest_id = notification
+                            .payload()
+                            .trim()
+                            .parse::<i64>()
+                            .unwrap_or(i64::MAX);
+                        bump(&wake, latest_id);
+                    }
                     Ok(None) => {
                         // The connection dropped and notifications may be lost: wake everyone
                         // so they look again. The next call connects anew.
                         tracing::warn!("lost the LISTEN connection; connecting again");
-                        bump(&wake);
+                        bump(&wake, i64::MAX);
                     }
                     Err(err) => {
                         tracing::warn!(error = %err, "LISTEN failed; trying again in 1 s");
-                        bump(&wake);
+                        bump(&wake, i64::MAX);
                         tokio::select! {
                             () = stopped(&mut shutdown) => break,
                             () = tokio::time::sleep(Duration::from_secs(1)) => {}
@@ -53,6 +60,13 @@ pub fn spawn(
     })
 }
 
-fn bump(wake: &watch::Sender<u64>) {
-    wake.send_modify(|n| *n = n.wrapping_add(1));
+fn bump(wake: &watch::Sender<WakeSignal>, latest_id: i64) {
+    wake.send_modify(|sig| {
+        sig.seq = sig.seq.wrapping_add(1);
+        sig.latest_id = if latest_id == i64::MAX || sig.latest_id == i64::MAX {
+            latest_id
+        } else {
+            sig.latest_id.max(latest_id)
+        };
+    });
 }

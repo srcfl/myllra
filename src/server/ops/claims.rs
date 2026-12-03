@@ -40,7 +40,7 @@ returning message_id
 const OPEN_FOR_CALLER: &str = "
 m.ask and m.redacted_at is null
 and not exists (select 1 from claims d where d.message_id = m.id and d.done_at is not null)
-and (ch.kind = 'team' or ch.owner_id = $2)
+and agent_can_see_channel($1, $2, ch.id, ch.kind, ch.owner_id, ch.restricted)
 and (ch.kind = 'own'
      or $1 = any(m.mention_agents) or $2 = any(m.mention_persons)
      or session_has_skill($1, $3, m.mention_skills)
@@ -63,6 +63,7 @@ pub async fn claim(
     id: i64,
     req: ClaimRequest,
 ) -> ApiResult<ClaimResponse> {
+    caller.require_scope("write")?;
     let ttl = rules::claim_seconds(req.ttl_seconds)?;
     let msg = access::message(state, caller, id).await?;
     if !msg.is_open_to_claims() {
@@ -115,6 +116,7 @@ pub async fn done(
     id: i64,
     req: DoneRequest,
 ) -> ApiResult<DoneResponse> {
+    caller.require_scope("write")?;
     let msg = access::message(state, caller, id).await?;
     if !msg.is_open_to_claims() {
         return Err(ApiError::not_an_ask());
@@ -204,6 +206,7 @@ pub async fn done(
 /// `POST /api/v1/messages/{id}/release`: drops a claim the caller's agent holds and that is not
 /// done. Anything else is 409 `conflict`.
 pub async fn release(state: &AppState, caller: &Caller, id: i64) -> ApiResult<()> {
+    caller.require_scope("write")?;
     access::message(state, caller, id).await?;
     let gone = sqlx::query(
         "delete from claims where message_id = $1 and agent_id = $2 and done_at is null",
@@ -226,6 +229,7 @@ pub async fn open(
     caller: &Caller,
     query: OpenQuery,
 ) -> ApiResult<MessagesResponse> {
+    caller.require_scope("read")?;
     let rows: Vec<MessageRow> = match query.channel {
         Some(name) => {
             let ch = access::channel(state, caller, &name).await?;

@@ -8,21 +8,23 @@
 
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use reqwest::Url;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::api::{
-    WEBHOOK_ID_HEADER, WEBHOOK_SIGNATURE_HEADER, WEBHOOK_TIMESTAMP_HEADER, WebhookDelivery,
-    webhook_signature,
+    WEBHOOK_ID_HEADER, WEBHOOK_SIGNATURE_512_HEADER, WEBHOOK_SIGNATURE_HEADER,
+    WEBHOOK_TIMESTAMP_HEADER, WebhookDelivery, webhook_signature, webhook_signature_512,
 };
+use crate::crypto::open_webhook_secret;
 
 use super::error::ApiResult;
-use super::ops::delivery::{self, RECHECK_EVERY, Reader};
+use super::ops::delivery::{self, Reader};
 use super::state::{AppState, stopped};
 
 /// Messages in one post at most.
@@ -34,11 +36,14 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const LEASE_SECONDS: f64 = 60.0;
 /// The pause after the first failure; it doubles after each one, up to [`MAX_PAUSE`].
 pub const FIRST_PAUSE: Duration = Duration::from_secs(5);
+const WEBHOOK_RECHECK_EVERY: Duration = FIRST_PAUSE;
 pub const MAX_PAUSE: Duration = Duration::from_secs(15 * 60);
 /// The longest address the server takes.
 pub const MAX_URL_CHARS: usize = 2000;
 /// A healthy webhook's session counts as seen this often even when nothing comes, so `who` lists it.
 const SEEN_EVERY_SECONDS: f64 = 600.0;
+/// Maximum concurrent outgoing webhook deliveries per server process.
+const MAX_CONCURRENT_DELIVERIES: usize = 16;
 
 /// How long to wait before the next try, after `failures` failures in a row.
 pub fn pause_after(failures: u32) -> Duration {
@@ -224,12 +229,14 @@ pub fn spawn(state: AppState, local: bool) -> JoinHandle<()> {
             }
         };
         let busy: Arc<Mutex<HashSet<i64>>> = Arc::default();
+        let permits = Arc::new(Semaphore::new(MAX_CONCURRENT_DELIVERIES));
         let again = Arc::new(Notify::new());
         let mut shutdown = state.shutdown.subscribe();
         let mut tasks = JoinSet::new();
         loop {
             // Subscribe before looking: a message that lands during the look still wakes us.
             let mut wake = state.wake.subscribe();
+            let wake_seq = wake.borrow().seq;
             while tasks.try_join_next().is_some() {}
             match due(&state).await {
                 Ok(ids) => {
@@ -242,16 +249,21 @@ pub fn spawn(state: AppState, local: bool) -> JoinHandle<()> {
                                 local,
                                 id,
                             };
-                            let (busy, again) = (busy.clone(), again.clone());
+                            let (busy, again, permits) =
+                                (busy.clone(), again.clone(), permits.clone());
                             tasks.spawn(async move {
+                                let _permit = permits.acquire_owned().await;
                                 if let Err(err) = job.run().await {
                                     tracing::warn!(webhook = id, error = %err.message, "a webhook round failed");
                                 }
                                 if let Ok(mut b) = busy.lock() {
                                     b.remove(&id);
                                 }
-                                // A message may have landed while this one was busy.
-                                again.notify_one();
+                                // Only re-notify if a new message arrived while this job ran;
+                                // otherwise an idle webhook would spin indefinitely.
+                                if job.state.wake.borrow().seq != wake_seq {
+                                    again.notify_one();
+                                }
                             });
                         }
                     }
@@ -261,7 +273,7 @@ pub fn spawn(state: AppState, local: bool) -> JoinHandle<()> {
             tokio::select! {
                 _ = wake.changed() => {}
                 () = again.notified() => {}
-                () = tokio::time::sleep(RECHECK_EVERY) => {}
+                () = tokio::time::sleep(WEBHOOK_RECHECK_EVERY) => {}
                 () = stopped(&mut shutdown) => break,
             }
         }
@@ -269,17 +281,23 @@ pub fn spawn(state: AppState, local: bool) -> JoinHandle<()> {
     })
 }
 
-/// Webhooks of live agents whose pause is over and that no process holds.
+/// Webhooks of live agents whose pause is over, that no process holds, and that either have
+/// undelivered messages above their session cursor or need a periodic `last_seen_at` heartbeat.
 async fn due(state: &AppState) -> ApiResult<Vec<i64>> {
     Ok(sqlx::query_scalar(
         "select w.id from webhooks w
            join agents a on a.id = w.agent_id
            join persons p on p.id = a.owner_id
+           left join cursors c on c.agent_id = w.agent_id and c.session = w.session
           where a.removed_at is null and p.removed_at is null
             and (w.next_try_at is null or w.next_try_at <= now())
             and (w.leased_until is null or w.leased_until <= now())
+            and (c.acked_id is null
+                 or c.acked_id < (select coalesce(max(id), 0) from messages)
+                 or (w.failures = 0 and c.last_seen_at < now() - make_interval(secs => $1)))
           order by w.id",
     )
+    .bind(SEEN_EVERY_SECONDS)
     .fetch_all(&state.db)
     .await?)
 }
@@ -362,9 +380,13 @@ impl Job {
     /// One signed post. `Err` holds the reason for `last_error`.
     async fn post(&self, hook: &Leased, body: &WebhookDelivery) -> Result<(), String> {
         let url = check_url(&hook.url, self.local)?;
+        let aad = format!("webhook:{}:{}", hook.agent_id, hook.session);
+        let secret = open_webhook_secret(self.state.cipher.as_ref(), &hook.secret, aad.as_bytes())
+            .map_err(|_| "could not decrypt the webhook secret".to_owned())?;
         let bytes = serde_json::to_vec(body).map_err(|_| "could not write the body".to_owned())?;
         let timestamp = chrono::Utc::now().timestamp();
-        let signature = webhook_signature(&hook.secret, timestamp, &bytes);
+        let signature = webhook_signature(&secret, timestamp, &bytes);
+        let signature_512 = webhook_signature_512(&secret, timestamp, &bytes);
         let answer = self
             .client
             .post(url)
@@ -372,14 +394,23 @@ impl Job {
             .header(WEBHOOK_ID_HEADER, self.id.to_string())
             .header(WEBHOOK_TIMESTAMP_HEADER, timestamp.to_string())
             .header(WEBHOOK_SIGNATURE_HEADER, signature)
+            .header(WEBHOOK_SIGNATURE_512_HEADER, signature_512)
             .body(bytes)
             .send()
             .await
             .map_err(|err| reason(&err))?;
         let status = answer.status();
         if status.is_success() {
+            self.state
+                .metrics
+                .webhook_deliveries
+                .fetch_add(1, Ordering::Relaxed);
             Ok(())
         } else {
+            self.state
+                .metrics
+                .webhook_failures
+                .fetch_add(1, Ordering::Relaxed);
             Err(format!("HTTP {}", status.as_u16()))
         }
     }

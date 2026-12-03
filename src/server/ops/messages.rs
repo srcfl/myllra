@@ -20,6 +20,7 @@ pub async fn post(
     channel: &str,
     req: PostRequest,
 ) -> ApiResult<PostResponse> {
+    caller.require_scope("write")?;
     let ch = access::channel(state, caller, channel).await?;
     rules::text(&req.text)?;
     let client_id = rules::client_id(req.client_id)?;
@@ -106,21 +107,42 @@ pub async fn read(
     channel: &str,
     query: ReadQuery,
 ) -> ApiResult<MessagesResponse> {
+    caller.require_scope("read")?;
     let ch = access::channel(state, caller, channel).await?;
     let limit = rules::read_limit(query.limit)?;
+    let text_filter = query
+        .query
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(q) = text_filter {
+        rules::no_nul(q, "query")?;
+    }
+    let author_filter = query
+        .author
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(a) = author_filter {
+        rules::no_nul(a, "author")?;
+    }
     let order = if query.after.is_some() { "asc" } else { "desc" };
     let sql = format!(
         "{MESSAGE_SELECT}
           where m.channel_id = $1
             and m.id > coalesce($2::bigint, 0)
             and m.id < coalesce($3::bigint, 9223372036854775807)
+            and ($4::text is null or strpos(lower(m.text), lower($4)) > 0)
+            and ($5::text is null or a.handle = $5 or h.name = $5)
           order by m.id {order}
-          limit $4"
+          limit $6"
     );
     let rows: Vec<MessageRow> = sqlx::query_as(&sql)
         .bind(ch.id)
         .bind(query.after)
         .bind(query.before)
+        .bind(text_filter)
+        .bind(author_filter)
         .bind(i64::from(limit))
         .fetch_all(&state.db)
         .await?;
@@ -133,6 +155,7 @@ pub async fn read(
 
 /// `GET /api/v1/messages/{id}`: the message and its direct replies, oldest first.
 pub async fn get(state: &AppState, caller: &Caller, id: i64) -> ApiResult<MessageResponse> {
+    caller.require_scope("read")?;
     access::message(state, caller, id).await?;
     let message = render::message_by_id(&state.db, id).await?;
     let sql = format!("{MESSAGE_SELECT} where m.reply_to = $1 order by m.id limit $2");

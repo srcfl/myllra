@@ -18,6 +18,7 @@ pub mod limits;
 pub mod mcp;
 pub mod mentions;
 pub mod notify;
+pub mod oauth;
 pub mod ops;
 pub mod outgoing;
 pub mod rules;
@@ -29,15 +30,23 @@ use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
+use axum::extract::connect_info::Connected;
+use axum::serve::{IncomingStream, Listener};
 use sqlx::PgPool;
 use sqlx::migrate::Migrator;
 use sqlx::postgres::PgPoolOptions;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
+use tokio_rustls::TlsAcceptor;
+use tokio_rustls::server::TlsStream;
 
 pub use auth::Caller;
 pub use error::{ApiError, ApiResult};
-pub use state::AppState;
+pub use state::{AppState, WakeSignal};
+
+use crate::crypto::{self, MIN_ENCRYPTION_KEY_CHARS, SecretCipher};
+use limits::DEFAULT_AUTH_FAIL_PER_MINUTE;
 
 /// The migrations, built into the binary.
 pub static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
@@ -54,9 +63,12 @@ const POOL_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(10);
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(8);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 
+pub const DEFAULT_OAUTH_MAX_TOKEN_AGE_SECS: u64 = 3600;
+
 /// What the server needs to run. `from_env` reads it from the environment (SPEC.md, "Config").
 ///
-/// `Debug` is written by hand: it hides the admin token and the database password.
+/// `Debug` is written by hand: it hides the admin token, encryption key, OAuth secret, and the
+/// database password.
 #[derive(Clone)]
 pub struct Config {
     pub database_url: String,
@@ -71,6 +83,61 @@ pub struct Config {
     /// Webhooks may use `http` and reach this machine and private networks. For tests and for a
     /// server that only its own machine uses.
     pub webhooks_local: bool,
+    /// Master key for AES-256-GCM at-rest encryption of webhook signing secrets (`MYLLER_ENCRYPTION_KEY`).
+    pub encryption_key: Option<String>,
+    /// Optional PEM certificate path for direct PQC-TLS (`MYLLER_TLS_CERT`).
+    pub tls_cert: Option<String>,
+    /// Optional PEM private key path for direct PQC-TLS (`MYLLER_TLS_KEY`).
+    pub tls_key: Option<String>,
+    /// Require TLS 1.3 only when direct TLS is enabled (`MYLLER_TLS_13_ONLY`).
+    pub tls_13_only: bool,
+    /// Honor `X-Forwarded-For` for IP auth-failure rate limiting (`MYLLER_TRUST_PROXY`).
+    pub trust_proxy: bool,
+    /// Additional allowed browser `Origin` headers for `/mcp` (`MYLLER_ALLOWED_ORIGINS`).
+    pub allowed_origins: Vec<String>,
+    /// Maximum failed auth attempts per IP per minute (`MYLLER_AUTH_FAIL_LIMIT`).
+    pub auth_fail_limit: usize,
+    /// OAuth 2.1 issuer URL (`MYLLER_OAUTH_ISSUER`). Enables OAuth when set.
+    pub oauth_issuer: Option<String>,
+    /// Explicit JWKS URL (`MYLLER_OAUTH_JWKS_URL`), else discovered from issuer.
+    pub oauth_jwks_url: Option<String>,
+    /// Optional RFC 7662 opaque token introspection endpoint (`MYLLER_OAUTH_INTROSPECTION_URL`).
+    pub oauth_introspection_url: Option<String>,
+    /// Optional introspection client ID (`MYLLER_OAUTH_CLIENT_ID`).
+    pub oauth_client_id: Option<String>,
+    /// Optional introspection client secret (`MYLLER_OAUTH_CLIENT_SECRET`).
+    pub oauth_client_secret: Option<String>,
+    /// Expected OAuth `aud` / RFC 8707 `resource` (`MYLLER_OAUTH_AUDIENCE`).
+    pub oauth_audience: Option<String>,
+    /// Maximum `exp - iat` lifetime for OAuth JWTs (`MYLLER_OAUTH_MAX_TOKEN_AGE_SECS`).
+    pub oauth_max_token_age_secs: u64,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            database_url: String::new(),
+            bind: SocketAddr::from(([0, 0, 0, 0], DEFAULT_PORT)),
+            admin_token: None,
+            public_url: format!("http://localhost:{DEFAULT_PORT}"),
+            pool_size: None,
+            webhooks_local: false,
+            encryption_key: None,
+            tls_cert: None,
+            tls_key: None,
+            tls_13_only: false,
+            trust_proxy: false,
+            allowed_origins: Vec::new(),
+            auth_fail_limit: DEFAULT_AUTH_FAIL_PER_MINUTE,
+            oauth_issuer: None,
+            oauth_jwks_url: None,
+            oauth_introspection_url: None,
+            oauth_client_id: None,
+            oauth_client_secret: None,
+            oauth_audience: None,
+            oauth_max_token_age_secs: DEFAULT_OAUTH_MAX_TOKEN_AGE_SECS,
+        }
+    }
 }
 
 impl std::fmt::Debug for Config {
@@ -85,7 +152,26 @@ impl std::fmt::Debug for Config {
             .field("public_url", &self.public_url)
             .field("pool_size", &self.pool_size)
             .field("webhooks_local", &self.webhooks_local)
+            .field(
+                "encryption_key",
+                &self.encryption_key.as_ref().map(|_| "[hidden]"),
+            )
+            .field("tls_cert", &self.tls_cert)
+            .field("tls_13_only", &self.tls_13_only)
+            .field("trust_proxy", &self.trust_proxy)
+            .field("allowed_origins", &self.allowed_origins)
+            .field("auth_fail_limit", &self.auth_fail_limit)
+            .field("oauth_issuer", &self.oauth_issuer)
+            .field("oauth_audience", &self.oauth_audience)
             .finish()
+    }
+}
+
+fn bool_var(get: &impl Fn(&str) -> Option<String>, name: &str) -> anyhow::Result<bool> {
+    match get(name).as_deref() {
+        None | Some("" | "0" | "false") => Ok(false),
+        Some("1" | "true") => Ok(true),
+        Some(other) => bail!("{name} is {other:?}; set it to 1 or leave it out"),
     }
 }
 
@@ -96,38 +182,65 @@ impl Config {
 
     /// `from_env` with the environment passed in, so it can be tested.
     pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> anyhow::Result<Self> {
-        let database_url = get("DATABASE_URL")
-            .filter(|v| !v.is_empty())
+        let non_empty = |name: &str| get(name).filter(|v| !v.is_empty());
+        let database_url = non_empty("DATABASE_URL")
             .context("DATABASE_URL is not set; point it at the Postgres database")?;
-        let port = match get("PORT").filter(|v| !v.is_empty()) {
+        let port = match non_empty("PORT") {
             None => DEFAULT_PORT,
             Some(port) => port
                 .parse()
                 .with_context(|| format!("PORT is {port:?}; set it to a number from 0 to 65535"))?,
         };
-        let ip: IpAddr = match get("MYLLER_BIND").filter(|v| !v.is_empty()) {
+        let ip: IpAddr = match non_empty("MYLLER_BIND") {
             None => IpAddr::from([0, 0, 0, 0]),
             Some(bind) => bind
                 .parse()
                 .with_context(|| format!("MYLLER_BIND is {bind:?}; set it to an IP address"))?,
         };
-        let public_url = get("MYLLER_PUBLIC_URL")
-            .filter(|v| !v.is_empty())
+        let public_url = non_empty("MYLLER_PUBLIC_URL")
             .unwrap_or_else(|| format!("http://localhost:{port}"))
             .trim_end_matches('/')
             .to_owned();
         // Set but empty counts as not set, so a blank line in an env file switches it off.
-        let admin_token = get("MYLLER_ADMIN_TOKEN").filter(|v| !v.is_empty());
-        let pool_size = match get("MYLLER_DB_POOL").filter(|v| !v.is_empty()) {
+        let admin_token = non_empty("MYLLER_ADMIN_TOKEN");
+        let pool_size = match non_empty("MYLLER_DB_POOL") {
             None => None,
             Some(size) => Some(size.parse().with_context(|| {
                 format!("MYLLER_DB_POOL is {size:?}; set it to a whole number of connections")
             })?),
         };
-        let webhooks_local = match get("MYLLER_WEBHOOKS_LOCAL").as_deref() {
-            None | Some("" | "0" | "false") => false,
-            Some("1" | "true") => true,
-            Some(other) => bail!("MYLLER_WEBHOOKS_LOCAL is {other:?}; set it to 1 or leave it out"),
+        let webhooks_local = bool_var(&get, "MYLLER_WEBHOOKS_LOCAL")?;
+        let encryption_key = non_empty("MYLLER_ENCRYPTION_KEY");
+        let tls_cert = non_empty("MYLLER_TLS_CERT");
+        let tls_key = non_empty("MYLLER_TLS_KEY");
+        let tls_13_only = bool_var(&get, "MYLLER_TLS_13_ONLY")?;
+        let trust_proxy = bool_var(&get, "MYLLER_TRUST_PROXY")?;
+        let allowed_origins = non_empty("MYLLER_ALLOWED_ORIGINS")
+            .map(|raw| {
+                raw.split(',')
+                    .map(|s| s.trim().trim_end_matches('/').to_owned())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let auth_fail_limit = match non_empty("MYLLER_AUTH_FAIL_LIMIT") {
+            None => DEFAULT_AUTH_FAIL_PER_MINUTE,
+            Some(v) => v.parse().with_context(|| {
+                format!("MYLLER_AUTH_FAIL_LIMIT is {v:?}; set it to a whole number")
+            })?,
+        };
+        let oauth_issuer =
+            non_empty("MYLLER_OAUTH_ISSUER").map(|s| s.trim_end_matches('/').to_owned());
+        let oauth_jwks_url = non_empty("MYLLER_OAUTH_JWKS_URL");
+        let oauth_introspection_url = non_empty("MYLLER_OAUTH_INTROSPECTION_URL");
+        let oauth_client_id = non_empty("MYLLER_OAUTH_CLIENT_ID");
+        let oauth_client_secret = non_empty("MYLLER_OAUTH_CLIENT_SECRET");
+        let oauth_audience = non_empty("MYLLER_OAUTH_AUDIENCE");
+        let oauth_max_token_age_secs = match non_empty("MYLLER_OAUTH_MAX_TOKEN_AGE_SECS") {
+            None => DEFAULT_OAUTH_MAX_TOKEN_AGE_SECS,
+            Some(v) => v.parse().with_context(|| {
+                format!("MYLLER_OAUTH_MAX_TOKEN_AGE_SECS is {v:?}; set it to a whole number")
+            })?,
         };
         let config = Self {
             database_url,
@@ -136,6 +249,20 @@ impl Config {
             public_url,
             pool_size,
             webhooks_local,
+            encryption_key,
+            tls_cert,
+            tls_key,
+            tls_13_only,
+            trust_proxy,
+            allowed_origins,
+            auth_fail_limit,
+            oauth_issuer,
+            oauth_jwks_url,
+            oauth_introspection_url,
+            oauth_client_id,
+            oauth_client_secret,
+            oauth_audience,
+            oauth_max_token_age_secs,
         };
         config.check()?;
         Ok(config)
@@ -146,6 +273,9 @@ impl Config {
         if self.pool_size == Some(0) {
             bail!("MYLLER_DB_POOL is 0; the server needs at least 1 database connection");
         }
+        if self.auth_fail_limit == 0 {
+            bail!("MYLLER_AUTH_FAIL_LIMIT is 0; set it to at least 1");
+        }
         if let Some(token) = &self.admin_token
             && token.chars().count() < MIN_ADMIN_TOKEN_CHARS
         {
@@ -153,6 +283,17 @@ impl Config {
                 "MYLLER_ADMIN_TOKEN has fewer than {MIN_ADMIN_TOKEN_CHARS} characters; \
                  use a longer one, such as from `openssl rand -base64 32`"
             );
+        }
+        if let Some(key) = &self.encryption_key
+            && key.chars().count() < MIN_ENCRYPTION_KEY_CHARS
+        {
+            bail!(
+                "MYLLER_ENCRYPTION_KEY has fewer than {MIN_ENCRYPTION_KEY_CHARS} characters; \
+                 use a longer one, such as from `openssl rand -base64 32`"
+            );
+        }
+        if self.tls_cert.is_some() != self.tls_key.is_some() {
+            bail!("set both MYLLER_TLS_CERT and MYLLER_TLS_KEY, or leave both out");
         }
         Ok(())
     }
@@ -216,7 +357,17 @@ impl Running {
 
 /// Run the migrations, then listen. Returns once the socket is bound.
 pub async fn start(config: Config) -> anyhow::Result<Running> {
+    crypto::init_pqc_tls();
     config.check()?;
+    let cipher = config
+        .encryption_key
+        .as_deref()
+        .map(SecretCipher::from_secret)
+        .transpose()?;
+    let tls = match (&config.tls_cert, &config.tls_key) {
+        (Some(cert), Some(key)) => Some(crypto::load_tls_acceptor(cert, key, config.tls_13_only)?),
+        _ => None,
+    };
     let pool = PgPoolOptions::new()
         .max_connections(config.pool_size.unwrap_or(DEFAULT_POOL_SIZE))
         .acquire_timeout(POOL_ACQUIRE_TIMEOUT)
@@ -230,19 +381,45 @@ pub async fn start(config: Config) -> anyhow::Result<Running> {
     let listener = notify::listen(&config.database_url)
         .await
         .context("could not LISTEN for new messages")?;
-    let socket = tokio::net::TcpListener::bind(config.bind)
+    let socket = TcpListener::bind(config.bind)
         .await
         .with_context(|| format!("could not listen on {}", config.bind))?;
     let addr = socket.local_addr()?;
 
+    let oauth = match &config.oauth_issuer {
+        Some(issuer) => {
+            let audience = config
+                .oauth_audience
+                .clone()
+                .unwrap_or_else(|| format!("{}/mcp", config.public_url));
+            let validator = oauth::OAuthValidator::new(oauth::OAuthConfig {
+                issuer: issuer.clone(),
+                jwks_url: config.oauth_jwks_url,
+                introspection_url: config.oauth_introspection_url,
+                client_id: config.oauth_client_id,
+                client_secret: config.oauth_client_secret,
+                audience,
+                max_token_age_secs: config.oauth_max_token_age_secs,
+                public_url: config.public_url.clone(),
+            })?;
+            Some(std::sync::Arc::new(validator))
+        }
+        None => None,
+    };
+
     let (shutdown, _) = watch::channel(false);
-    let (wake, _) = watch::channel(0_u64);
+    let (wake, _) = watch::channel(WakeSignal::default());
     let notify = notify::spawn(listener, wake.clone(), shutdown.subscribe());
-    let state = AppState::new(
+    let state = AppState::with_options(
         pool.clone(),
         config.admin_token,
         config.public_url,
         config.webhooks_local,
+        cipher,
+        config.trust_proxy,
+        config.allowed_origins,
+        config.auth_fail_limit,
+        oauth,
         wake,
         shutdown.clone(),
     );
@@ -250,10 +427,28 @@ pub async fn start(config: Config) -> anyhow::Result<Running> {
     let app = http::router(state);
     let mut stop = shutdown.subscribe();
     let server = tokio::spawn(async move {
-        if let Err(err) = axum::serve(socket, app)
-            .with_graceful_shutdown(async move { state::stopped(&mut stop).await })
-            .await
-        {
+        let res = match tls {
+            Some(acceptor) => {
+                axum::serve(
+                    TlsListener {
+                        tcp: socket,
+                        acceptor,
+                    },
+                    app.into_make_service_with_connect_info::<PeerAddr>(),
+                )
+                .with_graceful_shutdown(async move { state::stopped(&mut stop).await })
+                .await
+            }
+            None => {
+                axum::serve(
+                    socket,
+                    app.into_make_service_with_connect_info::<PeerAddr>(),
+                )
+                .with_graceful_shutdown(async move { state::stopped(&mut stop).await })
+                .await
+            }
+        };
+        if let Err(err) = res {
             tracing::error!(error = %err, "the HTTP server failed");
         }
     });
@@ -265,6 +460,59 @@ pub async fn start(config: Config) -> anyhow::Result<Running> {
         outgoing,
         pool,
     })
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PeerAddr(pub SocketAddr);
+
+impl Connected<IncomingStream<'_, TcpListener>> for PeerAddr {
+    fn connect_info(target: IncomingStream<'_, TcpListener>) -> Self {
+        Self(*target.remote_addr())
+    }
+}
+
+impl Connected<IncomingStream<'_, TlsListener>> for PeerAddr {
+    fn connect_info(target: IncomingStream<'_, TlsListener>) -> Self {
+        Self(*target.remote_addr())
+    }
+}
+
+struct TlsListener {
+    tcp: TcpListener,
+    acceptor: TlsAcceptor,
+}
+
+impl Listener for TlsListener {
+    type Io = TlsStream<TcpStream>;
+    type Addr = SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        loop {
+            match self.tcp.accept().await {
+                Ok((stream, addr)) => {
+                    match tokio::time::timeout(Duration::from_secs(5), self.acceptor.accept(stream))
+                        .await
+                    {
+                        Ok(Ok(tls)) => return (tls, addr),
+                        Ok(Err(err)) => {
+                            tracing::debug!(error = %err, "TLS handshake failed");
+                        }
+                        Err(_) => {
+                            tracing::debug!("TLS handshake timed out");
+                        }
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "accept failed");
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        self.tcp.local_addr()
+    }
 }
 
 /// `myller serve`: `start` with the config from the environment, then run until SIGINT or SIGTERM.
@@ -416,12 +664,13 @@ mod tests {
             bind: "127.0.0.1:0".parse().unwrap(),
             admin_token: Some("x".repeat(40)),
             public_url: "http://localhost".to_owned(),
-            pool_size: None,
-            webhooks_local: false,
+            encryption_key: Some("k".repeat(40)),
+            ..Config::default()
         };
         let shown = format!("{c:?}");
         assert!(!shown.contains("topsecret"));
         assert!(!shown.contains(&"x".repeat(40)));
+        assert!(!shown.contains(&"k".repeat(40)));
         assert!(shown.contains("postgres://myller:***@db:5432/myller"));
     }
 

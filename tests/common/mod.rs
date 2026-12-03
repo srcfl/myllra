@@ -48,6 +48,7 @@ static SERVERS: Semaphore = Semaphore::const_new(6);
 pub const SERVER_POOL: u32 = 4;
 
 static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    myller::crypto::init_pqc_tls();
     reqwest::Client::builder()
         .timeout(Duration::from_secs(60))
         .build()
@@ -86,7 +87,17 @@ impl TestServer {
         Self::start_with(false).await
     }
 
+    /// A fresh database and a server customized by `customize(config)`.
+    pub async fn start_with_config(customize: impl FnOnce(&mut Config)) -> Self {
+        Self::start_inner(true, customize).await
+    }
+
     async fn start_with(admin: bool) -> Self {
+        Self::start_inner(admin, |_| {}).await
+    }
+
+    async fn start_inner(admin: bool, customize: impl FnOnce(&mut Config)) -> Self {
+        myller::crypto::init_pqc_tls();
         let slot = SERVERS
             .acquire()
             .await
@@ -100,7 +111,9 @@ impl TestServer {
             public_url: PUBLIC_URL.to_owned(),
             pool_size: Some(SERVER_POOL),
             webhooks_local: true,
+            ..Config::default()
         };
+        customize(&mut config);
         let running = server::start(config.clone())
             .await
             .expect("the server starts");

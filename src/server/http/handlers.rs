@@ -8,16 +8,16 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 
 use crate::api::{
-    AckRequest, AckResponse, AgentResponse, ChannelResponse, ChannelsResponse, ClaimRequest,
-    ClaimResponse, CreateAgentRequest, CreateChannelRequest, CreateHookRequest, CreateKeyRequest,
-    CreatePersonRequest, CreateWebhookRequest, DoneRequest, HookResponse, HooksResponse,
-    KeyResponse, KeysResponse, Me, MessageResponse, MessagesResponse, OpenQuery, PersonResponse,
-    PostRequest, ReadQuery, SetSkillRequest, SkillsResponse, StreamQuery, WaitQuery, WaitResponse,
-    WebhookResponse, WebhooksResponse, Who, WhoQuery,
+    AckRequest, AckResponse, AgentResponse, AuditResponse, ChannelResponse, ChannelsResponse,
+    ClaimRequest, ClaimResponse, CreateAgentRequest, CreateChannelRequest, CreateHookRequest,
+    CreateKeyRequest, CreatePersonRequest, CreateWebhookRequest, DoneRequest, HookResponse,
+    HooksResponse, KeyResponse, KeysResponse, Me, MessageResponse, MessagesResponse, OpenQuery,
+    PersonResponse, PostRequest, ReadQuery, SetScopesRequest, SetSkillRequest, SkillsResponse,
+    StreamQuery, WaitQuery, WaitResponse, WebhookResponse, WebhooksResponse, Who, WhoQuery,
 };
 
-use super::super::auth::{Admin, Caller};
-use super::super::error::ApiResult;
+use super::super::auth::{self, Admin, Caller, ClientIp};
+use super::super::error::{ApiError, ApiResult};
 use super::super::ops;
 use super::super::state::AppState;
 use super::extract::{Body, Json, OptionalJson, Path, Query};
@@ -31,6 +31,15 @@ fn created<T: serde::Serialize>(body: T) -> Response {
 pub async fn healthz(State(state): State<AppState>) -> ApiResult<Response> {
     ops::health(&state).await?;
     Ok(JsonBody(serde_json::json!({ "ok": true })).into_response())
+}
+
+pub async fn oauth_protected_resource(State(state): State<AppState>) -> ApiResult<Response> {
+    let Some(oauth) = &state.oauth else {
+        return Err(ApiError::not_found(
+            "OAuth 2.1 is not enabled on this server.",
+        ));
+    };
+    Ok(JsonBody(oauth.metadata()).into_response())
 }
 
 pub async fn me(State(state): State<AppState>, caller: Caller) -> Answer<Me> {
@@ -231,6 +240,10 @@ pub async fn stream(
     headers: axum::http::HeaderMap,
 ) -> ApiResult<Response> {
     use axum::response::sse::{Event, KeepAlive, Sse};
+    let guard = state
+        .streams
+        .acquire(caller.agent_id)
+        .ok_or_else(|| ApiError::rate_limited(10))?;
     // A Last-Event-ID that is not a number is ignored, as if the client sent none.
     let last_event_id = headers
         .get("last-event-id")
@@ -238,13 +251,11 @@ pub async fn stream(
         .and_then(|v| v.trim().parse::<i64>().ok());
     let start = ops::delivery::open_stream(&state, &caller, last_event_id).await?;
     let (tx, rx) = tokio::sync::mpsc::channel(64);
-    tokio::spawn(ops::delivery::run_stream(
-        state.clone(),
-        caller,
-        start,
-        query.ack.unwrap_or(false),
-        tx,
-    ));
+    tokio::spawn(async move {
+        let _guard = guard;
+        ops::delivery::run_stream(state.clone(), caller, start, query.ack.unwrap_or(false), tx)
+            .await;
+    });
     let events = futures_util::stream::unfold(rx, |mut rx| async move {
         let message = rx.recv().await?;
         // A Message always turns into JSON; the text escapes its own line breaks.
@@ -293,11 +304,21 @@ pub struct IncomingQuery {
 
 pub async fn incoming(
     State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
     Path(token): Path<String>,
     Query(query): Query<IncomingQuery>,
     Body(body): Body,
 ) -> ApiResult<Response> {
-    let answer = ops::hooks::post(&state, &token, query.key, &body).await?;
+    let answer = match ops::hooks::post(&state, &token, query.key, &body).await {
+        Ok(answer) => answer,
+        Err(err) if err.status == StatusCode::NOT_FOUND => {
+            if let Some(limited) = auth::record_auth_failure(&state, ip) {
+                return Err(limited);
+            }
+            return Err(err);
+        }
+        Err(err) => return Err(err),
+    };
     Ok(if answer.duplicate {
         JsonBody(answer).into_response()
     } else {
@@ -374,4 +395,48 @@ pub async fn admin_redact(
 ) -> ApiResult<StatusCode> {
     ops::admin::redact(&state, admin, id).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn admin_set_scopes(
+    State(state): State<AppState>,
+    admin: Admin,
+    Path(handle): Path<String>,
+    Json(req): Json<SetScopesRequest>,
+) -> ApiResult<StatusCode> {
+    ops::admin::set_agent_scopes(&state, admin, &handle, req).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn admin_add_channel_member(
+    State(state): State<AppState>,
+    admin: Admin,
+    Path((channel, agent)): Path<(String, String)>,
+) -> ApiResult<StatusCode> {
+    ops::admin::set_channel_member(&state, admin, &channel, &agent, true).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn admin_remove_channel_member(
+    State(state): State<AppState>,
+    admin: Admin,
+    Path((channel, agent)): Path<(String, String)>,
+) -> ApiResult<StatusCode> {
+    ops::admin::set_channel_member(&state, admin, &channel, &agent, false).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn admin_audit(State(state): State<AppState>, admin: Admin) -> Answer<AuditResponse> {
+    Ok(JsonBody(ops::admin::audit(&state, admin).await?))
+}
+
+pub async fn admin_metrics(State(state): State<AppState>, admin: Admin) -> Response {
+    let body = ops::admin::metrics(&state, admin);
+    (
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )],
+        body,
+    )
+        .into_response()
 }

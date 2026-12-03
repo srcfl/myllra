@@ -4,5 +4,6 @@ use std::process::ExitCode;
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    myller::crypto::init_pqc_tls();
     myller::cli::run().await
 }

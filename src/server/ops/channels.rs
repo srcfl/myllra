@@ -10,7 +10,7 @@ use super::super::auth::Caller;
 use super::super::error::{ApiError, ApiResult, is_unique_violation};
 use super::super::rules::{self, MAX_TOPIC_CHARS};
 use super::super::state::AppState;
-use super::access;
+use super::{access, messages};
 
 #[derive(sqlx::FromRow)]
 struct ChannelRow {
@@ -20,19 +20,22 @@ struct ChannelRow {
     following: bool,
     last_message_id: Option<i64>,
     last_message_at: Option<DateTime<Utc>>,
+    restricted: bool,
 }
 
-/// `GET /api/v1/channels`: the team channels and the caller's own, by name.
+/// `GET /api/v1/channels`: the team channels the caller can see and the caller's own, by name.
 pub async fn list(state: &AppState, caller: &Caller) -> ApiResult<ChannelsResponse> {
+    caller.require_scope("read")?;
     let rows: Vec<ChannelRow> = sqlx::query_as(
         "select c.name, c.kind, c.topic,
                 (c.kind = 'own' or agent_follows($1, c.id, c.kind)) as following,
-                last.id as last_message_id, last.created_at as last_message_at
+                last.id as last_message_id, last.created_at as last_message_at,
+                c.restricted
            from channels c
            left join lateral (select m.id, m.created_at from messages m
                                where m.channel_id = c.id
                                order by m.id desc limit 1) last on true
-          where c.kind = 'team' or c.owner_id = $2
+          where agent_can_see_channel($1, $2, c.id, c.kind, c.owner_id, c.restricted)
           order by c.name",
     )
     .bind(caller.agent_id)
@@ -48,6 +51,7 @@ pub async fn list(state: &AppState, caller: &Caller) -> ApiResult<ChannelsRespon
             following: r.following,
             last_message_id: r.last_message_id,
             last_message_at: r.last_message_at,
+            restricted: r.restricted,
         })
         .collect();
     Ok(ChannelsResponse { channels })
@@ -59,21 +63,30 @@ pub async fn create(
     caller: &Caller,
     req: CreateChannelRequest,
 ) -> ApiResult<ChannelResponse> {
+    caller.require_scope("channels")?;
     rules::team_channel_name(&req.name)?;
     let topic = req.topic.unwrap_or_default();
     rules::bounded_text(&topic, MAX_TOPIC_CHARS, "topic", false)?;
+    messages::refuse_secrets(&topic)?;
+    state
+        .channel_creates
+        .hit(caller.agent_id)
+        .map_err(ApiError::rate_limited)?;
+    let mut tx = state.db.begin().await?;
     // An agent that follows every team channel follows this one from the start.
-    let inserted: Result<bool, sqlx::Error> = sqlx::query_scalar(
-        "insert into channels (name, kind, topic, created_by) values ($1, 'team', $2, $3)
-         returning agent_follows($3, id, kind)",
+    let inserted: Result<(i64, bool), sqlx::Error> = sqlx::query_as(
+        "insert into channels (name, kind, topic, created_by, restricted)
+         values ($1, 'team', $2, $3, $4)
+         returning id, agent_follows($3, id, kind)",
     )
     .bind(&req.name)
     .bind(&topic)
     .bind(caller.agent_id)
-    .fetch_one(&state.db)
+    .bind(req.restricted)
+    .fetch_one(&mut *tx)
     .await;
-    let following = match inserted {
-        Ok(following) => following,
+    let (channel_id, following) = match inserted {
+        Ok(row) => row,
         Err(err) if is_unique_violation(&err) => {
             return Err(ApiError::conflict(format!(
                 "A channel named \"{}\" exists; pick another name.",
@@ -82,6 +95,17 @@ pub async fn create(
         }
         Err(err) => return Err(err.into()),
     };
+    if req.restricted {
+        sqlx::query(
+            "insert into channel_members (channel_id, agent_id) values ($1, $2)
+             on conflict do nothing",
+        )
+        .bind(channel_id)
+        .bind(caller.agent_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
     Ok(ChannelResponse {
         channel: ChannelInfo {
             name: req.name,
@@ -90,6 +114,7 @@ pub async fn create(
             following,
             last_message_id: None,
             last_message_at: None,
+            restricted: req.restricted,
         },
     })
 }
@@ -97,6 +122,7 @@ pub async fn create(
 /// `PUT` (`on` true) or `DELETE` (`on` false) `/api/v1/channels/{channel}/follow`. Doing it twice
 /// is fine. The own channel needs no follow, so it is left as it is.
 pub async fn follow(state: &AppState, caller: &Caller, channel: &str, on: bool) -> ApiResult<()> {
+    caller.require_scope("read")?;
     let ch = access::channel(state, caller, channel).await?;
     if ch.kind == ChannelKind::Own {
         return Ok(());
@@ -118,6 +144,7 @@ pub async fn follow(state: &AppState, caller: &Caller, channel: &str, on: bool) 
 /// channel, channels made later included, or stops. Doing it twice is fine. A follow of one channel
 /// stays as it was, so after `DELETE` the agent still follows the channels it followed by name.
 pub async fn follow_all(state: &AppState, caller: &Caller, on: bool) -> ApiResult<()> {
+    caller.require_scope("read")?;
     sqlx::query("update agents set follows_all = $2 where id = $1")
         .bind(caller.agent_id)
         .bind(on)

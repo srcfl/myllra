@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 
 const TARGETS: [&str; 4] = [
     "aarch64-apple-darwin",
@@ -43,6 +43,16 @@ case "$1 $2" in
     for file in $files; do
         cp "$RELEASES/$tag/$file" "$dir/" || exit 1
     done
+    ;;
+"attestation verify")
+    if [ "$3" = "--help" ]; then
+        echo "Verify attestation"
+        exit 0
+    fi
+    if [ "${ATTESTATION_FAIL:-0}" = "1" ]; then
+        echo "attestation mismatch" >&2
+        exit 1
+    fi
     ;;
 *)
     echo "the stand-in gh does not know: $*" >&2
@@ -99,23 +109,30 @@ impl Machine {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    /// The release `v<version>`: four files that each print their version and target, and
-    /// `SHA256SUMS` as `sha256sum` writes it.
+    /// The release `v<version>`: four files that each print their version and target, plus
+    /// `SHA256SUMS` and `SHA512SUMS`.
     fn release(&self, version: &str) {
         let dir = self.root.join("releases").join(format!("v{version}"));
         fs::create_dir_all(&dir).unwrap();
-        let mut sums = String::new();
+        let mut sums256 = String::new();
+        let mut sums512 = String::new();
         for target in TARGETS {
             let name = format!("myller-{version}-{target}");
             let text = format!("#!/bin/sh\necho \"myller {version}\"\n# {target}\n");
             fs::write(dir.join(&name), &text).unwrap();
-            let sum: String = Sha256::digest(text.as_bytes())
+            let sum256: String = Sha256::digest(text.as_bytes())
                 .iter()
                 .map(|byte| format!("{byte:02x}"))
                 .collect();
-            sums.push_str(&format!("{sum}  {name}\n"));
+            let sum512: String = Sha512::digest(text.as_bytes())
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            sums256.push_str(&format!("{sum256}  {name}\n"));
+            sums512.push_str(&format!("{sum512}  {name}\n"));
         }
-        fs::write(dir.join("SHA256SUMS"), sums).unwrap();
+        fs::write(dir.join("SHA256SUMS"), sums256).unwrap();
+        fs::write(dir.join("SHA512SUMS"), sums512).unwrap();
     }
 
     fn home(&self) -> PathBuf {
@@ -381,4 +398,44 @@ fn the_readme_the_script_and_the_mcp_instructions_give_the_same_line() {
     assert!(include_str!("../README.md").contains(line));
     assert!(include_str!("../install.sh").contains(line));
     assert!(myller::server::mcp::INSTRUCTIONS.contains(&format!("`{line}`")));
+}
+
+#[test]
+fn sha512_tamper_and_attestation_failures_abort_install() {
+    let machine = Machine::new("Linux", "x86_64", &["v0.3.0"]);
+    fs::write(
+        machine.root.join("releases/v0.3.0/SHA512SUMS"),
+        "0000  myller-0.3.0-x86_64-unknown-linux-musl\n",
+    )
+    .unwrap();
+    let run = machine.install(&[]);
+    assert!(
+        run.failure().contains("does not have the SHA-512 sum"),
+        "{}",
+        run.stderr()
+    );
+    assert!(!machine.installed().exists());
+
+    let machine = Machine::new("Linux", "x86_64", &["v0.3.0"]);
+    let run = machine.install(&[("ATTESTATION_FAIL", "1")]);
+    assert!(
+        run.failure()
+            .contains("build provenance attestation failed"),
+        "{}",
+        run.stderr()
+    );
+    assert!(!machine.installed().exists());
+
+    machine
+        .install(&[("ATTESTATION_FAIL", "1"), ("MYLLER_SKIP_ATTESTATION", "1")])
+        .ok();
+    assert!(machine.installed().is_file());
+}
+
+#[test]
+fn releases_without_sha512sums_still_install_via_sha256_and_attestation() {
+    let machine = Machine::new("Darwin", "arm64", &["v0.3.0"]);
+    fs::remove_file(machine.root.join("releases/v0.3.0/SHA512SUMS")).unwrap();
+    machine.install(&[]).ok();
+    assert!(machine.installed().is_file());
 }

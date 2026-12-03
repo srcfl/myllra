@@ -4,17 +4,26 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rand::TryRngCore;
 use rand::rngs::OsRng;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
+use zeroize::Zeroize;
 
 use crate::api::{AGENT_KEY_PREFIX, HOOK_TOKEN_PREFIX, WEBHOOK_SECRET_PREFIX};
 
 /// How many characters of a key the server keeps in the clear, to tell keys apart.
 pub const KEY_PREFIX_CHARS: usize = 14;
 
-/// A new secret, shown to its owner once. Its `Debug` hides the value, so it cannot reach a log.
+/// A new secret, shown to its owner once. Its `Debug` hides the value, so it cannot reach a log,
+/// and its memory is zeroized when dropped.
 pub struct Secret {
     pub value: String,
     pub hash: [u8; 32],
+}
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        self.value.zeroize();
+        self.hash.zeroize();
+    }
 }
 
 impl std::fmt::Debug for Secret {
@@ -57,6 +66,12 @@ fn new_secret(prefix: &str) -> Result<Secret, rand::rand_core::OsError> {
 /// The SHA-256 of a key or token, as the database keeps it.
 pub fn hash(value: &str) -> [u8; 32] {
     Sha256::digest(value.as_bytes()).into()
+}
+
+/// The CNSA 2.0 SHA-512 digest of a token, giving 256 bits of post-quantum collision/preimage
+/// resistance for constant-time admin token comparisons.
+pub fn hash_512(value: &str) -> [u8; 64] {
+    Sha512::digest(value.as_bytes()).into()
 }
 
 /// Random bytes for things that are not secrets but must not repeat, in URL-safe base64.

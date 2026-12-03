@@ -64,6 +64,7 @@ main() {
 
     gh release download "$tag" --repo "$repo" --dir "$tmp" --pattern "$file" --pattern SHA256SUMS ||
         fail "could not fetch $file and SHA256SUMS from the release $tag of $repo"
+    gh release download "$tag" --repo "$repo" --dir "$tmp" --pattern SHA512SUMS >/dev/null 2>&1 || true
 
     want=$(awk -v file="$file" '$2 == file { print $1 }' "$tmp/SHA256SUMS")
     [ -n "$want" ] || fail "SHA256SUMS of the release $tag does not list $file; nothing was installed"
@@ -75,6 +76,36 @@ main() {
     got=${got%% *}
     [ "$got" = "$want" ] ||
         fail "$file does not have the SHA-256 sum that SHA256SUMS gives it; nothing was installed"
+
+    if [ -f "$tmp/SHA512SUMS" ]; then
+        want512=$(awk -v file="$file" '$2 == file { print $1 }' "$tmp/SHA512SUMS")
+        [ -n "$want512" ] || fail "SHA512SUMS of the release $tag does not list $file; nothing was installed"
+        if command -v sha512sum >/dev/null 2>&1; then
+            got512=$(sha512sum "$tmp/$file")
+        else
+            got512=$(shasum -a 512 "$tmp/$file")
+        fi
+        got512=${got512%% *}
+        [ "$got512" = "$want512" ] ||
+            fail "$file does not have the SHA-512 sum that SHA512SUMS gives it; nothing was installed"
+    fi
+
+    if [ "${MYLLER_SKIP_ATTESTATION:-0}" != "1" ]; then
+        if gh attestation verify --help >/dev/null 2>&1; then
+            if ! attest_err=$(gh attestation verify "$tmp/$file" --repo "$repo" 2>&1); then
+                fail "build provenance attestation failed for $file ($attest_err; set MYLLER_SKIP_ATTESTATION=1 to override); nothing was installed"
+            fi
+        else
+            echo "warning: gh does not support 'attestation verify'; skipping build provenance check" >&2
+        fi
+    fi
+
+    if [ "$(uname -s)" = "Darwin" ] && command -v codesign >/dev/null 2>&1; then
+        if file "$tmp/$file" 2>/dev/null | grep -q "Mach-O"; then
+            codesign --verify --strict "$tmp/$file" >/dev/null 2>&1 ||
+                fail "$file failed macOS code signature verification; nothing was installed"
+        fi
+    fi
 
     # Under a new name first, then moved into place: a myller that is running keeps the old file.
     mkdir -p "$dir"

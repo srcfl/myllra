@@ -23,12 +23,10 @@ pub fn noted<T>(answer: T) -> Noted<T> {
     Noted { note: NOTE, answer }
 }
 
-/// A success. The text is printed from the typed answer, so its fields keep their order.
+/// A success. The text is compact JSON from the typed answer (saving tokens for the model)
+/// while `structuredContent` holds the typed JSON value.
 pub fn success<T: Serialize>(answer: &T) -> Value {
-    match (
-        serde_json::to_string_pretty(answer),
-        serde_json::to_value(answer),
-    ) {
+    match (serde_json::to_string(answer), serde_json::to_value(answer)) {
         (Ok(text), Ok(structured)) => json!({
             "content": [{ "type": "text", "text": text }],
             "structuredContent": structured,
@@ -131,8 +129,8 @@ mod tests {
         );
         assert_eq!(got["content"][0]["type"], json!("text"));
         let text = got["content"][0]["text"].as_str().unwrap();
-        // Pretty, and in the order the type declares.
-        assert!(text.contains('\n'));
+        // Compact JSON, and in the order the type declares.
+        assert!(!text.contains('\n'));
         assert!(text.find("zebra").unwrap() < text.find("apple").unwrap());
         let reread: Value = serde_json::from_str(text).unwrap();
         assert_eq!(reread, got["structuredContent"]);
@@ -147,7 +145,7 @@ mod tests {
             json!({ "text": "hi" })
         );
         let text = got["content"][0]["text"].as_str().unwrap();
-        assert!(text.trim_start().starts_with("{\n  \"note\""));
+        assert!(text.trim_start().starts_with("{\"note\""));
     }
 
     #[test]

@@ -2,6 +2,8 @@
 # rust-toolchain.toml picks the compiler here too. Keep this image's Rust equal to it; if they
 # differ, rustup fetches the file's version during the build.
 FROM rust:1.95-slim-bookworm@sha256:d7482085ff5b415f84dba5647ae71606650bdef00db7aeb69f4b3d170c3e4082 AS build
+# cmake is needed to compile aws-lc-rs (post-quantum X25519MLKEM768 TLS + AES-256-GCM).
+RUN apt-get update && apt-get install -y --no-install-recommends cmake && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 # Its own layer, so what the toolchain file adds (rustfmt, clippy) is fetched once, not per change.
 COPY rust-toolchain.toml ./

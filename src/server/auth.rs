@@ -1,16 +1,38 @@
 //! Who is calling: an agent with a key, or the operator with the admin token.
 
-use axum::extract::FromRequestParts;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::atomic::Ordering;
+
+use axum::extract::{ConnectInfo, FromRequestParts};
 use axum::http::HeaderMap;
 use axum::http::header::AUTHORIZATION;
 use axum::http::request::Parts;
 use subtle::ConstantTimeEq;
 
-use crate::api::{DEFAULT_SESSION, SESSION_HEADER};
+use crate::api::{AGENT_HEADER, AGENT_KEY_PREFIX, SESSION_HEADER};
 
+use super::PeerAddr;
 use super::error::{ApiError, ApiResult};
 use super::state::AppState;
 use super::{rules, tokens};
+
+pub const DEFAULT_SCOPES: [&str; 4] = ["read", "write", "hooks", "channels"];
+
+pub fn default_scopes() -> Vec<String> {
+    DEFAULT_SCOPES.iter().map(|s| (*s).to_owned()).collect()
+}
+
+pub fn validate_scopes(scopes: &[String]) -> ApiResult<()> {
+    for scope in scopes {
+        if !DEFAULT_SCOPES.contains(&scope.as_str()) {
+            return Err(ApiError::invalid(format!(
+                "Unknown scope {scope:?}; allowed scopes are {}.",
+                DEFAULT_SCOPES.join(", ")
+            )));
+        }
+    }
+    Ok(())
+}
 
 /// An agent that showed a live key, and the session it speaks from. Every operation an agent can
 /// run takes one. Holds no secret, so its `Debug` is safe to log.
@@ -28,6 +50,20 @@ pub struct Caller {
     pub own_channel: String,
     pub key_id: i64,
     pub session: String,
+    pub scopes: Vec<String>,
+}
+
+impl Caller {
+    /// Checks whether this caller holds `scope`, returning `403 forbidden` if not.
+    pub fn require_scope(&self, scope: &str) -> ApiResult<()> {
+        if self.scopes.iter().any(|s| s == scope) {
+            Ok(())
+        } else {
+            Err(ApiError::forbidden(format!(
+                "This agent or token lacks the \"{scope}\" scope."
+            )))
+        }
+    }
 }
 
 #[derive(sqlx::FromRow)]
@@ -42,17 +78,96 @@ struct CallerRow {
     owner_name: String,
     own_channel_id: i64,
     own_channel: String,
+    scopes: Vec<String>,
 }
 
-/// REST: the key from `Authorization`, the session from `Myller-Session`.
+/// Extracts the caller's IP address for auth-failure rate limiting. Only honors
+/// `X-Forwarded-For` when `trust_proxy` is enabled.
+pub fn client_ip(headers: &HeaderMap, peer: Option<IpAddr>, trust_proxy: bool) -> IpAddr {
+    if trust_proxy
+        && let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok())
+        && let Some(first) = xff.split(',').next().map(str::trim)
+        && let Ok(ip) = first.parse::<IpAddr>()
+    {
+        return ip;
+    }
+    peer.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST))
+}
+
+fn peer_ip(parts: &Parts) -> Option<IpAddr> {
+    parts
+        .extensions
+        .get::<ConnectInfo<PeerAddr>>()
+        .map(|ci| ci.0.0.ip())
+        .or_else(|| {
+            parts
+                .extensions
+                .get::<ConnectInfo<SocketAddr>>()
+                .map(|ci| ci.0.ip())
+        })
+}
+
+/// Extractor for the caller's IP address, falling back to `127.0.0.1` in unit tests without
+/// `ConnectInfo`.
+#[derive(Debug, Clone, Copy)]
+pub struct ClientIp(pub IpAddr);
+
+impl FromRequestParts<AppState> for ClientIp {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> ApiResult<Self> {
+        Ok(Self(client_ip(
+            &parts.headers,
+            peer_ip(parts),
+            state.trust_proxy,
+        )))
+    }
+}
+
+/// Records an authentication failure (bad key, bad admin token, or unknown hook token) from `ip`.
+/// Returns `429 rate_limited` if the IP has already exceeded the limit.
+pub fn record_auth_failure(state: &AppState, ip: IpAddr) -> Option<ApiError> {
+    match state.auth_failures.hit(ip) {
+        Ok(()) => None,
+        Err(wait) => {
+            state
+                .metrics
+                .auth_rate_limited
+                .fetch_add(1, Ordering::Relaxed);
+            Some(ApiError::rate_limited(wait))
+        }
+    }
+}
+
+/// REST: the key or OAuth 2.1 bearer token from `Authorization`, the session from `Myller-Session`.
 pub async fn authenticate(state: &AppState, headers: &HeaderMap) -> ApiResult<Caller> {
-    let mut caller = caller_for_key(state, bearer(headers), DEFAULT_SESSION).await?;
-    caller.session = session_from_headers(headers)?;
-    Ok(caller)
+    let session = session_from_headers(headers)?;
+    authenticate_with_session(state, headers, &session).await
+}
+
+/// Authenticates using either a static `myller_sk_` agent key or (if configured) an OAuth 2.1
+/// bearer token, binding the given validated `session` label.
+pub async fn authenticate_with_session(
+    state: &AppState,
+    headers: &HeaderMap,
+    session: &str,
+) -> ApiResult<Caller> {
+    let token = bearer(headers);
+    if let (Some(tok), Some(oauth)) = (token, state.oauth.as_ref())
+        && !tok.starts_with(AGENT_KEY_PREFIX)
+    {
+        let agent_header = headers
+            .get(AGENT_HEADER)
+            .and_then(|v| std::str::from_utf8(v.as_bytes()).ok());
+        return oauth
+            .authenticate(&state.db, tok, agent_header, session)
+            .await;
+    }
+    caller_for_key(state, token, session).await
 }
 
 /// Finds the agent a key belongs to. The MCP layer works out the session its own way and calls
-/// this directly. A missing, unknown or revoked key, or a removed agent or person: 401.
+/// this directly. A missing, unknown, expired or revoked key, or a removed agent or person: 401.
 ///
 /// The key is found by its SHA-256 through the unique index. How long that takes depends only on
 /// the hash of what the caller sent, which says nothing about any real key.
@@ -68,13 +183,14 @@ pub async fn caller_for_key(
     let row: Option<CallerRow> = sqlx::query_as(
         "select k.id as key_id, a.id as agent_id, a.handle, a.name, a.kind,
                 p.id as owner_id, p.handle as owner_handle, p.name as owner_name,
-                c.id as own_channel_id, c.name as own_channel
+                c.id as own_channel_id, c.name as own_channel, a.scopes
            from agent_keys k
            join agents a on a.id = k.agent_id
            join persons p on p.id = a.owner_id
            join channels c on c.owner_id = p.id and c.kind = 'own'
           where k.hash = $1
             and k.revoked_at is null
+            and (k.expires_at is null or k.expires_at > now())
             and a.removed_at is null
             and p.removed_at is null",
     )
@@ -82,7 +198,9 @@ pub async fn caller_for_key(
     .fetch_optional(&state.db)
     .await?;
     let row = row.ok_or_else(|| {
-        ApiError::unauthorized("This key is unknown or revoked; ask an admin for a new one.")
+        ApiError::unauthorized(
+            "This key is unknown, expired or revoked; ask an admin for a new one.",
+        )
     })?;
     stamp_seen(state, row.agent_id, row.key_id).await;
     Ok(Caller {
@@ -97,6 +215,7 @@ pub async fn caller_for_key(
         own_channel: row.own_channel,
         key_id: row.key_id,
         session: session.to_owned(),
+        scopes: row.scopes,
     })
 }
 
@@ -146,7 +265,17 @@ impl FromRequestParts<AppState> for Caller {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> ApiResult<Self> {
-        authenticate(state, &parts.headers).await
+        let ip = client_ip(&parts.headers, peer_ip(parts), state.trust_proxy);
+        match authenticate(state, &parts.headers).await {
+            Ok(caller) => Ok(caller),
+            Err(err) if err.status == axum::http::StatusCode::UNAUTHORIZED => {
+                if let Some(limited) = record_auth_failure(state, ip) {
+                    return Err(limited);
+                }
+                Err(err)
+            }
+            Err(err) => Err(err),
+        }
     }
 }
 
@@ -164,8 +293,10 @@ pub fn check_admin(state: &AppState, headers: &HeaderMap) -> ApiResult<Admin> {
     let given = bearer(headers).ok_or_else(|| {
         ApiError::unauthorized("Send the admin token as \"Authorization: Bearer <token>\".")
     })?;
-    // Comparing the hashes keeps the time the same whatever the lengths are.
-    let same: bool = tokens::hash(given).ct_eq(&tokens::hash(expected)).into();
+    // Comparing SHA-512 hashes keeps the time the same whatever the lengths are (CNSA 2.0).
+    let same: bool = tokens::hash_512(given)
+        .ct_eq(&tokens::hash_512(expected))
+        .into();
     if same {
         Ok(Admin)
     } else {
@@ -179,7 +310,17 @@ impl FromRequestParts<AppState> for Admin {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> ApiResult<Self> {
-        check_admin(state, &parts.headers)
+        let ip = client_ip(&parts.headers, peer_ip(parts), state.trust_proxy);
+        match check_admin(state, &parts.headers) {
+            Ok(admin) => Ok(admin),
+            Err(err) if err.status == axum::http::StatusCode::UNAUTHORIZED => {
+                if let Some(limited) = record_auth_failure(state, ip) {
+                    return Err(limited);
+                }
+                Err(err)
+            }
+            Err(err) => Err(err),
+        }
     }
 }
 

@@ -1,6 +1,7 @@
 //! `wait` and `ack`: how a message reaches a session. SPEC.md, "Delivery", gives the rules.
 
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use tokio::sync::mpsc;
@@ -17,7 +18,7 @@ use super::super::state::{AppState, stopped};
 use super::render;
 
 /// A waiter looks again this often even with no notification, in case one was lost.
-pub const RECHECK_EVERY: Duration = Duration::from_secs(5);
+pub const RECHECK_EVERY: Duration = Duration::from_secs(30);
 /// Messages a stream takes from the database at a time.
 const STREAM_BATCH: u32 = 100;
 /// A stream stamps its session as seen at most this often.
@@ -61,7 +62,7 @@ select m.id,
   from messages m
   join channels ch on ch.id = m.channel_id
  where m.id > $1 and m.id <= $5
-   and (ch.kind = 'team' or ch.owner_id = $3)
+   and agent_can_see_channel($2, $3, ch.id, ch.kind, ch.owner_id, ch.restricted)
    and (m.agent_id is distinct from $2 or m.session <> $4)
    and (ch.kind = 'own'
         or $2 = any(m.mention_agents) or $3 = any(m.mention_persons)
@@ -107,6 +108,13 @@ pub struct Look {
 /// SPEC.md, "Delivery". `wait` and the webhooks both look through here, so they never disagree.
 pub async fn look(db: &PgPool, reader: &Reader<'_>, cursor: i64, limit: u32) -> ApiResult<Look> {
     let top: i64 = sqlx::query_scalar(NEWEST_ID).fetch_one(db).await?;
+    if top <= cursor {
+        return Ok(Look {
+            messages: Vec::new(),
+            more: false,
+            top,
+        });
+    }
     let mut hits: Vec<Hit> = sqlx::query_as(SCAN)
         .bind(cursor)
         .bind(reader.agent_id)
@@ -138,8 +146,16 @@ pub async fn look(db: &PgPool, reader: &Reader<'_>, cursor: i64, limit: u32) -> 
     })
 }
 
+struct WaiterGuard<'a>(&'a std::sync::atomic::AtomicUsize);
+impl Drop for WaiterGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 /// `GET /api/v1/wait`. Holds no database connection while it waits.
 pub async fn wait(state: &AppState, caller: &Caller, query: WaitQuery) -> ApiResult<WaitResponse> {
+    caller.require_scope("read")?;
     let timeout = rules::wait_seconds(query.timeout)?;
     let limit = rules::wait_limit(query.limit)?;
     let ack = query.ack.unwrap_or(false);
@@ -147,6 +163,8 @@ pub async fn wait(state: &AppState, caller: &Caller, query: WaitQuery) -> ApiRes
     let mut shutdown = state.shutdown.subscribe();
     let mut cursor = touch_cursor(state, caller).await?;
     let reader = Reader::of(caller);
+    state.metrics.active_waiters.fetch_add(1, Ordering::Relaxed);
+    let _waiter_guard = WaiterGuard(&state.metrics.active_waiters);
 
     loop {
         // Subscribe before looking: a message that lands after the look still wakes us.
@@ -171,15 +189,25 @@ pub async fn wait(state: &AppState, caller: &Caller, query: WaitQuery) -> ApiRes
             cursor = move_cursor(state, caller, found.top).await?;
         }
 
-        let now = Instant::now();
-        if now >= deadline || *shutdown.borrow() {
-            return Ok(empty(cursor));
-        }
-        let pause = (deadline - now).min(RECHECK_EVERY);
-        tokio::select! {
-            _ = wake.changed() => {}
-            () = tokio::time::sleep(pause) => {}
-            () = stopped(&mut shutdown) => return Ok(empty(cursor)),
+        loop {
+            let now = Instant::now();
+            if now >= deadline || *shutdown.borrow() {
+                return Ok(empty(cursor));
+            }
+            let pause = (deadline - now).min(RECHECK_EVERY);
+            tokio::select! {
+                changed = wake.changed() => {
+                    if changed.is_ok() {
+                        let sig = *wake.borrow();
+                        if sig.latest_id <= cursor && sig.latest_id != i64::MAX {
+                            continue;
+                        }
+                    }
+                    break;
+                }
+                () = tokio::time::sleep(pause) => break,
+                () = stopped(&mut shutdown) => return Ok(empty(cursor)),
+            }
         }
     }
 }
@@ -194,6 +222,7 @@ fn empty(cursor: i64) -> WaitResponse {
 
 /// `POST /api/v1/ack`: the cursor moves up to `up_to`, never back and never past the newest id.
 pub async fn ack(state: &AppState, caller: &Caller, req: AckRequest) -> ApiResult<AckResponse> {
+    caller.require_scope("read")?;
     let webhook: Option<i64> =
         sqlx::query_scalar("select id from webhooks where agent_id = $1 and session = $2")
             .bind(caller.agent_id)
@@ -226,6 +255,7 @@ pub async fn open_stream(
     caller: &Caller,
     last_event_id: Option<i64>,
 ) -> ApiResult<i64> {
+    caller.require_scope("read")?;
     let cursor = touch_cursor(state, caller).await?;
     match last_event_id {
         Some(id) if id > cursor => Ok(ack(state, caller, AckRequest { up_to: id }).await?.cursor),
@@ -305,11 +335,21 @@ async fn stream_loop(
         if *shutdown.borrow() {
             return Ok(());
         }
-        tokio::select! {
-            _ = wake.changed() => {}
-            () = tokio::time::sleep(RECHECK_EVERY) => {}
-            () = out.closed() => return Ok(()),
-            () = stopped(&mut shutdown) => return Ok(()),
+        loop {
+            tokio::select! {
+                changed = wake.changed() => {
+                    if changed.is_ok() {
+                        let sig = *wake.borrow();
+                        if sig.latest_id <= from && sig.latest_id != i64::MAX {
+                            continue;
+                        }
+                    }
+                    break;
+                }
+                () = tokio::time::sleep(RECHECK_EVERY) => break,
+                () = out.closed() => return Ok(()),
+                () = stopped(&mut shutdown) => return Ok(()),
+            }
         }
     }
 }

@@ -13,8 +13,9 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
 use common::{Api, TestServer};
 use myller::api::{
-    WEBHOOK_ID_HEADER, WEBHOOK_SIGNATURE_HEADER, WEBHOOK_TIMESTAMP_HEADER, WebhookDelivery,
-    WebhookResponse, WebhooksResponse, Why, webhook_signature,
+    WEBHOOK_ID_HEADER, WEBHOOK_SIGNATURE_512_HEADER, WEBHOOK_SIGNATURE_HEADER,
+    WEBHOOK_TIMESTAMP_HEADER, WebhookDelivery, WebhookResponse, WebhooksResponse, Why,
+    webhook_signature, webhook_signature_512,
 };
 use serde_json::json;
 use tokio::sync::Notify;
@@ -43,6 +44,12 @@ impl Got {
     fn signed_with(&self, secret: &str) -> bool {
         let timestamp: i64 = self.header(WEBHOOK_TIMESTAMP_HEADER).parse().unwrap();
         self.header(WEBHOOK_SIGNATURE_HEADER) == webhook_signature(secret, timestamp, &self.body)
+    }
+
+    fn signed_with_512(&self, secret: &str) -> bool {
+        let timestamp: i64 = self.header(WEBHOOK_TIMESTAMP_HEADER).parse().unwrap();
+        self.header(WEBHOOK_SIGNATURE_512_HEADER)
+            == webhook_signature_512(secret, timestamp, &self.body)
     }
 }
 
@@ -340,4 +347,44 @@ async fn a_webhook_secret_in_text_is_refused() {
     )
     .await
     .expect_error(422, "secret_in_text");
+}
+
+#[tokio::test]
+async fn sha512_signature_encrypted_secret_and_idle_no_spin() {
+    let srv = TestServer::start_with_config(|cfg| {
+        cfg.encryption_key = Some("test-encryption-key-with-plenty-of-entropy-1234".to_owned());
+    })
+    .await;
+    let (fa, fb, _ta) = cast(&srv).await;
+    let rx = Receiver::start().await;
+    let made = make(&fa.session("bot"), &rx.url).await;
+    let webhook_id = made.webhook.id;
+    let secret = made.secret.expect("secret shown once");
+
+    let stored: String = sqlx::query_scalar("select secret from webhooks where id = $1")
+        .bind(webhook_id)
+        .fetch_one(&srv.pool)
+        .await
+        .unwrap();
+    assert!(
+        stored.starts_with("enc:v1:"),
+        "expected encrypted secret at rest, got {stored}"
+    );
+    assert_ne!(stored, secret);
+
+    fb.say("own", "hello encrypted webhook").await;
+    let got = rx.nth(1, SOON).await;
+    assert!(got.signed_with(&secret));
+    assert!(got.signed_with_512(&secret));
+
+    // Once delivered, an idle webhook with no new messages must not keep re-leasing.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let leased: Option<i64> = sqlx::query_scalar(
+        "select 1::bigint from webhooks where id = $1 and leased_until is not null",
+    )
+    .bind(webhook_id)
+    .fetch_optional(&srv.pool)
+    .await
+    .unwrap();
+    assert!(leased.is_none(), "idle webhook still holds a lease");
 }

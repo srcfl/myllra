@@ -181,6 +181,7 @@ fn root_cause(err: &(dyn std::error::Error + 'static)) -> String {
 #[derive(Debug, Clone)]
 pub struct Client {
     http: reqwest::Client,
+    stream_http: reqwest::Client,
     base: Url,
     auth: HeaderValue,
     session: HeaderValue,
@@ -190,6 +191,7 @@ impl Client {
     /// `url` is the server's address, with or without a trailing slash, and may carry a path
     /// prefix. `token` is an agent key or the admin token.
     pub fn new(url: &str, token: &str, session: &str) -> Result<Self, Error> {
+        crate::crypto::init_pqc_tls();
         let mut base = Url::parse(url.trim())
             .ok()
             .filter(|u| matches!(u.scheme(), "http" | "https") && u.host().is_some())
@@ -215,8 +217,13 @@ impl Client {
             .timeout(REQUEST_TIMEOUT)
             .build()
             .map_err(|err| Error::Setup(format!("could not set up HTTP: {err}")))?;
+        let stream_http = reqwest::Client::builder()
+            .connect_timeout(CONNECT_TIMEOUT)
+            .build()
+            .map_err(|err| Error::Setup(format!("could not set up HTTP stream: {err}")))?;
         Ok(Client {
             http,
+            stream_http,
             base,
             auth,
             session,
@@ -379,6 +386,36 @@ impl Client {
         .await
     }
 
+    /// `GET /api/v1/stream`: opens a persistent Server-Sent Events stream with no body timeout.
+    pub async fn stream_events(
+        &self,
+        last_event_id: Option<i64>,
+    ) -> Result<reqwest::Response, Error> {
+        let mut req = self
+            .stream_http
+            .get(self.url(&["stream"])?)
+            .header(AUTHORIZATION, self.auth.clone())
+            .header(USER_AGENT, USER_AGENT_VALUE)
+            .header(SESSION_HEADER, self.session.clone())
+            .header(reqwest::header::ACCEPT, "text/event-stream");
+        if let Some(id) = last_event_id {
+            req = req.header("last-event-id", id.to_string());
+        }
+        let response = req.send().await.map_err(Error::Network)?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(response);
+        }
+        let body = response.text().await.map_err(Error::Network)?;
+        Err(match error_detail(&body) {
+            Some(error) => Error::Api {
+                status,
+                error: Box::new(error),
+            },
+            None => Error::Status(status),
+        })
+    }
+
     /// `POST /api/v1/ack`
     pub async fn ack(&self, up_to: i64) -> Result<Reply<AckResponse>, Error> {
         self.post_json(&["ack"], &AckRequest { up_to }).await
@@ -509,6 +546,11 @@ impl Client {
             &["admin", "messages", &id.to_string(), "redact"],
         )?)
         .await
+    }
+
+    /// `GET /api/v1/admin/audit`
+    pub async fn admin_audit(&self) -> Result<Reply<crate::api::AuditResponse>, Error> {
+        self.get(&["admin", "audit"]).await
     }
 }
 

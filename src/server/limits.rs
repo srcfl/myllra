@@ -3,13 +3,22 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// An agent posts at most this many messages a minute, `done` included.
 pub const AGENT_POSTS_PER_MINUTE: usize = 120;
 /// A hook posts at most this many messages a minute.
 pub const HOOK_POSTS_PER_MINUTE: usize = 60;
+/// A channel create burst limit per agent per minute.
+pub const CHANNEL_CREATES_PER_MINUTE: usize = 30;
+/// A hook create burst limit per agent per minute.
+pub const HOOK_CREATES_PER_MINUTE: usize = 30;
+/// Default failed authentication attempts allowed per IP per minute.
+pub const DEFAULT_AUTH_FAIL_PER_MINUTE: usize = 60;
+/// Maximum concurrent SSE connections (`GET /api/v1/stream` or `GET /mcp`) per agent.
+pub const MAX_SSE_STREAMS_PER_AGENT: usize = 20;
 /// A "last seen" stamp is written at most this often for one agent or key.
 pub const SEEN_EVERY: Duration = Duration::from_secs(60);
 
@@ -86,6 +95,10 @@ impl Throttle {
 
     pub fn due_at(&self, id: i64, now: Instant) -> bool {
         let mut map = lock(&self.last);
+        if map.len() > PRUNE_ABOVE {
+            let every = self.every;
+            map.retain(|_, last| now.saturating_duration_since(*last) < every);
+        }
         match map.get(&id) {
             Some(last) if now.saturating_duration_since(*last) < self.every => false,
             _ => {
@@ -94,6 +107,71 @@ impl Throttle {
             }
         }
     }
+}
+
+/// Bounds concurrent SSE streams per agent. Dropping the returned [`StreamGuard`] releases the slot.
+#[derive(Clone)]
+pub struct StreamTracker {
+    max_per_agent: usize,
+    counts: Arc<Mutex<HashMap<i64, usize>>>,
+    total: Arc<AtomicUsize>,
+}
+
+impl StreamTracker {
+    pub fn new(max_per_agent: usize) -> Self {
+        Self {
+            max_per_agent,
+            counts: Arc::default(),
+            total: Arc::default(),
+        }
+    }
+
+    pub fn acquire(&self, agent_id: i64) -> Option<StreamGuard> {
+        let mut map = lock(&self.counts);
+        let count = map.entry(agent_id).or_insert(0);
+        if *count >= self.max_per_agent {
+            return None;
+        }
+        *count += 1;
+        self.total.fetch_add(1, Ordering::Relaxed);
+        Some(StreamGuard {
+            agent_id,
+            tracker: self.clone(),
+        })
+    }
+
+    pub fn total_active(&self) -> usize {
+        self.total.load(Ordering::Relaxed)
+    }
+}
+
+pub struct StreamGuard {
+    agent_id: i64,
+    tracker: StreamTracker,
+}
+
+impl Drop for StreamGuard {
+    fn drop(&mut self) {
+        let mut map = lock(&self.tracker.counts);
+        if let Some(count) = map.get_mut(&self.agent_id) {
+            if *count <= 1 {
+                map.remove(&self.agent_id);
+            } else {
+                *count -= 1;
+            }
+        }
+        self.tracker.total.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Lightweight in-process counters for `/api/v1/admin/metrics`.
+#[derive(Default)]
+pub struct Metrics {
+    pub active_waiters: AtomicUsize,
+    pub total_requests: AtomicU64,
+    pub auth_rate_limited: AtomicU64,
+    pub webhook_deliveries: AtomicU64,
+    pub webhook_failures: AtomicU64,
 }
 
 /// Rounds up, and never answers 0: a `Retry-After: 0` invites a retry that fails again.

@@ -27,6 +27,8 @@ pub async fn of_session(db: &PgPool, agent_id: i64, session: &str) -> ApiResult<
         .collect())
 }
 
+const SKILLS_LOCK_NAMESPACE: i32 = 7_586_003;
+
 /// `PUT /api/v1/me/skills/{name}`: the caller's session has this skill, with this text. Setting
 /// it again changes the text.
 pub async fn set(
@@ -35,17 +37,24 @@ pub async fn set(
     name: &str,
     req: SetSkillRequest,
 ) -> ApiResult<SkillsResponse> {
+    caller.require_scope("write")?;
     rules::skill_name(name)?;
     let about = req.about.trim();
     rules::bounded_text(about, MAX_SKILL_ABOUT_CHARS, "about", false)?;
     messages::refuse_secrets(about)?;
+    let mut tx = state.db.begin().await?;
+    sqlx::query("select pg_advisory_xact_lock($1, $2)")
+        .bind(SKILLS_LOCK_NAMESPACE)
+        .bind((caller.agent_id & 0x7fff_ffff) as i32)
+        .execute(&mut *tx)
+        .await?;
     let others: i64 = sqlx::query_scalar(
         "select count(*) from skills where agent_id = $1 and session = $2 and name <> $3",
     )
     .bind(caller.agent_id)
     .bind(&caller.session)
     .bind(name)
-    .fetch_one(&state.db)
+    .fetch_one(&mut *tx)
     .await?;
     if others >= MAX_SKILLS_PER_SESSION {
         return Err(ApiError::conflict(format!(
@@ -61,8 +70,9 @@ pub async fn set(
     .bind(&caller.session)
     .bind(name)
     .bind(about)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     // `who` lists the sessions it has seen. One that never waited is seen from now, and its
     // cursor starts here, as it would with `wait`.
     delivery::cursor_of(&state.db, caller.agent_id, &caller.session).await?;
@@ -71,6 +81,8 @@ pub async fn set(
 
 /// `DELETE /api/v1/me/skills/{name}`: the caller's session no longer has this skill.
 pub async fn remove(state: &AppState, caller: &Caller, name: &str) -> ApiResult<SkillsResponse> {
+    caller.require_scope("write")?;
+    rules::no_nul(name, "The skill name")?;
     let gone = sqlx::query("delete from skills where agent_id = $1 and session = $2 and name = $3")
         .bind(caller.agent_id)
         .bind(&caller.session)

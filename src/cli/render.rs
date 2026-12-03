@@ -637,6 +637,7 @@ pub(crate) mod tests {
                             },
                         ],
                     }],
+                    scopes: vec![],
                 }],
             },
             PersonInfo {
@@ -661,6 +662,7 @@ pub(crate) mod tests {
                 following: true,
                 last_message_id: Some(413),
                 last_message_at: Some(at(10, 6)),
+                restricted: false,
             },
             ChannelInfo {
                 name: "own-fredrik".into(),
@@ -669,6 +671,7 @@ pub(crate) mod tests {
                 following: true,
                 last_message_id: None,
                 last_message_at: None,
+                restricted: false,
             },
         ];
         assert_eq!(
