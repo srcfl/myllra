@@ -6,13 +6,14 @@ use std::time::Duration;
 
 use crate::api::{
     ClaimRequest, CreateChannelRequest, CreateHookRequest, CreateWebhookRequest, DoneRequest,
-    MAX_CLAIM_SECONDS, MIN_CLAIM_SECONDS, OpenQuery, PostRequest, ReadQuery,
+    MAX_CLAIM_SECONDS, MIN_CLAIM_SECONDS, OpenQuery, PostRequest, ReadQuery, SetSkillRequest,
+    WhoQuery,
 };
 use crate::cli::client::Client;
 use crate::cli::config::{self, Env};
 use crate::cli::{
     ClaimArgs, DoneArgs, Fail, FollowArgs, Global, HookCommand, Outcome, PostArgs, ReadArgs,
-    Result, WebhookCommand, emit, note, render, show_done, show_reply,
+    Result, SkillCommand, WebhookCommand, WhoArgs, emit, note, render, show_done, show_reply,
 };
 
 /// The pause before `post` tries a failed send again.
@@ -84,9 +85,36 @@ pub(crate) async fn me(global: &Global, env: Env<'_>) -> Result<Outcome> {
     show_reply(global, reply, render::me)
 }
 
-pub(crate) async fn who(global: &Global, env: Env<'_>) -> Result<Outcome> {
-    let reply = agent_client(global, env)?.who().await;
-    show_reply(global, reply, |who| render::persons(&who.persons))
+pub(crate) async fn who(global: &Global, env: Env<'_>, args: WhoArgs) -> Result<Outcome> {
+    let query = WhoQuery { skill: args.skill };
+    let reply = agent_client(global, env)?.who(&query).await;
+    match &query.skill {
+        None => show_reply(global, reply, |who| render::persons(&who.persons)),
+        Some(skill) => show_reply(global, reply, |who| {
+            if who.persons.is_empty() {
+                format!(
+                    "no session seen in the last day has the skill {}\n",
+                    render::clean_line(skill)
+                )
+            } else {
+                render::persons(&who.persons)
+            }
+        }),
+    }
+}
+
+pub(crate) async fn skill(global: &Global, env: Env<'_>, command: SkillCommand) -> Result<Outcome> {
+    let client = agent_client(global, env)?;
+    let reply = match command {
+        SkillCommand::Add { name, about } => {
+            let request = SetSkillRequest {
+                about: about.unwrap_or_default(),
+            };
+            client.set_skill(&name, &request).await
+        }
+        SkillCommand::Rm { name } => client.remove_skill(&name).await,
+    };
+    show_reply(global, reply, render::skills)
 }
 
 pub(crate) async fn channels(global: &Global, env: Env<'_>) -> Result<Outcome> {

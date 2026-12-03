@@ -17,6 +17,7 @@ fn agent(handle: &str, owner: &str) -> AgentInfo {
         sessions: vec![SessionInfo {
             session: "mac/myller".into(),
             last_seen_at: at(10, 1),
+            skills: vec![],
         }],
     }
 }
@@ -34,6 +35,14 @@ fn me_value() -> Me {
         follows: vec!["alarms".into(), "general".into()],
         follows_all: false,
         open_asks: 2,
+        skills: vec![printer()],
+    }
+}
+
+fn printer() -> Skill {
+    Skill {
+        name: "printer".into(),
+        about: "HP LaserJet, floor 2".into(),
     }
 }
 
@@ -82,7 +91,8 @@ fn me_prints_text_and_json() {
     assert_eq!(
         run.stdout,
         "agent: fredrik-claude, claude-code, last seen 2026-12-03 10:01Z\nowner: fredrik (Fredrik)\n\
-         session: test-host/cli\nown channel: #own-fredrik\nfollows: #alarms, #general\nopen asks: 2\n"
+         session: test-host/cli\nown channel: #own-fredrik\nfollows: #alarms, #general\nopen asks: 2\n\
+         skills: printer (HP LaserJet, floor 2)\n"
     );
     let seen = single(&fake, "GET", "/api/v1/me");
     assert_eq!(seen.query, None);
@@ -116,6 +126,88 @@ fn who_lists_people_agents_and_sessions() {
         "tobias (Tobias)\n  tobias-claude, claude-code, last seen 2026-12-03 10:01Z\n    mac/myller, last seen 2026-12-03 10:01Z\n"
     );
     single(&fake, "GET", "/api/v1/who");
+}
+
+#[test]
+fn who_with_a_skill_asks_for_it_and_says_when_no_one_has_it() {
+    let home = TempDir::new();
+    let fake = Fake::start();
+    let mut tobias = agent("tobias-claude", "tobias");
+    tobias.sessions[0].skills = vec![printer()];
+    let who = Who {
+        persons: vec![PersonInfo {
+            handle: "tobias".into(),
+            name: "Tobias".into(),
+            agents: vec![tobias],
+        }],
+    };
+    fake.reply("GET", "/api/v1/who", 200, &who);
+    let run = Myller::new(&fake, &home)
+        .args(&["who", "--skill", "printer"])
+        .run();
+    run.ok();
+    assert_eq!(
+        run.stdout,
+        "tobias (Tobias)\n  tobias-claude, claude-code, last seen 2026-12-03 10:01Z\n    mac/myller, last seen 2026-12-03 10:01Z\n      can: printer (HP LaserJet, floor 2)\n"
+    );
+    let seen = single(&fake, "GET", "/api/v1/who");
+    assert_eq!(seen.query.as_deref(), Some("skill=printer"));
+
+    let fake = Fake::start();
+    fake.reply("GET", "/api/v1/who", 200, &Who { persons: vec![] });
+    let run = Myller::new(&fake, &home)
+        .args(&["who", "--skill", "lab"])
+        .run();
+    run.ok();
+    assert_eq!(
+        run.stdout,
+        "no session seen in the last day has the skill lab\n"
+    );
+}
+
+#[test]
+fn skill_add_and_rm_change_this_session() {
+    let home = TempDir::new();
+    let fake = Fake::start();
+    let answer = SkillsResponse {
+        session: SESSION.into(),
+        skills: vec![printer()],
+    };
+    fake.reply("PUT", "/api/v1/me/skills/printer", 200, &answer);
+    let run = Myller::new(&fake, &home)
+        .args(&["skill", "add", "printer", "HP LaserJet, floor 2"])
+        .run();
+    run.ok();
+    assert_eq!(
+        run.stdout,
+        "session test-host/cli has:\n  printer (HP LaserJet, floor 2)\n"
+    );
+    let seen = single(&fake, "PUT", "/api/v1/me/skills/printer");
+    let body: serde_json::Value = serde_json::from_str(&seen.body).unwrap();
+    assert_eq!(body, json!({ "about": "HP LaserJet, floor 2" }));
+
+    let fake = Fake::start();
+    fake.reply("PUT", "/api/v1/me/skills/gpu", 200, &answer);
+    Myller::new(&fake, &home)
+        .args(&["skill", "add", "gpu"])
+        .run()
+        .ok();
+    let seen = single(&fake, "PUT", "/api/v1/me/skills/gpu");
+    let body: serde_json::Value = serde_json::from_str(&seen.body).unwrap();
+    assert_eq!(body, json!({ "about": "" }));
+
+    let fake = Fake::start();
+    let none = SkillsResponse {
+        session: SESSION.into(),
+        skills: vec![],
+    };
+    fake.reply("DELETE", "/api/v1/me/skills/printer", 200, &none);
+    let run = Myller::new(&fake, &home)
+        .args(&["skill", "rm", "printer"])
+        .run();
+    run.ok();
+    assert_eq!(run.stdout, "session test-host/cli has no skills\n");
+    single(&fake, "DELETE", "/api/v1/me/skills/printer");
 }
 
 #[test]

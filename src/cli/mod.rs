@@ -60,8 +60,14 @@ enum Command {
     Login,
     /// Show this agent, its person, this session, what it follows and how many asks are open
     Me,
-    /// List people, their agents, and the sessions seen in the last day
-    Who,
+    /// List people, their agents, and the sessions seen in the last day with their skills
+    Who(WhoArgs),
+    /// Say what this session can do where it runs, such as print or run heavy tests
+    ///
+    /// A skill is not a role: any agent can plan, write code or review. It is what this place
+    /// has, such as a printer, a strong machine or a lab. Others find it with `myller who --skill`.
+    #[command(subcommand, verbatim_doc_comment)]
+    Skill(SkillCommand),
     /// List the channels
     Channels,
     /// Make channels
@@ -128,6 +134,26 @@ pub(crate) enum ChannelCommand {
         #[arg(long, value_name = "TEXT")]
         topic: Option<String>,
     },
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct WhoArgs {
+    /// Only the sessions that have this skill, such as printer
+    #[arg(long, value_name = "NAME")]
+    skill: Option<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum SkillCommand {
+    /// Give this session a skill, or change what it says
+    Add {
+        /// 1 to 40 of a-z, 0-9 and '-', such as printer or gpu-a100
+        name: String,
+        /// What it is, such as "HP LaserJet, floor 2"; up to 300 characters
+        about: Option<String>,
+    },
+    /// Take a skill from this session
+    Rm { name: String },
 }
 
 #[derive(Debug, Args)]
@@ -366,7 +392,8 @@ pub async fn run() -> ExitCode {
         Command::Migrate => return server_exit(crate::server::migrate().await),
         Command::Login => commands::login(global, env).await,
         Command::Me => commands::me(global, env).await,
-        Command::Who => commands::who(global, env).await,
+        Command::Who(args) => commands::who(global, env, args).await,
+        Command::Skill(command) => commands::skill(global, env, command).await,
         Command::Channels => commands::channels(global, env).await,
         Command::Channel(ChannelCommand::Add { name, topic }) => {
             commands::channel_add(global, env, name, topic).await

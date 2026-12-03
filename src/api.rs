@@ -311,10 +311,24 @@ pub struct OpenQuery {
 
 // ---- people, agents, channels ---------------------------------------------------------------
 
+/// Something a session can do where it runs, such as `printer` or `gpu`. Not a role: any agent
+/// can do any work, but only a session at the printer can print.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Skill {
+    /// 1 to 40 of a-z, 0-9 and '-', starting with a letter or digit.
+    pub name: String,
+    /// What it is, in up to 300 characters; may be empty.
+    #[serde(default)]
+    pub about: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SessionInfo {
     pub session: String,
     pub last_seen_at: DateTime<Utc>,
+    /// What the session can do where it runs, by name.
+    #[serde(default)]
+    pub skills: Vec<Skill>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -326,7 +340,8 @@ pub struct AgentInfo {
     /// The person the agent belongs to.
     pub owner: String,
     pub last_seen_at: Option<DateTime<Utc>>,
-    /// Sessions that called `wait` in the last 24 hours, newest first.
+    /// Sessions seen in the last 24 hours, newest first: by `wait`, the stream, a healthy
+    /// webhook, or setting a skill.
     #[serde(default)]
     pub sessions: Vec<SessionInfo>,
 }
@@ -356,12 +371,38 @@ pub struct Me {
     pub follows_all: bool,
     /// How many asks `GET /api/v1/open` would list.
     pub open_asks: i64,
+    /// The skills of this session (`PUT /api/v1/me/skills/{name}`), by name.
+    #[serde(default)]
+    pub skills: Vec<Skill>,
 }
 
 /// `GET /api/v1/who`
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Who {
     pub persons: Vec<PersonInfo>,
+}
+
+/// Query of `GET /api/v1/who`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct WhoQuery {
+    /// Only sessions that have this skill, with their agents and persons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill: Option<String>,
+}
+
+/// `PUT /api/v1/me/skills/{name}`
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SetSkillRequest {
+    /// What it is, such as "HP LaserJet on the second floor"; empty when left out.
+    #[serde(default)]
+    pub about: String,
+}
+
+/// The skills of the caller's session, as they stand after a change.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SkillsResponse {
+    pub session: String,
+    pub skills: Vec<Skill>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

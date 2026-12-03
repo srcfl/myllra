@@ -19,8 +19,8 @@ use crate::api::{
     CreateHookRequest, CreateKeyRequest, CreatePersonRequest, CreateWebhookRequest, DoneRequest,
     DoneResponse, ErrorBody, ErrorDetail, HookResponse, HooksResponse, KeyResponse, KeysResponse,
     Me, MessageResponse, MessagesResponse, OpenQuery, PersonResponse, PostRequest, PostResponse,
-    ReadQuery, SESSION_HEADER, WaitQuery, WaitResponse, WebhookResponse, WebhooksResponse, Who,
-    Why,
+    ReadQuery, SESSION_HEADER, SetSkillRequest, SkillsResponse, WaitQuery, WaitResponse,
+    WebhookResponse, WebhooksResponse, Who, WhoQuery, Why,
 };
 use crate::cli::render;
 
@@ -280,8 +280,28 @@ impl Client {
     }
 
     /// `GET /api/v1/who`
-    pub async fn who(&self) -> Result<Reply<Who>, Error> {
-        self.get(&["who"]).await
+    pub async fn who(&self, query: &WhoQuery) -> Result<Reply<Who>, Error> {
+        self.call(self.request(Method::GET, &["who"])?.query(query))
+            .await
+    }
+
+    /// `PUT /api/v1/me/skills/{name}`
+    pub async fn set_skill(
+        &self,
+        name: &str,
+        request: &SetSkillRequest,
+    ) -> Result<Reply<SkillsResponse>, Error> {
+        self.call(
+            self.request(Method::PUT, &["me", "skills", name])?
+                .json(request),
+        )
+        .await
+    }
+
+    /// `DELETE /api/v1/me/skills/{name}`
+    pub async fn remove_skill(&self, name: &str) -> Result<Reply<SkillsResponse>, Error> {
+        self.call(self.request(Method::DELETE, &["me", "skills", name])?)
+            .await
     }
 
     /// `GET /api/v1/channels`

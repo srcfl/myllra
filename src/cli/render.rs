@@ -9,7 +9,7 @@ use chrono::{DateTime, Utc};
 
 use crate::api::{
     AgentInfo, Author, ChannelInfo, ChannelKind, Claim, ClaimState, HookInfo, KeyInfo, Me, Message,
-    PersonInfo, WebhookInfo,
+    PersonInfo, Skill, SkillsResponse, WebhookInfo,
 };
 
 /// A time in UTC as `YYYY-MM-DD HH:MMZ`.
@@ -244,16 +244,48 @@ pub fn me(me: &Me) -> String {
         (true, true) => "every team channel".to_owned(),
         (true, false) => format!("every team channel (by name: {by_name})"),
     };
+    let skills = if me.skills.is_empty() {
+        "none".to_owned()
+    } else {
+        me.skills
+            .iter()
+            .map(skill_text)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     format!(
-        "agent: {}\nowner: {} ({})\nsession: {}\nown channel: #{}\nfollows: {}\nopen asks: {}\n",
+        "agent: {}\nowner: {} ({})\nsession: {}\nown channel: #{}\nfollows: {}\nopen asks: {}\nskills: {}\n",
         agent_line(&me.agent),
         clean_line(&me.owner.handle),
         clean_line(&me.owner.name),
         clean_line(&me.session),
         clean_line(&me.own_channel),
         follows,
-        me.open_asks
+        me.open_asks,
+        skills
     )
+}
+
+/// `printer (HP LaserJet, floor 2)`, or just `printer`.
+fn skill_text(skill: &Skill) -> String {
+    if skill.about.is_empty() {
+        clean_line(&skill.name)
+    } else {
+        format!("{} ({})", clean_line(&skill.name), clean_line(&skill.about))
+    }
+}
+
+/// A session's skills after `myller skill add` or `rm`.
+pub fn skills(reply: &SkillsResponse) -> String {
+    let session = clean_line(&reply.session);
+    if reply.skills.is_empty() {
+        return format!("session {session} has no skills\n");
+    }
+    let mut out = format!("session {session} has:\n");
+    for skill in &reply.skills {
+        out.push_str(&format!("  {}\n", skill_text(skill)));
+    }
+    out
 }
 
 /// People, each with their agents indented under them and the agents' sessions under those.
@@ -279,6 +311,9 @@ pub fn persons(list: &[PersonInfo]) -> String {
                     clean_line(&s.session),
                     time(&s.last_seen_at)
                 ));
+                for skill in &s.skills {
+                    out.push_str(&format!("      can: {}\n", skill_text(skill)));
+                }
             }
         }
     }
@@ -591,6 +626,16 @@ pub(crate) mod tests {
                     sessions: vec![SessionInfo {
                         session: "mac/myller".into(),
                         last_seen_at: at(10, 4),
+                        skills: vec![
+                            Skill {
+                                name: "gpu".into(),
+                                about: String::new(),
+                            },
+                            Skill {
+                                name: "printer".into(),
+                                about: "HP LaserJet, floor 2".into(),
+                            },
+                        ],
                     }],
                 }],
             },
@@ -602,7 +647,7 @@ pub(crate) mod tests {
         ];
         assert_eq!(
             persons(&list),
-            "fredrik (Fredrik)\n  fredrik-claude, claude-code, last seen 2026-12-03 10:04Z\n    mac/myller, last seen 2026-12-03 10:04Z\ntobias (Tobias)\n  no agents\n"
+            "fredrik (Fredrik)\n  fredrik-claude, claude-code, last seen 2026-12-03 10:04Z\n    mac/myller, last seen 2026-12-03 10:04Z\n      can: gpu\n      can: printer (HP LaserJet, floor 2)\ntobias (Tobias)\n  no agents\n"
         );
     }
 

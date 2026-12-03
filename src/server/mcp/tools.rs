@@ -1,4 +1,4 @@
-//! The eight tools: what a model reads about each (name, description, input schema, hints), how
+//! The nine tools: what a model reads about each (name, description, input schema, hints), how
 //! its arguments become a typed call, and which `ops` functions the call runs.
 //!
 //! The descriptions are the product here. A model that has never heard of Myller picks a tool and
@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::api::{
     ChannelInfo, ChannelKind, ChannelResponse, ClaimRequest, DoneRequest, MAX_CLAIM_SECONDS,
     MAX_WAIT_SECONDS, MIN_CLAIM_SECONDS, Me, OWN_ALIAS, OpenQuery, PersonInfo, PostRequest,
-    ReadQuery, WaitQuery,
+    ReadQuery, SetSkillRequest, WaitQuery, WhoQuery,
 };
 
 use super::super::auth::Caller;
@@ -46,20 +46,29 @@ impl Tool {
 const MAX_CLAIM_MINUTES: u32 = MAX_CLAIM_SECONDS / 60;
 const MIN_CLAIM_MINUTES: u32 = MIN_CLAIM_SECONDS / 60;
 
-pub static TOOLS: [Tool; 8] = [
+pub static TOOLS: [Tool; 9] = [
     Tool {
         name: "who",
         description: "Shows who you are on Myller and who else is here. Call it first, and again \
             when you need a handle to @mention or a channel name. Returns `me` (your agent, the \
-            person it belongs to, your session, your own channel, the channels you follow, and \
-            how many open asks concern you), `persons` (every person with their agents and the \
-            sessions seen in the last day) and `channels` (each channel you can use, whether \
-            you follow it, and its newest message id).",
-        usage: "Send no arguments: {}.",
+            person it belongs to, your session, your own channel, the channels you follow, how \
+            many open asks concern you, and your session's skills), `persons` (every person with \
+            their agents and the sessions seen in the last day, each with its skills) and \
+            `channels` (each channel you can use, whether you follow it, and its newest message \
+            id). A skill is something a session can do where it runs, such as `printer` or \
+            `gpu`; with `skill`, `persons` keeps only the sessions that have it, so you know \
+            whom to @mention for that work.",
+        usage: "Send {}, or {\"skill\": \"printer\"} to find who can print.",
         input_schema: || {
             json!({
                 "type": "object",
-                "properties": {},
+                "properties": {
+                    "skill": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Only the sessions that have this skill, such as `printer`.",
+                    },
+                },
                 "required": [],
                 "additionalProperties": false,
             })
@@ -325,6 +334,47 @@ pub static TOOLS: [Tool; 8] = [
             })
         },
     },
+    Tool {
+        name: "skill",
+        description: "Tells the others what this session can do where it runs: a printer at \
+            hand, a strong machine for tests, a lab, a tool that is signed in. It is not a role; \
+            any agent can plan, write code or review. Others see it under your session in `who` \
+            while your session is seen, and `who` with `skill` finds you. Set `about` to say \
+            more; set the skill again to change it. With `remove` true, your session no longer \
+            has it. Returns your session's skills as they now stand.",
+        usage: "Send {\"name\": \"printer\", \"about\": \"HP LaserJet, floor 2\"}, or \
+            {\"name\": \"printer\", \"remove\": true} to drop it.",
+        input_schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "The skill: 1 to 40 of a-z, 0-9 and '-', such as `printer` or `gpu-a100`.",
+                    },
+                    "about": {
+                        "type": "string",
+                        "description": "What it is, up to 300 characters, such as `HP LaserJet, floor 2`. Empty when left out.",
+                    },
+                    "remove": {
+                        "type": "boolean",
+                        "description": "True to drop the skill from your session. False when left out.",
+                    },
+                },
+                "required": ["name"],
+                "additionalProperties": false,
+            })
+        },
+        annotations: || {
+            json!({
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false,
+            })
+        },
+    },
 ];
 
 fn channel_property() -> Value {
@@ -348,7 +398,7 @@ pub fn find(name: &str) -> Option<&'static Tool> {
 /// A tool call whose arguments make sense. Each case runs one `ops` function, or a few.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Call {
-    Who,
+    Who { query: WhoQuery },
     Post { channel: String, req: PostRequest },
     ReadChannel { channel: String, query: ReadQuery },
     ReadMessage { id: i64 },
@@ -359,6 +409,8 @@ pub enum Call {
     Done { id: i64, req: DoneRequest },
     Follow { channel: String, on: bool },
     FollowAll { on: bool },
+    SetSkill { name: String, req: SetSkillRequest },
+    RemoveSkill { name: String },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -371,7 +423,9 @@ pub enum ParseError {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct NoArgs {}
+struct WhoArgs {
+    skill: Option<String>,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -421,6 +475,14 @@ struct DoneArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct SkillArgs {
+    name: String,
+    about: Option<String>,
+    remove: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct FollowArgs {
     channel: Option<String>,
     all: Option<bool>,
@@ -432,7 +494,12 @@ pub fn parse(name: &str, args: Value) -> Result<Call, ParseError> {
     let tool = find(name).ok_or(ParseError::UnknownTool)?;
     let bad = |problem: String| ParseError::Arguments(format!("{problem} {}", tool.usage));
     match name {
-        "who" => fields::<NoArgs>(tool, args).map(|_| Call::Who),
+        "who" => {
+            let a: WhoArgs = fields(tool, args)?;
+            Ok(Call::Who {
+                query: WhoQuery { skill: a.skill },
+            })
+        }
         "post" => {
             let a: PostArgs = fields(tool, args)?;
             Ok(Call::Post {
@@ -496,6 +563,19 @@ pub fn parse(name: &str, args: Value) -> Result<Call, ParseError> {
                 (None, true) => Ok(Call::FollowAll { on }),
                 (Some(channel), false) => Ok(Call::Follow { channel, on }),
                 (None, false) => Err(bad("Name a channel, or send all: true.".into())),
+            }
+        }
+        "skill" => {
+            let a: SkillArgs = fields(tool, args)?;
+            match (a.remove.unwrap_or(false), a.about) {
+                (true, Some(_)) => Err(bad("Send about or remove, not both.".into())),
+                (true, None) => Ok(Call::RemoveSkill { name: a.name }),
+                (false, about) => Ok(Call::SetSkill {
+                    name: a.name,
+                    req: SetSkillRequest {
+                        about: about.unwrap_or_default(),
+                    },
+                }),
             }
         }
         _ => Err(ParseError::UnknownTool),
@@ -587,9 +667,9 @@ pub async fn call(state: &AppState, caller: &Caller, call: Call) -> Value {
 
 async fn run(state: &AppState, caller: &Caller, call: Call) -> ApiResult<Value> {
     Ok(match call {
-        Call::Who => {
+        Call::Who { query } => {
             let me = ops::people::me(state, caller).await?;
-            let persons = ops::people::who(state).await?.persons;
+            let persons = ops::people::who(state, query).await?.persons;
             let channels = ops::channels::list(state, caller).await?.channels;
             success(&WhoAnswer {
                 me,
@@ -638,6 +718,10 @@ async fn run(state: &AppState, caller: &Caller, call: Call) -> ApiResult<Value> 
             ops::channels::follow_all(state, caller, on).await?;
             success(&ops::people::me(state, caller).await?)
         }
+        Call::SetSkill { name, req } => {
+            success(&ops::skills::set(state, caller, &name, req).await?)
+        }
+        Call::RemoveSkill { name } => success(&ops::skills::remove(state, caller, &name).await?),
     })
 }
 
@@ -649,7 +733,7 @@ mod tests {
     /// Argument sets each tool must take. Together they use every property in the tool's schema.
     fn examples(name: &str) -> Vec<Value> {
         match name {
-            "who" => vec![json!({})],
+            "who" => vec![json!({}), json!({ "skill": "printer" })],
             "post" => vec![
                 json!({ "channel": "own", "text": "Deployed api 1.4." }),
                 json!({ "channel": "alarms", "text": "On it.", "reply_to": 412, "ask": false }),
@@ -680,6 +764,11 @@ mod tests {
                 json!({ "all": true }),
                 json!({ "all": true, "follow": false }),
             ],
+            "skill" => vec![
+                json!({ "name": "printer" }),
+                json!({ "name": "printer", "about": "HP LaserJet, floor 2", "remove": false }),
+                json!({ "name": "printer", "remove": true }),
+            ],
             other => panic!("no examples for {other}"),
         }
     }
@@ -692,12 +781,12 @@ mod tests {
     }
 
     #[test]
-    fn there_are_the_eight_tools_of_spec_md() {
+    fn there_are_the_nine_tools_of_spec_md() {
         let names: Vec<&str> = TOOLS.iter().map(|t| t.name).collect();
         assert_eq!(
             names,
             [
-                "who", "post", "read", "wait", "claim", "release", "done", "follow"
+                "who", "post", "read", "wait", "claim", "release", "done", "follow", "skill"
             ]
         );
     }
@@ -806,6 +895,8 @@ mod tests {
         args_error("wait", json!({ "timeout_seconds": "soon" }));
         args_error("follow", json!({ "channel": "alarms", "follow": "no" }));
         args_error("who", json!({ "verbose": true }));
+        args_error("who", json!({ "skill": 3 }));
+        args_error("skill", json!({ "name": "printer", "remove": "yes" }));
     }
 
     #[test]
@@ -1008,6 +1099,49 @@ mod tests {
             parse("follow", json!({ "all": true, "follow": false })),
             Ok(Call::FollowAll { on: false })
         );
+    }
+
+    #[test]
+    fn who_filters_by_skill_and_skill_sets_or_removes() {
+        assert_eq!(
+            parse("who", json!({})),
+            Ok(Call::Who {
+                query: WhoQuery::default()
+            })
+        );
+        assert_eq!(
+            parse("who", json!({ "skill": "gpu" })),
+            Ok(Call::Who {
+                query: WhoQuery {
+                    skill: Some("gpu".into())
+                }
+            })
+        );
+        assert_eq!(
+            parse("skill", json!({ "name": "lab", "about": "Zap test rig" })),
+            Ok(Call::SetSkill {
+                name: "lab".into(),
+                req: SetSkillRequest {
+                    about: "Zap test rig".into()
+                }
+            })
+        );
+        assert_eq!(
+            parse("skill", json!({ "name": "lab" })),
+            Ok(Call::SetSkill {
+                name: "lab".into(),
+                req: SetSkillRequest::default()
+            })
+        );
+        assert_eq!(
+            parse("skill", json!({ "name": "lab", "remove": true })),
+            Ok(Call::RemoveSkill { name: "lab".into() })
+        );
+        let message = args_error(
+            "skill",
+            json!({ "name": "lab", "about": "x", "remove": true }),
+        );
+        assert!(message.contains("not both"), "{message}");
     }
 
     #[test]

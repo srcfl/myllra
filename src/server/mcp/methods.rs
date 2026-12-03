@@ -54,7 +54,7 @@ pub fn initialize(params: Option<Value>) -> Result<Value, RpcError> {
     }))
 }
 
-/// All eight tools fit in one page, so a `cursor` is never needed and is ignored.
+/// All nine tools fit in one page, so a `cursor` is never needed and is ignored.
 pub fn list_tools(params: Option<Value>) -> Result<Value, RpcError> {
     if let Some(params) = params
         && !params.is_object()
@@ -174,7 +174,7 @@ mod tests {
     }
 
     #[test]
-    fn tools_list_lists_the_eight_tools() {
+    fn tools_list_lists_the_nine_tools() {
         let got = list_tools(None).unwrap();
         let names: Vec<&str> = got["tools"]
             .as_array()
@@ -185,7 +185,7 @@ mod tests {
         assert_eq!(
             names,
             [
-                "who", "post", "read", "wait", "claim", "release", "done", "follow"
+                "who", "post", "read", "wait", "claim", "release", "done", "follow", "skill"
             ]
         );
         for tool in got["tools"].as_array().unwrap() {
@@ -222,7 +222,7 @@ mod tests {
         assert!(err.message.contains("\"shout\""));
         assert!(
             err.message
-                .contains("who, post, read, wait, claim, release, done, follow")
+                .contains("who, post, read, wait, claim, release, done, follow, skill")
         );
         let err = read_call(Some(json!({ "name": "who", "arguments": "{}" }))).unwrap_err();
         assert_eq!(err.code, INVALID_PARAMS);
@@ -232,16 +232,22 @@ mod tests {
     fn tools_call_takes_missing_or_null_arguments_as_none() {
         assert_eq!(
             read_call(Some(json!({ "name": "who" }))).unwrap(),
-            Ok(tools::Call::Who)
+            Ok(tools::Call::Who {
+                query: Default::default()
+            })
         );
         assert_eq!(
             read_call(Some(json!({ "name": "who", "arguments": null }))).unwrap(),
-            Ok(tools::Call::Who)
+            Ok(tools::Call::Who {
+                query: Default::default()
+            })
         );
         // Fields beside name and arguments, such as _meta, are fine.
         assert_eq!(
             read_call(Some(json!({ "name": "who", "arguments": {}, "_meta": {} }))).unwrap(),
-            Ok(tools::Call::Who)
+            Ok(tools::Call::Who {
+                query: Default::default()
+            })
         );
     }
 

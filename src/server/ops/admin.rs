@@ -21,7 +21,7 @@ const HANDLES_LOCK: i64 = 7_586_002;
 
 /// `GET /api/v1/admin/persons`.
 pub async fn persons(state: &AppState, _: Admin) -> ApiResult<Who> {
-    people::who(state).await
+    people::who(state, crate::api::WhoQuery::default()).await
 }
 
 /// Takes the handles lock and fails with 409 when the handle belongs to anyone, live or removed.

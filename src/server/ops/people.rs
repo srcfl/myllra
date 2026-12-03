@@ -1,14 +1,16 @@
-//! `me` and `who`: persons, their agents, and the sessions seen in the last day.
+//! `me` and `who`: persons, their agents, and the sessions seen in the last day with their
+//! skills.
 
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
-use crate::api::{AgentInfo, Me, PersonInfo, SessionInfo, Who};
+use crate::api::{AgentInfo, Me, PersonInfo, SessionInfo, Skill, Who, WhoQuery};
 
 use super::super::auth::Caller;
 use super::super::error::ApiResult;
+use super::super::rules;
 use super::super::state::AppState;
-use super::claims;
+use super::{claims, skills};
 
 #[derive(sqlx::FromRow)]
 struct PersonRow {
@@ -35,8 +37,21 @@ struct SessionRow {
     last_seen_at: DateTime<Utc>,
 }
 
-/// Live persons with their live agents and recent sessions, by handle. `only` keeps one person.
-async fn persons(db: &PgPool, only: Option<i64>) -> ApiResult<Vec<PersonInfo>> {
+#[derive(sqlx::FromRow)]
+struct SkillRow {
+    agent_id: i64,
+    session: String,
+    name: String,
+    about: String,
+}
+
+/// Live persons with their live agents and recent sessions, by handle. `only` keeps one person;
+/// `skill` keeps the sessions that have it, and only the agents and persons those belong to.
+async fn persons(
+    db: &PgPool,
+    only: Option<i64>,
+    skill: Option<&str>,
+) -> ApiResult<Vec<PersonInfo>> {
     let persons: Vec<PersonRow> = sqlx::query_as(
         "select id, handle, name from persons
           where removed_at is null and ($1::bigint is null or id = $1)
@@ -64,45 +79,77 @@ async fn persons(db: &PgPool, only: Option<i64>) -> ApiResult<Vec<PersonInfo>> {
     .bind(&agent_ids)
     .fetch_all(db)
     .await?;
+    let skill_rows: Vec<SkillRow> = sqlx::query_as(
+        "select agent_id, session, name, about from skills
+          where agent_id = any($1) order by name",
+    )
+    .bind(&agent_ids)
+    .fetch_all(db)
+    .await?;
 
-    Ok(persons
-        .into_iter()
-        .map(|p| PersonInfo {
-            agents: agents
+    let session_info = |s: &SessionRow| SessionInfo {
+        session: s.session.clone(),
+        last_seen_at: s.last_seen_at,
+        skills: skill_rows
+            .iter()
+            .filter(|k| k.agent_id == s.agent_id && k.session == s.session)
+            .map(|k| Skill {
+                name: k.name.clone(),
+                about: k.about.clone(),
+            })
+            .collect(),
+    };
+    let wanted = |s: &SessionInfo| match skill {
+        None => true,
+        Some(name) => s.skills.iter().any(|k| k.name == name),
+    };
+    let mut out = Vec::new();
+    for p in persons {
+        let mut person_agents = Vec::new();
+        for a in agents.iter().filter(|a| a.owner_id == p.id) {
+            let agent_sessions: Vec<SessionInfo> = sessions
                 .iter()
-                .filter(|a| a.owner_id == p.id)
-                .map(|a| AgentInfo {
-                    handle: a.handle.clone(),
-                    name: a.name.clone(),
-                    kind: a.kind.clone(),
-                    owner: a.owner.clone(),
-                    last_seen_at: a.last_seen_at,
-                    sessions: sessions
-                        .iter()
-                        .filter(|s| s.agent_id == a.id)
-                        .map(|s| SessionInfo {
-                            session: s.session.clone(),
-                            last_seen_at: s.last_seen_at,
-                        })
-                        .collect(),
-                })
-                .collect(),
+                .filter(|s| s.agent_id == a.id)
+                .map(session_info)
+                .filter(wanted)
+                .collect();
+            if skill.is_some() && agent_sessions.is_empty() {
+                continue;
+            }
+            person_agents.push(AgentInfo {
+                handle: a.handle.clone(),
+                name: a.name.clone(),
+                kind: a.kind.clone(),
+                owner: a.owner.clone(),
+                last_seen_at: a.last_seen_at,
+                sessions: agent_sessions,
+            });
+        }
+        if skill.is_some() && person_agents.is_empty() {
+            continue;
+        }
+        out.push(PersonInfo {
             handle: p.handle,
             name: p.name,
-        })
-        .collect())
+            agents: person_agents,
+        });
+    }
+    Ok(out)
 }
 
 /// `GET /api/v1/who`, and the admin's list of persons.
-pub async fn who(state: &AppState) -> ApiResult<Who> {
+pub async fn who(state: &AppState, query: WhoQuery) -> ApiResult<Who> {
+    if let Some(name) = &query.skill {
+        rules::skill_name(name)?;
+    }
     Ok(Who {
-        persons: persons(&state.db, None).await?,
+        persons: persons(&state.db, None, query.skill.as_deref()).await?,
     })
 }
 
 /// `GET /api/v1/me`.
 pub async fn me(state: &AppState, caller: &Caller) -> ApiResult<Me> {
-    let owner = persons(&state.db, Some(caller.owner_id))
+    let owner = persons(&state.db, Some(caller.owner_id), None)
         .await?
         .into_iter()
         .next()
@@ -136,6 +183,7 @@ pub async fn me(state: &AppState, caller: &Caller) -> ApiResult<Me> {
         .fetch_one(&state.db)
         .await?;
     let open_asks = claims::open_count(state, caller).await?;
+    let skills = skills::of_session(&state.db, caller.agent_id, &caller.session).await?;
     Ok(Me {
         agent,
         owner,
@@ -144,5 +192,6 @@ pub async fn me(state: &AppState, caller: &Caller) -> ApiResult<Me> {
         follows,
         follows_all,
         open_asks,
+        skills,
     })
 }

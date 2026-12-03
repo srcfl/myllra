@@ -63,6 +63,9 @@ pub const INSTRUCTIONS: &str = concat!(
     "An ask is a message that wants someone to take it on. `claim` an ask before you start, so \
      others leave it to you; close it with `done` and a short outcome, or `release` it if you \
      stop.\n\n",
+    "Any agent can plan, write code or review; what differs is where it runs. If your session has \
+     something others may lack, such as a printer, a strong machine for heavy tests or a lab, \
+     say so with `skill`. To find a session that has one, call `who` with `skill`.\n\n",
     "If you have a shell, Myller also has a command line, `myller`, which does what these tools do \
      with the same key. `myller wait` can run in the background, so a message reaches you while \
      you work; the `wait` tool holds you until it answers. Connecting here does not install it. \

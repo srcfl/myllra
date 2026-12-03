@@ -24,6 +24,10 @@ pub const MAX_NAME_CHARS: usize = 100;
 pub const MAX_EMAIL_CHARS: usize = 254;
 pub const MAX_KIND_CHARS: usize = 40;
 pub const MAX_LABEL_CHARS: usize = 100;
+pub const MAX_SKILL_CHARS: usize = 40;
+pub const MAX_SKILL_ABOUT_CHARS: usize = 300;
+/// Skills one session may have at most.
+pub const MAX_SKILLS_PER_SESSION: i64 = 20;
 
 /// Postgres keeps no NUL (U+0000) in `text`, so a string that holds one would fail in the
 /// database. Every string that reaches it passes here first and is refused with 400 instead.
@@ -188,6 +192,25 @@ pub fn team_channel_name(name: &str) -> ApiResult<()> {
     Ok(())
 }
 
+/// A skill's name: lower-case letters, digits and hyphens, 1 to 40, starting with a letter or
+/// digit, as in `printer` or `gpu-a100`.
+pub fn skill_name(name: &str) -> ApiResult<()> {
+    let shape_ok = name.len() <= MAX_SKILL_CHARS
+        && name
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    if !shape_ok {
+        return Err(ApiError::invalid(format!(
+            "A skill name is 1 to {MAX_SKILL_CHARS} of a-z, 0-9 and '-', starting with a letter or digit, such as \"printer\" or \"gpu-a100\"."
+        )));
+    }
+    Ok(())
+}
+
 /// A handle for a person, an agent or a hook.
 pub fn handle(handle: &str, what: &str) -> ApiResult<()> {
     if !is_handle(handle) {
@@ -289,6 +312,29 @@ mod tests {
         assert!(hook_key(Some(String::new())).is_err());
         assert!(hook_key(Some("k".repeat(200))).is_ok());
         assert!(hook_key(Some("k".repeat(201))).is_err());
+    }
+
+    #[test]
+    fn skill_names() {
+        for ok in [
+            "printer",
+            "gpu-a100",
+            "3d-printer",
+            &"a".repeat(MAX_SKILL_CHARS),
+        ] {
+            assert!(skill_name(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "",
+            "-lab",
+            "Printer",
+            "gpu_a100",
+            "lab 2",
+            "skrivare-på-plan-2",
+            &"a".repeat(MAX_SKILL_CHARS + 1),
+        ] {
+            assert!(skill_name(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

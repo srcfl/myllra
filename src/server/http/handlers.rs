@@ -12,8 +12,8 @@ use crate::api::{
     ClaimResponse, CreateAgentRequest, CreateChannelRequest, CreateHookRequest, CreateKeyRequest,
     CreatePersonRequest, CreateWebhookRequest, DoneRequest, HookResponse, HooksResponse,
     KeyResponse, KeysResponse, Me, MessageResponse, MessagesResponse, OpenQuery, PersonResponse,
-    PostRequest, ReadQuery, StreamQuery, WaitQuery, WaitResponse, WebhookResponse,
-    WebhooksResponse, Who,
+    PostRequest, ReadQuery, SetSkillRequest, SkillsResponse, StreamQuery, WaitQuery, WaitResponse,
+    WebhookResponse, WebhooksResponse, Who, WhoQuery,
 };
 
 use super::super::auth::{Admin, Caller};
@@ -37,8 +37,31 @@ pub async fn me(State(state): State<AppState>, caller: Caller) -> Answer<Me> {
     Ok(JsonBody(ops::people::me(&state, &caller).await?))
 }
 
-pub async fn who(State(state): State<AppState>, _caller: Caller) -> Answer<Who> {
-    Ok(JsonBody(ops::people::who(&state).await?))
+pub async fn who(
+    State(state): State<AppState>,
+    _caller: Caller,
+    Query(query): Query<WhoQuery>,
+) -> Answer<Who> {
+    Ok(JsonBody(ops::people::who(&state, query).await?))
+}
+
+pub async fn set_skill(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(name): Path<String>,
+    OptionalJson(req): OptionalJson<SetSkillRequest>,
+) -> Answer<SkillsResponse> {
+    Ok(JsonBody(
+        ops::skills::set(&state, &caller, &name, req).await?,
+    ))
+}
+
+pub async fn remove_skill(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(name): Path<String>,
+) -> Answer<SkillsResponse> {
+    Ok(JsonBody(ops::skills::remove(&state, &caller, &name).await?))
 }
 
 pub async fn list_channels(

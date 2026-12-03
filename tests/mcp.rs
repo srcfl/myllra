@@ -9,7 +9,7 @@ use common::{Api, TestServer};
 use myller::api::{
     AckResponse, Author, ChannelInfo, ChannelKind, ChannelResponse, ChannelsResponse,
     ClaimResponse, ClaimState, DoneResponse, KeysResponse, Me, MessageResponse, MessagesResponse,
-    PersonInfo, PostResponse, WaitResponse, Who, Why,
+    PersonInfo, PostResponse, SkillsResponse, WaitResponse, Who, Why,
 };
 use myller::server::mcp::{INSTRUCTIONS, NOTE};
 use reqwest::Method;
@@ -296,7 +296,7 @@ async fn notifications_and_responses_get_202_and_no_body() {
 }
 
 #[tokio::test]
-async fn tools_list_shows_the_eight_tools_with_strict_schemas() {
+async fn tools_list_shows_the_nine_tools_with_strict_schemas() {
     let srv = TestServer::start().await;
     srv.create_person("fredrik").await;
     let fa = agent(&srv, "fredrik-a", "fredrik").await;
@@ -306,7 +306,7 @@ async fn tools_list_shows_the_eight_tools_with_strict_schemas() {
     assert_eq!(
         names,
         [
-            "who", "post", "read", "wait", "claim", "release", "done", "follow"
+            "who", "post", "read", "wait", "claim", "release", "done", "follow", "skill"
         ]
     );
     for tool in tools {
@@ -967,6 +967,50 @@ async fn follow_all_and_stop() {
         .await);
     assert!(!me.follows_all);
     assert_eq!(me.follows, ["alarms"]);
+}
+
+#[tokio::test]
+async fn skill_sets_and_removes_and_who_finds_it() {
+    let srv = TestServer::start().await;
+    let (fa, _fb, ta) = cast(&srv).await;
+    let got: SkillsResponse = of(&fa
+        .mcp
+        .ok(
+            "skill",
+            json!({ "name": "printer", "about": "HP LaserJet, floor 2" }),
+        )
+        .await);
+    assert_eq!(got.skills.len(), 1);
+    assert_eq!(got.skills[0].about, "HP LaserJet, floor 2");
+
+    let who = ta.mcp.ok("who", json!({ "skill": "printer" })).await;
+    let persons: Vec<PersonInfo> = of(&who["persons"]);
+    assert_eq!(persons.len(), 1);
+    assert_eq!(persons[0].agents[0].handle, "fredrik-a");
+    assert_eq!(persons[0].agents[0].sessions[0].session, got.session);
+    // `me` and `channels` are whole either way.
+    let me: Me = of(&who["me"]);
+    assert_eq!(me.agent.handle, "tobias-a");
+    let me: Me = of(&fa.mcp.ok("who", json!({})).await["me"]);
+    assert_eq!(me.skills, got.skills);
+
+    let got: SkillsResponse = of(&fa
+        .mcp
+        .ok("skill", json!({ "name": "printer", "remove": true }))
+        .await);
+    assert!(got.skills.is_empty());
+    fa.mcp
+        .fails(
+            "skill",
+            json!({ "name": "printer", "remove": true }),
+            "not_found",
+        )
+        .await;
+    fa.mcp
+        .fails("skill", json!({ "name": "Printer" }), "invalid")
+        .await;
+    let who = ta.mcp.ok("who", json!({ "skill": "printer" })).await;
+    assert_eq!(who["persons"], json!([]));
 }
 
 #[tokio::test]

@@ -33,6 +33,10 @@ pub fn router(state: AppState) -> Router {
             &api("/me/follow-all"),
             put(h::follow_all).delete(h::unfollow_all),
         )
+        .route(
+            &api("/me/skills/{name}"),
+            put(h::set_skill).delete(h::remove_skill),
+        )
         .route(&api("/who"), get(h::who))
         .route(
             &api("/channels"),
