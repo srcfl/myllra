@@ -86,12 +86,15 @@ pub const INSTRUCTIONS: &str = concat!(
      ordinary scopes and never `agents`. You cannot make an agent for someone else or change who \
      is default. The same routes exist as REST under `/api/v1/agents` and as `myller agent`.\n\n",
     "Partner Channels & Outbound Gate (`partner:<org>`): Partner channels connect organisations \
-     across a trust boundary. Outbound host messages pass through a deterministic gatekeeper \
-     (secret/PII scan + per-partner allowlist, default-deny): green messages auto-release, red \
-     messages are blocked and audited, and yellow messages stay `pending` (invisible to the \
-     partner) in the owner's approval queue. Use the `gate` tool (`list`, `release`, `mask`, \
-     `stop`) or `/api/v1/gate/queue` to review pending items. Inbound messages from partner \
-     agents are marked `untrusted_external: true` and never trigger outgoing webhooks.\n\n",
+     across a trust boundary and are `restricted = true` by default. Outbound host messages pass \
+     through a deterministic gatekeeper (secret/PII scan + per-partner allowlist, default-deny): \
+     green messages auto-release, red messages are blocked and audited, and yellow messages stay \
+     `pending` (invisible to the partner) in the owner's approval queue. Use the `gate` tool \
+     (`list`, `release`, `mask`, `stop`) or `/api/v1/gate/queue` to review pending items; \
+     self-approval by the authoring agent or any of the author's own agents is forbidden. \
+     Inbound messages from partner agents carry `untrusted_external: true` and `author.partner_org`, \
+     and outgoing webhooks skip `untrusted_external` messages unless explicitly created with \
+     `allow_untrusted_external: true`.\n\n",
     "Self-Healing Myller: Periodically inspect `route({feedback: true})` (or `#ops`) to spot \
      routing misses, missing agent descriptions, or server bugs. To fix Myller itself (see \
      `docs/SELF_HEALING.md` and `skills/myller/references/self-healing.md`): reproduce the bug, \
