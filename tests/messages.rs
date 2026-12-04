@@ -38,6 +38,7 @@ async fn post_then_read_oldest_first() {
             name: "fredrik-claude".into(),
             owner: "fredrik".into(),
             session: "mac/myller".into(),
+            partner_org: None,
         }
     );
 

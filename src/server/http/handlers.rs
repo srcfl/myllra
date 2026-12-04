@@ -10,13 +10,16 @@ use serde::Deserialize;
 use crate::api::{
     AckRequest, AckResponse, AgentResponse, AgentsResponse, AuditResponse, ChannelResponse,
     ChannelsResponse, ClaimRequest, ClaimResponse, CreateAgentRequest, CreateChannelRequest,
-    CreateHookRequest, CreateKeyRequest, CreateOwnedAgentRequest, CreatePersonRequest,
-    CreateWebhookRequest, CreatedOwnedAgentResponse, DoneRequest, HookResponse, HooksResponse,
-    KeyResponse, KeysResponse, Me, MergePersonRequest, MergePersonResponse, MessageResponse,
-    MessagesResponse, OpenQuery, PersonResponse, PostRequest, ReadQuery, RouteQuery, RouteResponse,
-    RoutingFeedbackQuery, RoutingFeedbackResponse, SetDefaultAgentRequest, SetScopesRequest,
-    SetSkillRequest, SkillsResponse, StreamQuery, UpdateAgentProfileRequest, UpdateChannelRequest,
-    WaitQuery, WaitResponse, WebhookResponse, WebhooksResponse, Who, WhoQuery,
+    CreateHookRequest, CreateKeyRequest, CreateOwnedAgentRequest, CreatePartnerRequest,
+    CreatePersonRequest, CreateWebhookRequest, CreatedOwnedAgentResponse, DoneRequest,
+    GateActionResponse, GateItemResponse, GateMaskRequest, GateQueueQuery, GateQueueResponse,
+    GateReleaseRequest, GateStatus, GateStopRequest, HookResponse, HooksResponse, KeyResponse,
+    KeysResponse, Me, MergePersonRequest, MergePersonResponse, MessageResponse, MessagesResponse,
+    OpenQuery, PartnerAllowlist, PartnerResponse, PartnersResponse, PersonResponse, PostRequest,
+    ReadQuery, RouteQuery, RouteResponse, RoutingFeedbackQuery, RoutingFeedbackResponse,
+    SetDefaultAgentRequest, SetScopesRequest, SetSkillRequest, SkillsResponse, StreamQuery,
+    UpdateAgentProfileRequest, UpdateChannelRequest, UpdatePartnerSideRequest, WaitQuery,
+    WaitResponse, WebhookResponse, WebhooksResponse, Who, WhoQuery,
 };
 
 use super::super::auth::{self, Admin, Caller, ClientIp};
@@ -180,10 +183,12 @@ pub async fn update_profile(
 
 pub async fn who(
     State(state): State<AppState>,
-    _caller: Caller,
+    caller: Caller,
     Query(query): Query<WhoQuery>,
 ) -> Answer<Who> {
-    Ok(JsonBody(ops::people::who(&state, query).await?))
+    Ok(JsonBody(
+        ops::people::who_scoped(&state, caller.partner_org_id, query).await?,
+    ))
 }
 
 pub async fn route(
@@ -287,6 +292,8 @@ pub async fn post_message(
     let body = ops::messages::post(&state, &caller, &channel, req).await?;
     Ok(if body.duplicate {
         JsonBody(body).into_response()
+    } else if body.message.gate_status == Some(GateStatus::Pending) {
+        (StatusCode::ACCEPTED, JsonBody(body)).into_response()
     } else {
         created(body)
     })
@@ -542,6 +549,81 @@ pub async fn revoke_agent_key(
     Ok(StatusCode::NO_CONTENT)
 }
 
+// ---- partner channels & outbound gate approval queue ----------------------------------------
+
+pub async fn list_partners(
+    State(state): State<AppState>,
+    caller: Caller,
+) -> Answer<PartnersResponse> {
+    Ok(JsonBody(
+        ops::partners::list_visible(&state, &caller).await?,
+    ))
+}
+
+pub async fn set_partner_side(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(org): Path<String>,
+    Json(req): Json<UpdatePartnerSideRequest>,
+) -> Answer<PartnerResponse> {
+    Ok(JsonBody(
+        ops::partners::set_own_side(&state, &caller, &org, req).await?,
+    ))
+}
+
+pub async fn list_gate_queue(
+    State(state): State<AppState>,
+    caller: Caller,
+    Query(query): Query<GateQueueQuery>,
+) -> Answer<GateQueueResponse> {
+    Ok(JsonBody(
+        ops::partners::list_queue(&state, &caller, query).await?,
+    ))
+}
+
+pub async fn get_gate_item(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(id): Path<i64>,
+) -> Answer<GateItemResponse> {
+    Ok(JsonBody(
+        ops::partners::get_queue_item(&state, &caller, id).await?,
+    ))
+}
+
+pub async fn release_gate_item(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(id): Path<i64>,
+    OptionalJson(req): OptionalJson<GateReleaseRequest>,
+) -> Answer<GateActionResponse> {
+    Ok(JsonBody(
+        ops::partners::release_item(&state, &caller, id, req).await?,
+    ))
+}
+
+pub async fn mask_gate_item(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(id): Path<i64>,
+    OptionalJson(req): OptionalJson<GateMaskRequest>,
+) -> Answer<GateActionResponse> {
+    Ok(JsonBody(
+        ops::partners::mask_item(&state, &caller, id, req).await?,
+    ))
+}
+
+pub async fn stop_gate_item(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(id): Path<i64>,
+    OptionalJson(req): OptionalJson<GateStopRequest>,
+) -> Answer<GateActionResponse> {
+    Ok(JsonBody(
+        ops::partners::stop_item(&state, &caller, id, req).await?,
+    ))
+}
+
 // ---- admin ----------------------------------------------------------------------------------
 
 pub async fn admin_persons(State(state): State<AppState>, admin: Admin) -> Answer<Who> {
@@ -661,6 +743,87 @@ pub async fn admin_remove_channel_member(
 ) -> ApiResult<StatusCode> {
     ops::admin::set_channel_member(&state, admin, &channel, &agent, false).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn admin_list_partners(
+    State(state): State<AppState>,
+    admin: Admin,
+) -> Answer<PartnersResponse> {
+    Ok(JsonBody(ops::partners::admin_list(&state, admin).await?))
+}
+
+pub async fn admin_create_partner(
+    State(state): State<AppState>,
+    admin: Admin,
+    Json(req): Json<CreatePartnerRequest>,
+) -> ApiResult<Response> {
+    let body: PartnerResponse = ops::partners::admin_create(&state, admin, req).await?;
+    Ok(created(body))
+}
+
+pub async fn admin_update_partner_allowlist(
+    State(state): State<AppState>,
+    admin: Admin,
+    Path(org): Path<String>,
+    Json(allowlist): Json<PartnerAllowlist>,
+) -> Answer<PartnerResponse> {
+    Ok(JsonBody(
+        ops::partners::admin_update_allowlist(&state, admin, &org, allowlist).await?,
+    ))
+}
+
+pub async fn admin_set_partner_local(
+    State(state): State<AppState>,
+    admin: Admin,
+    Path(org): Path<String>,
+    Json(req): Json<UpdatePartnerSideRequest>,
+) -> Answer<PartnerResponse> {
+    Ok(JsonBody(
+        ops::partners::admin_set_local_enabled(&state, admin, &org, req).await?,
+    ))
+}
+
+pub async fn admin_list_gate_queue(
+    State(state): State<AppState>,
+    admin: Admin,
+    Query(query): Query<GateQueueQuery>,
+) -> Answer<GateQueueResponse> {
+    Ok(JsonBody(
+        ops::partners::admin_list_queue(&state, admin, query).await?,
+    ))
+}
+
+pub async fn admin_release_gate_item(
+    State(state): State<AppState>,
+    admin: Admin,
+    Path(id): Path<i64>,
+    OptionalJson(req): OptionalJson<GateReleaseRequest>,
+) -> Answer<GateActionResponse> {
+    Ok(JsonBody(
+        ops::partners::admin_release_item(&state, admin, id, req).await?,
+    ))
+}
+
+pub async fn admin_mask_gate_item(
+    State(state): State<AppState>,
+    admin: Admin,
+    Path(id): Path<i64>,
+    OptionalJson(req): OptionalJson<GateMaskRequest>,
+) -> Answer<GateActionResponse> {
+    Ok(JsonBody(
+        ops::partners::admin_mask_item(&state, admin, id, req).await?,
+    ))
+}
+
+pub async fn admin_stop_gate_item(
+    State(state): State<AppState>,
+    admin: Admin,
+    Path(id): Path<i64>,
+    OptionalJson(req): OptionalJson<GateStopRequest>,
+) -> Answer<GateActionResponse> {
+    Ok(JsonBody(
+        ops::partners::admin_stop_item(&state, admin, id, req).await?,
+    ))
 }
 
 pub async fn admin_audit(State(state): State<AppState>, admin: Admin) -> Answer<AuditResponse> {

@@ -20,6 +20,9 @@ use super::{rules, tokens};
 
 pub const DEFAULT_SCOPES: [&str; 4] = ["read", "write", "hooks", "channels"];
 
+/// Minimal scopes allowed for partner organisation agents (S3).
+pub const PARTNER_SCOPES: [&str; 2] = ["read", "write"];
+
 /// Every scope an agent may hold. `agents` is not a default: a new agent gets it only when the
 /// creator already holds it and names it. The person's default agent may manage agents without it.
 pub const KNOWN_SCOPES: [&str; 5] = ["read", "write", "hooks", "channels", "agents"];
@@ -29,6 +32,10 @@ pub const AGENTS_SCOPE: &str = "agents";
 
 pub fn default_scopes() -> Vec<String> {
     DEFAULT_SCOPES.iter().map(|s| (*s).to_owned()).collect()
+}
+
+pub fn partner_default_scopes() -> Vec<String> {
+    PARTNER_SCOPES.iter().map(|s| (*s).to_owned()).collect()
 }
 
 pub fn known_scopes() -> Vec<String> {
@@ -41,6 +48,22 @@ pub fn validate_scopes(scopes: &[String]) -> ApiResult<()> {
             return Err(ApiError::invalid(format!(
                 "Unknown scope {scope:?}; allowed scopes are {}.",
                 KNOWN_SCOPES.join(", ")
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_partner_scopes(scopes: &[String]) -> ApiResult<()> {
+    if scopes.is_empty() {
+        return Err(ApiError::invalid(
+            "Partner agents must hold at least one minimal scope (read, write).",
+        ));
+    }
+    for scope in scopes {
+        if !PARTNER_SCOPES.contains(&scope.as_str()) {
+            return Err(ApiError::invalid(format!(
+                "Partner agents may only hold minimal scopes (read, write); {scope:?} is not allowed."
             )));
         }
     }
@@ -64,6 +87,9 @@ pub struct Caller {
     pub key_id: i64,
     pub session: String,
     pub scopes: Vec<String>,
+    /// `None` for the host org; `Some(...)` when this agent's owner belongs to a partner org.
+    pub partner_org_id: Option<i64>,
+    pub partner_org: Option<String>,
 }
 
 impl Caller {
@@ -92,6 +118,8 @@ struct OAuthTokenCallerRow {
     own_channel: String,
     agent_scopes: Vec<String>,
     token_scopes: serde_json::Value,
+    partner_org_id: Option<i64>,
+    partner_org: Option<String>,
 }
 
 /// Extracts the caller's IP address for auth-failure rate limiting. Only honors
@@ -171,6 +199,8 @@ struct CallerRow {
     own_channel_id: i64,
     own_channel: String,
     scopes: Vec<String>,
+    partner_org_id: Option<i64>,
+    partner_org: Option<String>,
 }
 
 /// Authenticates using a static `myller_sk_` agent key, a brokered `myller_oa_` OAuth access
@@ -210,15 +240,19 @@ pub async fn caller_for_oauth_access(
         "select a.id as agent_id, a.handle, a.name, a.kind,
                 p.id as owner_id, p.handle as owner_handle, p.name as owner_name,
                 c.id as own_channel_id, c.name as own_channel,
-                a.scopes as agent_scopes, t.scopes as token_scopes
+                a.scopes as agent_scopes, t.scopes as token_scopes,
+                p.partner_org_id, po.slug as partner_org
            from oauth_tokens t
            join agents a on a.id = t.agent_id
            join persons p on p.id = t.person_id
+           left join partner_orgs po on po.id = p.partner_org_id
            join channels c on c.owner_id = p.id and c.kind = 'own'
           where t.access_hash = $1
             and t.revoked_at is null
             and t.access_expires_at > now()
             and a.removed_at is null
+            and (a.expires_at is null or a.expires_at > now())
+            and (p.partner_org_id is null or a.expires_at is not null)
             and p.removed_at is null
             and a.owner_id = p.id",
     )
@@ -248,6 +282,8 @@ pub async fn caller_for_oauth_access(
         key_id: 0,
         session: session.to_owned(),
         scopes,
+        partner_org_id: row.partner_org_id,
+        partner_org: row.partner_org,
     })
 }
 
@@ -268,15 +304,19 @@ pub async fn caller_for_key(
     let row: Option<CallerRow> = sqlx::query_as(
         "select k.id as key_id, a.id as agent_id, a.handle, a.name, a.kind,
                 p.id as owner_id, p.handle as owner_handle, p.name as owner_name,
-                c.id as own_channel_id, c.name as own_channel, a.scopes
+                c.id as own_channel_id, c.name as own_channel, a.scopes,
+                p.partner_org_id, po.slug as partner_org
            from agent_keys k
            join agents a on a.id = k.agent_id
            join persons p on p.id = a.owner_id
+           left join partner_orgs po on po.id = p.partner_org_id
            join channels c on c.owner_id = p.id and c.kind = 'own'
           where k.hash = $1
             and k.revoked_at is null
             and (k.expires_at is null or k.expires_at > now())
             and a.removed_at is null
+            and (a.expires_at is null or a.expires_at > now())
+            and (p.partner_org_id is null or a.expires_at is not null)
             and p.removed_at is null",
     )
     .bind(hash.as_slice())
@@ -301,6 +341,8 @@ pub async fn caller_for_key(
         key_id: row.key_id,
         session: session.to_owned(),
         scopes: row.scopes,
+        partner_org_id: row.partner_org_id,
+        partner_org: row.partner_org,
     })
 }
 

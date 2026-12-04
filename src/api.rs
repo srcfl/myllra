@@ -87,6 +87,10 @@ pub mod code {
     pub const TOO_LARGE: &str = "too_large";
     /// 422: the text holds what looks like a key or a password.
     pub const SECRET_IN_TEXT: &str = "secret_in_text";
+    /// 422: the partner outbound gate blocked this message (secret or PII detected, or classifier red).
+    pub const GATE_BLOCKED: &str = "gate_blocked";
+    /// 422: the partner outbound gate requires owner approval before this message can leave.
+    pub const GATE_REVIEW_REQUIRED: &str = "gate_review_required";
     /// 429: too many requests; `Retry-After` says when to try again.
     pub const RATE_LIMITED: &str = "rate_limited";
     /// 500: the server failed.
@@ -105,6 +109,9 @@ pub enum Author {
         name: String,
         owner: String,
         session: String,
+        /// Slug of the partner organisation this author belongs to, or omitted for the host org.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        partner_org: Option<String>,
     },
     /// An incoming hook, and the person whose agent made the hook.
     Hook { name: String, owner: String },
@@ -154,6 +161,15 @@ pub struct Message {
     /// Set only in `wait` results.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub why: Vec<Why>,
+    /// True when this message arrived inbound from a partner organisation's agent.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub untrusted_external: bool,
+    /// Outbound partner gate status when applicable (`pending`, `released`, `masked`, etc.).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_status: Option<GateStatus>,
+    /// Outbound partner gate queue item id when applicable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -216,6 +232,9 @@ pub struct PostResponse {
     /// Present when `to_person` was provided on the post, describing how the router resolved it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routing: Option<RouteResponse>,
+    /// Present when posting outbound to a `partner:<org>` channel, describing the gate decision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate: Option<GateItem>,
 }
 
 /// Query of `GET /api/v1/channels/{channel}/messages`. With neither `after` nor `before` the
@@ -383,6 +402,9 @@ pub struct AgentInfo {
     /// Scopes granted to this agent (`read`, `write`, `hooks`, `channels`).
     #[serde(default)]
     pub scopes: Vec<String>,
+    /// Optional expiration timestamp; required for partner organisation agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -392,6 +414,9 @@ pub struct PersonInfo {
     /// Handle of the person's default fallback agent, when they have one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_agent: Option<String>,
+    /// Slug of the partner organisation this person belongs to, or omitted for the host org.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partner_org: Option<String>,
     #[serde(default)]
     pub agents: Vec<AgentInfo>,
 }
@@ -452,6 +477,7 @@ pub struct SkillsResponse {
 pub enum ChannelKind {
     Team,
     Own,
+    Partner,
     /// A kind this build does not know; see [`Author::Unknown`].
     #[serde(other)]
     Unknown,
@@ -466,9 +492,12 @@ pub struct ChannelInfo {
     pub following: bool,
     pub last_message_id: Option<i64>,
     pub last_message_at: Option<DateTime<Utc>>,
-    /// True when only explicit members may see and post in this team channel.
+    /// True when only explicit members may see and post in this channel.
     #[serde(default)]
     pub restricted: bool,
+    /// Slug of the partner organisation when `kind == ChannelKind::Partner`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partner_org: Option<String>,
 }
 
 /// `GET /api/v1/channels`
@@ -556,6 +585,9 @@ pub struct CreatePersonRequest {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
+    /// Optional partner org slug; omit for a host-org person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partner_org: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -585,6 +617,9 @@ pub struct CreateOwnedAgentRequest {
     /// Must be absent or false. This route never changes who is default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_default: Option<bool>,
+    /// Optional expiration timestamp for this agent and its initial key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<DateTime<Utc>>,
 }
 
 /// `POST /api/v1/agents`: the new agent and the one key minted for it.
@@ -619,9 +654,13 @@ pub struct CreateAgentRequest {
     /// Whether to mark this agent as its owner's default fallback agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_default: Option<bool>,
-    /// Scopes granted to this agent; defaults to `["read", "write", "hooks", "channels"]`.
+    /// Scopes granted to this agent; defaults to `["read", "write", "hooks", "channels"]`
+    /// for host agents and `["read", "write"]` for partner agents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scopes: Option<Vec<String>>,
+    /// Expiration timestamp; required for partner organisation agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -824,6 +863,9 @@ pub struct CreateWebhookRequest {
     pub secret: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authorization: Option<String>,
+    /// Opt in to delivering inbound messages marked `untrusted_external` (default `false`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub allow_untrusted_external: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -843,6 +885,9 @@ pub struct WebhookInfo {
     pub last_error: Option<String>,
     /// When the server tries again after a failure.
     pub next_try_at: Option<DateTime<Utc>>,
+    /// Whether this webhook delivers messages marked `untrusted_external` (default `false`).
+    #[serde(default)]
+    pub allow_untrusted_external: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -909,4 +954,251 @@ pub fn webhook_signature_512(secret: &str, timestamp: i64, body: &[u8]) -> Strin
     let digest = mac.finalize().into_bytes();
     let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
     format!("sha512={hex}")
+}
+
+// ---- partner channels & outbound gate -------------------------------------------------------
+
+/// Prefix of every partner channel name (`partner:<org>`).
+pub const PARTNER_CHANNEL_PREFIX: &str = "partner:";
+
+/// Deterministic Gate Layer 1 allowlist for a partner channel.
+///
+/// Default-deny: an empty allowlist routes every clean outbound message to `yellow` (owner queue).
+/// When configured, structured messages (JSON objects or `key: value` / `key=value` lines) whose
+/// topic, object, and fields all match the allowlist — and contain no secrets or PII — are `green`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PartnerAllowlist {
+    /// Allowed topic values (case-insensitive; trailing `*` matches a prefix).
+    #[serde(default)]
+    pub allowed_topics: Vec<String>,
+    /// Allowed structured field names (case-insensitive).
+    #[serde(default)]
+    pub allowed_fields: Vec<String>,
+    /// Allowed object identifiers (case-insensitive; trailing `*` matches a prefix).
+    #[serde(default)]
+    pub allowed_objects: Vec<String>,
+}
+
+/// Gate verdict produced by Layer 1 (deterministic) or Layer 2 (classifier trait).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GateVerdict {
+    Green,
+    Yellow,
+    Red,
+    Mask,
+    #[serde(other)]
+    Unknown,
+}
+
+impl GateVerdict {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Green => "green",
+            Self::Yellow => "yellow",
+            Self::Red => "red",
+            Self::Mask => "mask",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Self {
+        match value {
+            "green" => Self::Green,
+            "yellow" => Self::Yellow,
+            "red" => Self::Red,
+            "mask" => Self::Mask,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+/// Lifecycle status of an outbound message passing through the partner gate.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GateStatus {
+    /// Held in the owner's approval queue; invisible to the partner side.
+    Pending,
+    /// Released verbatim to the partner channel.
+    Released,
+    /// Released with masked text to the partner channel.
+    Masked,
+    /// Stopped by the owner; never delivered to the partner side.
+    Stopped,
+    /// Blocked automatically (verdict `red`); never delivered to the partner side.
+    Blocked,
+    #[serde(other)]
+    Unknown,
+}
+
+impl GateStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Released => "released",
+            Self::Masked => "masked",
+            Self::Stopped => "stopped",
+            Self::Blocked => "blocked",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Self {
+        match value {
+            "pending" => Self::Pending,
+            "released" => Self::Released,
+            "masked" => Self::Masked,
+            "stopped" => Self::Stopped,
+            "blocked" => Self::Blocked,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PartnerInfo {
+    pub org: String,
+    pub name: String,
+    /// Shared channel name: `partner:<org>`.
+    pub channel: String,
+    /// Host person who owns this partner gate, if configured (omitted for partner callers).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    pub local_enabled: bool,
+    pub partner_enabled: bool,
+    /// Outbound gate Layer 1 allowlist (omitted for partner callers).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowlist: Option<PartnerAllowlist>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// `POST /api/v1/admin/partners`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CreatePartnerRequest {
+    /// Partner org slug (`^[a-z0-9][a-z0-9-]{0,31}$`); creates channel `partner:<org>`.
+    pub org: String,
+    pub name: String,
+    /// Optional host person handle who owns the partner gate approval queue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic: Option<String>,
+    /// Defaults to `true` so only explicit `channel_members` may see and post in `partner:<org>`.
+    #[serde(default = "default_true")]
+    pub restricted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowlist: Option<PartnerAllowlist>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PartnerResponse {
+    pub partner: PartnerInfo,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<ChannelInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PartnersResponse {
+    pub partners: Vec<PartnerInfo>,
+}
+
+/// `PUT /api/v1/partners/{org}/side` or `PUT /api/v1/admin/partners/{org}/local`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct UpdatePartnerSideRequest {
+    pub enabled: bool,
+}
+
+/// One entry in the outbound partner gate queue.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GateItem {
+    pub id: i64,
+    pub partner_org: String,
+    pub channel: String,
+    pub author_agent: String,
+    pub author_owner: String,
+    pub session: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<i64>,
+    pub ask: bool,
+    /// Original text (or masked preview if `status == blocked`).
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_masked_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub released_text: Option<String>,
+    pub verdict: GateVerdict,
+    pub status: GateStatus,
+    pub classifier: String,
+    #[serde(default)]
+    pub reasons: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_by: Option<String>,
+    #[serde(default)]
+    pub decision_note: String,
+    pub created_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_at: Option<DateTime<Utc>>,
+}
+
+/// Query of `GET /api/v1/gate/queue`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct GateQueueQuery {
+    /// Filter by partner org slug (e.g. `acme`) or channel name (`partner:acme`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partner: Option<String>,
+    /// `pending` (default), `all`, `released`, `masked`, `stopped`, or `blocked`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    /// 1 to 200; 50 when missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GateQueueResponse {
+    pub items: Vec<GateItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GateItemResponse {
+    pub item: GateItem,
+}
+
+/// `POST /api/v1/gate/queue/{id}/release`
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct GateReleaseRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// `POST /api/v1/gate/queue/{id}/mask`
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct GateMaskRequest {
+    /// Optional replacement masked text; when omitted, uses `suggested_masked_text` or automatic secret/PII masking.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// `POST /api/v1/gate/queue/{id}/stop`
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct GateStopRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GateActionResponse {
+    pub item: GateItem,
+    /// The published channel message when the action released or masked-and-released the item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<Message>,
 }

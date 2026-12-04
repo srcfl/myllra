@@ -2,7 +2,9 @@
 
 use chrono::{DateTime, Utc};
 
-use crate::api::{CreateHookRequest, HookInfo, HookResponse, HooksResponse, IncomingResponse};
+use crate::api::{
+    ChannelKind, CreateHookRequest, HookInfo, HookResponse, HooksResponse, IncomingResponse,
+};
 
 use super::super::auth::Caller;
 use super::super::error::{ApiError, ApiResult, is_unique_violation};
@@ -24,6 +26,11 @@ pub async fn create(
 ) -> ApiResult<HookResponse> {
     caller.require_scope("hooks")?;
     let ch = access::channel(state, caller, channel).await?;
+    if ch.kind == ChannelKind::Partner {
+        return Err(ApiError::forbidden(
+            "Incoming hooks cannot be created on partner channels; partner messages must use authenticated partner agents and the outbound gate.",
+        ));
+    }
     rules::handle(&req.name, "hook name")?;
     state
         .hook_creates
@@ -183,7 +190,7 @@ pub async fn post(
         .hit(hook.id)
         .map_err(ApiError::rate_limited)?;
     let parsed = incoming::parse(body, query_key)?;
-    let mentions = write::resolve_mentions(&state.db, &parsed.text).await?;
+    let mentions = write::resolve_mentions(&state.db, &parsed.text, None).await?;
 
     let mut tx = state.db.begin().await?;
     if let Some(key) = &parsed.key {
@@ -220,6 +227,7 @@ pub async fn post(
         mentions,
         client_id: None,
         dedup_key: parsed.key,
+        untrusted_external: false,
     };
     let id = write::insert(&mut tx, &new).await?.ok_or_else(|| {
         tracing::error!("a hook insert wrote nothing");

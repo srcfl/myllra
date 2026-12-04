@@ -14,6 +14,7 @@ pub struct ChannelRef {
     pub id: i64,
     pub name: String,
     pub kind: ChannelKind,
+    pub partner_org_id: Option<i64>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -21,19 +22,20 @@ struct ChannelRow {
     id: i64,
     name: String,
     kind: String,
+    partner_org_id: Option<i64>,
 }
 
 /// Resolves a channel name, or `own`, for this caller. Another person's own channel: 404.
 pub async fn channel(state: &AppState, caller: &Caller, name: &str) -> ApiResult<ChannelRef> {
     rules::no_nul(name, "The channel name")?;
     let row: Option<ChannelRow> = if name == OWN_ALIAS {
-        sqlx::query_as("select id, name, kind from channels where id = $1")
+        sqlx::query_as("select id, name, kind, partner_org_id from channels where id = $1")
             .bind(caller.own_channel_id)
             .fetch_optional(&state.db)
             .await?
     } else {
         sqlx::query_as(
-            "select id, name, kind from channels
+            "select id, name, kind, partner_org_id from channels
               where name = $1
                 and agent_can_see_channel($2, $3, id, kind, owner_id, restricted)",
         )
@@ -52,14 +54,15 @@ pub async fn channel(state: &AppState, caller: &Caller, name: &str) -> ApiResult
         id: row.id,
         name: row.name,
         kind: kind_of(&row.kind),
+        partner_org_id: row.partner_org_id,
     })
 }
 
 pub fn kind_of(kind: &str) -> ChannelKind {
-    if kind == "own" {
-        ChannelKind::Own
-    } else {
-        ChannelKind::Team
+    match kind {
+        "own" => ChannelKind::Own,
+        "partner" => ChannelKind::Partner,
+        _ => ChannelKind::Team,
     }
 }
 

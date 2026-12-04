@@ -22,6 +22,7 @@ fn agent(handle: &str, owner: &str) -> AgentInfo {
             skills: vec![],
         }],
         scopes: vec![],
+        expires_at: None,
     }
 }
 
@@ -32,6 +33,7 @@ fn me_value() -> Me {
             handle: "fredrik".into(),
             name: "Fredrik".into(),
             default_agent: None,
+            partner_org: None,
             agents: vec![],
         },
         session: SESSION.into(),
@@ -121,6 +123,7 @@ fn who_lists_people_agents_and_sessions() {
             handle: "tobias".into(),
             name: "Tobias".into(),
             default_agent: None,
+            partner_org: None,
             agents: vec![agent("tobias-claude", "tobias")],
         }],
     };
@@ -145,6 +148,7 @@ fn who_with_a_skill_asks_for_it_and_says_when_no_one_has_it() {
             handle: "tobias".into(),
             name: "Tobias".into(),
             default_agent: None,
+            partner_org: None,
             agents: vec![tobias],
         }],
     };
@@ -230,6 +234,7 @@ fn channels_lists_channels() {
             last_message_id: None,
             last_message_at: None,
             restricted: false,
+            partner_org: None,
         }],
     };
     fake.reply("GET", "/api/v1/channels", 200, &channels);
@@ -382,6 +387,7 @@ fn channel_add_sends_name_and_topic() {
         last_message_id: None,
         last_message_at: None,
         restricted: false,
+        partner_org: None,
     };
     fake.reply(
         "POST",
@@ -518,6 +524,7 @@ fn post_response(id: i64, unknown: &[&str]) -> PostResponse {
         unknown_mentions: unknown.iter().map(|s| s.to_string()).collect(),
         duplicate: false,
         routing: None,
+        gate: None,
     }
 }
 
@@ -859,6 +866,7 @@ fn webhook_info(failing: bool) -> WebhookInfo {
         failing_since: failing.then(|| at(10, 0)),
         last_error: failing.then(|| "HTTP 500".to_owned()),
         next_try_at: failing.then(|| at(10, 2)),
+        allow_untrusted_external: false,
     }
 }
 
@@ -1241,6 +1249,7 @@ fn admin_person_add_and_list() {
         handle: "tobias".into(),
         name: "Tobias".into(),
         default_agent: None,
+        partner_org: None,
         agents: vec![],
     };
     fake.reply(
@@ -1489,6 +1498,7 @@ fn channel_topic_updates_and_clears_topic() {
         last_message_id: None,
         last_message_at: None,
         restricted: false,
+        partner_org: None,
     };
     fake.reply(
         "PATCH",
@@ -1516,6 +1526,7 @@ fn channel_topic_updates_and_clears_topic() {
         last_message_id: None,
         last_message_at: None,
         restricted: false,
+        partner_org: None,
     };
     fake.reply(
         "PATCH",

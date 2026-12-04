@@ -417,6 +417,7 @@ fn classify_candidates(
 
 async fn resolve_internal(
     db: &PgPool,
+    caller_partner_org_id: Option<i64>,
     target_query: &str,
     intent: &str,
 ) -> ApiResult<ResolvedRoute> {
@@ -431,8 +432,10 @@ async fn resolve_internal(
         "select id, handle, name, default_agent_id
            from persons
           where removed_at is null
+            and partner_org_id is not distinct from $1
           order by handle",
     )
+    .bind(caller_partner_org_id)
     .fetch_all(db)
     .await?;
 
@@ -461,6 +464,7 @@ async fn resolve_internal(
         "select id, handle, name, description, last_seen_at
            from agents
           where owner_id = $1 and removed_at is null
+            and (expires_at is null or expires_at > now())
           order by id asc",
     )
     .bind(person.id)
@@ -545,12 +549,14 @@ async fn resolve_internal(
 /// Resolves a person-first route, writes a `routing_events` row, and updates Prometheus metrics.
 pub async fn resolve_and_record(
     state: &AppState,
-    caller_agent_id: Option<i64>,
+    caller: Option<&Caller>,
     target_query: &str,
     intent: &str,
 ) -> ApiResult<ResolvedRoute> {
     messages::refuse_secrets(intent)?;
-    let resolved = resolve_internal(&state.db, target_query, intent).await?;
+    let caller_agent_id = caller.map(|c| c.agent_id);
+    let caller_partner_org_id = caller.and_then(|c| c.partner_org_id);
+    let resolved = resolve_internal(&state.db, caller_partner_org_id, target_query, intent).await?;
     let stored_query = truncate_chars(target_query.trim(), MAX_STORED_QUERY_CHARS);
     let stored_intent = truncate_chars(intent.trim(), MAX_ROUTING_INTENT_CHARS);
 
@@ -602,7 +608,7 @@ pub async fn route(
     caller.require_scope("read")?;
     let resolved = resolve_and_record(
         state,
-        Some(caller.agent_id),
+        Some(caller),
         &query.to,
         query.intent.as_deref().unwrap_or(""),
     )
@@ -639,9 +645,12 @@ pub async fn feedback(
                     re.intent, re.outcome, ra.handle as resolved_agent, re.reason, re.created_at
                from routing_events re
                left join agents ca on ca.id = re.caller_agent_id
+               left join persons cp on cp.id = ca.owner_id
                left join persons p on p.id = re.target_person_id
                left join agents ra on ra.id = re.resolved_agent_id
               where re.outcome <> 'matched'
+                and (($2::bigint is null and (re.caller_agent_id is null or cp.partner_org_id is null))
+                     or ($2::bigint is not null and cp.partner_org_id = $2))
               order by re.id desc
               limit $1"
         }
@@ -650,8 +659,11 @@ pub async fn feedback(
                     re.intent, re.outcome, ra.handle as resolved_agent, re.reason, re.created_at
                from routing_events re
                left join agents ca on ca.id = re.caller_agent_id
+               left join persons cp on cp.id = ca.owner_id
                left join persons p on p.id = re.target_person_id
                left join agents ra on ra.id = re.resolved_agent_id
+              where (($2::bigint is null and (re.caller_agent_id is null or cp.partner_org_id is null))
+                     or ($2::bigint is not null and cp.partner_org_id = $2))
               order by re.id desc
               limit $1"
         }
@@ -660,9 +672,12 @@ pub async fn feedback(
                     re.intent, re.outcome, ra.handle as resolved_agent, re.reason, re.created_at
                from routing_events re
                left join agents ca on ca.id = re.caller_agent_id
+               left join persons cp on cp.id = ca.owner_id
                left join persons p on p.id = re.target_person_id
                left join agents ra on ra.id = re.resolved_agent_id
-              where re.outcome = $2
+              where re.outcome = $3
+                and (($2::bigint is null and (re.caller_agent_id is null or cp.partner_org_id is null))
+                     or ($2::bigint is not null and cp.partner_org_id = $2))
               order by re.id desc
               limit $1"
         }
@@ -679,12 +694,14 @@ pub async fn feedback(
     ) {
         sqlx::query_as(sql)
             .bind(i64::from(limit))
+            .bind(caller.partner_org_id)
             .bind(filter_mode)
             .fetch_all(&state.db)
             .await?
     } else {
         sqlx::query_as(sql)
             .bind(i64::from(limit))
+            .bind(caller.partner_org_id)
             .fetch_all(&state.db)
             .await?
     };

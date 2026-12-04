@@ -35,6 +35,8 @@ pub struct NewMessage {
     pub mentions: Mentions,
     pub client_id: Option<String>,
     pub dedup_key: Option<String>,
+    /// True when this message arrived inbound from a partner organisation's agent.
+    pub untrusted_external: bool,
 }
 
 #[derive(sqlx::FromRow)]
@@ -46,19 +48,37 @@ struct Named {
 
 /// Looks up the names the text mentions among live agents, live persons, and the skills of
 /// sessions seen in the last day (as `who` lists them).
-pub async fn resolve_mentions(db: &PgPool, text: &str) -> ApiResult<Mentions> {
+///
+/// When `caller_partner_org_id` is `Some(org_id)`, resolution is strictly isolated to that
+/// partner organisation (S1), so partner callers cannot mention or enumerate internal host
+/// persons, agents, or skills (nor other partner organisations).
+pub async fn resolve_mentions(
+    db: &PgPool,
+    text: &str,
+    caller_partner_org_id: Option<i64>,
+) -> ApiResult<Mentions> {
     let handles = mentions::parse(text);
     if handles.is_empty() {
         return Ok(Mentions::default());
     }
     let named: Vec<Named> = sqlx::query_as(
-        "select true as is_agent, id, handle from agents
-          where handle = any($1) and removed_at is null
+        "select true as is_agent, a.id, a.handle
+           from agents a
+           join persons p on p.id = a.owner_id
+          where a.handle = any($1)
+            and a.removed_at is null
+            and p.removed_at is null
+            and (a.expires_at is null or a.expires_at > now())
+            and ($2::bigint is null or p.partner_org_id = $2)
          union all
-         select false as is_agent, id, handle from persons
-          where handle = any($1) and removed_at is null",
+         select false as is_agent, p.id, p.handle
+           from persons p
+          where p.handle = any($1)
+            and p.removed_at is null
+            and ($2::bigint is null or p.partner_org_id = $2)",
     )
     .bind(&handles)
+    .bind(caller_partner_org_id)
     .fetch_all(db)
     .await?;
     let skills: Vec<String> = sqlx::query_scalar(
@@ -67,9 +87,12 @@ pub async fn resolve_mentions(db: &PgPool, text: &str) -> ApiResult<Mentions> {
            join agents a on a.id = k.agent_id
            join persons p on p.id = a.owner_id
           where k.name = any($1) and c.last_seen_at > now() - interval '24 hours'
-            and a.removed_at is null and p.removed_at is null",
+            and a.removed_at is null and p.removed_at is null
+            and (a.expires_at is null or a.expires_at > now())
+            and ($2::bigint is null or p.partner_org_id = $2)",
     )
     .bind(&handles)
+    .bind(caller_partner_org_id)
     .fetch_all(db)
     .await?;
     let (_, unknown) = mentions::split_known(&handles, |h| {
@@ -107,8 +130,9 @@ pub async fn insert(conn: &mut PgConnection, msg: &NewMessage) -> ApiResult<Opti
     let id: Option<i64> = sqlx::query_scalar(
         "insert into messages
              (channel_id, agent_id, hook_id, session, text, reply_to, ask,
-              mention_agents, mention_persons, mention_skills, client_id, dedup_key)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+              mention_agents, mention_persons, mention_skills, client_id, dedup_key,
+              untrusted_external)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
          on conflict (agent_id, client_id) where client_id is not null do nothing
          returning id",
     )
@@ -124,6 +148,7 @@ pub async fn insert(conn: &mut PgConnection, msg: &NewMessage) -> ApiResult<Opti
     .bind(&msg.mentions.skills)
     .bind(&msg.client_id)
     .bind(&msg.dedup_key)
+    .bind(msg.untrusted_external)
     .fetch_optional(&mut *conn)
     .await?;
     Ok(id)

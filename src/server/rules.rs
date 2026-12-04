@@ -26,6 +26,9 @@ pub const MAX_KIND_CHARS: usize = 40;
 pub const MAX_LABEL_CHARS: usize = 100;
 pub const MAX_DESCRIPTION_CHARS: usize = 500;
 pub const MAX_ROUTING_INTENT_CHARS: usize = 500;
+pub const MAX_GATE_NOTE_CHARS: usize = 500;
+pub const MAX_ALLOWLIST_ENTRIES: usize = 100;
+pub const MAX_ALLOWLIST_ENTRY_CHARS: usize = 100;
 pub const MAX_SKILL_ABOUT_CHARS: usize = 300;
 /// Skills one session may have at most.
 pub const MAX_SKILLS_PER_SESSION: i64 = 20;

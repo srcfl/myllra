@@ -1,7 +1,8 @@
 //! Posting and reading messages.
 
 use crate::api::{
-    MessageResponse, MessagesResponse, PostRequest, PostResponse, ReadQuery, RouteStatus,
+    ChannelKind, MessageResponse, MessagesResponse, PostRequest, PostResponse, ReadQuery,
+    RouteStatus,
 };
 
 use super::super::auth::Caller;
@@ -10,6 +11,7 @@ use super::super::mentions;
 use super::super::state::AppState;
 use super::super::{rules, secrets};
 use super::access;
+use super::partners;
 use super::render::{self, MESSAGE_SELECT, MessageRow};
 use super::routing;
 use super::write::{self, NewAuthor, NewMessage};
@@ -17,7 +19,8 @@ use super::write::{self, NewAuthor, NewMessage};
 /// The most replies `GET /api/v1/messages/{id}` returns.
 const MAX_REPLIES: i64 = 100;
 
-/// `POST /api/v1/channels/{channel}/messages`. `duplicate` in the answer tells 200 from 201.
+/// `POST /api/v1/channels/{channel}/messages`. `duplicate` in the answer tells 200 from 201,
+/// and `gate.status == Pending` tells 202 (outbound partner message held in approval queue).
 pub async fn post(
     state: &AppState,
     caller: &Caller,
@@ -26,6 +29,10 @@ pub async fn post(
 ) -> ApiResult<PostResponse> {
     caller.require_scope("write")?;
     let ch = access::channel(state, caller, channel).await?;
+    if ch.kind == ChannelKind::Partner {
+        let (resp, _pending) = partners::post_message(state, caller, &ch, req).await?;
+        return Ok(resp);
+    }
     rules::text(&req.text)?;
     let client_id = rules::client_id(req.client_id)?;
     refuse_secrets(&req.text)?;
@@ -46,8 +53,7 @@ pub async fn post(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(&req.text);
-        let resolved =
-            routing::resolve_and_record(state, Some(caller.agent_id), raw_to, intent).await?;
+        let resolved = routing::resolve_and_record(state, Some(caller), raw_to, intent).await?;
         if resolved.response.outcome == RouteStatus::Unroutable {
             let suggestion = resolved
                 .response
@@ -96,7 +102,8 @@ pub async fn post(
         req.text
     };
 
-    let mut mentions = write::resolve_mentions(&state.db, &final_text).await?;
+    let mut mentions =
+        write::resolve_mentions(&state.db, &final_text, caller.partner_org_id).await?;
     if let Some(target_id) = routed_agent_id
         && !mentions.agent_ids.contains(&target_id)
     {
@@ -115,6 +122,7 @@ pub async fn post(
         mentions,
         client_id: client_id.clone(),
         dedup_key: None,
+        untrusted_external: false,
     };
     let mut conn = state.db.acquire().await?;
     let inserted = write::insert(&mut conn, &new).await?;
@@ -141,6 +149,7 @@ pub async fn post(
         unknown_mentions,
         duplicate,
         routing: routing_outcome,
+        gate: None,
     })
 }
 
@@ -154,7 +163,11 @@ pub fn refuse_secrets(text: &str) -> ApiResult<()> {
 
 /// `reply_to` must name a message in the same channel. The caller may see that channel, so it
 /// may see the message too.
-async fn check_reply_target(state: &AppState, channel_id: i64, reply_to: i64) -> ApiResult<()> {
+pub(super) async fn check_reply_target(
+    state: &AppState,
+    channel_id: i64,
+    reply_to: i64,
+) -> ApiResult<()> {
     let found: Option<i64> =
         sqlx::query_scalar("select id from messages where id = $1 and channel_id = $2")
             .bind(reply_to)

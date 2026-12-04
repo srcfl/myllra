@@ -325,6 +325,7 @@ struct PersonRow {
     id: i64,
     handle: String,
     removed_at: Option<DateTime<Utc>>,
+    partner_org_id: Option<i64>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -1633,19 +1634,21 @@ async fn provision_person_and_agent(
         .execute(&mut *tx)
         .await?;
 
-    let existing: Option<PersonRow> =
-        sqlx::query_as("select id, handle, removed_at from persons where lower(email) = lower($1)")
-            .bind(identity.email.trim())
-            .fetch_optional(&mut *tx)
-            .await?;
+    let existing: Option<PersonRow> = sqlx::query_as(
+        "select id, handle, removed_at, partner_org_id from persons where lower(email) = lower($1)",
+    )
+    .bind(identity.email.trim())
+    .fetch_optional(&mut *tx)
+    .await?;
 
     let existing = match existing {
         Some(p) => Some(p),
         None if !broker.cfg.allowed_domains.is_empty() => {
             let base = base_handle_from_email(&identity.email);
             let unclaimed: Option<PersonRow> = sqlx::query_as(
-                "select id, handle, removed_at from persons
-                  where handle = $1 and email is null and removed_at is null",
+                "select id, handle, removed_at, partner_org_id from persons
+                  where handle = $1 and email is null and removed_at is null
+                    and partner_org_id is null",
             )
             .bind(&base)
             .fetch_optional(&mut *tx)
@@ -1678,6 +1681,12 @@ async fn provision_person_and_agent(
                 return Err(OAuthError::forbidden(
                     "access_denied",
                     "This person account has been removed.",
+                ));
+            }
+            if p.partner_org_id.is_some() {
+                return Err(OAuthError::forbidden(
+                    "access_denied",
+                    "Google Workspace portal login is only available to host-organisation persons.",
                 ));
             }
             (p.id, p.handle)

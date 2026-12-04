@@ -16,7 +16,7 @@ const WEBHOOKS_LOCK_NAMESPACE: i32 = 7_586_004;
 
 const SELECT: &str = "
 select w.id, a.handle as agent, w.session, w.url, w.created_at, w.last_delivered_at,
-       w.failures, w.failing_since, w.last_error, w.next_try_at
+       w.failures, w.failing_since, w.last_error, w.next_try_at, w.allow_untrusted_external
   from webhooks w join agents a on a.id = w.agent_id";
 
 #[derive(sqlx::FromRow)]
@@ -31,6 +31,7 @@ struct Row {
     failing_since: Option<DateTime<Utc>>,
     last_error: Option<String>,
     next_try_at: Option<DateTime<Utc>>,
+    allow_untrusted_external: bool,
 }
 
 impl From<Row> for WebhookInfo {
@@ -46,6 +47,7 @@ impl From<Row> for WebhookInfo {
             failing_since: r.failing_since,
             last_error: r.last_error,
             next_try_at: r.next_try_at,
+            allow_untrusted_external: r.allow_untrusted_external,
         }
     }
 }
@@ -144,8 +146,8 @@ pub async fn create(
         )));
     }
     let inserted: Result<i64, sqlx::Error> = sqlx::query_scalar(
-        "insert into webhooks (agent_id, session, url, secret, auth_header)
-         values ($1, $2, $3, $4, $5)
+        "insert into webhooks (agent_id, session, url, secret, auth_header, allow_untrusted_external)
+         values ($1, $2, $3, $4, $5, $6)
          returning id",
     )
     .bind(caller.agent_id)
@@ -153,6 +155,7 @@ pub async fn create(
     .bind(&url)
     .bind(&stored_secret)
     .bind(&stored_authorization)
+    .bind(req.allow_untrusted_external)
     .fetch_one(&mut *tx)
     .await;
     let id = match inserted {

@@ -121,6 +121,13 @@ pub fn router(state: AppState) -> Router {
             &api("/agents/{handle}/keys/{id}"),
             delete(h::revoke_agent_key),
         )
+        .route(&api("/partners"), get(h::list_partners))
+        .route(&api("/partners/{org}/side"), put(h::set_partner_side))
+        .route(&api("/gate/queue"), get(h::list_gate_queue))
+        .route(&api("/gate/queue/{id}"), get(h::get_gate_item))
+        .route(&api("/gate/queue/{id}/release"), post(h::release_gate_item))
+        .route(&api("/gate/queue/{id}/mask"), post(h::mask_gate_item))
+        .route(&api("/gate/queue/{id}/stop"), post(h::stop_gate_item))
         .route("/mcp", any(super::mcp::endpoint))
         .route(
             &api("/admin/persons"),
@@ -152,6 +159,31 @@ pub fn router(state: AppState) -> Router {
         .route(
             &api("/admin/channels/{channel}/members/{agent}"),
             put(h::admin_add_channel_member).delete(h::admin_remove_channel_member),
+        )
+        .route(
+            &api("/admin/partners"),
+            get(h::admin_list_partners).post(h::admin_create_partner),
+        )
+        .route(
+            &api("/admin/partners/{org}/allowlist"),
+            put(h::admin_update_partner_allowlist),
+        )
+        .route(
+            &api("/admin/partners/{org}/local"),
+            put(h::admin_set_partner_local),
+        )
+        .route(&api("/admin/gate/queue"), get(h::admin_list_gate_queue))
+        .route(
+            &api("/admin/gate/queue/{id}/release"),
+            post(h::admin_release_gate_item),
+        )
+        .route(
+            &api("/admin/gate/queue/{id}/mask"),
+            post(h::admin_mask_gate_item),
+        )
+        .route(
+            &api("/admin/gate/queue/{id}/stop"),
+            post(h::admin_stop_gate_item),
         )
         .route(&api("/admin/audit"), get(h::admin_audit))
         .route(&api("/admin/metrics"), get(h::admin_metrics))

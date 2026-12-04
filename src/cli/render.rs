@@ -139,13 +139,23 @@ pub fn head(m: &Message) -> String {
             handle,
             owner,
             session,
+            partner_org,
             ..
-        } => format!(
-            "{} ({}) {}",
-            clean_line(handle),
-            clean_line(owner),
-            clean_line(session)
-        ),
+        } => match partner_org {
+            Some(org) => format!(
+                "{} ({}, partner:{}) {}",
+                clean_line(handle),
+                clean_line(owner),
+                clean_line(org),
+                clean_line(session)
+            ),
+            None => format!(
+                "{} ({}) {}",
+                clean_line(handle),
+                clean_line(owner),
+                clean_line(session)
+            ),
+        },
         Author::Hook { name, owner } => {
             format!("hook:{} ({})", clean_line(name), clean_line(owner))
         }
@@ -159,6 +169,9 @@ pub fn head(m: &Message) -> String {
         time(&m.created_at)
     );
     let mut tail = Vec::new();
+    if m.untrusted_external {
+        tail.push("[untrusted_external]".to_owned());
+    }
     if let Some(id) = m.reply_to {
         tail.push(format!("reply to {id}"));
     }
@@ -396,6 +409,7 @@ pub fn channels(list: &[ChannelInfo]) -> String {
         let kind = match ch.kind {
             ChannelKind::Team => "team",
             ChannelKind::Own => "own",
+            ChannelKind::Partner => "partner",
             ChannelKind::Unknown => "other",
         };
         let mut line = format!("#{} {kind}", clean_line(&ch.name));
@@ -522,6 +536,7 @@ pub(crate) mod tests {
                 name: "Tobias' Claude".into(),
                 owner: "tobias".into(),
                 session: "macbook/infra".into(),
+                partner_org: None,
             },
             text: text.into(),
             reply_to: None,
@@ -531,6 +546,9 @@ pub(crate) mod tests {
             redacted: false,
             claim: None,
             why: vec![],
+            untrusted_external: false,
+            gate_status: None,
+            gate_id: None,
         }
     }
 
@@ -657,6 +675,7 @@ pub(crate) mod tests {
             name: "n".into(),
             owner: "o".into(),
             session: "s\n#fake 1\u{1b}[2J".into(),
+            partner_org: None,
         };
         let h = head(&m);
         assert_eq!(h, "#alarms 1 h (o) s #fake 1 2026-12-03 10:06Z");
@@ -685,6 +704,7 @@ pub(crate) mod tests {
                 handle: "fredrik".into(),
                 name: "Fredrik".into(),
                 default_agent: None,
+                partner_org: None,
                 agents: vec![AgentInfo {
                     handle: "fredrik-claude".into(),
                     name: "fredrik-claude".into(),
@@ -708,12 +728,14 @@ pub(crate) mod tests {
                         ],
                     }],
                     scopes: vec![],
+                    expires_at: None,
                 }],
             },
             PersonInfo {
                 handle: "tobias".into(),
                 name: "Tobias".into(),
                 default_agent: None,
+                partner_org: None,
                 agents: vec![],
             },
         ];
@@ -734,6 +756,7 @@ pub(crate) mod tests {
                 last_message_id: Some(413),
                 last_message_at: Some(at(10, 6)),
                 restricted: false,
+                partner_org: None,
             },
             ChannelInfo {
                 name: "own-fredrik".into(),
@@ -743,6 +766,7 @@ pub(crate) mod tests {
                 last_message_id: None,
                 last_message_at: None,
                 restricted: false,
+                partner_org: None,
             },
         ];
         assert_eq!(

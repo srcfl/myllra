@@ -291,6 +291,7 @@ async fn due(state: &AppState) -> ApiResult<Vec<i64>> {
            join persons p on p.id = a.owner_id
            left join cursors c on c.agent_id = w.agent_id and c.session = w.session
           where a.removed_at is null and p.removed_at is null
+            and (a.expires_at is null or a.expires_at > now())
             and (w.next_try_at is null or w.next_try_at <= now())
             and (w.leased_until is null or w.leased_until <= now())
             and (c.acked_id is null
@@ -313,6 +314,7 @@ struct Leased {
     secret: String,
     auth_header: Option<String>,
     failures: i32,
+    allow_untrusted_external: bool,
 }
 
 struct Job {
@@ -333,6 +335,8 @@ impl Job {
                 agent_id: hook.agent_id,
                 owner_id: hook.owner_id,
                 session: &hook.session,
+                // Safe default (S4): webhooks skip `untrusted_external` messages unless explicitly opted in.
+                allow_untrusted_external: hook.allow_untrusted_external,
             };
             let cursor = delivery::cursor_of(&self.state.db, hook.agent_id, &hook.session).await?;
             let found = delivery::look(&self.state.db, &reader, cursor, BATCH).await?;
@@ -368,10 +372,11 @@ impl Job {
                from agents a, persons p
               where w.id = $1 and a.id = w.agent_id and p.id = a.owner_id
                 and a.removed_at is null and p.removed_at is null
+                and (a.expires_at is null or a.expires_at > now())
                 and (w.next_try_at is null or w.next_try_at <= now())
                 and (w.leased_until is null or w.leased_until <= now())
              returning w.agent_id, a.owner_id, a.handle as agent, w.session, w.url, w.secret,
-                       w.auth_header, w.failures",
+                       w.auth_header, w.failures, w.allow_untrusted_external",
         )
         .bind(self.id)
         .bind(LEASE_SECONDS)

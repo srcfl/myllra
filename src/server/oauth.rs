@@ -698,6 +698,8 @@ struct PersonLookup {
     name: String,
     own_channel_id: i64,
     own_channel: String,
+    partner_org_id: Option<i64>,
+    partner_org: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -718,8 +720,10 @@ async fn resolve_caller(
 ) -> ApiResult<Caller> {
     rules::no_nul(email, "email")?;
     let person: Option<PersonLookup> = sqlx::query_as(
-        "select p.id, p.handle, p.name, c.id as own_channel_id, c.name as own_channel
+        "select p.id, p.handle, p.name, c.id as own_channel_id, c.name as own_channel,
+                p.partner_org_id, po.slug as partner_org
            from persons p
+           left join partner_orgs po on po.id = p.partner_org_id
            join channels c on c.owner_id = p.id and c.kind = 'own'
           where lower(p.email) = lower($1) and p.removed_at is null",
     )
@@ -737,7 +741,8 @@ async fn resolve_caller(
             rules::no_nul(&handle, "agent")?;
             sqlx::query_as::<_, AgentLookup>(
                 "select id, handle, name, kind, scopes from agents
-                  where handle = $1 and owner_id = $2 and removed_at is null",
+                  where handle = $1 and owner_id = $2 and removed_at is null
+                    and (expires_at is null or expires_at > now())",
             )
             .bind(&handle)
             .bind(person.id)
@@ -753,7 +758,7 @@ async fn resolve_caller(
         None => resolve_or_create_oauth_agent(db, &person).await?,
     };
 
-    let scopes = match token_scopes {
+    let mut scopes = match token_scopes {
         Some(ts) => agent
             .scopes
             .into_iter()
@@ -761,6 +766,9 @@ async fn resolve_caller(
             .collect(),
         None => agent.scopes,
     };
+    if person.partner_org_id.is_some() {
+        scopes.retain(|s| super::auth::PARTNER_SCOPES.contains(&s.as_str()));
+    }
 
     Ok(Caller {
         agent_id: agent.id,
@@ -775,6 +783,8 @@ async fn resolve_caller(
         key_id: 0,
         session: session.to_owned(),
         scopes,
+        partner_org_id: person.partner_org_id,
+        partner_org: person.partner_org,
     })
 }
 
@@ -786,7 +796,8 @@ async fn resolve_or_create_oauth_agent(
     if default_handle.len() <= 32
         && let Some(existing) = sqlx::query_as::<_, AgentLookup>(
             "select id, handle, name, kind, scopes from agents
-              where handle = $1 and owner_id = $2 and removed_at is null",
+              where handle = $1 and owner_id = $2 and removed_at is null
+                and (expires_at is null or expires_at > now())",
         )
         .bind(&default_handle)
         .bind(person.id)

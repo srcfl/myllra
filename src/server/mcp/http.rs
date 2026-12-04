@@ -378,6 +378,8 @@ mod tests {
             key_id: 1,
             session: "default".into(),
             scopes: crate::server::auth::default_scopes(),
+            partner_org_id: None,
+            partner_org: None,
         }
     }
 

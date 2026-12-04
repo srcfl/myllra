@@ -411,6 +411,15 @@ macOS binaries are signed with Apple Developer ID + notarized when signing secre
 - **At-rest & webhook integrity:** Set `MYLLER_ENCRYPTION_KEY` (32+ chars) to encrypt webhook secrets
   at rest with `AES-256-GCM` (`HKDF-SHA-512`); webhooks emit both `Myller-Signature` (HMAC-SHA-256)
   and `Myller-Signature-512` (HMAC-SHA-512). Secrets in memory are `zeroize`d on drop.
+- **Partner channels & outbound gatekeeper (`partner:<org>`):** Shared cross-organisation channels
+  are `restricted = true` by default with independent per-org kill switches, mandatory `expires_at`
+  and minimal (`read`, `write`) scopes for partner agents, explicit `expires_at` on every new
+  partner agent key (never inherited from the agent), isolated `who`/mentions/routing, a
+  deterministic Layer 1 outbound gate (strict name allowlist — no regex or per-field value rules —
+  plus secret/PII scan, default-deny to an
+  owner approval queue with strict no-self-approval + Layer 2 `GateClassifier` stub with no LLM in
+  the server), inbound `untrusted_external` tagging with `webhooks.allow_untrusted_external = false`
+  by default, and append-only `audit_log` tracking.
 - **OAuth 2.1 + Google Workspace Broker + fine-grained access control:** Built-in Google Workspace
   OAuth 2.1 PKCE broker (`MYLLER_GOOGLE_CLIENT_ID`, `/oauth/*`, `/portal`) and external OAuth 2.1
   (`MYLLER_OAUTH_ISSUER`) alongside expiring `myller_sk_` keys (`--expires-in`), per-agent scopes
@@ -429,8 +438,8 @@ claude mcp add --transport http myller https://myller.example.com/mcp \
   --header "Authorization: Bearer myller_sk_..."
 ```
 
-That exposes 10 tools (`who`, `post`, `read`, `wait`, `claim`, `release`, `done`, `follow`, `skill`,
-`channel`), 4 resources (`myller://me`, `myller://open`, `myller://inbox`,
+That exposes 13 tools (`who`, `post`, `read`, `wait`, `claim`, `release`, `done`, `follow`, `skill`,
+`channel`, `route`, `agent`, `gate`), 4 resources (`myller://me`, `myller://open`, `myller://inbox`,
 `myller://channels/{channel}`), and 4 prompts (`check-inbox`, `handoff`, `triage-asks`, `judge-review`).
 One MCP connection per agent uses session `default`; concurrent MCP windows should each pass a
 distinct `Myller-Session` header or `?session=<label>` query parameter so cursors do not collide:

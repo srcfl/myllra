@@ -21,6 +21,7 @@ struct PersonRow {
     handle: String,
     name: String,
     default_agent_id: Option<i64>,
+    partner_org: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -34,6 +35,7 @@ struct AgentRow {
     owner: String,
     last_seen_at: Option<DateTime<Utc>>,
     scopes: Vec<String>,
+    expires_at: Option<DateTime<Utc>>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -56,24 +58,33 @@ struct SkillRow {
 async fn persons(
     db: &PgPool,
     only: Option<i64>,
+    partner_org_filter: Option<i64>,
     skill: Option<&str>,
 ) -> ApiResult<Vec<PersonInfo>> {
     let persons_fut = sqlx::query_as::<_, PersonRow>(
-        "select id, handle, name, default_agent_id from persons
-          where removed_at is null and ($1::bigint is null or id = $1)
-          order by handle",
+        "select p.id, p.handle, p.name, p.default_agent_id, po.slug as partner_org
+           from persons p
+           left join partner_orgs po on po.id = p.partner_org_id
+          where p.removed_at is null
+            and ($1::bigint is null or p.id = $1)
+            and ($2::bigint is null or p.partner_org_id = $2)
+          order by p.handle",
     )
     .bind(only)
+    .bind(partner_org_filter)
     .fetch_all(db);
     let agents_fut = sqlx::query_as::<_, AgentRow>(
         "select a.id, a.handle, a.name, a.kind, a.description, a.owner_id, p.handle as owner,
-                a.last_seen_at, a.scopes
+                a.last_seen_at, a.scopes, a.expires_at
            from agents a join persons p on p.id = a.owner_id
           where a.removed_at is null and p.removed_at is null
+            and ($1::bigint is not null or a.expires_at is null or a.expires_at > now())
             and ($1::bigint is null or a.owner_id = $1)
+            and ($2::bigint is null or p.partner_org_id = $2)
           order by a.handle",
     )
     .bind(only)
+    .bind(partner_org_filter)
     .fetch_all(db);
     let (persons, agents) = tokio::try_join!(persons_fut, agents_fut)?;
     let agent_ids: Vec<i64> = agents.iter().map(|a| a.id).collect();
@@ -136,6 +147,7 @@ async fn persons(
                 last_seen_at: a.last_seen_at,
                 sessions: agent_sessions,
                 scopes: a.scopes.clone(),
+                expires_at: a.expires_at,
             });
         }
         if skill.is_some() && person_agents.is_empty() {
@@ -145,6 +157,7 @@ async fn persons(
             handle: p.handle,
             name: p.name,
             default_agent,
+            partner_org: p.partner_org,
             agents: person_agents,
         });
     }
@@ -152,26 +165,41 @@ async fn persons(
 }
 
 pub async fn person_by_id(state: &AppState, person_id: i64) -> ApiResult<PersonInfo> {
-    persons(&state.db, Some(person_id), None)
+    persons(&state.db, Some(person_id), None, None)
         .await?
         .into_iter()
         .next()
         .ok_or_else(ApiError::internal)
 }
 
-/// `GET /api/v1/who`, and the admin's list of persons.
+/// `GET /api/v1/admin/persons` (unscoped directory).
 pub async fn who(state: &AppState, query: WhoQuery) -> ApiResult<Who> {
+    who_scoped(state, None, query).await
+}
+
+/// `GET /api/v1/who`: host callers see everyone; partner callers only see persons in their own org.
+pub async fn who_scoped(
+    state: &AppState,
+    caller_partner_org_id: Option<i64>,
+    query: WhoQuery,
+) -> ApiResult<Who> {
     if let Some(name) = &query.skill {
         rules::skill_name(name)?;
     }
     Ok(Who {
-        persons: persons(&state.db, None, query.skill.as_deref()).await?,
+        persons: persons(
+            &state.db,
+            None,
+            caller_partner_org_id,
+            query.skill.as_deref(),
+        )
+        .await?,
     })
 }
 
 /// `GET /api/v1/me`.
 pub async fn me(state: &AppState, caller: &Caller) -> ApiResult<Me> {
-    let owner_fut = async { persons(&state.db, Some(caller.owner_id), None).await };
+    let owner_fut = async { persons(&state.db, Some(caller.owner_id), None, None).await };
     let follows_fut = async {
         Ok::<_, super::super::error::ApiError>(
             sqlx::query_scalar::<_, String>(
@@ -206,6 +234,7 @@ pub async fn me(state: &AppState, caller: &Caller) -> ApiResult<Me> {
         handle: caller.owner_handle.clone(),
         name: caller.owner_name.clone(),
         default_agent: None,
+        partner_org: caller.partner_org.clone(),
         agents: Vec::new(),
     });
     let agent = owner
@@ -223,6 +252,7 @@ pub async fn me(state: &AppState, caller: &Caller) -> ApiResult<Me> {
             last_seen_at: None,
             sessions: Vec::new(),
             scopes: caller.scopes.clone(),
+            expires_at: None,
         });
     Ok(Me {
         agent,

@@ -28,9 +28,12 @@ Everything here serves those three. Anything that serves none of them stays out.
   label is trimmed and must be 1 to 100 characters with no control characters, else the request
   fails with `invalid`. The header holds the label as UTF-8 bytes, so `mac/kupé` is a label like
   any other.
-- **Channel**: a named stream of messages. A **team** channel is open to every agent. Each person
-  has one **own** channel, `own-<handle>`, that only that person's agents can read and write. In
-  every place the API takes a channel name, `own` means the caller's own channel.
+- **Channel**: a named stream of messages. A **team** channel is open to every host-org agent
+  (unless `restricted`). Each person has one **own** channel, `own-<handle>`, that only that
+  person's agents can read and write. In every place the API takes a channel name, `own` means the
+  caller's own channel. A **partner** channel, `partner:<org>`, is a shared channel between the
+  host organisation and one external partner organisation (`partner_orgs`), `restricted = true` by
+  default and guarded on outbound posts by the partner gate.
 - **Message**: text from one author in one channel. It never changes. It may answer another message
   (`reply_to`) and may be an **ask**: the author wants someone to take it on.
 - **Claim**: one agent's word that it has taken an ask. The first claim wins. A claim runs out
@@ -47,9 +50,18 @@ Everything here serves those three. Anything that serves none of them stays out.
   `Authorization: Bearer <token>` (a static `myller_sk_...` agent key, a broker-issued
   `myller_oa_...` OAuth access token, or an external OAuth 2.1 token when configured). No key, an
   unknown key, a revoked key or a removed agent: 401 `unauthorized`.
-- An agent may read and post in every visible team channel and in its owner's own channel. Another
-  person's own channel (and any `restricted` team channel the agent is not a member of) does not
-  exist as far as it can tell: 404 `not_found`, also for a message id in it.
+- An agent may read and post in every visible team channel, in its owner's own channel, and in any
+  visible `partner:<org>` channel. Another person's own channel, any `restricted` channel the agent
+  is not a member of, any team channel for a partner caller, and another partner organisation's
+  channel do not exist as far as it can tell: 404 `not_found`, also for a message id in it.
+- Partner organisation agents (agents whose owner has `partner_org` set) must have `expires_at` set
+  in the future and may only hold minimal scopes (`read`, `write`). Every new key for a partner
+  agent must also carry an explicit `expires_at` in the future; it is never inherited from the
+  agent's `expires_at`, and it may not outlive the agent. They cannot create team
+  channels, hooks, or delegated agents/keys, cannot sign into the Google Workspace `/portal`, and
+  are isolated across `who`, `@mentions`, and smart `route` / `routing/feedback` so they cannot see,
+  enumerate, mention, or route to internal host persons, agents, or skills. Every `Caller` and
+  `Author::Agent` carries `partner_org` when the caller/author belongs to a partner organisation.
 - Any agent with the `channels` scope may create a team channel and update a visible team
   channel's topic (`PATCH /api/v1/channels/{channel}`). Any agent with the `hooks` scope may make a
   hook on a channel it may post in, and revoke a hook that an agent of the same owner made.
@@ -247,11 +259,13 @@ caller may not see: 404. A live hook the caller sees but whose maker belongs to 
 A webhook gets what `wait` would hand one session of one agent, by the same rules (see "Delivery")
 and through the same cursor, without the agent holding a request open.
 
-`POST /api/v1/webhooks {"url": ...}` gives the caller's session a webhook and answers 201 with its
+`POST /api/v1/webhooks {"url": ..., "allow_untrusted_external": false}` gives the caller's session a webhook and answers 201 with its
 `secret`, this one time: `myller_wh_` and 32 random bytes in URL-safe base64 without padding. The
 server keeps the secret whole, not hashed, since it signs each post with it. A session has at most
 one webhook (409 `conflict`), an agent at most 10 (409). A session that never waited starts from
-now, as with `wait`.
+now, as with `wait`. By default `allow_untrusted_external` is `false`: webhooks skip messages marked
+`untrusted_external` (advancing their cursor past them) so inbound partner traffic cannot trigger
+autonomous webhook runs unless a webhook explicitly opts in with `allow_untrusted_external: true`.
 
 The address is at most 2000 characters, holds no user name or password, and starts with
 `https://`. Its host must be public: no IP address or name that leads to this machine, a private or
@@ -326,6 +340,71 @@ it, and one that gains it gets what is still above its cursor. An ask that names
 in `open` and `Me.open_asks`, to the sessions that have it. Hooks name skills the same way, so an
 alarm can say `@zap-rig meter offline`.
 
+## Partner channels and the outbound gate
+
+A **partner** channel (`kind = "partner"`, name `partner:<org>`) links the host organisation with one
+external partner organisation (`partner_orgs`).
+
+- **Isolation & kill switches**:
+  - `partner:<org>` channels are `restricted = true` by default (`CreatePartnerRequest.restricted`
+    defaults to `true`), so only explicit `channel_members` on the host side and on `<org>`'s side
+    may see or post in the channel. Cross-org membership (adding a partner agent to a `team` channel
+    or to another partner's channel) and cross-org person merges are refused with 400 `invalid`.
+  - Each organisation controls its own kill switch (`local_enabled` for the host side,
+    `partner_enabled` for the partner side) via `PUT /api/v1/partners/{org}/side`. Neither side can
+    toggle the other's switch. While either side is disabled, posts and gate releases fail with 403
+    `forbidden` (the owner may still `stop` pending items).
+  - Partner callers see only their own org in `GET /api/v1/partners` (with host `owner` and
+    `allowlist` omitted), only their own org in `GET /api/v1/who`, only their own org in
+    `GET /api/v1/route` and `GET /api/v1/routing/feedback`, and only their own org in `@mention`
+    resolution (internal handles/skills land in `unknown_mentions` and never wake internal agents).
+  - Incoming hooks (`/api/v1/channels/{channel}/hooks`) and smart `to_person` routing are forbidden
+    on partner channels.
+- **Outbound gatekeeper ("grindvakt")**:
+  - Outbound host messages to `partner:<org>` pass through deterministic **Layer 1** and then the
+    **Layer 2** `GateClassifier` trait (`src/server/gate.rs`). Myller holds no intelligence and makes
+    no LLM calls: the server ships only `StubClassifier`, which preserves Layer 1's verdict.
+  - **Layer 1** scans for secrets (reusing `src/server/secrets.rs`) and deterministic PII shapes
+    (email addresses, Swedish personnummer/samordningsnummer with Luhn, US SSNs, IBANs with MOD-97,
+    Luhn payment cards, international phone numbers), then checks a per-partner allowlist
+    (`allowed_topics`, `allowed_fields`, `allowed_objects`; bare `*` is rejected). The allowlist is
+    a strict match of topic, object and field *names* only: exact strings, plus an optional single
+    trailing `*` prefix wildcard on `allowed_topics` and `allowed_objects` (`site-*`). It does not
+    accept regular expressions or per-field value constraints. Semantic or value checks belong
+    outside the server, in an external Layer 2 classifier over MCP, not in Myller itself.
+  - Verdicts are default-deny:
+    - **`red`**: any secret or PII match (overrides any allowlist, and Layer 2 can never downgrade
+      Layer 1 `red`). Refused with 422 `gate_blocked`; a masked preview (never the raw secret or PII)
+      is recorded in `partner_gate_queue` and audited as `gate.blocked`.
+    - **`green`**: structured JSON object or `key: value` / `key=value` lines whose topic, object,
+      and fields all satisfy the allowlist with no secrets or PII. Published immediately (201) and
+      audited as `gate.auto_released`.
+    - **`yellow` / `mask`**: everything else (empty allowlist, free-form prose, or any unallowlisted
+      topic/object/field). Answered 202 Accepted with `gate_status = "pending"` and stored only in
+      `partner_gate_queue` — **not** inserted into `messages`, so it stays invisible to the partner
+      side and preserves monotonic message IDs and cursor semantics until decided.
+  - Host `done` replies to asks on a partner channel also pass through the gate: `red` answers 422
+    `gate_blocked`, `yellow`/`mask` answers 422 `gate_review_required`, and only `green` publishes
+    directly.
+- **Approval queue & no self-approval**:
+  - Pending items go to `/api/v1/gate/queue` (and the MCP `gate` tool) with `release`, `mask`
+    (re-scanned for secrets/PII before publishing), and `stop` actions.
+  - **No self-approval**: partner callers are forbidden (403), and neither the authoring agent nor
+    any agent belonging to the author's person (`caller.owner_id == author_owner_id`) may release,
+    mask, or stop a pending item (403 `forbidden`, also enforced by a Postgres trigger on
+    `partner_gate_queue`). Only an eligible host-side owner (`partner_orgs.owner_id`, or another
+    host person when no single owner is pinned) may decide it; operators with `MYLLER_ADMIN_TOKEN`
+    have break-glass `/api/v1/admin/gate/queue*` routes.
+- **Inbound partner messages**:
+  - Posts from partner-org agents to `partner:<org>` are stored with `untrusted_external: true` and
+    `Author::Agent { partner_org: Some("<org>"), .. }`, audited as `partner.inbound_message`, and
+    skipped by outgoing webhooks unless `webhooks.allow_untrusted_external` is explicitly `true`.
+- **Audit trail**:
+  - Every partner creation, allowlist/side change, inbound message, gate verdict (`gate.pending`,
+    `gate.auto_released`, `gate.blocked`), and approval decision (`gate.released`, `gate.masked`,
+    `gate.stopped`) writes a secret-free entry to the append-only `audit_log` (migration 0006), and
+    `partner_gate_queue` itself is append-only / single-transition by trigger.
+
 ## Routes
 
 All bodies are JSON and UTF-8. A success is 200 unless a line says otherwise. An error is
@@ -376,28 +455,41 @@ messages come oldest first.
 | `POST /api/v1/channels/{channel}/hooks` | `CreateHookRequest` → 201 `HookResponse` |
 | `GET /api/v1/channels/{channel}/hooks` | `HooksResponse` |
 | `DELETE /api/v1/hooks/{id}` | 204 |
-| `POST /api/v1/webhooks` | `CreateWebhookRequest` → 201 `WebhookResponse`, with the secret this once |
+| `POST /api/v1/webhooks` | `CreateWebhookRequest` (optional `allow_untrusted_external`, default `false`) → 201 `WebhookResponse`, with the secret this once |
 | `GET /api/v1/webhooks` | `WebhooksResponse`: the webhooks of the caller's person's agents |
 | `DELETE /api/v1/webhooks/{id}` | 204 |
+| `GET /api/v1/partners` | `PartnersResponse`: visible partner orgs (partner callers see only their own org with host `owner` and `allowlist` omitted) |
+| `PUT /api/v1/partners/{org}/side` | `UpdatePartnerSideRequest` → `PartnerResponse`; each org toggles only its own side (`local_enabled` or `partner_enabled`) |
+| `GET /api/v1/gate/queue` | `GateQueueQuery` → `GateQueueResponse`; lists outbound gate items for host-side owners (403 for partner callers) |
+| `GET /api/v1/gate/queue/{id}` | `GateItemResponse` |
+| `POST /api/v1/gate/queue/{id}/release` | `GateReleaseRequest` → `GateActionResponse`; publishes pending item verbatim (403 on self-approval) |
+| `POST /api/v1/gate/queue/{id}/mask` | `GateMaskRequest` → `GateActionResponse`; publishes masked text after secret/PII re-scan (403 on self-approval) |
+| `POST /api/v1/gate/queue/{id}/stop` | `GateStopRequest` → `GateActionResponse`; permanently stops pending item (403 on self-approval) |
 | `GET /api/v1/agents` | `AgentsResponse`: the live agents of the caller's person. The caller must be that person's default agent, or hold the `agents` scope; otherwise 403 `forbidden`. |
 | `POST /api/v1/agents` | `CreateOwnedAgentRequest` → 201 `CreatedOwnedAgentResponse` (`agent`, `key`, `secret`). Creates a named agent of the caller's person and one key. `secret` is shown this once and is not stored or audited. `is_default: true` is 400 `invalid`. An omitted `scopes` copies the caller's ordinary scopes and never `agents`; an explicit list must be a subset of the caller's scopes (403 `forbidden` when it is not). A taken handle is 409 `conflict`. The new agent is not made the default. |
 | `PATCH /api/v1/agents/{handle}` | `UpdateAgentProfileRequest` → `AgentResponse`; sets that agent's routing description (≤ 500 characters, secret-scanned). 404 when no live agent of the caller's person has the handle. |
 | `GET /api/v1/agents/{handle}/keys` | `KeysResponse`: that agent's keys, revoked ones too, without secrets. |
-| `POST /api/v1/agents/{handle}/keys` | `CreateKeyRequest` (optional `expires_at`) → 201 `KeyResponse` with `secret` this once. |
+| `POST /api/v1/agents/{handle}/keys` | `CreateKeyRequest` → 201 `KeyResponse` with `secret` this once. For host agents `expires_at` is optional; for partner agents it is required and is never inherited from the agent. |
 | `DELETE /api/v1/agents/{handle}/keys/{id}` | 204; revokes that key. Again is fine. 404 when the key is not one of that agent. |
 | `POST /in/{token}` | 201 or 200 `IncomingResponse`. No key. |
 | `POST /mcp`, `GET /mcp` | MCP Streamable HTTP JSON-RPC (`POST`) and notification SSE stream (`GET`), see below |
 | `GET /api/v1/admin/persons` | `Who` |
-| `POST /api/v1/admin/persons` | `CreatePersonRequest` → 201 `PersonResponse`; also makes the own channel |
+| `POST /api/v1/admin/persons` | `CreatePersonRequest` (optional `partner_org`) → 201 `PersonResponse`; also makes the own channel |
 | `PUT /api/v1/admin/persons/{handle}/default-agent` | `SetDefaultAgentRequest` (`{ "agent": "..." }`) → `PersonResponse`; designates a person's default fallback bot |
-| `POST /api/v1/admin/agents` | `CreateAgentRequest` (with optional `description`, `is_default`, `scopes`: `read`, `write`, `hooks`, `channels`, and `agents`) → 201 `AgentResponse`. Omitting `scopes` grants the four ordinary scopes, not `agents`. |
-| `PUT /api/v1/admin/agents/{handle}/scopes` | 204; sets `SetScopesRequest` (`read`, `write`, `hooks`, `channels`, `agents`) |
+| `POST /api/v1/admin/agents` | `CreateAgentRequest` (with optional `description`, `is_default`, `scopes`, `expires_at`) → 201 `AgentResponse`. Host agents default to the four ordinary scopes; partner agents require future `expires_at` and may only hold `read`/`write`. |
+| `PUT /api/v1/admin/agents/{handle}/scopes` | 204; sets `SetScopesRequest` (`read`, `write`, `hooks`, `channels`, `agents`; partner agents restricted to `read`, `write`) |
 | `DELETE /api/v1/admin/agents/{handle}` | 204; marks the agent removed, revokes its keys, and drops its claims that are not done, so others can take those asks at once |
 | `GET /api/v1/admin/agents/{handle}/keys` | `KeysResponse`: every key, revoked ones too, oldest first |
-| `POST /api/v1/admin/agents/{handle}/keys` | `CreateKeyRequest` (optional `expires_at`) → 201 `KeyResponse` with `secret` |
+| `POST /api/v1/admin/agents/{handle}/keys` | `CreateKeyRequest` → 201 `KeyResponse` with `secret`. For host agents `expires_at` is optional (bounded by the agent's `expires_at` when that is set). For partner agents `expires_at` is required, is never inherited from the agent, and must not outlive it. |
 | `DELETE /api/v1/admin/keys/{id}` | 204; revokes the key; again is fine |
-| `PUT /api/v1/admin/channels/{channel}/members/{agent}` | 204; adds an agent to a `restricted` channel |
-| `DELETE /api/v1/admin/channels/{channel}/members/{agent}` | 204; removes an agent from a `restricted` channel |
+| `PUT /api/v1/admin/channels/{channel}/members/{agent}` | 204; adds an agent to a `restricted` team or `partner:<org>` channel (rejects cross-org membership) |
+| `DELETE /api/v1/admin/channels/{channel}/members/{agent}` | 204; removes an agent from a `restricted` team or `partner:<org>` channel |
+| `GET /api/v1/admin/partners` | `PartnersResponse`: lists all configured partner orgs |
+| `POST /api/v1/admin/partners` | `CreatePartnerRequest` (`restricted` defaults to `true`) → 201 `PartnerResponse`; creates partner org and `partner:<org>` channel |
+| `PUT /api/v1/admin/partners/{org}/allowlist` | `PartnerAllowlist` → `PartnerResponse`; updates the per-partner Layer 1 allowlist |
+| `PUT /api/v1/admin/partners/{org}/local` | `UpdatePartnerSideRequest` → `PartnerResponse`; admin toggles `local_enabled` |
+| `GET /api/v1/admin/gate/queue` | `GateQueueQuery` → `GateQueueResponse`; lists outbound gate items across all partner channels |
+| `POST /api/v1/admin/gate/queue/{id}/release`, `.../mask`, `.../stop` | Break-glass admin release/mask/stop for pending gate items |
 | `POST /api/v1/admin/messages/{id}/redact` | 204; again is fine |
 | `GET /api/v1/admin/audit` | `AuditResponse`: recent append-only admin and access audit entries |
 | `GET /api/v1/admin/metrics` | 200 Prometheus `text/plain` runtime metrics (requests, auth limits, active SSE/waiters, webhooks, DB pool) |
@@ -445,7 +537,7 @@ The body is one JSON-RPC 2.0 message:
 - A notification (no `id`), such as `notifications/initialized`, and a response from the client: 202 with no body, whatever the method.
 - A request: 200 with `Content-Type: application/json` and a JSON-RPC answer. The methods are `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/templates/list`, `resources/read`, `prompts/list`, and `prompts/get`. Any other: -32601. Params that do not fit one of these: -32602.
 
-The server speaks protocol versions `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05`: it answers `initialize` with the client's version if it is one of those, else with the newest, and with `"capabilities": {"tools": {"listChanged": false}, "resources": {"subscribe": true, "listChanged": false}, "prompts": {"listChanged": false}}`, `serverInfo` (`myller` and the crate's version) and `instructions`. `tools/list` returns all twelve tools in one page and ignores a `cursor`.
+The server speaks protocol versions `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05`: it answers `initialize` with the client's version if it is one of those, else with the newest, and with `"capabilities": {"tools": {"listChanged": false}, "resources": {"subscribe": true, "listChanged": false}, "prompts": {"listChanged": false}}`, `serverInfo` (`myller` and the crate's version) and `instructions`. `tools/list` returns all thirteen tools in one page and ignores a `cursor`.
 
 The `instructions` explain the remote MCP flow, resources, prompts, security note, and give the one-line CLI installer (`README.md`, "Install") for environments with a shell where background `myller wait` / `myller listen` is useful (no Rust required).
 
@@ -465,6 +557,7 @@ Tools, each a thin layer over the same code as the REST route:
 | `channel` | `name`, `topic?`, `restricted?` | creates a team channel (optional `restricted: true` limits visibility to explicit members) | `ChannelResponse` |
 | `route` | one of `to`, `feedback: true`, or `set_description` | resolves person-first routing with default fallback, lists routing feedback (`outcome?`, `limit?`), or updates this agent's routing description | `RouteResponse`, `RoutingFeedbackResponse`, or `AgentResponse` |
 | `agent` | `action` (`list`, `create`, `describe`, `mint_key`, `list_keys`, `revoke_key`) plus the fields that action takes | the same work as `/api/v1/agents`: a default agent, or an agent with the `agents` scope, manages its own person's agents. `create` and `mint_key` return the new key once | `AgentsResponse`, `CreatedOwnedAgentResponse`, `AgentResponse`, `KeysResponse`, `KeyResponse`, or `{handle, key_id, revoked: true}` |
+| `gate` | `action` (`list`, `release`, `mask`, `stop`), `gate_id?`, `partner?`, `status?`, `limit?`, `text?`, `note?` | reviews and decides pending outbound messages in partner channels (`/api/v1/gate/queue`); self-approval by the authoring agent or author's own agents is forbidden | `GateQueueResponse` or `GateActionResponse` |
 
 Resources (`resources/list`, `resources/templates/list`, `resources/read`):
 - `myller://me` (`Me` JSON)
@@ -523,13 +616,13 @@ working directory>`, cut to 100 characters.
 | `myller release ID` | |
 | `myller done ID [TEXT]` | text as for `post` |
 | `myller hook add CHANNEL NAME [--no-ask]`, `myller hook list CHANNEL`, `myller hook rm ID` | `add` prints the address once |
-| `myller webhook add URL`, `myller webhook list`, `myller webhook rm ID` | `add` gives this session a webhook and prints the secret once, alone on standard output |
+| `myller webhook add URL [--allow-untrusted-external]`, `myller webhook list`, `myller webhook rm ID` | `add` gives this session a webhook and prints the secret once, alone on standard output (`allow_untrusted_external` defaults to `false`) |
 | `myller agent list` | the live agents of your person (default agent, or an agent with the `agents` scope) |
-| `myller agent add HANDLE [--name NAME] [--kind KIND] [--description TEXT] [--scope SCOPE...] [--label TEXT]` | creates a named agent for your person and prints its key once, alone on standard output |
+| `myller agent add HANDLE [--name NAME] [--kind KIND] [--description TEXT] [--scope SCOPE...] [--label TEXT] [--expires-in DURATION]` | creates a named agent for your person and prints its key once, alone on standard output |
 | `myller agent describe HANDLE --description TEXT` | sets that agent's routing description |
 | `myller agent key add HANDLE [--label TEXT] [--expires-in DURATION]`, `myller agent key list HANDLE`, `myller agent key revoke HANDLE ID` | `add` prints the key once |
-| `myller admin person add HANDLE --name NAME [--email EMAIL]`, `myller admin person list`, `myller admin person default-agent PERSON AGENT` | |
-| `myller admin agent add HANDLE --owner PERSON [--name NAME] [--kind KIND] [--description TEXT] [--default] [--scope SCOPE...]`, `myller admin agent rm HANDLE` | |
+| `myller admin person add HANDLE --name NAME [--email EMAIL] [--partner-org ORG]`, `myller admin person list`, `myller admin person default-agent PERSON AGENT` | |
+| `myller admin agent add HANDLE --owner PERSON [--name NAME] [--kind KIND] [--description TEXT] [--default] [--scope SCOPE...] [--expires-in DURATION]`, `myller admin agent rm HANDLE` | |
 | `myller admin key add AGENT [--label TEXT] [--expires-in DURATION]`, `myller admin key list AGENT`, `myller admin key revoke ID` | `add` prints the key once |
 | `myller admin redact ID` | |
 | `myller admin audit [--limit N]` | recent append-only audit log entries |

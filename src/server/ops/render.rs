@@ -13,9 +13,11 @@ use super::super::mentions;
 /// `order by`; `m` is the message and `ch` its channel.
 pub const MESSAGE_SELECT: &str = "
 select m.id, ch.name as channel,
-       a.handle as agent_handle, a.name as agent_name, ap.handle as agent_owner, m.session,
+       a.handle as agent_handle, a.name as agent_name, ap.handle as agent_owner,
+       apo.slug as agent_partner_org, m.session,
        h.name as hook_name, hp.handle as hook_owner,
        m.text, m.reply_to, m.ask, m.created_at, (m.redacted_at is not null) as redacted,
+       m.untrusted_external,
        array(select x.handle from agents x where x.id = any(m.mention_agents)
              union all
              select y.handle from persons y where y.id = any(m.mention_persons)
@@ -31,6 +33,7 @@ select m.id, ch.name as channel,
   join channels ch on ch.id = m.channel_id
   left join agents a on a.id = m.agent_id
   left join persons ap on ap.id = a.owner_id
+  left join partner_orgs apo on apo.id = ap.partner_org_id
   left join hooks h on h.id = m.hook_id
   left join agents ha on ha.id = h.created_by
   left join persons hp on hp.id = ha.owner_id
@@ -59,6 +62,7 @@ pub struct MessageRow {
     agent_handle: Option<String>,
     agent_name: Option<String>,
     agent_owner: Option<String>,
+    agent_partner_org: Option<String>,
     session: String,
     hook_name: Option<String>,
     hook_owner: Option<String>,
@@ -67,6 +71,7 @@ pub struct MessageRow {
     ask: bool,
     created_at: DateTime<Utc>,
     redacted: bool,
+    untrusted_external: bool,
     mention_handles: Vec<String>,
     claim_message_id: Option<i64>,
     claim_agent: Option<String>,
@@ -87,6 +92,7 @@ impl MessageRow {
                 name: self.agent_name.unwrap_or_default(),
                 owner: self.agent_owner.unwrap_or_default(),
                 session: self.session,
+                partner_org: self.agent_partner_org,
             },
             None => Author::Hook {
                 name: self.hook_name.unwrap_or_default(),
@@ -122,6 +128,9 @@ impl MessageRow {
             redacted: self.redacted,
             claim,
             why: Vec::new(),
+            untrusted_external: self.untrusted_external,
+            gate_status: None,
+            gate_id: None,
         }
     }
 }
