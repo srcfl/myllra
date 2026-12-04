@@ -66,6 +66,9 @@ pub fn router(state: AppState) -> Router {
             "/portal/agents/{handle}/remove",
             post(h::portal_remove_agent),
         )
+        .route("/portal/gate/{id}/release", post(h::portal_gate_release))
+        .route("/portal/gate/{id}/mask", post(h::portal_gate_mask))
+        .route("/portal/gate/{id}/stop", post(h::portal_gate_stop))
         .route(&api("/me"), get(h::me))
         .route(&api("/me/profile"), patch(h::update_profile))
         .route(

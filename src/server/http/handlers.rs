@@ -167,6 +167,33 @@ pub async fn portal_set_default_agent(
     google_oauth::portal_set_default_agent(&state, &headers, &handle, body).await
 }
 
+pub async fn portal_gate_release(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(gate_id): Path<i64>,
+    Body(body): Body,
+) -> ApiResult<Response> {
+    google_oauth::portal_gate_release(&state, &headers, gate_id, body).await
+}
+
+pub async fn portal_gate_mask(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(gate_id): Path<i64>,
+    Body(body): Body,
+) -> ApiResult<Response> {
+    google_oauth::portal_gate_mask(&state, &headers, gate_id, body).await
+}
+
+pub async fn portal_gate_stop(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(gate_id): Path<i64>,
+    Body(body): Body,
+) -> ApiResult<Response> {
+    google_oauth::portal_gate_stop(&state, &headers, gate_id, body).await
+}
+
 pub async fn me(State(state): State<AppState>, caller: Caller) -> Answer<Me> {
     Ok(JsonBody(ops::people::me(&state, &caller).await?))
 }
