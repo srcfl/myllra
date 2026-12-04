@@ -130,7 +130,8 @@ async fn bridge_once_exec_claude_warm_resume_auto_claim_and_untrusted_e2e() {
         )
         .await
         .expect(201);
-    let expires = (chrono::Utc::now() + chrono::Duration::days(1)).to_rfc3339();
+    let agent_expires = (chrono::Utc::now() + chrono::Duration::days(2)).to_rfc3339();
+    let key_expires = (chrono::Utc::now() + chrono::Duration::days(1)).to_rfc3339();
     let acme_agent = srv
         .admin()
         .post(
@@ -139,7 +140,7 @@ async fn bridge_once_exec_claude_warm_resume_auto_claim_and_untrusted_e2e() {
                 "handle": "acme-bot",
                 "owner": "acme-bob",
                 "scopes": ["read", "write"],
-                "expires_at": expires,
+                "expires_at": agent_expires,
             }),
         )
         .await
@@ -154,7 +155,7 @@ async fn bridge_once_exec_claude_warm_resume_auto_claim_and_untrusted_e2e() {
         .admin()
         .post(
             &format!("admin/agents/{}/keys", acme_agent.handle),
-            json!({ "expires_at": expires }),
+            json!({ "expires_at": key_expires }),
         )
         .await
         .expect(201)

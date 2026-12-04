@@ -221,7 +221,7 @@ jobs:
         continue-on-error: true
         env:
           HOOK_URL: ${{ secrets.MYLLER_DEPLOY_HOOK_URL }}
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.version.outputs.version }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
