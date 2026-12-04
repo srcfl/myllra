@@ -1,21 +1,24 @@
 //! The agent's commands, all but `wait`: each makes one call (or two, for a retried post) and
 //! prints the answer.
 
-use std::io::{IsTerminal, Read};
+use std::io::{IsTerminal, Read, Write};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use crate::api::{
     Author, ClaimRequest, CreateChannelRequest, CreateHookRequest, CreateWebhookRequest,
     DoneRequest, MAX_CLAIM_SECONDS, MIN_CLAIM_SECONDS, Message, OpenQuery, PostRequest, ReadQuery,
-    RouteQuery, RouteStatus, RoutingFeedbackQuery, SetSkillRequest, UpdateAgentProfileRequest,
-    WhoQuery,
+    RouteQuery, RouteStatus, RoutingFeedbackQuery, SERVER_VERSION_HEADER, SetSkillRequest,
+    UpdateAgentProfileRequest, WhoQuery,
 };
-use crate::cli::client::Client;
+use crate::cli::client::{self, Client};
 use crate::cli::config::{self, Env};
 use crate::cli::{
     ClaimArgs, DoneArgs, ExportArgs, ExportFormat, Fail, FollowArgs, Global, HookCommand,
     LoginArgs, Outcome, PostArgs, ProfileArgs, ReadArgs, Result, RouteArgs, SkillCommand,
-    WebhookCommand, WhoArgs, emit, emit_json, note, oauth, render, show_done, show_reply,
+    UpdateArgs, WebhookCommand, WhoArgs, emit, emit_json, note, oauth, render, show_done,
+    show_reply,
 };
 
 /// The pause before `post` tries a failed send again.
@@ -608,6 +611,144 @@ pub(crate) async fn webhook(
             show_done(global, format!("removed webhook {id}\n"))
         }
     }
+}
+
+pub(crate) async fn update(global: &Global, env: Env<'_>, args: UpdateArgs) -> Result<Outcome> {
+    let local = env!("CARGO_PKG_VERSION");
+    if args.check {
+        let server_url = config::login_url(global.url.as_deref(), env).ok();
+        let server_version = match server_url.as_deref() {
+            Some(base) => probe_server_version(base).await,
+            None => None,
+        };
+        let latest_release = query_latest_release();
+        let server_newer = server_version
+            .as_deref()
+            .is_some_and(|v| client::is_newer_version(v, local));
+        let release_newer = latest_release
+            .as_deref()
+            .is_some_and(|v| client::is_newer_version(v, local));
+
+        if global.json {
+            let body = serde_json::to_string(&serde_json::json!({
+                "local": local,
+                "server": server_version,
+                "latest_release": latest_release,
+                "server_newer": server_newer,
+                "release_newer": release_newer,
+            }))
+            .map_err(|err| Fail(err.to_string()))?;
+            emit_json(&body)?;
+            return Ok(Outcome::Done);
+        }
+
+        let server_txt = server_version.as_deref().unwrap_or("unknown");
+        let release_txt = latest_release.as_deref().unwrap_or("none/unknown");
+        let mut out =
+            format!("local CLI: v{local}\nserver:    {server_txt}\nrelease:   {release_txt}\n");
+        if release_newer {
+            out.push_str(&format!(
+                "Run 'myller update' to install release {release_txt}.\n"
+            ));
+        } else if server_newer {
+            out.push_str(
+                "Server is ahead of your CLI. Run 'myller update' once the release is published, \
+                 or 'cargo install --path . --locked' from the repo.\n",
+            );
+        } else {
+            out.push_str("CLI is up to date.\n");
+        }
+        emit(&out)?;
+        return Ok(Outcome::Done);
+    }
+
+    let install_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(PathBuf::from))
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/bin")
+        });
+
+    let script_out = Command::new("gh")
+        .args([
+            "api",
+            "repos/srcfl/myller/contents/install.sh",
+            "-H",
+            "Accept: application/vnd.github.raw",
+        ])
+        .output()
+        .map_err(|err| {
+            Fail(format!(
+                "could not run gh to fetch install.sh ({err}); ensure GitHub CLI is installed"
+            ))
+        })?;
+    if !script_out.status.success() {
+        let stderr = String::from_utf8_lossy(&script_out.stderr);
+        return Err(Fail(format!(
+            "gh failed fetching install.sh: {}",
+            stderr.trim()
+        )));
+    }
+
+    let mut sh = Command::new("sh");
+    sh.env("MYLLER_INSTALL_DIR", &install_dir)
+        .stdin(Stdio::piped());
+    if let Some(ref ver) = args.version {
+        sh.env("MYLLER_VERSION", ver);
+    }
+    let mut child = sh
+        .spawn()
+        .map_err(|err| Fail(format!("could not start sh installer: {err}")))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(&script_out.stdout)
+            .map_err(|err| Fail(format!("could not pipe install.sh to sh: {err}")))?;
+    }
+    let status = child
+        .wait()
+        .map_err(|err| Fail(format!("installer failed: {err}")))?;
+    if !status.success() {
+        return Err(Fail(format!("installer exited with {status}")));
+    }
+    Ok(Outcome::Done)
+}
+
+async fn probe_server_version(base: &str) -> Option<String> {
+    let url = format!("{}/healthz", base.trim_end_matches('/'));
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .ok()?;
+    let resp = http.get(url).send().await.ok()?;
+    resp.headers()
+        .get(SERVER_VERSION_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned)
+}
+
+fn query_latest_release() -> Option<String> {
+    let out = Command::new("gh")
+        .args([
+            "release",
+            "list",
+            "--repo",
+            "srcfl/myller",
+            "--limit",
+            "1",
+            "--exclude-drafts",
+            "--exclude-pre-releases",
+            "--json",
+            "tagName",
+            "--jq",
+            ".[0].tagName",
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let tag = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (!tag.is_empty()).then_some(tag)
 }
 
 /// `--ttl`: `90s`, `30m`, `2h`, or a bare number of seconds, within the bounds the server takes.

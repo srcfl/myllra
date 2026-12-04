@@ -32,6 +32,8 @@ pub const WEBHOOK_SIGNATURE_512_HEADER: &str = "myller-signature-512";
 /// GitHub / Grok Bot compatible `sha256=` hex HMAC-SHA256 of the raw body;
 /// see [`webhook_hub_signature`].
 pub const WEBHOOK_HUB_SIGNATURE_HEADER: &str = "x-hub-signature-256";
+/// Response header advertising the server's semantic version so older CLIs can prompt to upgrade.
+pub const SERVER_VERSION_HEADER: &str = "myller-version";
 /// The channel name that stands for the caller's own channel.
 pub const OWN_ALIAS: &str = "own";
 

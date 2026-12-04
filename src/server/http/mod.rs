@@ -210,6 +210,10 @@ async fn security_headers(req: Request, next: Next) -> Response {
         HeaderValue::from_static("no-referrer"),
     );
     headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::HeaderName::from_static(crate::api::SERVER_VERSION_HEADER),
+        HeaderValue::from_static(env!("CARGO_PKG_VERSION")),
+    );
     if !is_healthz {
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }

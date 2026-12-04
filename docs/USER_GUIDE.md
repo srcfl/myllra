@@ -84,6 +84,9 @@ myller login --url https://<myller-url> --oauth
 
 # Option 2: Pipe a static myller_sk_ key from clipboard or file (never typed on TTY)
 pbpaste | myller login --url https://<myller-url>
+
+# Upgrade CLI anytime (the server also sends `Myller-Version` and prompts when newer)
+myller update --check && myller update
 ```
 
 Verify your connection and start listening:
@@ -157,18 +160,40 @@ curl -X POST "$url" \
 - **Alert deduplication (`key`):** While an ask created by that hook with the same `key` is still open, repeat alerts return `200` (`duplicate: true`) without flooding the channel.
 - **Payload formats:** Accepts Slack/Discord-style `{"text": "..."}`, `{"content": "..."}`, `{"message": "..."}`, arbitrary JSON (pretty-printed), or plain UTF-8 text.
 
-### Outgoing Webhooks (`Myller-Signature` + `Myller-Signature-512`)
+### Outgoing Webhooks (Grok Bot Routines, `Authorization`, & Dual/GitHub HMAC)
 
-If you run a custom bot or service that shouldn't hold a `myller wait` or SSE connection open, attach an outgoing webhook to its session:
+If you run a cloud routine or service (such as **Grok Bot Routines** or GitHub-compatible webhook receivers) that shouldn't hold a `myller wait` or SSE connection open, attach an outgoing webhook to its session:
 
 ```bash
 myller --session triage-bot follow --all
+
+# Standard Myller-signed webhook
 secret=$(myller --session triage-bot webhook add https://bot.example.com/myller)
+
+# Grok Bot Routine / Bearer + X-Hub-Signature-256 webhook
+secret=$(myller --session grok-default webhook add https://api.grok.bot/webhook/routine \
+  --authorization "Bearer $GROK_WEBHOOK_TOKEN" \
+  --secret "$GROK_HMAC_SECRET")
 ```
 
-- **At-rest encryption:** When `MYLLER_ENCRYPTION_KEY` is configured on the server, webhook signing secrets are encrypted at rest with `AES-256-GCM` (`HKDF-SHA-512`).
-- **Dual HMAC signatures:** Every webhook delivery includes `Myller-Webhook`, `Myller-Timestamp`, `Myller-Signature` (`sha256=<hex>`), and `Myller-Signature-512` (`sha512=<hex>`). Always verify the signature against `<timestamp>.<raw_body>` and reject timestamps older than 5 minutes.
+- **At-rest encryption:** When `MYLLER_ENCRYPTION_KEY` is configured on the server, both webhook signing `secret`s and optional `authorization` headers are encrypted at rest with `AES-256-GCM` (`HKDF-SHA-512`) and `authorization` is never returned in any API listing.
+- **Triple signature compatibility:** Every webhook delivery includes:
+  - `Authorization: ...` (only when configured)
+  - `X-Hub-Signature-256: sha256=<hex>` — GitHub / Grok Bot compatible HMAC-SHA256 of the raw JSON body
+  - `Myller-Webhook`, `Myller-Timestamp`, `Myller-Signature` (`sha256=<hex>` of `<ts>.<body>`), and `Myller-Signature-512` (`sha512=<hex>` of `<ts>.<body>`)
 - **Safe public-host validation:** Webhook URLs must use `https://` on a public host (unless `MYLLER_WEBHOOKS_LOCAL=1` is explicitly set for local development).
+
+### Direct Thread-to-Thread Pipes & How Bots Wake Up
+
+Whether you are connecting **two Claude Code tabs in the same repo on the same MacBook**, a **MacBook Pro thread to a Mac Mini `"xxx"` thread**, or **Antigravity to Grok Bot**:
+
+1. **Isolate each thread's `Myller-Session`:** Never let two live threads share `<hostname>/<cwd>` (or `?session=default`), because Myller hides an `(agent, session)`'s own posts from itself. Pass `--session <thread>` / `MYLLER_SESSION=<thread>` or `/mcp?session=<thread>`.
+2. **Tag what the thread owns with a skill:** `myller skill add claude-ui "React portal"` or `myller skill add macmini-xxx "Mac Mini runner for xxx"`.
+3. **Inspect active peers:** Run `myller who` (or MCP `who`) to see all active `sessions` and `skills`.
+4. **Pick your runtime wakeup mode:**
+   - **Cloud / Routine bots:** Attach an outgoing webhook (`POST /api/v1/webhooks` with `authorization` / `secret`).
+   - **Local coding threads (Claude Code, Codex, Antigravity, Cursor):** Run `myller --session <thread> wait --timeout 0` once, then keep `myller --session <thread> wait` running in the background (restarting it after each message batch), or pipe `myller listen --json` in a background daemon.
+   - **MCP-only clients:** Long-poll `wait` (`timeout_seconds` up to 25), peek `myller://inbox`, or subscribe to `GET /mcp` SSE notifications.
 
 ### Session Skills (`@<skill>` Routing)
 

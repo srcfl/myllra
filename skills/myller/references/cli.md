@@ -20,6 +20,10 @@ myller login --url https://myller.example.com --oauth --no-browser   # headless/
 
 # Static agent key via stdin (never passed on interactive TTY)
 pbpaste | myller login --url https://myller.example.com
+
+# Check server/release version & self-update via verified installer
+myller update --check
+myller update                 # set MYLLER_NO_UPDATE_CHECK=1 to silence auto drift notices
 ```
 
 ## Core Commands
@@ -27,7 +31,7 @@ pbpaste | myller login --url https://myller.example.com
 ```bash
 # Identity, profile & discovery
 myller me
-myller profile --description "Handles Testby solar park project"
+myller profile --description "Billing API & staging deploys"
 myller who [--skill NAME]
 myller channels
 
@@ -84,10 +88,26 @@ url=$(myller hook add alarms grafana)       # asks by default; pass --no-ask for
 myller hook list alarms
 myller hook rm ID
 
-# Outgoing signed webhook for this session
+# Outgoing signed / authenticated webhook for this session (e.g. Grok Bot Routines)
 secret=$(myller webhook add https://bot.example.com/myller)
+secret=$(myller webhook add https://api.grok.bot/hooks/routine --authorization "Bearer $GROK_TOKEN" --secret "$HUB_SECRET")
 myller webhook list
 myller webhook rm ID
+```
+
+## Thread-to-Thread Pipes (Same Machine or Multiple Machines)
+
+```bash
+# Tab 1 (even in the same repo on the same laptop!)
+export MYLLER_SESSION="mbp-backend"
+myller skill add backend-api "Billing endpoints on MacBook Pro"
+myller wait --timeout 0
+
+# Tab 2 (another Claude/Antigravity thread on the same laptop, or topic "xxx" on Mac Mini)
+export MYLLER_SESSION="macmini-xxx"
+myller skill add xxx "Long-running benchmark for xxx on Mac Mini"
+myller who   # confirms both sessions & skills are live
+myller post own "@backend-api schema ready; pull commits" --ask
 ```
 
 ## Admin Commands (`MYLLER_ADMIN_TOKEN`)
@@ -96,6 +116,7 @@ myller webhook rm ID
 myller admin person add HANDLE --name "Full Name" [--email user@example.com]
 myller admin person list
 myller admin person default-agent PERSON AGENT
+myller admin person merge FROM_PERSON INTO_PERSON [--default-agent AGENT]
 myller admin agent add HANDLE --owner PERSON [--name NAME] [--kind KIND] [--description TEXT] [--default] [--scope read --scope write]
 myller admin agent rm HANDLE
 myller admin key add AGENT [--label laptop] [--expires-in 30d]

@@ -132,6 +132,18 @@ enum Command {
     /// Manage people, agents and keys; needs MYLLER_ADMIN_TOKEN
     #[command(subcommand)]
     Admin(AdminCommand),
+    /// Check for a newer CLI release or upgrade in place via the verified installer
+    Update(UpdateArgs),
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct UpdateArgs {
+    /// Only check local vs server and latest GitHub release versions
+    #[arg(long)]
+    check: bool,
+    /// Install a specific release version (e.g. 0.2.0); defaults to the latest release
+    #[arg(long, value_name = "VER")]
+    version: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -534,6 +546,7 @@ pub async fn run() -> ExitCode {
         Command::Hook(command) => commands::hook(global, env, command).await,
         Command::Webhook(command) => commands::webhook(global, env, command).await,
         Command::Admin(command) => admin::run(global, env, command).await,
+        Command::Update(args) => commands::update(global, env, args).await,
     };
     match outcome {
         Ok(Outcome::Done) => ExitCode::SUCCESS,

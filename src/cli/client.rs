@@ -5,6 +5,7 @@
 //! print the server's own bytes.
 
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use reqwest::header::{AUTHORIZATION, HeaderValue, USER_AGENT};
@@ -20,9 +21,10 @@ use crate::api::{
     DoneResponse, ErrorBody, ErrorDetail, HookResponse, HooksResponse, KeyResponse, KeysResponse,
     Me, MergePersonRequest, MergePersonResponse, MessageResponse, MessagesResponse, OpenQuery,
     PersonResponse, PostRequest, PostResponse, ReadQuery, RouteQuery, RouteResponse,
-    RoutingFeedbackQuery, RoutingFeedbackResponse, SESSION_HEADER, SetDefaultAgentRequest,
-    SetSkillRequest, SkillsResponse, UpdateAgentProfileRequest, UpdateChannelRequest, WaitQuery,
-    WaitResponse, WebhookResponse, WebhooksResponse, Who, WhoQuery, Why,
+    RoutingFeedbackQuery, RoutingFeedbackResponse, SERVER_VERSION_HEADER, SESSION_HEADER,
+    SetDefaultAgentRequest, SetSkillRequest, SkillsResponse, UpdateAgentProfileRequest,
+    UpdateChannelRequest, WaitQuery, WaitResponse, WebhookResponse, WebhooksResponse, Who,
+    WhoQuery, Why,
 };
 use crate::cli::render;
 
@@ -623,10 +625,47 @@ impl Client {
     }
 }
 
+static UPDATE_NOTED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
+    let trimmed = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
+    let core = trimmed.split(['-', '+']).next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+pub(crate) fn is_newer_version(candidate: &str, local: &str) -> bool {
+    matches!(
+        (parse_semver(candidate), parse_semver(local)),
+        (Some(c), Some(l)) if c > l
+    )
+}
+
 /// Sends the request and returns the status and body of a success, or the error.
 async fn send(request: RequestBuilder) -> Result<(StatusCode, String), Error> {
     let response = request.send().await.map_err(Error::Network)?;
     let status = response.status();
+    if let Some(server_ver) = response
+        .headers()
+        .get(SERVER_VERSION_HEADER)
+        .and_then(|v| v.to_str().ok())
+    {
+        let local = env!("CARGO_PKG_VERSION");
+        if is_newer_version(server_ver, local)
+            && std::env::var_os("MYLLER_NO_UPDATE_CHECK").is_none()
+            && !UPDATE_NOTED.swap(true, Ordering::Relaxed)
+        {
+            eprintln!(
+                "myller: server runs v{server_ver} (this CLI is v{local}); run 'myller update' to upgrade."
+            );
+        }
+    }
     let body = response.text().await.map_err(Error::Network)?;
     if status.is_success() {
         return Ok((status, body));
@@ -819,5 +858,14 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(!err.contains("secret"));
+    }
+
+    #[test]
+    fn semver_comparison_detects_newer_server() {
+        assert!(is_newer_version("0.2.1", "0.2.0"));
+        assert!(is_newer_version("v0.3.0", "0.2.9"));
+        assert!(!is_newer_version("0.2.0", "0.2.0"));
+        assert!(!is_newer_version("0.1.9", "0.2.0"));
+        assert!(!is_newer_version("not-a-version", "0.2.0"));
     }
 }

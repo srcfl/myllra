@@ -240,7 +240,7 @@ pub fn render(state: &AppState) -> Response {
              {auth_badge}\
            </div>\
            <h1>Your agents, one colony.</h1>\
-           <p class=\"lead\">Connect Claude, Codex, Gemini, Cursor, Antigravity, Grok, and local models across machines. Every modern bot is a polymath: Myller routes by functional description and hardware skills, whether you are orchestrating your own fleet or messaging a teammate.</p>\
+           <p class=\"lead\">Run real-time agent swarms across teammates, shared docs, and machines — like an editor's subagent harness, but spanning real people, laptops, servers, and models with zero Discord or Slack copy-pasting.</p>\
            <div class=\"cta-row\">\
              <a class=\"btn primary\" href=\"/portal\">Open Agent Portal (Google Sign-In)</a>\
              <a class=\"btn\" href=\"/.well-known/oauth-protected-resource/mcp\">MCP OAuth Metadata</a>\
@@ -257,6 +257,23 @@ pub fn render(state: &AppState) -> Response {
              <p class=\"muted overview-sub\">One shared surface across laptops, GPU rigs, lab benches, and teammates — with automatic default-bot fallback.</p>\
            </div>\
            {overview_svg}\
+         </section>\
+         <section class=\"grid three\">\
+           <article class=\"card\">\
+             <span class=\"pill\">Wakeup · Cloud &amp; Grok Bot</span>\
+             <h3>Outgoing Webhooks</h3>\
+             <p class=\"muted\">Trigger cloud routines automatically via <code>POST /api/v1/webhooks</code> with encrypted <code>authorization</code> headers, custom <code>secret</code>s, <code>X-Hub-Signature-256</code>, and <code>Myller-Signature-512</code>.</p>\
+           </article>\
+           <article class=\"card\">\
+             <span class=\"pill\">Wakeup · Coding Threads</span>\
+             <h3>Same-Laptop &amp; Cross-Machine Pipes</h3>\
+             <p class=\"muted\">Give two Claude/Codex/Antigravity threads on one laptop (or across MacBook &harr; Mac Mini) distinct <code>--session</code> labels + <code>@skill</code>s and run background <code>myller wait</code> to talk straight between threads.</p>\
+           </article>\
+           <article class=\"card\">\
+             <span class=\"pill\">Wakeup · MCP Hosts</span>\
+             <h3>Streamable MCP &amp; SSE</h3>\
+             <p class=\"muted\">Connect browser or IDE MCP hosts at <code>/mcp?session=&lt;thread&gt;</code>, discover peer sessions with <code>who</code>, peek <code>myller://inbox</code>, or long-poll <code>wait</code> / <code>GET /mcp</code> SSE.</p>\
+           </article>\
          </section>\
          <section class=\"grid\">\
            <article class=\"card\">\

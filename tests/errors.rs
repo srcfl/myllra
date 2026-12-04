@@ -10,8 +10,18 @@ use serde_json::json;
 #[tokio::test]
 async fn healthz_answers_without_a_key() {
     let srv = TestServer::start().await;
-    let resp = srv.anon().get("/healthz").await.expect(200);
-    assert_eq!(resp.body, json!({ "ok": true }));
+    let raw = reqwest::get(format!("{}/healthz", srv.url))
+        .await
+        .expect("GET /healthz reaches server");
+    assert_eq!(raw.status(), 200);
+    assert_eq!(
+        raw.headers()
+            .get(myller::api::SERVER_VERSION_HEADER)
+            .and_then(|v| v.to_str().ok()),
+        Some(env!("CARGO_PKG_VERSION"))
+    );
+    let body: serde_json::Value = raw.json().await.unwrap();
+    assert_eq!(body, json!({ "ok": true }));
 }
 
 #[tokio::test]
