@@ -34,18 +34,31 @@ on conflict (message_id) do update
 returning message_id
 ";
 
-/// An open ask that `wait` would hand this caller for being in the own channel, mentioning it or
-/// a skill of its session (`session_has_skill`, migration 0005), or being in a channel it follows
-/// (`agent_follows`, migration 0002). `$1` agent, `$2` person, `$3` session; `m` message, `ch`
-/// channel. `open` and `Me.open_asks` both use it, so they always agree.
+/// An open ask that `wait` would hand this caller for being in the own channel (undirected),
+/// mentioning it (with `@person` scoped to `default_agent_id` when set) or a skill of its session
+/// (`session_has_skill`, migration 0005), or being in a channel it follows (`agent_follows`,
+/// migration 0002; undirected asks for named followers, all asks for `follows_all` watchers).
+/// `$1` agent, `$2` person, `$3` session; `m` message, `ch` channel. `open` and `Me.open_asks` both
+/// use it, so they always agree.
 const OPEN_FOR_CALLER: &str = "
 m.ask and m.redacted_at is null
 and not exists (select 1 from claims d where d.message_id = m.id and d.done_at is not null)
 and agent_can_see_channel($1, $2, ch.id, ch.kind, ch.owner_id, ch.restricted)
-and (ch.kind = 'own'
-     or $1 = any(m.mention_agents) or $2 = any(m.mention_persons)
+and ((ch.kind = 'own'
+      and cardinality(m.mention_agents) = 0
+      and cardinality(m.mention_persons) = 0
+      and cardinality(m.mention_skills) = 0)
+     or $1 = any(m.mention_agents)
+     or ($2 = any(m.mention_persons)
+         and exists (select 1 from persons po
+                      where po.id = $2
+                        and (po.default_agent_id = $1 or po.default_agent_id is null)))
      or session_has_skill($1, $3, m.mention_skills)
-     or agent_follows($1, m.channel_id, ch.kind))
+     or (agent_follows($1, m.channel_id, ch.kind)
+         and (exists (select 1 from agents wa where wa.id = $1 and wa.follows_all)
+              or (cardinality(m.mention_agents) = 0
+                  and cardinality(m.mention_persons) = 0
+                  and cardinality(m.mention_skills) = 0))))
 ";
 
 /// An open ask in channel `$1`.

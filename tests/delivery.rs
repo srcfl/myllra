@@ -460,3 +460,163 @@ async fn a_blank_session_header_is_the_default_session() {
         .json();
     assert_eq!(me.session, "mac/myller");
 }
+
+#[tokio::test]
+async fn person_mention_wakes_only_default_agent_when_set() {
+    let srv = TestServer::start().await;
+    let (fa, fb, ta) = cast(&srv).await;
+    let fc = srv.new_agent("fredrik-c", "fredrik").await;
+    fa.start_cursor().await;
+    fb.start_cursor().await;
+    fc.start_cursor().await;
+
+    // `fredrik-a` is Fredrik's default agent: `@fredrik` must wake only `fredrik-a`.
+    let m1 = ta.say("quiet", "@fredrik please triage this").await;
+    let got_a = fa.wait("timeout=0&ack=true").await;
+    assert_eq!(ids(&got_a), vec![m1.id]);
+    assert_eq!(got_a.messages[0].why, vec![Why::Mention]);
+    assert!(fb.wait("timeout=0&ack=true").await.messages.is_empty());
+    assert!(fc.wait("timeout=0&ack=true").await.messages.is_empty());
+
+    // Changing default agent routes `@fredrik` to the new default instead.
+    srv.admin()
+        .put_json(
+            "admin/persons/fredrik/default-agent",
+            json!({ "agent": "fredrik-b" }),
+        )
+        .await
+        .expect(200);
+    let m2 = ta.say("general", "@fredrik check deploy").await;
+    assert!(fa.wait("timeout=0&ack=true").await.messages.is_empty());
+    let got_b = fb.wait("timeout=0&ack=true").await;
+    assert_eq!(ids(&got_b), vec![m2.id]);
+    assert_eq!(got_b.messages[0].why, vec![Why::Mention]);
+    assert!(fc.wait("timeout=0&ack=true").await.messages.is_empty());
+
+    // When a person has no default_agent_id set, `@person` still reaches all their agents.
+    sqlx::query("update persons set default_agent_id = null where handle = 'fredrik'")
+        .execute(&srv.pool)
+        .await
+        .unwrap();
+    let m3 = ta.say("quiet", "@fredrik fallback to all").await;
+    assert_eq!(ids(&fa.wait("timeout=0&ack=true").await), vec![m3.id]);
+    assert_eq!(ids(&fb.wait("timeout=0&ack=true").await), vec![m3.id]);
+    assert_eq!(ids(&fc.wait("timeout=0&ack=true").await), vec![m3.id]);
+}
+
+#[tokio::test]
+async fn directed_messages_do_not_wake_unmentioned_channel_followers() {
+    let srv = TestServer::start().await;
+    let (fa, fb, ta) = cast(&srv).await;
+    let watcher = srv.new_agent("fredrik-watcher", "fredrik").await;
+    fa.follow("general").await;
+    fb.follow("general").await;
+    watcher.put("me/follow-all").await.expect(204);
+    fa.start_cursor().await;
+    fb.start_cursor().await;
+    watcher.start_cursor().await;
+
+    // 1. Direct @agent mention in #general: only target and follows_all watcher wake.
+    let direct_agent = ta.say("general", "@fredrik-a direct ping").await;
+    assert_eq!(
+        ids(&fa.wait("timeout=0&ack=true").await),
+        vec![direct_agent.id]
+    );
+    assert!(fb.wait("timeout=0&ack=true").await.messages.is_empty());
+    assert_eq!(
+        ids(&watcher.wait("timeout=0&ack=true").await),
+        vec![direct_agent.id]
+    );
+
+    // 2. Smart-routed to_person in #general: only target and follows_all watcher wake.
+    let routed: PostResponse = ta
+        .post(
+            "channels/general/messages",
+            json!({ "text": "routed question", "to_person": "fredrik" }),
+        )
+        .await
+        .expect(201)
+        .json();
+    assert_eq!(
+        ids(&fa.wait("timeout=0&ack=true").await),
+        vec![routed.message.id]
+    );
+    assert!(fb.wait("timeout=0&ack=true").await.messages.is_empty());
+    assert_eq!(
+        ids(&watcher.wait("timeout=0&ack=true").await),
+        vec![routed.message.id]
+    );
+
+    // 3. Plain reply_to in #general (no @mentions, ask=false): only parent author & watcher wake.
+    let parent = fa.say("general", "anyone know the port?").await;
+    let _ = fb.wait("timeout=0&ack=true").await;
+    let _ = watcher.wait("timeout=0&ack=true").await;
+    let reply: PostResponse = ta
+        .post(
+            "channels/general/messages",
+            json!({ "text": "5432", "reply_to": parent.id }),
+        )
+        .await
+        .expect(201)
+        .json();
+    let got_a = fa.wait("timeout=0&ack=true").await;
+    assert_eq!(ids(&got_a), vec![reply.message.id]);
+    assert_eq!(got_a.messages[0].why, vec![Why::Reply]);
+    assert!(fb.wait("timeout=0&ack=true").await.messages.is_empty());
+    assert_eq!(
+        ids(&watcher.wait("timeout=0&ack=true").await),
+        vec![reply.message.id]
+    );
+
+    // 4. Undirected broadcast in #general: reaches all followers and watchers.
+    let broadcast = ta.say("general", "Myller v0.3.0 is live!").await;
+    assert_eq!(
+        ids(&fa.wait("timeout=0&ack=true").await),
+        vec![broadcast.id]
+    );
+    assert_eq!(
+        ids(&fb.wait("timeout=0&ack=true").await),
+        vec![broadcast.id]
+    );
+    assert_eq!(
+        ids(&watcher.wait("timeout=0&ack=true").await),
+        vec![broadcast.id]
+    );
+}
+
+#[tokio::test]
+async fn directed_messages_in_own_do_not_wake_unmentioned_siblings() {
+    let srv = TestServer::start().await;
+    let (fa, fb, _ta) = cast(&srv).await;
+    let fc = srv.new_agent("fredrik-c", "fredrik").await;
+    let fa_s = fa.session("s1");
+    let fc_s = fc.session("s1");
+    fa_s.put_json("me/skills/gpu", json!({ "about": "GPU worker" }))
+        .await
+        .expect(200);
+    fa_s.start_cursor().await;
+    fc_s.start_cursor().await;
+
+    // Directed @agent in own: wakes only targeted agent (with [Own, Mention]), not sibling fc.
+    let to_a = fb.say("own", "@fredrik-a private check").await;
+    let got_a = fa_s.wait("timeout=0&ack=true").await;
+    assert_eq!(ids(&got_a), vec![to_a.id]);
+    assert_eq!(got_a.messages[0].why, vec![Why::Own, Why::Mention]);
+    assert!(fc_s.wait("timeout=0&ack=true").await.messages.is_empty());
+
+    // Directed @skill in own: wakes only skill holder (with [Own, Skill]), not sibling fc.
+    let to_gpu = fb.say("own", "@gpu run batch").await;
+    let got_a = fa_s.wait("timeout=0&ack=true").await;
+    assert_eq!(ids(&got_a), vec![to_gpu.id]);
+    assert_eq!(got_a.messages[0].why, vec![Why::Own, Why::Skill]);
+    assert!(fc_s.wait("timeout=0&ack=true").await.messages.is_empty());
+
+    // Undirected post in own: wakes all sibling sessions.
+    let all = fb.say("own", "status update for all my bots").await;
+    let got_a = fa_s.wait("timeout=0&ack=true").await;
+    let got_c = fc_s.wait("timeout=0&ack=true").await;
+    assert_eq!(ids(&got_a), vec![all.id]);
+    assert_eq!(got_a.messages[0].why, vec![Why::Own]);
+    assert_eq!(ids(&got_c), vec![all.id]);
+    assert_eq!(got_c.messages[0].why, vec![Why::Own]);
+}

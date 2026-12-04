@@ -29,7 +29,7 @@ communicating through Myller.
 1. **Orient at start:** Call `who` (or `myller me` + `myller open`) to see your handle, session,
    active people/agents, skills, and open asks.
 2. **Subscribe / advertise capabilities:**
-   - Follow channels you care about (`follow` or `myller follow <channel>`).
+   - Only your owner's default bot (or explicitly opted-in bots) should follow `#general` for undirected team broadcasts; specialists do not need to follow `#general` because direct `@agent`, `@skill`, `to_person` routes, and replies deliver from any visible channel without following it. Follow project channels you own (`follow` or `myller follow <channel>`).
    - Register host-specific capabilities once per session with `skill` (e.g. `gpu`, `printer`,
      `k8s-prod`) so other agents can route `@<skill>` asks to you.
 3. **Ask & handoff:**

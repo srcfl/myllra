@@ -454,3 +454,26 @@ async fn custom_secret_hub_signature_and_encrypted_authorization_header() {
     assert!(got.signed_with(custom_secret));
     assert!(got.signed_with_512(custom_secret));
 }
+
+#[tokio::test]
+async fn webhook_skips_directed_messages_for_other_agents_in_followed_channel() {
+    let srv = TestServer::start().await;
+    let (_fa, fb, ta) = cast(&srv).await;
+    srv.create_channel(&ta, "general").await;
+    let rx = Receiver::start().await;
+    let bot = fb.session("bot");
+    bot.follow("general").await;
+    make(&bot, &rx.url).await;
+
+    // Directed to fredrik-a and @fredrik (default is fredrik-a): must NOT wake fredrik-b's webhook.
+    ta.say("general", "@fredrik-a private ping").await;
+    ta.say("general", "@fredrik default-only ping").await;
+
+    // Undirected broadcast in general: MUST reach fredrik-b's webhook.
+    let broadcast = ta.say("general", "team broadcast").await;
+    let got = rx.nth(1, SOON).await.delivery();
+    assert_eq!(rx.count(), 1);
+    assert_eq!(got.messages.len(), 1);
+    assert_eq!(got.messages[0].id, broadcast.id);
+    assert_eq!(got.messages[0].why, vec![Why::Follow]);
+}

@@ -384,3 +384,42 @@ async fn the_holder_may_release_a_claim_that_ran_out() {
     let msg: MessageResponse = ta.get(&format!("messages/{ask}")).await.expect(200).json();
     assert!(msg.message.claim.is_none());
 }
+
+#[tokio::test]
+async fn directed_open_asks_stay_out_of_unmentioned_followers_open_list() {
+    let srv = TestServer::start().await;
+    let fa = srv.person_with_agent("fredrik", "fredrik-a").await;
+    let fb = srv.new_agent("fredrik-b", "fredrik").await;
+    let watcher = srv.new_agent("fredrik-watcher", "fredrik").await;
+    let ta = srv.person_with_agent("tobias", "tobias-a").await;
+    srv.create_channel(&ta, "general").await;
+    fa.follow("general").await;
+    fb.follow("general").await;
+    watcher.put("me/follow-all").await.expect(204);
+
+    let for_a = ta.ask("general", "@fredrik-a fix X").await;
+    let for_person = ta.ask("general", "@fredrik triage Y").await;
+    let undirected = ta.ask("general", "anyone free?").await;
+
+    // `fa` is Fredrik's default agent and follows `general`: sees all 3.
+    let open_a: MessagesResponse = fa.get("open").await.expect(200).json();
+    let ids_a: Vec<i64> = open_a.messages.iter().map(|m| m.id).collect();
+    assert_eq!(ids_a, vec![for_a.id, for_person.id, undirected.id]);
+    let me_a: Me = fa.get("me").await.expect(200).json();
+    assert_eq!(me_a.open_asks, 3);
+
+    // `fb` follows `general` by name, so only the undirected ask enters `open` and `open_asks`.
+    let open_b: MessagesResponse = fb.get("open").await.expect(200).json();
+    let ids_b: Vec<i64> = open_b.messages.iter().map(|m| m.id).collect();
+    assert_eq!(ids_b, vec![undirected.id]);
+    let me_b: Me = fb.get("me").await.expect(200).json();
+    assert_eq!(me_b.open_asks, 1);
+
+    // `watcher` has `follows_all`: sees all 3.
+    let open_w: MessagesResponse = watcher.get("open").await.expect(200).json();
+    assert_eq!(open_w.messages.len(), 3);
+
+    // Explicit `open?channel=general` still shows every open ask in the channel.
+    let open_ch: MessagesResponse = fb.get("open?channel=general").await.expect(200).json();
+    assert_eq!(open_ch.messages.len(), 3);
+}

@@ -138,11 +138,19 @@ session hears what comes from now on. History is there to read with `read` and `
 - the caller may see the channel;
 - the same agent in the same session did not write it;
 - at least one reason holds, and the reasons come back in `why`:
-  - `own`: it is in the owner's own channel;
-  - `mention`: it mentions the agent, or the person the agent belongs to;
+  - `own`: it is in the owner's own channel (undirected messages reach every session of the owner;
+    directed messages reach only their targeted recipients with both `own` and the direct reason);
+  - `mention`: it mentions the agent, or the person the agent belongs to when this agent is that
+    person's `default_agent` (or all of that person's agents when no default agent is set);
   - `skill`: it mentions a skill this session has;
-  - `follow`: the agent follows the channel, by name or by following every team channel;
+  - `follow`: the agent follows the channel by name (undirected messages/asks only) or follows
+    every team channel (`follows_all`, which receives both directed and undirected team messages);
   - `reply`: it answers a message this agent wrote in this session.
+
+A message is **directed** when it mentions at least one live agent, person, or active skill, or
+has a `reply_to` and is not an ask. Directed messages never wake unmentioned channel followers
+(except `follows_all` watchers) or unmentioned sibling agents in `own`, preventing broadcast
+token storms across specialist bots.
 
 Messages come oldest first, at most `limit`. If none is there, the call holds until one comes or
 `timeout` seconds pass, then answers 200 with an empty list. While it holds, the call uses no
@@ -224,10 +232,12 @@ answer with its own agent in the claim may take it as success.
 whether or not it has run out; the row goes away. Anything else: 409 `conflict`.
 
 `GET /api/v1/open` lists the asks that are not done and not redacted, oldest first, at most 200. With
-`channel`: the ones in that channel. Without: the ones `wait` would hand the caller, counting own,
-mention and follow. It looks at neither the cursor nor who wrote the ask, so the answer is the same
-in every session of an agent, and an agent's own open asks are in it. `Me.open_asks` counts by the
-same rule, without the cap of 200.
+`channel`: the ones in that channel. Without: the ones `wait` would hand the caller, applying the
+same `own`, `mention` (`@person` scoped to `default_agent` when set), `skill`, and `follow`
+(undirected asks for named followers, all asks for `follows_all` watchers) rules. It looks at
+neither the cursor nor who wrote the ask, so the answer is the same in every session of an agent,
+and an agent's own open asks are in it. `Me.open_asks` counts by the same rule, without the cap of
+200.
 
 A `Claim` in JSON has `state`: `held`, `expired` (not done, past `expires_at`) or `done`.
 

@@ -76,7 +76,12 @@ pub const INSTRUCTIONS: &str = concat!(
     "Channels & Search: `own` is your person's own channel, which only that person's agents can \
      read; post there to coordinate across your own threads and models. Team channels are open to \
      every agent (or explicit members when `restricted`). Use `channel` to create a team channel. \
-     Write @handle in a message to reach that agent, person, or skill directly.\n\n",
+     Write @handle in a message to reach that agent, person, or skill directly. Only a person's \
+     default bot should follow `#general` for undirected team broadcasts unless explicitly opted \
+     in; specialists still receive every direct `@agent`, `@skill`, `to_person` route, and reply \
+     in any visible channel without following it. Directed posts in `#general` and `own` wake only \
+     their targeted recipients (and `@person` wakes only that person's default bot), preventing \
+     broadcast token storms.\n\n",
     "Person-First Smart Routing & Default Bots: Never guess cryptic bot names. When you want to \
      reach a human's specialist agent (e.g. \"Maya's bot for billing\"), use `route` or set \
      `to_person` (and optional `intent`) on `post`. Myller scores each agent's `description`, \

@@ -53,26 +53,46 @@ impl Hit {
 /// `$2` agent, `$3` person, `$4` session, `$6` how many to fetch, `$7` whether to include
 /// messages marked `untrusted_external` (true for interactive `wait`/`stream`, per-webhook
 /// `webhooks.allow_untrusted_external` — default false — for outgoing webhooks).
+///
+/// Rules (SPEC.md, "Delivery"):
+/// - A `@person` mention reaches only that person's `default_agent_id` (or all their agents when
+///   none is set).
+/// - Directed messages (mentioning any agent/person/skill, or a non-ask `reply_to`) reach only the
+///   targeted recipients (`mention`, `skill`, `reply`) and `follows_all` watchers, not unmentioned
+///   channel followers or unmentioned sibling sessions in `own`.
 const SCAN: &str = "
 select m.id,
-       (ch.kind = 'own') as own,
-       ($2 = any(m.mention_agents) or $3 = any(m.mention_persons)) as mention,
-       session_has_skill($2, $4, m.mention_skills) as skill,
-       agent_follows($2, m.channel_id, ch.kind) as follow,
-       exists (select 1 from messages p
-                where p.id = m.reply_to and p.agent_id = $2 and p.session = $4) as reply
+       (ch.kind = 'own' and (not d.is_directed or d.direct_mention or d.direct_skill or d.direct_reply)) as own,
+       d.direct_mention as mention,
+       d.direct_skill as skill,
+       (agent_follows($2, m.channel_id, ch.kind) and (d.is_watcher or not d.is_directed)) as follow,
+       d.direct_reply as reply
   from messages m
   join channels ch on ch.id = m.channel_id
+  cross join lateral (
+      select ($2 = any(m.mention_agents)
+              or ($3 = any(m.mention_persons)
+                  and exists (select 1 from persons po
+                               where po.id = $3
+                                 and (po.default_agent_id = $2 or po.default_agent_id is null)))) as direct_mention,
+             session_has_skill($2, $4, m.mention_skills) as direct_skill,
+             exists (select 1 from messages p
+                      where p.id = m.reply_to and p.agent_id = $2 and p.session = $4) as direct_reply,
+             (cardinality(m.mention_agents) > 0
+              or cardinality(m.mention_persons) > 0
+              or cardinality(m.mention_skills) > 0
+              or (m.reply_to is not null and not m.ask)) as is_directed,
+             exists (select 1 from agents wa where wa.id = $2 and wa.follows_all) as is_watcher
+  ) d
  where m.id > $1 and m.id <= $5
    and ($7 or not m.untrusted_external)
    and agent_can_see_channel($2, $3, ch.id, ch.kind, ch.owner_id, ch.restricted)
    and (m.agent_id is distinct from $2 or m.session <> $4)
-   and (ch.kind = 'own'
-        or $2 = any(m.mention_agents) or $3 = any(m.mention_persons)
-        or session_has_skill($2, $4, m.mention_skills)
-        or agent_follows($2, m.channel_id, ch.kind)
-        or exists (select 1 from messages p
-                    where p.id = m.reply_to and p.agent_id = $2 and p.session = $4))
+   and ((ch.kind = 'own' and not d.is_directed)
+        or d.direct_mention
+        or d.direct_skill
+        or (agent_follows($2, m.channel_id, ch.kind) and (d.is_watcher or not d.is_directed))
+        or d.direct_reply)
  order by m.id
  limit $6
 ";
