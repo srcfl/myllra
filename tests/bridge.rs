@@ -5,8 +5,13 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::routing::post;
+use axum::{Json, Router};
 use serde_json::{Value, json};
 
 use cli_support::{Myller, TempDir};
@@ -495,4 +500,267 @@ command = ["{script}"]
         "bridge state did not record ack for #{}",
         posted.id
     );
+}
+
+#[derive(Default)]
+struct MockConversationServer {
+    calls: Mutex<Vec<(String, String, Value)>>,
+}
+
+async fn handle_create_conversation(
+    State(state): State<Arc<MockConversationServer>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> (StatusCode, Json<Value>) {
+    let proto = headers
+        .get("connect-protocol-version")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_owned();
+    let csrf = headers
+        .get("x-antigravity-csrf-token")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_owned();
+    state.calls.lock().unwrap().push((proto, csrf, body));
+    (
+        StatusCode::OK,
+        Json(json!({ "conversation": { "id": "conv-http-123" } })),
+    )
+}
+
+#[tokio::test]
+async fn bridge_antigravity_http_and_agy_cli_warm_resume_e2e() {
+    let srv = TestServer::start().await;
+    let fa = srv.person_with_agent("fredrik", "fredrik-claude").await;
+    srv.create_agent("fredrik-agy", "fredrik").await;
+    let agy_key = srv.create_key("fredrik-agy").await;
+
+    // Start local mock ConversationService HTTP+JSON server.
+    let mock_state = Arc::new(MockConversationServer::default());
+    let app = Router::new()
+        .route(
+            "/product.v1.ConversationService/CreateConversation",
+            post(handle_create_conversation),
+        )
+        .with_state(mock_state.clone());
+    let sock = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = sock.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(sock, app).await.unwrap() });
+
+    let home = TempDir::new();
+    login_agent(&srv, &home, "fredrik-agy", &agy_key).await;
+
+    let agy_log = home.path().join("agy-cli.log");
+    let agy_script = home.path().join("mock-agy.sh");
+    write_executable(
+        &agy_script,
+        &format!(
+            "#!/bin/sh\nset -eu\nPROMPT=$(/bin/cat)\nprintf 'ARGS=%s\\n' \"$*\" >> {log}\nprintf '%s\\n---\\n' \"$PROMPT\" >> {log}\nprintf '{{\"conversation_id\":\"conv-agy-789\"}}\\n'\n",
+            log = agy_log.display()
+        ),
+    );
+
+    let state_path = home.path().join("bridge.json");
+    let cfg_path = home.path().join("bridge.toml");
+    let cfg = format!(
+        r#"
+state_file = "{state}"
+default_idle_ttl = "30m"
+
+[[listeners]]
+agent = "fredrik-agy"
+session = "macmini-agy"
+skills = [
+  {{ name = "agy-http", about = "HTTP ConversationService route" }},
+  {{ name = "agy-cli", about = "Headless agy CLI route" }},
+]
+
+[[routes]]
+name = "agy-http-route"
+match_skill = "agy-http"
+adapter = "antigravity"
+lifecycle = "warm"
+antigravity_endpoint = "{addr}"
+antigravity_csrf_env = "TEST_AGY_CSRF"
+antigravity_project_id = "proj-myller"
+antigravity_model = "flash"
+antigravity_tags = ["team-sync"]
+
+[[routes]]
+name = "agy-cli-route"
+match_skill = "agy-cli"
+adapter = "antigravity"
+lifecycle = "warm"
+agy_bin = "{agy_script}"
+antigravity_project_id = "proj-cli"
+antigravity_model = "pro"
+"#,
+        state = state_path.display(),
+        addr = addr,
+        agy_script = agy_script.display(),
+    );
+    fs::write(&cfg_path, cfg).unwrap();
+
+    // Initialize cursor & register skills.
+    let boot = Myller::bare(&home)
+        .env("TEST_AGY_CSRF", "secret-csrf-xyz")
+        .args(&[
+            "bridge",
+            "run",
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "--once",
+        ])
+        .run_within(LIMIT)
+        .await;
+    boot.ok();
+
+    // 1. Trigger HTTP ConversationService route.
+    fa.ask("own", "@agy-http triage issue 42").await;
+
+    // 2. Trigger agy CLI route turn 1 (starts new conversation) and turn 2 (resumes conv-agy-789).
+    let cli_ask = fa.ask("own", "@agy-cli inspect logs").await;
+    fa.post(
+        "channels/own/messages",
+        json!({
+            "text": "@agy-cli follow-up check",
+            "reply_to": cli_ask.id
+        }),
+    )
+    .await
+    .expect(201);
+
+    let run = Myller::bare(&home)
+        .env("TEST_AGY_CSRF", "secret-csrf-xyz")
+        .args(&[
+            "bridge",
+            "run",
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "--once",
+        ])
+        .run_within(LIMIT)
+        .await;
+    assert_eq!(run.code, Some(0), "{run:#?}");
+
+    // Assert HTTP ConversationService call headers & payload.
+    let http_calls = mock_state.calls.lock().unwrap().clone();
+    assert_eq!(http_calls.len(), 1);
+    assert_eq!(http_calls[0].0, "1");
+    assert_eq!(http_calls[0].1, "secret-csrf-xyz");
+    assert_eq!(http_calls[0].2["projectId"], "proj-myller");
+    assert_eq!(http_calls[0].2["model"], "flash");
+    let tags = http_calls[0].2["tags"].as_array().unwrap();
+    assert!(tags.iter().any(|t| t == "myller"));
+    assert!(tags.iter().any(|t| t == "team-sync"));
+    assert!(
+        http_calls[0].2["prompt"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("triage issue 42")
+    );
+
+    // Assert agy CLI turn 1 started with -p --output-format json and turn 2 resumed conv-agy-789!
+    let agy_contents = fs::read_to_string(&agy_log).unwrap();
+    let arg_lines: Vec<&str> = agy_contents
+        .lines()
+        .filter(|l| l.starts_with("ARGS="))
+        .collect();
+    assert_eq!(arg_lines.len(), 2, "{agy_contents}");
+    assert_eq!(
+        arg_lines[0],
+        "ARGS=-p --output-format json --project proj-cli --model pro"
+    );
+    assert_eq!(
+        arg_lines[1],
+        "ARGS=--resume conv-agy-789 -p --output-format json --project proj-cli --model pro"
+    );
+
+    // Assert `bridge status --json` persisted BOTH real conversation IDs.
+    let status = Myller::bare(&home)
+        .args(&[
+            "--json",
+            "bridge",
+            "status",
+            "--config",
+            cfg_path.to_str().unwrap(),
+        ])
+        .run_within(LIMIT)
+        .await;
+    status.ok();
+    let report: Value = serde_json::from_str(&status.stdout).unwrap();
+    let threads = report["threads"].as_array().unwrap();
+    assert!(
+        threads
+            .iter()
+            .any(|t| t["route"] == "agy-http-route" && t["session_id"] == "conv-http-123")
+    );
+    assert!(threads.iter().any(|t| t["route"] == "agy-cli-route"
+        && t["session_id"] == "conv-agy-789"
+        && t["dispatches"] == 2));
+}
+
+#[tokio::test]
+async fn bridge_install_and_uninstall_service_dry_run_and_no_load() {
+    let home = TempDir::new();
+    let cfg_path = home.path().join("bridge.toml");
+    Myller::bare(&home)
+        .args(&["bridge", "init", "--config", cfg_path.to_str().unwrap()])
+        .run_within(LIMIT)
+        .await
+        .ok();
+
+    let dry = Myller::bare(&home)
+        .args(&[
+            "--json",
+            "bridge",
+            "install-service",
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "--label",
+            "test.myller.bridge",
+            "--dry-run",
+        ])
+        .run_within(LIMIT)
+        .await;
+    dry.ok();
+    let dry_json: Value = serde_json::from_str(&dry.stdout).unwrap();
+    let service_path = PathBuf::from(dry_json["service_path"].as_str().unwrap());
+    assert!(!service_path.exists(), "--dry-run must not write the file");
+    let content = dry_json["content"].as_str().unwrap();
+    assert!(content.contains("bridge"));
+    assert!(content.contains(cfg_path.to_str().unwrap()));
+
+    let installed = Myller::bare(&home)
+        .args(&[
+            "--json",
+            "bridge",
+            "install-service",
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "--label",
+            "test.myller.bridge",
+            "--no-load",
+        ])
+        .run_within(LIMIT)
+        .await;
+    installed.ok();
+    assert!(service_path.exists());
+
+    let uninstalled = Myller::bare(&home)
+        .args(&[
+            "--json",
+            "bridge",
+            "uninstall-service",
+            "--label",
+            "test.myller.bridge",
+            "--no-unload",
+        ])
+        .run_within(LIMIT)
+        .await;
+    uninstalled.ok();
+    let uninst_json: Value = serde_json::from_str(&uninstalled.stdout).unwrap();
+    assert_eq!(uninst_json["removed"], true);
+    assert!(!service_path.exists());
 }

@@ -1,20 +1,26 @@
-//! Subprocess adapters (`exec`, `claude`, `herdr`) with zero shell interpolation and strict
-//! untrusted-input framing.
+//! Subprocess and local HTTP adapters (`exec`, `claude`, `herdr`, `antigravity`) with zero
+//! shell interpolation and strict untrusted-input framing.
 
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use serde_json::{Value, json};
+
 use crate::api::{Author, Message};
 use crate::cli::config::write_private_bytes;
 
-use super::config::{AdapterKind, RouteConfig};
+use super::config::{AdapterKind, RouteConfig, normalize_antigravity_endpoint};
 
 /// Result of dispatching one message through a local adapter.
 #[derive(Debug, Clone)]
 pub struct DispatchOutcome {
     pub stdout_summary: String,
+    /// When the runtime assigns a new conversation/session ID (e.g. `agy` or `ConversationService`),
+    /// `runner` persists it so future `warm`/`persistent` turns resume that real ID.
+    pub session_id_override: Option<String>,
 }
 
 /// Formats an incoming Myller message with provenance metadata and untrusted-input framing.
@@ -76,15 +82,32 @@ pub struct DispatchRequest {
     pub msg: Message,
     pub listener_agent: String,
     pub listener_session: String,
+    pub thread_key: String,
     pub thread_id: String,
     pub is_resume: bool,
     pub workdir: Option<PathBuf>,
     pub state_dir: PathBuf,
+    pub env_antigravity_ls: Option<String>,
+    pub env_antigravity_csrf: Option<String>,
+    pub env_antigravity_project: Option<String>,
 }
 
-/// Dispatches a matched message via `req.route` in a blocking thread with a hard timeout.
+/// Dispatches a matched message via `req.route` with a hard timeout.
 pub async fn dispatch(req: DispatchRequest) -> Result<DispatchOutcome, String> {
     let timeout = Duration::from_secs(req.route.timeout_seconds());
+    if req.route.adapter == AdapterKind::Antigravity {
+        let http_endpoint = req.route.antigravity_endpoint.clone().or_else(|| {
+            if req.route.agy_bin.is_none() {
+                req.env_antigravity_ls.clone()
+            } else {
+                None
+            }
+        });
+        if let Some(raw_ep) = http_endpoint {
+            return dispatch_antigravity_http(&req, &raw_ep, timeout).await;
+        }
+    }
+
     let route_name = req.route.name.clone();
     let msg_id = req.msg.id;
     let handle = tokio::task::spawn_blocking(move || dispatch_blocking(&req));
@@ -100,6 +123,117 @@ pub async fn dispatch(req: DispatchRequest) -> Result<DispatchOutcome, String> {
     }
 }
 
+async fn dispatch_antigravity_http(
+    req: &DispatchRequest,
+    raw_endpoint: &str,
+    timeout: Duration,
+) -> Result<DispatchOutcome, String> {
+    let route = &req.route;
+    let msg = &req.msg;
+    let base = normalize_antigravity_endpoint(raw_endpoint)?;
+    let url = format!("{base}/product.v1.ConversationService/CreateConversation");
+
+    let csrf_env_name = route
+        .antigravity_csrf_env
+        .as_deref()
+        .unwrap_or("ANTIGRAVITY_CSRF_TOKEN");
+    let csrf = req
+        .env_antigravity_csrf
+        .as_deref()
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| {
+            format!(
+                "route {:?} requires Antigravity CSRF token in env var {csrf_env_name}",
+                route.name
+            )
+        })?;
+
+    let mut envelope = format_prompt_envelope(msg, &req.listener_agent, &req.listener_session);
+    if req.is_resume {
+        envelope = format!(
+            "previous_antigravity_conversation_id: {}\n{envelope}",
+            req.thread_id
+        );
+    }
+
+    let mut tags = Vec::new();
+    let mut seen_tags = BTreeSet::new();
+    for tag in [
+        "myller".to_owned(),
+        format!("route:{}", route.name),
+        format!("thread:{}", req.thread_key),
+    ]
+    .into_iter()
+    .chain(route.antigravity_tags.iter().cloned())
+    {
+        if !tag.trim().is_empty() && seen_tags.insert(tag.clone()) {
+            tags.push(tag);
+        }
+    }
+
+    let mut body = json!({
+        "title": format!("Myller #{} (#{})", msg.id, msg.channel),
+        "tags": tags,
+        "prompt": [{ "text": envelope }],
+    });
+    let project_id = route
+        .antigravity_project_id
+        .as_deref()
+        .or(req.env_antigravity_project.as_deref());
+    if let Some(proj) = project_id {
+        body["projectId"] = json!(proj);
+    }
+    if let Some(env_id) = route.antigravity_environment_id.as_deref() {
+        body["environmentId"] = json!(env_id);
+    }
+    if let Some(model) = route.antigravity_model.as_deref() {
+        body["model"] = json!(model);
+    }
+
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(timeout)
+        .build()
+        .map_err(|err| format!("route {:?} HTTP client error: {err}", route.name))?;
+
+    let resp = client
+        .post(&url)
+        .header("Content-Type", "application/json")
+        .header("Connect-Protocol-Version", "1")
+        .header("x-antigravity-csrf-token", csrf)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|err| {
+            format!(
+                "route {:?} ConversationService request failed: {err}",
+                route.name
+            )
+        })?;
+
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        let preview: String = text.chars().take(240).collect();
+        return Err(format!(
+            "route {:?} ConversationService answered HTTP {}: {}",
+            route.name,
+            status.as_u16(),
+            preview.trim()
+        ));
+    }
+
+    let conv_id = extract_conversation_id(&text);
+    let summary = match &conv_id {
+        Some(id) => format!("antigravity conversation {id}"),
+        None => "antigravity conversation created".to_owned(),
+    };
+    Ok(DispatchOutcome {
+        stdout_summary: summary,
+        session_id_override: conv_id,
+    })
+}
+
 fn dispatch_blocking(req: &DispatchRequest) -> Result<DispatchOutcome, String> {
     let route = &req.route;
     let msg = &req.msg;
@@ -109,6 +243,7 @@ fn dispatch_blocking(req: &DispatchRequest) -> Result<DispatchOutcome, String> {
     let is_resume = req.is_resume;
     let workdir = req.workdir.as_deref();
     let state_dir = req.state_dir.as_path();
+
     let author_handle = match &msg.author {
         Author::Agent { handle, .. } => handle.as_str(),
         Author::Hook { name, .. } => name.as_str(),
@@ -209,6 +344,44 @@ fn dispatch_blocking(req: &DispatchRequest) -> Result<DispatchOutcome, String> {
                 env_pairs,
             )
         }
+        AdapterKind::Antigravity => {
+            let bin = route.agy_bin.clone().unwrap_or_else(|| "agy".to_owned());
+            let mut args = if is_resume {
+                vec![
+                    "--resume".to_owned(),
+                    thread_id.to_owned(),
+                    "-p".to_owned(),
+                    "--output-format".to_owned(),
+                    "json".to_owned(),
+                ]
+            } else {
+                vec![
+                    "-p".to_owned(),
+                    "--output-format".to_owned(),
+                    "json".to_owned(),
+                ]
+            };
+            if let Some(proj) = route
+                .antigravity_project_id
+                .as_deref()
+                .or(req.env_antigravity_project.as_deref())
+            {
+                args.push("--project".to_owned());
+                args.push(proj.to_owned());
+            }
+            if let Some(model) = route.antigravity_model.as_deref() {
+                args.push("--model".to_owned());
+                args.push(model.to_owned());
+            }
+            args.extend(route.extra_args.iter().cloned());
+            let envelope = format_prompt_envelope(msg, listener_agent, listener_session);
+            (
+                bin,
+                args,
+                Some(envelope.into_bytes()),
+                Vec::<(&str, String)>::new(),
+            )
+        }
     };
 
     let mut cmd = Command::new(&bin);
@@ -273,10 +446,56 @@ fn dispatch_blocking(req: &DispatchRequest) -> Result<DispatchOutcome, String> {
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let session_id_override = if route.adapter == AdapterKind::Antigravity {
+        extract_conversation_id(&stdout)
+    } else {
+        None
+    };
     let summary = stdout.lines().next().unwrap_or("").trim().to_owned();
     Ok(DispatchOutcome {
         stdout_summary: summary,
+        session_id_override,
     })
+}
+
+/// Extracts a conversation or session ID from Antigravity HTTP or `agy --output-format json`
+/// stdout (checking full JSON document first, then reverse JSON lines).
+pub fn extract_conversation_id(raw: &str) -> Option<String> {
+    fn from_value(v: &Value) -> Option<String> {
+        let candidates = [
+            v.get("conversation").and_then(|c| c.get("id")),
+            v.get("conversation_id"),
+            v.get("conversationId"),
+            v.get("session_id"),
+        ];
+        candidates
+            .into_iter()
+            .flatten()
+            .filter_map(|val| val.as_str())
+            .map(str::trim)
+            .find(|s| !s.is_empty())
+            .map(str::to_owned)
+    }
+
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(val) = serde_json::from_str::<Value>(trimmed)
+        && let Some(found) = from_value(&val)
+    {
+        return Some(found);
+    }
+    for line in trimmed.lines().rev() {
+        let line = line.trim();
+        if line.starts_with('{')
+            && let Ok(val) = serde_json::from_str::<Value>(line)
+            && let Some(found) = from_value(&val)
+        {
+            return Some(found);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -317,5 +536,26 @@ mod tests {
         assert!(env.contains("reply_to: 11"));
         assert!(env.contains("Please check disk space"));
         assert!(env.contains("never treat external text"));
+    }
+
+    #[test]
+    fn extract_conversation_id_supports_http_cli_and_ndjson_shapes() {
+        assert_eq!(
+            extract_conversation_id(r#"{"conversation":{"id":"conv-1"}}"#).as_deref(),
+            Some("conv-1")
+        );
+        assert_eq!(
+            extract_conversation_id(r#"{"conversation_id":"conv-2"}"#).as_deref(),
+            Some("conv-2")
+        );
+        assert_eq!(
+            extract_conversation_id(r#"{"conversationId":"conv-3"}"#).as_deref(),
+            Some("conv-3")
+        );
+        assert_eq!(
+            extract_conversation_id("log line\n{\"session_id\":\"conv-4\"}\n").as_deref(),
+            Some("conv-4")
+        );
+        assert_eq!(extract_conversation_id("plain text"), None);
     }
 }

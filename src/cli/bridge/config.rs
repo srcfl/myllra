@@ -62,6 +62,7 @@ pub enum AdapterKind {
     Exec,
     Claude,
     Herdr,
+    Antigravity,
 }
 
 /// How a route retains thread context across messages.
@@ -120,6 +121,20 @@ pub struct RouteConfig {
     pub pane_title: Option<String>,
     #[serde(default)]
     pub spawn_cmd: Option<String>,
+    #[serde(default)]
+    pub antigravity_endpoint: Option<String>,
+    #[serde(default)]
+    pub antigravity_csrf_env: Option<String>,
+    #[serde(default)]
+    pub antigravity_project_id: Option<String>,
+    #[serde(default)]
+    pub antigravity_environment_id: Option<String>,
+    #[serde(default)]
+    pub antigravity_model: Option<String>,
+    #[serde(default)]
+    pub antigravity_tags: Vec<String>,
+    #[serde(default)]
+    pub agy_bin: Option<String>,
 }
 
 impl BridgeConfig {
@@ -219,6 +234,16 @@ impl BridgeConfig {
                 return Err(format!(
                     "route {name:?} uses adapter = \"exec\" and needs a non-empty command array"
                 ));
+            }
+            if route.antigravity_environment_id.is_some() && route.antigravity_project_id.is_none()
+            {
+                return Err(format!(
+                    "route {name:?} sets antigravity_environment_id without antigravity_project_id"
+                ));
+            }
+            if let Some(ref raw_ep) = route.antigravity_endpoint {
+                normalize_antigravity_endpoint(raw_ep)
+                    .map_err(|err| format!("route {name:?} antigravity_endpoint: {err}"))?;
             }
         }
         Ok(())
@@ -331,6 +356,28 @@ pub fn expand_tilde(raw: &str, home: Option<&str>) -> PathBuf {
     PathBuf::from(trimmed)
 }
 
+/// Normalizes an Antigravity `ConversationService` endpoint (`host:port` or `http://...`)
+/// into a base URL without a trailing slash.
+pub fn normalize_antigravity_endpoint(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err("endpoint cannot be empty".into());
+    }
+    let with_scheme = if trimmed.contains("://") {
+        trimmed.to_owned()
+    } else {
+        format!("http://{trimmed}")
+    };
+    let parsed = reqwest::Url::parse(&with_scheme)
+        .map_err(|err| format!("invalid endpoint URL {raw:?}: {err}"))?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host().is_none() {
+        return Err(format!(
+            "endpoint {raw:?} must be an http or https host[:port]"
+        ));
+    }
+    Ok(with_scheme)
+}
+
 /// Starter `bridge.toml` written by `myller bridge init`.
 pub fn starter_toml() -> &'static str {
     r#"# Myller local bridge daemon configuration (`myller bridge run`)
@@ -358,6 +405,17 @@ auto_claim = true
 max_concurrent = 1
 max_dispatches_per_minute = 12
 allowed_tools = ["Bash", "Read", "Edit"]
+
+# Example: warm Antigravity thread via `agy` CLI (`--resume`) or local ConversationService HTTP
+# [[routes]]
+# name = "agy-warm"
+# match_skill = "macmini-agy"
+# adapter = "antigravity"
+# lifecycle = "warm"
+# idle_ttl = "45m"
+# workdir = "~/repositories/myller"
+# antigravity_model = "flash"
+# # Optional HTTP mode: set antigravity_endpoint (or ANTIGRAVITY_LS_ADDRESS) + ANTIGRAVITY_CSRF_TOKEN env
 
 # Example: send tasks to a Herdr agent pane
 # [[routes]]
@@ -446,5 +504,21 @@ mod tests {
         cfg.routes[0].adapter = AdapterKind::Exec;
         cfg.routes[0].command.clear();
         assert!(cfg.validate().is_err());
+
+        let mut agy_cfg: BridgeConfig = toml::from_str(starter_toml()).unwrap();
+        agy_cfg.routes[0].adapter = AdapterKind::Antigravity;
+        agy_cfg.routes[0].antigravity_environment_id = Some("env-1".to_owned());
+        assert!(agy_cfg.validate().is_err());
+
+        agy_cfg.routes[0].antigravity_project_id = Some("proj-1".to_owned());
+        agy_cfg.routes[0].antigravity_endpoint = Some("not a valid url".to_owned());
+        assert!(agy_cfg.validate().is_err());
+
+        agy_cfg.routes[0].antigravity_endpoint = Some("127.0.0.1:4242".to_owned());
+        agy_cfg.validate().unwrap();
+        assert_eq!(
+            normalize_antigravity_endpoint("127.0.0.1:4242/").unwrap(),
+            "http://127.0.0.1:4242"
+        );
     }
 }

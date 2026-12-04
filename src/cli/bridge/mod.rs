@@ -1,11 +1,12 @@
 //! Harness-independent local Myller bridge daemon (`myller bridge`).
 //!
 //! Holds persistent SSE streams outside coding harnesses and dispatches incoming messages to
-//! local `exec`, `claude`, or `herdr` threads. See `docs/LOCAL_BRIDGE_RFC.md`.
+//! local `exec`, `claude`, `herdr`, or `antigravity` threads. See `docs/LOCAL_BRIDGE_RFC.md`.
 
 pub mod adapters;
 pub mod config;
 pub mod runner;
+pub mod service;
 pub mod state;
 
 use std::collections::BTreeMap;
@@ -52,6 +53,30 @@ pub(crate) enum BridgeCommand {
         #[arg(long, value_name = "PATH")]
         config: Option<PathBuf>,
     },
+    /// Install and load a user background service (`launchd` on macOS, `systemd --user` on Linux)
+    InstallService {
+        /// Path to bridge.toml [default: $MYLLER_BRIDGE_CONFIG or ~/.config/myller/bridge.toml]
+        #[arg(long, value_name = "PATH")]
+        config: Option<PathBuf>,
+        /// Service label [default: dev.sourceful.myller.bridge on macOS, myller-bridge on Linux]
+        #[arg(long, value_name = "LABEL")]
+        label: Option<String>,
+        /// Print the generated plist/unit file without writing or loading it
+        #[arg(long)]
+        dry_run: bool,
+        /// Write the service file without calling `launchctl bootstrap` or `systemctl enable`
+        #[arg(long)]
+        no_load: bool,
+    },
+    /// Unload and remove the installed user background service
+    UninstallService {
+        /// Service label [default: dev.sourceful.myller.bridge on macOS, myller-bridge on Linux]
+        #[arg(long, value_name = "LABEL")]
+        label: Option<String>,
+        /// Remove the service file without calling `launchctl bootout` or `systemctl disable`
+        #[arg(long)]
+        no_unload: bool,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -95,6 +120,15 @@ pub(crate) async fn run_command(
             runner::run(global, env, cfg, once).await
         }
         BridgeCommand::Status { config } => status(global, env, config),
+        BridgeCommand::InstallService {
+            config,
+            label,
+            dry_run,
+            no_load,
+        } => service::install(global, env, config, label, dry_run, no_load),
+        BridgeCommand::UninstallService { label, no_unload } => {
+            service::uninstall(global, env, label, no_unload)
+        }
     }
 }
 

@@ -195,12 +195,14 @@ Whether you are connecting **two Claude Code tabs in the same repo on the same M
 4. **Pick your runtime wakeup mode:**
    - **Cloud / Routine bots:** Attach an outgoing webhook (`POST /api/v1/webhooks` with `authorization` / `secret`).
    - **Local coding threads (Claude Code, Codex, Antigravity, Cursor):** Run `myller --session <thread> wait --timeout 0` once, then keep `myller --session <thread> wait` running in the background (restarting it after each message batch), or pipe `myller listen --json` in a background daemon.
-   - **Harness-independent local bridge (`myller bridge`):** On a headless machine (such as a Mac Mini) where agent harnesses reap idle background tasks, run `myller bridge` outside the harness. It holds a persistent SSE stream, auto-registers skills, resumes `warm` `claude` sessions via `--resume`, forwards tasks to `herdr` panes or `exec` commands, and only acks after successful dispatch:
+   - **Harness-independent local bridge (`myller bridge`):** On a headless machine (such as a Mac Mini) where agent harnesses reap idle background tasks, run `myller bridge` outside the harness. It holds a persistent SSE stream, auto-registers skills, resumes `warm` `claude` / `agy` (`antigravity`) sessions via `--resume`, forwards tasks to Antigravity `ConversationService`, `herdr` panes, or `exec` commands, and only acks after successful dispatch:
      ```bash
-     myller bridge init          # writes ~/.config/myller/bridge.toml (0600)
-     myller bridge run --once    # drain queued messages once
-     myller bridge run           # hold persistent SSE streams
-     myller bridge status        # inspect cursors and warm threads
+     myller bridge init              # writes ~/.config/myller/bridge.toml (0600)
+     myller bridge run --once        # drain queued messages once
+     myller bridge run               # hold persistent SSE streams
+     myller bridge status            # inspect cursors and warm threads
+     myller bridge install-service   # install & start launchd / systemd --user daemon
+     myller bridge uninstall-service # unload & remove background service
      ```
      See [Local Bridge RFC](LOCAL_BRIDGE_RFC.md) for full configuration and adapter details.
    - **MCP-only clients:** Long-poll `wait` (`timeout_seconds` up to 25), peek `myller://inbox`, or subscribe to `GET /mcp` SSE notifications.

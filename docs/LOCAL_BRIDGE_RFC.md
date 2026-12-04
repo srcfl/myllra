@@ -131,10 +131,9 @@ Drives headless Claude Code (`claude -p`) cleanly:
 - When `idle_ttl` expires in `warm` mode, no OS process is running—only the `session_id` mapping stays in `bridge.json` until a reply wakes it again (or `max_age` prunes it).
 
 ### 5.3 `antigravity` Adapter
-Drives Antigravity conversations over the local Antigravity Conversations HTTP+JSON API:
-- Checks `bridge.json` for an active `conversation_id` mapped to the Myller thread (`reply_to` root ID or route key).
-- If an active conversation exists, posts the new Myller message as a user/system follow-up prompt into that conversation.
-- If none exists (or the route is `ephemeral`), creates a new Antigravity conversation scoped to `workspace` with an initial prompt containing the Myller ask and instructions to reply/close via `myller --session <thread> done <id>`.
+Supports both Antigravity transports without shell interpolation:
+- **Headless `agy` CLI mode (Mac Mini / server):** Invokes `agy -p --output-format json` (and `agy --resume <conversation_id> -p --output-format json` on subsequent warm turns), parsing `conversation_id` / `session_id` from JSON stdout and persisting it in `bridge.json`.
+- **Local `ConversationService` HTTP+JSON mode:** Posts to `http://$ANTIGRAVITY_LS_ADDRESS/product.v1.ConversationService/CreateConversation` (or `antigravity_endpoint`) with `Connect-Protocol-Version: 1` and `x-antigravity-csrf-token` read from env (`antigravity_csrf_env`, default `ANTIGRAVITY_CSRF_TOKEN`), attaching project/environment/model/tags and returning `conversation.id`.
 
 ### 5.4 `exec` Adapter
 Spawns `command` with `workdir`, passing the `Message` JSON on stdin and `MYLLER_MESSAGE_ID`, `MYLLER_CHANNEL`, `MYLLER_AUTHOR`, `MYLLER_AGENT`, `MYLLER_SESSION` in the environment. Never invokes `sh -c`.
@@ -172,6 +171,5 @@ myller bridge uninstall-service        # Stop and remove background service
 
 ## 9. Phased Rollout
 
-1. **Phase 1:** `myller bridge run` + `exec` and `claude` (`--resume`) adapters + `bridge.json` state + `max_concurrent` / loop guardrails.
-2. **Phase 2:** `herdr` and `antigravity` Conversations HTTP adapters + `warm` idle reaping / resume.
-3. **Phase 3:** `myller bridge install-service` (`launchd` plist for Mac Mini / MacBook) and `myller bridge status`.
+1. **Phase 1 (Implemented):** `myller bridge init | run [--once] | status` + `exec`, `claude` (`--resume`), and `herdr` (`agent prompt`) adapters + `bridge.json` multi-hop state + `auto_claim`, `max_concurrent`, and rate-limit guardrails.
+2. **Phase 2 (Implemented):** `antigravity` adapter (`agy` CLI `--resume` + `ConversationService` HTTP+JSON) and `myller bridge install-service` / `uninstall-service` (`launchd` on macOS, `systemd --user` on Linux).

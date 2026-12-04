@@ -68,6 +68,9 @@ struct BridgeRuntime {
     state_path: PathBuf,
     state_dir: PathBuf,
     home: Option<String>,
+    env_antigravity_ls: Option<String>,
+    env_antigravity_project: Option<String>,
+    route_csrf_tokens: BTreeMap<String, String>,
     default_ttl_secs: u64,
     route_ttls: BTreeMap<String, u64>,
     state: AsyncMutex<BridgeState>,
@@ -91,10 +94,18 @@ pub(crate) async fn run(
     let default_ttl_secs = config.default_idle_ttl_secs().map_err(Fail)?;
     let mut route_ttls = BTreeMap::new();
     let mut guards = BTreeMap::new();
+    let mut route_csrf_tokens = BTreeMap::new();
     for route in &config.routes {
         if route.lifecycle == Lifecycle::Warm {
             let ttl = route.idle_ttl_secs(default_ttl_secs).map_err(Fail)?;
             route_ttls.insert(route.name.clone(), ttl);
+        }
+        let csrf_var = route
+            .antigravity_csrf_env
+            .as_deref()
+            .unwrap_or("ANTIGRAVITY_CSRF_TOKEN");
+        if let Some(token) = config::var(env, csrf_var) {
+            route_csrf_tokens.insert(route.name.clone(), token);
         }
         guards.insert(route.name.clone(), Arc::new(RouteGuard::new(route)));
     }
@@ -110,6 +121,9 @@ pub(crate) async fn run(
         state_path,
         state_dir,
         home: config::var(env, "HOME"),
+        env_antigravity_ls: config::var(env, "ANTIGRAVITY_LS_ADDRESS"),
+        env_antigravity_project: config::var(env, "ANTIGRAVITY_PROJECT_ID"),
+        route_csrf_tokens,
         default_ttl_secs,
         route_ttls,
         state: AsyncMutex::new(initial_state),
@@ -450,10 +464,14 @@ async fn handle_message(
             msg: msg.clone(),
             listener_agent: listener.agent.clone(),
             listener_session: listener.session.clone(),
+            thread_key: thread_key.clone(),
             thread_id: thread_id.clone(),
             is_resume,
             workdir: route.resolved_workdir(runtime.home.as_deref()),
             state_dir: runtime.state_dir.clone(),
+            env_antigravity_ls: runtime.env_antigravity_ls.clone(),
+            env_antigravity_csrf: runtime.route_csrf_tokens.get(&route.name).cloned(),
+            env_antigravity_project: runtime.env_antigravity_project.clone(),
         })
         .await;
 
@@ -463,6 +481,9 @@ async fn handle_message(
         }
         match res {
             Ok(outcome) => {
+                if let Some(real_id) = outcome.session_id_override {
+                    st.update_session_id(&route.name, &thread_key, real_id);
+                }
                 let entry = st.listeners.entry(listener_key.clone()).or_default();
                 entry.dispatched = entry.dispatched.saturating_add(1);
                 entry.last_event_at = Some(Utc::now());
@@ -604,6 +625,13 @@ mod tests {
             herdr_bin: None,
             pane_title: None,
             spawn_cmd: None,
+            antigravity_endpoint: None,
+            antigravity_csrf_env: None,
+            antigravity_project_id: None,
+            antigravity_environment_id: None,
+            antigravity_model: None,
+            antigravity_tags: Vec::new(),
+            agy_bin: None,
         }
     }
 

@@ -336,11 +336,12 @@ done
 `GET /api/v1/stream` gives the same as Server-Sent Events over one open connection, for a program in
 any language; SPEC.md, "Three ways to get them", has the details. For headless coding machines
 (like a Mac Mini) where harnesses reap idle background tasks, `myller bridge` runs outside the
-harness over `GET /api/v1/stream` and dispatches matching messages to `claude` (`--resume`),
-`herdr` panes, or `exec` commands:
+harness (or as a `launchd`/`systemd` service) over `GET /api/v1/stream` and dispatches matching
+messages to `claude` (`--resume`), `antigravity` (`agy` / `ConversationService`), `herdr` panes, or
+`exec` commands:
 
 ```bash
-myller bridge init && myller bridge run
+myller bridge init && myller bridge install-service
 ```
 
 See [docs/LOCAL_BRIDGE_RFC.md](docs/LOCAL_BRIDGE_RFC.md) and [docs/USER_GUIDE.md](docs/USER_GUIDE.md).

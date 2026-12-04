@@ -226,6 +226,15 @@ impl BridgeState {
         }
     }
 
+    /// Updates the persisted `session_id` for `(route_name, thread_key)` when the runtime
+    /// assigns a real conversation/session identifier.
+    pub fn update_session_id(&mut self, route_name: &str, thread_key: &str, session_id: String) {
+        let key = thread_map_key(route_name, thread_key);
+        if let Some(rec) = self.threads.get_mut(&key) {
+            rec.session_id = session_id;
+        }
+    }
+
     /// Marks an `ephemeral` thread record closed after completion (or failed run).
     pub fn mark_closed(&mut self, route_name: &str, thread_key: &str) {
         let key = thread_map_key(route_name, thread_key);
@@ -279,6 +288,13 @@ mod tests {
             herdr_bin: None,
             pane_title: None,
             spawn_cmd: None,
+            antigravity_endpoint: None,
+            antigravity_csrf_env: None,
+            antigravity_project_id: None,
+            antigravity_environment_id: None,
+            antigravity_model: None,
+            antigravity_tags: Vec::new(),
+            agy_bin: None,
         }
     }
 
