@@ -29,12 +29,13 @@ pub(crate) async fn run(global: &Global, env: Env<'_>, command: AdminCommand) ->
             handle,
             name,
             email,
+            partner_org,
         }) => {
             let request = CreatePersonRequest {
                 handle,
                 name,
                 email: non_empty(email),
-                partner_org: None,
+                partner_org: non_empty(partner_org),
             };
             let reply = client.admin_create_person(&request).await;
             show_reply(global, reply, |r| {
@@ -93,7 +94,12 @@ pub(crate) async fn run(global: &Global, env: Env<'_>, command: AdminCommand) ->
             description,
             is_default,
             scopes,
+            expires_in,
         }) => {
+            let expires_at = expires_in.map(|secs| {
+                chrono::Utc::now()
+                    + chrono::Duration::seconds(i64::try_from(secs).unwrap_or(i64::MAX / 2))
+            });
             let request = CreateAgentRequest {
                 handle,
                 owner,
@@ -102,6 +108,7 @@ pub(crate) async fn run(global: &Global, env: Env<'_>, command: AdminCommand) ->
                 description: non_empty(description),
                 is_default: is_default.then_some(true),
                 scopes: (!scopes.is_empty()).then_some(scopes),
+                expires_at,
             };
             let reply = client.admin_create_agent(&request).await;
             show_reply(global, reply, |r| {

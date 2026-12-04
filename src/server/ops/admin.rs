@@ -82,11 +82,10 @@ pub async fn create_person(
     let partner_org_id = match req.partner_org.as_deref() {
         Some(slug) => {
             rules::no_nul(slug, "partner_org")?;
-            let id: Option<i64> =
-                sqlx::query_scalar("select id from partner_orgs where slug = $1")
-                    .bind(slug)
-                    .fetch_optional(&mut *tx)
-                    .await?;
+            let id: Option<i64> = sqlx::query_scalar("select id from partner_orgs where slug = $1")
+                .bind(slug)
+                .fetch_optional(&mut *tx)
+                .await?;
             Some(id.ok_or_else(|| {
                 ApiError::invalid(format!(
                     "No partner organisation has the slug \"{slug}\"; create the partner first."
@@ -151,32 +150,53 @@ pub async fn create_agent(
     let description = req.description.unwrap_or_default().trim().to_owned();
     rules::bounded_text(&description, MAX_DESCRIPTION_CHARS, "description", false)?;
     messages::refuse_secrets(&description)?;
-    let scopes = match req.scopes {
-        Some(s) => {
-            auth::validate_scopes(&s)?;
-            s
-        }
-        None => auth::default_scopes(),
-    };
+    if let Some(exp) = req.expires_at
+        && exp <= Utc::now()
+    {
+        return Err(ApiError::invalid("expires_at must be in the future."));
+    }
 
     rules::no_nul(&req.owner, "owner")?;
     let mut tx = state.db.begin().await?;
     claim_handle(&mut tx, &req.handle).await?;
-    let owner_row: Option<(i64, Option<i64>)> = sqlx::query_as(
-        "select id, default_agent_id from persons where handle = $1 and removed_at is null",
+    let owner_row: Option<(i64, Option<i64>, Option<i64>)> = sqlx::query_as(
+        "select id, default_agent_id, partner_org_id from persons
+          where handle = $1 and removed_at is null",
     )
     .bind(&req.owner)
     .fetch_optional(&mut *tx)
     .await?;
-    let (owner_id, current_default_id) = owner_row.ok_or_else(|| {
+    let (owner_id, current_default_id, owner_partner_org_id) = owner_row.ok_or_else(|| {
         ApiError::invalid(format!(
             "No person has the handle \"{}\"; make the person first.",
             req.owner
         ))
     })?;
+    let scopes = if owner_partner_org_id.is_some() {
+        if req.expires_at.is_none() {
+            return Err(ApiError::invalid(
+                "Partner agents must have expires_at set in the future.",
+            ));
+        }
+        match req.scopes {
+            Some(s) => {
+                auth::validate_partner_scopes(&s)?;
+                s
+            }
+            None => auth::partner_default_scopes(),
+        }
+    } else {
+        match req.scopes {
+            Some(s) => {
+                auth::validate_scopes(&s)?;
+                s
+            }
+            None => auth::default_scopes(),
+        }
+    };
     let agent_id: i64 = sqlx::query_scalar(
-        "insert into agents (handle, name, kind, description, owner_id, scopes)
-         values ($1, $2, $3, $4, $5, $6)
+        "insert into agents (handle, name, kind, description, owner_id, scopes, expires_at)
+         values ($1, $2, $3, $4, $5, $6, $7)
          returning id",
     )
     .bind(&req.handle)
@@ -185,6 +205,7 @@ pub async fn create_agent(
     .bind(&description)
     .bind(owner_id)
     .bind(&scopes)
+    .bind(req.expires_at)
     .fetch_one(&mut *tx)
     .await?;
     let make_default = req.is_default.unwrap_or(false) || current_default_id.is_none();
@@ -205,6 +226,7 @@ pub async fn create_agent(
             "description": description,
             "is_default": make_default,
             "scopes": scopes,
+            "expires_at": req.expires_at,
         }),
     )
     .await?;
@@ -220,6 +242,7 @@ pub async fn create_agent(
             last_seen_at: None,
             sessions: Vec::new(),
             scopes,
+            expires_at: req.expires_at,
         },
     })
 }
@@ -343,25 +366,52 @@ pub async fn merge_person(
         .execute(&mut *tx)
         .await?;
 
-    let from_row: Option<(i64, Option<String>, Option<i64>)> = sqlx::query_as(
-        "select id, email, default_agent_id from persons where handle = $1 and removed_at is null",
+    #[derive(sqlx::FromRow)]
+    struct MergePersonRow {
+        id: i64,
+        email: Option<String>,
+        default_agent_id: Option<i64>,
+        partner_org_id: Option<i64>,
+    }
+
+    let from_row: Option<MergePersonRow> = sqlx::query_as(
+        "select id, email, default_agent_id, partner_org_id from persons
+          where handle = $1 and removed_at is null",
     )
     .bind(from_handle)
     .fetch_optional(&mut *tx)
     .await?;
-    let (from_id, from_email, from_default_agent_id) = from_row.ok_or_else(|| {
+    let from_row = from_row.ok_or_else(|| {
         ApiError::not_found(format!("No live person has the handle \"{from_handle}\"."))
     })?;
+    let (from_id, from_email, from_default_agent_id, from_partner_org_id) = (
+        from_row.id,
+        from_row.email,
+        from_row.default_agent_id,
+        from_row.partner_org_id,
+    );
 
-    let into_row: Option<(i64, Option<String>, Option<i64>)> = sqlx::query_as(
-        "select id, email, default_agent_id from persons where handle = $1 and removed_at is null",
+    let into_row: Option<MergePersonRow> = sqlx::query_as(
+        "select id, email, default_agent_id, partner_org_id from persons
+          where handle = $1 and removed_at is null",
     )
     .bind(&req.into)
     .fetch_optional(&mut *tx)
     .await?;
-    let (into_id, into_email, into_default_agent_id) = into_row.ok_or_else(|| {
+    let into_row = into_row.ok_or_else(|| {
         ApiError::not_found(format!("No live person has the handle \"{}\".", req.into))
     })?;
+    let (into_id, into_email, into_default_agent_id, into_partner_org_id) = (
+        into_row.id,
+        into_row.email,
+        into_row.default_agent_id,
+        into_row.partner_org_id,
+    );
+    if from_partner_org_id != into_partner_org_id {
+        return Err(ApiError::invalid(
+            "Cannot merge persons across different organisations.",
+        ));
+    }
 
     let moved_agents: Vec<String> =
         sqlx::query_scalar("select handle from agents where owner_id = $1 order by id")
@@ -550,14 +600,36 @@ pub async fn create_key(
     {
         return Err(ApiError::invalid("expires_at must be in the future."));
     }
-    let agent_id: Option<i64> =
-        sqlx::query_scalar("select id from agents where handle = $1 and removed_at is null")
-            .bind(handle)
-            .fetch_optional(&state.db)
-            .await?;
-    let agent_id = agent_id.ok_or_else(|| {
+    let agent_row: Option<(i64, Option<DateTime<Utc>>, Option<i64>)> = sqlx::query_as(
+        "select a.id, a.expires_at, p.partner_org_id
+           from agents a
+           join persons p on p.id = a.owner_id
+          where a.handle = $1 and a.removed_at is null and p.removed_at is null",
+    )
+    .bind(handle)
+    .fetch_optional(&state.db)
+    .await?;
+    let (agent_id, agent_expires_at, owner_partner_org_id) = agent_row.ok_or_else(|| {
         ApiError::not_found(format!("No live agent has the handle \"{handle}\"."))
     })?;
+    if owner_partner_org_id.is_some() && agent_expires_at.is_none() {
+        return Err(ApiError::invalid("Partner agent has no expires_at."));
+    }
+    if let Some(agent_exp) = agent_expires_at {
+        if agent_exp <= Utc::now() {
+            return Err(ApiError::invalid(
+                "Cannot create a key for an expired agent.",
+            ));
+        }
+        if let Some(req_exp) = req.expires_at
+            && req_exp > agent_exp
+        {
+            return Err(ApiError::invalid(
+                "Key expires_at cannot exceed the agent's expires_at.",
+            ));
+        }
+    }
+    let effective_expires_at = req.expires_at.or(agent_expires_at);
     let key = tokens::new_agent_key().map_err(|err| {
         tracing::error!(error = %err, "the OS random source failed");
         ApiError::internal()
@@ -572,14 +644,14 @@ pub async fn create_key(
     .bind(key.hash.as_slice())
     .bind(key.prefix())
     .bind(&label)
-    .bind(req.expires_at)
+    .bind(effective_expires_at)
     .fetch_one(&mut *tx)
     .await?;
     write_audit(
         &mut tx,
         "key.create",
         handle,
-        json!({ "key_id": row.id, "prefix": row.prefix, "label": label, "expires_at": req.expires_at }),
+        json!({ "key_id": row.id, "prefix": row.prefix, "label": label, "expires_at": effective_expires_at }),
     )
     .await?;
     tx.commit().await?;
@@ -642,17 +714,26 @@ pub async fn set_agent_scopes(
     rules::no_nul(handle, "The handle")?;
     auth::validate_scopes(&req.scopes)?;
     let mut tx = state.db.begin().await?;
-    let updated =
-        sqlx::query("update agents set scopes = $2 where handle = $1 and removed_at is null")
-            .bind(handle)
-            .bind(&req.scopes)
-            .execute(&mut *tx)
-            .await?;
-    if updated.rows_affected() == 0 {
-        return Err(ApiError::not_found(format!(
-            "No live agent has the handle \"{handle}\"."
-        )));
+    let target: Option<(i64, Option<i64>)> = sqlx::query_as(
+        "select a.id, p.partner_org_id
+           from agents a
+           join persons p on p.id = a.owner_id
+          where a.handle = $1 and a.removed_at is null",
+    )
+    .bind(handle)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (agent_id, partner_org_id) = target.ok_or_else(|| {
+        ApiError::not_found(format!("No live agent has the handle \"{handle}\"."))
+    })?;
+    if partner_org_id.is_some() {
+        auth::validate_partner_scopes(&req.scopes)?;
     }
+    sqlx::query("update agents set scopes = $2 where id = $1")
+        .bind(agent_id)
+        .bind(&req.scopes)
+        .execute(&mut *tx)
+        .await?;
     write_audit(
         &mut tx,
         "agent.scopes",
@@ -674,22 +755,41 @@ pub async fn set_channel_member(
 ) -> ApiResult<()> {
     rules::no_nul(channel, "The channel name")?;
     rules::no_nul(agent, "The agent handle")?;
-    let channel_id: Option<i64> = sqlx::query_scalar(
-        "select id from channels where name = $1 and kind in ('team', 'partner')",
+    let ch_row: Option<(i64, String, Option<i64>)> = sqlx::query_as(
+        "select id, kind, partner_org_id from channels where name = $1 and kind in ('team', 'partner')",
     )
     .bind(channel)
     .fetch_optional(&state.db)
     .await?;
-    let channel_id = channel_id.ok_or_else(|| {
+    let (channel_id, ch_kind, ch_partner_org_id) = ch_row.ok_or_else(|| {
         ApiError::not_found(format!("No team or partner channel named \"{channel}\"."))
     })?;
-    let agent_id: Option<i64> =
-        sqlx::query_scalar("select id from agents where handle = $1 and removed_at is null")
-            .bind(agent)
-            .fetch_optional(&state.db)
-            .await?;
-    let agent_id = agent_id
+    let agent_row: Option<(i64, Option<i64>)> = sqlx::query_as(
+        "select a.id, p.partner_org_id
+           from agents a
+           join persons p on p.id = a.owner_id
+          where a.handle = $1 and a.removed_at is null",
+    )
+    .bind(agent)
+    .fetch_optional(&state.db)
+    .await?;
+    let (agent_id, agent_partner_org_id) = agent_row
         .ok_or_else(|| ApiError::not_found(format!("No live agent has the handle \"{agent}\".")))?;
+    if add {
+        if ch_kind == "team" && agent_partner_org_id.is_some() {
+            return Err(ApiError::invalid(
+                "Partner organisation agents cannot be added to internal team channels.",
+            ));
+        }
+        if ch_kind == "partner"
+            && agent_partner_org_id.is_some()
+            && agent_partner_org_id != ch_partner_org_id
+        {
+            return Err(ApiError::invalid(
+                "Cannot add an agent from another partner organisation to this partner channel.",
+            ));
+        }
+    }
     let mut tx = state.db.begin().await?;
     if add {
         sqlx::query(

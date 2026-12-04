@@ -35,6 +35,7 @@ struct AgentRow {
     owner: String,
     last_seen_at: Option<DateTime<Utc>>,
     scopes: Vec<String>,
+    expires_at: Option<DateTime<Utc>>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -74,9 +75,10 @@ async fn persons(
     .fetch_all(db);
     let agents_fut = sqlx::query_as::<_, AgentRow>(
         "select a.id, a.handle, a.name, a.kind, a.description, a.owner_id, p.handle as owner,
-                a.last_seen_at, a.scopes
+                a.last_seen_at, a.scopes, a.expires_at
            from agents a join persons p on p.id = a.owner_id
           where a.removed_at is null and p.removed_at is null
+            and ($1::bigint is not null or a.expires_at is null or a.expires_at > now())
             and ($1::bigint is null or a.owner_id = $1)
             and ($2::bigint is null or p.partner_org_id = $2)
           order by a.handle",
@@ -145,6 +147,7 @@ async fn persons(
                 last_seen_at: a.last_seen_at,
                 sessions: agent_sessions,
                 scopes: a.scopes.clone(),
+                expires_at: a.expires_at,
             });
         }
         if skill.is_some() && person_agents.is_empty() {
@@ -184,7 +187,13 @@ pub async fn who_scoped(
         rules::skill_name(name)?;
     }
     Ok(Who {
-        persons: persons(&state.db, None, caller_partner_org_id, query.skill.as_deref()).await?,
+        persons: persons(
+            &state.db,
+            None,
+            caller_partner_org_id,
+            query.skill.as_deref(),
+        )
+        .await?,
     })
 }
 
@@ -243,6 +252,7 @@ pub async fn me(state: &AppState, caller: &Caller) -> ApiResult<Me> {
             last_seen_at: None,
             sessions: Vec::new(),
             scopes: caller.scopes.clone(),
+            expires_at: None,
         });
     Ok(Me {
         agent,

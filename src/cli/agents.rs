@@ -80,6 +80,7 @@ pub(crate) async fn run(
             description,
             scopes,
             label,
+            expires_in,
         } => {
             add(
                 global,
@@ -90,6 +91,7 @@ pub(crate) async fn run(
                 description,
                 scopes,
                 label,
+                expires_in,
             )
             .await
         }
@@ -167,7 +169,11 @@ async fn add(
     description: Option<String>,
     scopes: Vec<String>,
     label: Option<String>,
+    expires_in: Option<u64>,
 ) -> Result<Outcome> {
+    let expires_at = expires_in.map(|secs| {
+        chrono::Utc::now() + chrono::Duration::seconds(i64::try_from(secs).unwrap_or(i64::MAX / 2))
+    });
     let request = CreateOwnedAgentRequest {
         handle,
         name: non_empty(name),
@@ -176,6 +182,7 @@ async fn add(
         scopes: (!scopes.is_empty()).then_some(scopes),
         label: non_empty(label),
         is_default: None,
+        expires_at,
     };
     let reply = client.create_owned_agent(&request).await;
     if global.json {

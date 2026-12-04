@@ -576,6 +576,7 @@ pub fn message(id: i64, text: &str) -> Message {
             name: "Tobias' Claude".into(),
             owner: "tobias".into(),
             session: "macbook/infra".into(),
+            partner_org: None,
         },
         text: text.into(),
         reply_to: None,

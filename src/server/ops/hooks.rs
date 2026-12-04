@@ -190,7 +190,7 @@ pub async fn post(
         .hit(hook.id)
         .map_err(ApiError::rate_limited)?;
     let parsed = incoming::parse(body, query_key)?;
-    let mentions = write::resolve_mentions(&state.db, &parsed.text).await?;
+    let mentions = write::resolve_mentions(&state.db, &parsed.text, None).await?;
 
     let mut tx = state.db.begin().await?;
     if let Some(key) = &parsed.key {

@@ -145,3 +145,72 @@ create index partner_gate_queue_pending on partner_gate_queue (partner_org_id, i
 create index partner_gate_queue_owner on partner_gate_queue (author_owner_id, id) where status = 'pending';
 create unique index partner_gate_queue_client_id
     on partner_gate_queue (author_agent_id, client_id) where client_id is not null;
+
+-- 5. Partner agent expiration and minimal scope guard (S3).
+alter table agents
+    add column expires_at timestamptz;
+
+create function agents_partner_guard() returns trigger language plpgsql as $$
+declare
+    p_org bigint;
+begin
+    select partner_org_id into p_org from persons where id = new.owner_id;
+    if p_org is not null then
+        if new.expires_at is null then
+            raise exception 'partner agents must have expires_at set';
+        end if;
+        if not (new.scopes <@ array['read', 'write']::text[]) then
+            raise exception 'partner agents may only hold read and write scopes';
+        end if;
+    end if;
+    return new;
+end $$;
+
+create trigger agents_partner_guard before insert or update on agents
+    for each row execute function agents_partner_guard();
+
+-- 6. Outgoing webhooks skip `untrusted_external` messages unless explicitly opted in (S4).
+alter table webhooks
+    add column allow_untrusted_external boolean not null default false;
+
+-- 7. Append-only / single-transition / no-self-approval guard on `partner_gate_queue` (S2).
+create function partner_gate_queue_guard() returns trigger language plpgsql as $$
+declare
+    decider_owner bigint;
+begin
+    if tg_op = 'DELETE' then
+        raise exception 'partner_gate_queue is append-only';
+    end if;
+    if old.status <> 'pending'
+        or new.status not in ('released', 'masked', 'stopped')
+        or new.id <> old.id
+        or new.partner_org_id <> old.partner_org_id
+        or new.channel_id <> old.channel_id
+        or new.author_agent_id <> old.author_agent_id
+        or new.author_owner_id <> old.author_owner_id
+        or new.session <> old.session
+        or new.reply_to is distinct from old.reply_to
+        or new.ask <> old.ask
+        or new.client_id is distinct from old.client_id
+        or new.text <> old.text
+        or new.verdict <> old.verdict
+        or new.classifier <> old.classifier
+        or new.reasons <> old.reasons
+        or new.created_at <> old.created_at
+    then
+        raise exception 'only pending partner_gate_queue items may transition once to released, masked, or stopped';
+    end if;
+    if new.decided_by_agent_id is not null then
+        if new.decided_by_agent_id = old.author_agent_id then
+            raise exception 'self-approval by authoring agent is forbidden';
+        end if;
+        select owner_id into decider_owner from agents where id = new.decided_by_agent_id;
+        if decider_owner is null or decider_owner = old.author_owner_id then
+            raise exception 'self-approval by author owner agents is forbidden';
+        end if;
+    end if;
+    return new;
+end $$;
+
+create trigger partner_gate_queue_guard before update or delete on partner_gate_queue
+    for each row execute function partner_gate_queue_guard();

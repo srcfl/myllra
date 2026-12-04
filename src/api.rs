@@ -109,6 +109,9 @@ pub enum Author {
         name: String,
         owner: String,
         session: String,
+        /// Slug of the partner organisation this author belongs to, or omitted for the host org.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        partner_org: Option<String>,
     },
     /// An incoming hook, and the person whose agent made the hook.
     Hook { name: String, owner: String },
@@ -399,6 +402,9 @@ pub struct AgentInfo {
     /// Scopes granted to this agent (`read`, `write`, `hooks`, `channels`).
     #[serde(default)]
     pub scopes: Vec<String>,
+    /// Optional expiration timestamp; required for partner organisation agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -611,6 +617,9 @@ pub struct CreateOwnedAgentRequest {
     /// Must be absent or false. This route never changes who is default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_default: Option<bool>,
+    /// Optional expiration timestamp for this agent and its initial key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<DateTime<Utc>>,
 }
 
 /// `POST /api/v1/agents`: the new agent and the one key minted for it.
@@ -645,9 +654,13 @@ pub struct CreateAgentRequest {
     /// Whether to mark this agent as its owner's default fallback agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_default: Option<bool>,
-    /// Scopes granted to this agent; defaults to `["read", "write", "hooks", "channels"]`.
+    /// Scopes granted to this agent; defaults to `["read", "write", "hooks", "channels"]`
+    /// for host agents and `["read", "write"]` for partner agents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scopes: Option<Vec<String>>,
+    /// Expiration timestamp; required for partner organisation agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -850,6 +863,9 @@ pub struct CreateWebhookRequest {
     pub secret: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authorization: Option<String>,
+    /// Opt in to delivering inbound messages marked `untrusted_external` (default `false`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub allow_untrusted_external: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -869,6 +885,9 @@ pub struct WebhookInfo {
     pub last_error: Option<String>,
     /// When the server tries again after a failure.
     pub next_try_at: Option<DateTime<Utc>>,
+    /// Whether this webhook delivers messages marked `untrusted_external` (default `false`).
+    #[serde(default)]
+    pub allow_untrusted_external: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -936,7 +955,6 @@ pub fn webhook_signature_512(secret: &str, timestamp: i64, body: &[u8]) -> Strin
     let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
     format!("sha512={hex}")
 }
-
 
 // ---- partner channels & outbound gate -------------------------------------------------------
 
@@ -1037,18 +1055,24 @@ impl GateStatus {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PartnerInfo {
     pub org: String,
     pub name: String,
     /// Shared channel name: `partner:<org>`.
     pub channel: String,
-    /// Host person who owns this partner gate, if configured.
+    /// Host person who owns this partner gate, if configured (omitted for partner callers).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
     pub local_enabled: bool,
     pub partner_enabled: bool,
-    pub allowlist: PartnerAllowlist,
+    /// Outbound gate Layer 1 allowlist (omitted for partner callers).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowlist: Option<PartnerAllowlist>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -1064,7 +1088,8 @@ pub struct CreatePartnerRequest {
     pub owner: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topic: Option<String>,
-    #[serde(default, skip_serializing_if = "is_false")]
+    /// Defaults to `true` so only explicit `channel_members` may see and post in `partner:<org>`.
+    #[serde(default = "default_true")]
     pub restricted: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allowlist: Option<PartnerAllowlist>,

@@ -172,6 +172,19 @@ pub fn router(state: AppState) -> Router {
             &api("/admin/partners/{org}/local"),
             put(h::admin_set_partner_local),
         )
+        .route(&api("/admin/gate/queue"), get(h::admin_list_gate_queue))
+        .route(
+            &api("/admin/gate/queue/{id}/release"),
+            post(h::admin_release_gate_item),
+        )
+        .route(
+            &api("/admin/gate/queue/{id}/mask"),
+            post(h::admin_mask_gate_item),
+        )
+        .route(
+            &api("/admin/gate/queue/{id}/stop"),
+            post(h::admin_stop_gate_item),
+        )
         .route(&api("/admin/audit"), get(h::admin_audit))
         .route(&api("/admin/metrics"), get(h::admin_metrics))
         .fallback(no_route)

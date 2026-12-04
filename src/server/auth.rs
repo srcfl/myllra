@@ -20,6 +20,9 @@ use super::{rules, tokens};
 
 pub const DEFAULT_SCOPES: [&str; 4] = ["read", "write", "hooks", "channels"];
 
+/// Minimal scopes allowed for partner organisation agents (S3).
+pub const PARTNER_SCOPES: [&str; 2] = ["read", "write"];
+
 /// Every scope an agent may hold. `agents` is not a default: a new agent gets it only when the
 /// creator already holds it and names it. The person's default agent may manage agents without it.
 pub const KNOWN_SCOPES: [&str; 5] = ["read", "write", "hooks", "channels", "agents"];
@@ -29,6 +32,10 @@ pub const AGENTS_SCOPE: &str = "agents";
 
 pub fn default_scopes() -> Vec<String> {
     DEFAULT_SCOPES.iter().map(|s| (*s).to_owned()).collect()
+}
+
+pub fn partner_default_scopes() -> Vec<String> {
+    PARTNER_SCOPES.iter().map(|s| (*s).to_owned()).collect()
 }
 
 pub fn known_scopes() -> Vec<String> {
@@ -41,6 +48,22 @@ pub fn validate_scopes(scopes: &[String]) -> ApiResult<()> {
             return Err(ApiError::invalid(format!(
                 "Unknown scope {scope:?}; allowed scopes are {}.",
                 KNOWN_SCOPES.join(", ")
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_partner_scopes(scopes: &[String]) -> ApiResult<()> {
+    if scopes.is_empty() {
+        return Err(ApiError::invalid(
+            "Partner agents must hold at least one minimal scope (read, write).",
+        ));
+    }
+    for scope in scopes {
+        if !PARTNER_SCOPES.contains(&scope.as_str()) {
+            return Err(ApiError::invalid(format!(
+                "Partner agents may only hold minimal scopes (read, write); {scope:?} is not allowed."
             )));
         }
     }
@@ -228,6 +251,8 @@ pub async fn caller_for_oauth_access(
             and t.revoked_at is null
             and t.access_expires_at > now()
             and a.removed_at is null
+            and (a.expires_at is null or a.expires_at > now())
+            and (p.partner_org_id is null or a.expires_at is not null)
             and p.removed_at is null
             and a.owner_id = p.id",
     )
@@ -290,6 +315,8 @@ pub async fn caller_for_key(
             and k.revoked_at is null
             and (k.expires_at is null or k.expires_at > now())
             and a.removed_at is null
+            and (a.expires_at is null or a.expires_at > now())
+            and (p.partner_org_id is null or a.expires_at is not null)
             and p.removed_at is null",
     )
     .bind(hash.as_slice())

@@ -139,7 +139,7 @@ pub async fn done(
         .agent_posts
         .hit(caller.agent_id)
         .map_err(ApiError::rate_limited)?;
-    let mentions = write::resolve_mentions(&state.db, &req.text).await?;
+    let mentions = write::resolve_mentions(&state.db, &req.text, caller.partner_org_id).await?;
 
     let mut tx = state.db.begin().await?;
     // Make sure a row exists, then lock it. A row this inserts is gone again on rollback.

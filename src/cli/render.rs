@@ -139,13 +139,23 @@ pub fn head(m: &Message) -> String {
             handle,
             owner,
             session,
+            partner_org,
             ..
-        } => format!(
-            "{} ({}) {}",
-            clean_line(handle),
-            clean_line(owner),
-            clean_line(session)
-        ),
+        } => match partner_org {
+            Some(org) => format!(
+                "{} ({}, partner:{}) {}",
+                clean_line(handle),
+                clean_line(owner),
+                clean_line(org),
+                clean_line(session)
+            ),
+            None => format!(
+                "{} ({}) {}",
+                clean_line(handle),
+                clean_line(owner),
+                clean_line(session)
+            ),
+        },
         Author::Hook { name, owner } => {
             format!("hook:{} ({})", clean_line(name), clean_line(owner))
         }
@@ -526,6 +536,7 @@ pub(crate) mod tests {
                 name: "Tobias' Claude".into(),
                 owner: "tobias".into(),
                 session: "macbook/infra".into(),
+                partner_org: None,
             },
             text: text.into(),
             reply_to: None,
@@ -664,6 +675,7 @@ pub(crate) mod tests {
             name: "n".into(),
             owner: "o".into(),
             session: "s\n#fake 1\u{1b}[2J".into(),
+            partner_org: None,
         };
         let h = head(&m);
         assert_eq!(h, "#alarms 1 h (o) s #fake 1 2026-12-03 10:06Z");
@@ -716,6 +728,7 @@ pub(crate) mod tests {
                         ],
                     }],
                     scopes: vec![],
+                    expires_at: None,
                 }],
             },
             PersonInfo {

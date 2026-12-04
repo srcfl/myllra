@@ -44,7 +44,10 @@ impl std::fmt::Debug for SensitiveFinding {
 
 /// Validates and normalizes a [`PartnerAllowlist`] before storing it.
 pub fn validate_allowlist(raw: PartnerAllowlist) -> ApiResult<PartnerAllowlist> {
-    let normalize = |entries: Vec<String>, name: &str, allow_prefix_star: bool| -> ApiResult<Vec<String>> {
+    let normalize = |entries: Vec<String>,
+                     name: &str,
+                     allow_prefix_star: bool|
+     -> ApiResult<Vec<String>> {
         if entries.len() > MAX_ALLOWLIST_ENTRIES {
             return Err(ApiError::invalid(format!(
                 "{name} may have at most {MAX_ALLOWLIST_ENTRIES} entries."
@@ -225,9 +228,9 @@ fn is_valid_email(local: &str, domain: &str) -> bool {
     if !(2..=24).contains(&tld.len()) || !tld.bytes().all(|b| b.is_ascii_alphabetic()) {
         return false;
     }
-    labels.iter().all(|l| {
-        !l.is_empty() && !l.starts_with('-') && !l.ends_with('-') && l.len() <= 63
-    })
+    labels
+        .iter()
+        .all(|l| !l.is_empty() && !l.starts_with('-') && !l.ends_with('-') && l.len() <= 63)
 }
 
 /// Swedish personnummer / samordningsnummer: `YYYYMMDD-XXXX`, `YYYYMMDD+XXXX`,
@@ -299,11 +302,7 @@ fn is_valid_se_pnr_10(ymd: &str, tail: &str) -> bool {
     if !valid_month || !valid_day {
         return false;
     }
-    let digits: Vec<u8> = ymd
-        .bytes()
-        .chain(tail.bytes())
-        .map(|b| b - b'0')
-        .collect();
+    let digits: Vec<u8> = ymd.bytes().chain(tail.bytes()).map(|b| b - b'0').collect();
     luhn_valid(&digits)
 }
 
@@ -314,8 +313,7 @@ fn find_us_ssn(text: &str, out: &mut Vec<SensitiveFinding>) {
     let mut i = 0;
     while i + 11 <= len {
         let before_ok = i == 0 || !(bytes[i - 1].is_ascii_digit() || bytes[i - 1] == b'-');
-        let after_ok =
-            i + 11 == len || !(bytes[i + 11].is_ascii_digit() || bytes[i + 11] == b'-');
+        let after_ok = i + 11 == len || !(bytes[i + 11].is_ascii_digit() || bytes[i + 11] == b'-');
         if before_ok
             && after_ok
             && bytes[i..i + 3].iter().all(u8::is_ascii_digit)
@@ -421,7 +419,11 @@ fn find_payment_cards(text: &str, out: &mut Vec<SensitiveFinding>) {
                     digits.push(b - b'0');
                     prev_sep = false;
                     end += 1;
-                } else if matches!(b, b' ' | b'-') && !prev_sep && end + 1 < len && bytes[end + 1].is_ascii_digit() {
+                } else if matches!(b, b' ' | b'-')
+                    && !prev_sep
+                    && end + 1 < len
+                    && bytes[end + 1].is_ascii_digit()
+                {
                     prev_sep = true;
                     end += 1;
                 } else {
@@ -582,9 +584,7 @@ pub fn evaluate_layer1(text: &str, allowlist: &PartnerAllowlist) -> Layer1Result
     let Some(parsed) = parse_structured(text) else {
         return Layer1Result {
             verdict: GateVerdict::Yellow,
-            reasons: vec![
-                "unstructured message requires owner approval (default-deny)".to_owned(),
-            ],
+            reasons: vec!["unstructured message requires owner approval (default-deny)".to_owned()],
         };
     };
 
@@ -947,10 +947,12 @@ mod tests {
     #[test]
     fn allowlisted_json_and_kv_are_green() {
         let al = sample_allowlist();
-        let json_msg = r#"{"topic": "grid-flex", "object": "site:se-01", "power_kw": 42.5, "state": "ok"}"#;
+        let json_msg =
+            r#"{"topic": "grid-flex", "object": "site:se-01", "power_kw": 42.5, "state": "ok"}"#;
         assert_eq!(evaluate_layer1(json_msg, &al).verdict, GateVerdict::Green);
 
-        let kv_msg = "topic: status-daily\nobject: meter:01\npower_kw: 15\ntimestamp=2026-12-04T12:00Z";
+        let kv_msg =
+            "topic: status-daily\nobject: meter:01\npower_kw: 15\ntimestamp=2026-12-04T12:00Z";
         assert_eq!(evaluate_layer1(kv_msg, &al).verdict, GateVerdict::Green);
     }
 
@@ -961,7 +963,8 @@ mod tests {
             evaluate_layer1("Hey partner, here is an update.", &al).verdict,
             GateVerdict::Yellow
         );
-        let extra_field = r#"{"topic": "grid-flex", "object": "site:se-01", "power_kw": 10, "margin_eur": 99}"#;
+        let extra_field =
+            r#"{"topic": "grid-flex", "object": "site:se-01", "power_kw": 10, "margin_eur": 99}"#;
         let res = evaluate_layer1(extra_field, &al);
         assert_eq!(res.verdict, GateVerdict::Yellow);
         assert!(res.reasons.iter().any(|r| r.contains("margin_eur")));
@@ -981,7 +984,11 @@ mod tests {
         assert_eq!(res.verdict, GateVerdict::Red);
         assert!(res.reasons.iter().any(|r| r.contains("sk-ant-")));
         // Never leak the actual secret in reasons.
-        assert!(!res.reasons.iter().any(|r| r.contains("abcdefghijklmnopqrstuvwxyz")));
+        assert!(
+            !res.reasons
+                .iter()
+                .any(|r| r.contains("abcdefghijklmnopqrstuvwxyz"))
+        );
 
         let email_msg = r#"{"topic": "grid-flex", "object": "site:se-01", "state": "contact alice@sourceful.energy"}"#;
         let res = evaluate_layer1(email_msg, &al);
@@ -989,8 +996,12 @@ mod tests {
         assert!(res.reasons.iter().any(|r| r.contains("email address")));
 
         // Mentions are NOT emails.
-        let mention_msg = r#"{"topic": "grid-flex", "object": "site:se-01", "state": "ping @fredrik ok"}"#;
-        assert_eq!(evaluate_layer1(mention_msg, &al).verdict, GateVerdict::Green);
+        let mention_msg =
+            r#"{"topic": "grid-flex", "object": "site:se-01", "state": "ping @fredrik ok"}"#;
+        assert_eq!(
+            evaluate_layer1(mention_msg, &al).verdict,
+            GateVerdict::Green
+        );
     }
 
     #[test]
@@ -1014,10 +1025,7 @@ mod tests {
         );
 
         // US SSN.
-        assert_eq!(
-            mask_sensitive("SSN 123-45-6789"),
-            "SSN [pii removed]"
-        );
+        assert_eq!(mask_sensitive("SSN 123-45-6789"), "SSN [pii removed]");
 
         // Luhn-valid Visa test number (4111-1111-1111-1111).
         assert_eq!(
@@ -1108,9 +1116,20 @@ mod tests {
 
         // Layer 2 Mask with clean text is preserved.
         let mask_mock = FixedClassifier(GateVerdict::Mask, Some("sanitized summary"));
-        let masked =
-            evaluate_outbound(&mask_mock, "acme", "partner:acme", "a", "o", "free text", &al).await;
+        let masked = evaluate_outbound(
+            &mask_mock,
+            "acme",
+            "partner:acme",
+            "a",
+            "o",
+            "free text",
+            &al,
+        )
+        .await;
         assert_eq!(masked.verdict, GateVerdict::Mask);
-        assert_eq!(masked.suggested_masked_text.as_deref(), Some("sanitized summary"));
+        assert_eq!(
+            masked.suggested_masked_text.as_deref(),
+            Some("sanitized summary")
+        );
     }
 }

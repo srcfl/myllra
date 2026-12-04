@@ -1173,6 +1173,7 @@ fn agent_call(a: AgentArgs) -> Result<Call, String> {
                     scopes: a.scopes,
                     label: a.label,
                     is_default: None,
+                    expires_at: None,
                 },
             })
         }

@@ -57,14 +57,19 @@ impl PartnerRow {
         serde_json::from_value(self.allowlist.clone()).unwrap_or_default()
     }
 
-    fn into_info(self) -> PartnerInfo {
-        let allowlist = self.allowlist_parsed();
+    fn into_info_for(self, redact_internal: bool) -> PartnerInfo {
+        let allowlist = (!redact_internal).then(|| self.allowlist_parsed());
+        let owner = if redact_internal {
+            None
+        } else {
+            self.owner_handle
+        };
         let channel = format!("{PARTNER_CHANNEL_PREFIX}{}", self.slug);
         PartnerInfo {
             org: self.slug,
             name: self.name,
             channel,
-            owner: self.owner_handle,
+            owner,
             local_enabled: self.local_enabled,
             partner_enabled: self.partner_enabled,
             allowlist,
@@ -149,8 +154,11 @@ select q.id, q.partner_org_id, po.slug as partner_org, po.owner_id as partner_ow
 ";
 
 impl GateRow {
-    fn gate_owner_id(&self) -> i64 {
-        self.partner_owner_id.unwrap_or(self.author_owner_id)
+    fn can_view(&self, caller: &Caller) -> bool {
+        match self.partner_owner_id {
+            Some(owner_id) => caller.owner_id == owner_id,
+            None => caller.owner_id != self.author_owner_id,
+        }
     }
 
     fn into_item(self) -> GateItem {
@@ -188,8 +196,12 @@ impl GateRow {
                 name: self.author_agent_name.clone(),
                 owner: self.author_owner.clone(),
                 session: self.session.clone(),
+                partner_org: None,
             },
-            text: self.released_text.clone().unwrap_or_else(|| self.text.clone()),
+            text: self
+                .released_text
+                .clone()
+                .unwrap_or_else(|| self.text.clone()),
             reply_to: self.reply_to,
             ask: self.ask,
             mentions: Vec::new(),
@@ -308,7 +320,7 @@ pub async fn admin_create(
     tx.commit().await?;
 
     Ok(PartnerResponse {
-        partner: row.into_info(),
+        partner: row.into_info_for(false),
         channel: Some(ChannelInfo {
             name: channel_name,
             kind: ChannelKind::Partner,
@@ -327,7 +339,7 @@ pub async fn admin_list(state: &AppState, _: Admin) -> ApiResult<PartnersRespons
     let sql = format!("{PARTNER_SELECT} order by po.slug");
     let rows: Vec<PartnerRow> = sqlx::query_as(&sql).fetch_all(&state.db).await?;
     Ok(PartnersResponse {
-        partners: rows.into_iter().map(PartnerRow::into_info).collect(),
+        partners: rows.into_iter().map(|r| r.into_info_for(false)).collect(),
     })
 }
 
@@ -341,9 +353,9 @@ pub async fn admin_update_allowlist(
     let allowlist = gate::validate_allowlist(allowlist)?;
     let allowlist_json = serde_json::to_value(&allowlist).map_err(|_| ApiError::internal())?;
     let mut tx = state.db.begin().await?;
-    let existing = partner_by_slug(&mut tx, org).await?.ok_or_else(|| {
-        ApiError::not_found(format!("No partner organisation named \"{org}\"."))
-    })?;
+    let existing = partner_by_slug(&mut tx, org)
+        .await?
+        .ok_or_else(|| ApiError::not_found(format!("No partner organisation named \"{org}\".")))?;
     sqlx::query("update partner_orgs set allowlist = $2, updated_at = now() where id = $1")
         .bind(existing.id)
         .bind(&allowlist_json)
@@ -359,7 +371,7 @@ pub async fn admin_update_allowlist(
     let updated = partner_by_id(&mut tx, existing.id).await?;
     tx.commit().await?;
     Ok(PartnerResponse {
-        partner: updated.into_info(),
+        partner: updated.into_info_for(false),
         channel: None,
     })
 }
@@ -372,9 +384,9 @@ pub async fn admin_set_local_enabled(
     req: UpdatePartnerSideRequest,
 ) -> ApiResult<PartnerResponse> {
     let mut tx = state.db.begin().await?;
-    let existing = partner_by_slug(&mut tx, org).await?.ok_or_else(|| {
-        ApiError::not_found(format!("No partner organisation named \"{org}\"."))
-    })?;
+    let existing = partner_by_slug(&mut tx, org)
+        .await?
+        .ok_or_else(|| ApiError::not_found(format!("No partner organisation named \"{org}\".")))?;
     sqlx::query("update partner_orgs set local_enabled = $2, updated_at = now() where id = $1")
         .bind(existing.id)
         .bind(req.enabled)
@@ -390,36 +402,55 @@ pub async fn admin_set_local_enabled(
     let updated = partner_by_id(&mut tx, existing.id).await?;
     tx.commit().await?;
     Ok(PartnerResponse {
-        partner: updated.into_info(),
+        partner: updated.into_info_for(false),
         channel: None,
     })
 }
 
 // ---- Org self-service partner operations ----------------------------------------------------
 
-/// `GET /api/v1/partners`: host callers see all partner orgs; partner callers see only their own.
+/// `GET /api/v1/partners`: host callers see partners they own or whose channel they can see;
+/// partner callers see only their own org (with internal `owner` and `allowlist` omitted).
 pub async fn list_visible(state: &AppState, caller: &Caller) -> ApiResult<PartnersResponse> {
     caller.require_scope("read")?;
+    let redact_internal = caller.partner_org_id.is_some();
     let rows: Vec<PartnerRow> = match caller.partner_org_id {
         Some(org_id) => {
             let sql = format!("{PARTNER_SELECT} where po.id = $1 order by po.slug");
-            sqlx::query_as(&sql).bind(org_id).fetch_all(&state.db).await?
+            sqlx::query_as(&sql)
+                .bind(org_id)
+                .fetch_all(&state.db)
+                .await?
         }
         None => {
-            let sql = format!("{PARTNER_SELECT} order by po.slug");
-            sqlx::query_as(&sql).fetch_all(&state.db).await?
+            let sql = format!(
+                "{PARTNER_SELECT}
+                  join channels ch on ch.partner_org_id = po.id and ch.kind = 'partner'
+                 where po.owner_id = $2
+                    or agent_can_see_channel($1, $2, ch.id, ch.kind, ch.owner_id, ch.restricted)
+                 order by po.slug"
+            );
+            sqlx::query_as(&sql)
+                .bind(caller.agent_id)
+                .bind(caller.owner_id)
+                .fetch_all(&state.db)
+                .await?
         }
     };
     Ok(PartnersResponse {
-        partners: rows.into_iter().map(PartnerRow::into_info).collect(),
+        partners: rows
+            .into_iter()
+            .map(|r| r.into_info_for(redact_internal))
+            .collect(),
     })
 }
 
 /// `PUT /api/v1/partners/{org}/side`: lets each organisation enable or disable its own side.
 ///
-/// - A partner-org agent belonging to `org` toggles `partner_enabled` (cannot touch `local_enabled`).
-/// - A host-org owner (or agent with `channels` scope when no explicit owner is set) toggles
-///   `local_enabled` (cannot touch `partner_enabled`).
+/// - A partner-org agent belonging to `org` (with `write` scope) toggles `partner_enabled`
+///   (cannot touch `local_enabled`).
+/// - A host-org owner (with `write` scope, or an agent with `channels` scope when no explicit
+///   owner is set) toggles `local_enabled` (cannot touch `partner_enabled`).
 pub async fn set_own_side(
     state: &AppState,
     caller: &Caller,
@@ -427,13 +458,14 @@ pub async fn set_own_side(
     req: UpdatePartnerSideRequest,
 ) -> ApiResult<PartnerResponse> {
     let mut tx = state.db.begin().await?;
-    let existing = partner_by_slug(&mut tx, org).await?.ok_or_else(|| {
-        ApiError::not_found(format!("No partner organisation named \"{org}\"."))
-    })?;
+    let existing = partner_by_slug(&mut tx, org)
+        .await?
+        .ok_or_else(|| ApiError::not_found(format!("No partner organisation named \"{org}\".")))?;
 
+    let redact_internal = caller.partner_org_id.is_some();
     let side = match caller.partner_org_id {
         Some(caller_org_id) if caller_org_id == existing.id => {
-            caller.require_scope("channels")?;
+            caller.require_scope("write")?;
             sqlx::query(
                 "update partner_orgs set partner_enabled = $2, updated_at = now() where id = $1",
             )
@@ -450,7 +482,9 @@ pub async fn set_own_side(
         }
         None => {
             let allowed = match existing.owner_id {
-                Some(owner_id) => caller.owner_id == owner_id,
+                Some(owner_id) => {
+                    caller.owner_id == owner_id && caller.scopes.iter().any(|s| s == "write")
+                }
                 None => caller.scopes.iter().any(|s| s == "channels"),
             };
             if !allowed {
@@ -486,7 +520,7 @@ pub async fn set_own_side(
     let updated = partner_by_id(&mut tx, existing.id).await?;
     tx.commit().await?;
     Ok(PartnerResponse {
-        partner: updated.into_info(),
+        partner: updated.into_info_for(redact_internal),
         channel: None,
     })
 }
@@ -554,12 +588,31 @@ pub async fn post_message(
 
     // Inbound from partner org → mark `untrusted_external = true`, bypass outbound gate.
     if caller.partner_org_id == Some(partner.id) {
-        return post_inbound(state, caller, ch, &partner, req.text, req.reply_to, req.ask, client_id)
-            .await;
+        return post_inbound(
+            state,
+            caller,
+            ch,
+            &partner,
+            req.text,
+            req.reply_to,
+            req.ask,
+            client_id,
+        )
+        .await;
     }
 
     // Outbound from host org → pass through Gate Layer 1 + Layer 2.
-    post_outbound(state, caller, ch, &partner, req.text, req.reply_to, req.ask, client_id).await
+    post_outbound(
+        state,
+        caller,
+        ch,
+        &partner,
+        req.text,
+        req.reply_to,
+        req.ask,
+        client_id,
+    )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -574,7 +627,7 @@ async fn post_inbound(
     client_id: Option<String>,
 ) -> ApiResult<(PostResponse, bool)> {
     refuse_secrets(&text)?;
-    let mentions = write::resolve_mentions(&state.db, &text).await?;
+    let mentions = write::resolve_mentions(&state.db, &text, caller.partner_org_id).await?;
     let unknown_mentions = mentions.unknown.clone();
     let new = NewMessage {
         channel_id: ch.id,
@@ -665,8 +718,7 @@ async fn post_outbound(
         {
             let status = GateStatus::from_db(&row.status);
             if status == GateStatus::Blocked {
-                let reasons: Vec<String> =
-                    serde_json::from_value(row.reasons).unwrap_or_default();
+                let reasons: Vec<String> = serde_json::from_value(row.reasons).unwrap_or_default();
                 return Err(ApiError::gate_blocked(&reasons));
             }
             let mut message = match row.message_id {
@@ -747,7 +799,7 @@ async fn post_outbound(
             Err(ApiError::gate_blocked(&eval.reasons))
         }
         GateVerdict::Green => {
-            let mentions = write::resolve_mentions(&state.db, &text).await?;
+            let mentions = write::resolve_mentions(&state.db, &text, None).await?;
             let unknown_mentions = mentions.unknown.clone();
             let new = NewMessage {
                 channel_id: ch.id,
@@ -898,11 +950,12 @@ pub async fn check_partner_done_reply(
     channel_id: i64,
     text: &str,
 ) -> ApiResult<Option<(String, String, bool)>> {
-    let row: Option<(String, Option<i64>)> =
-        sqlx::query_as("select name, partner_org_id from channels where id = $1 and kind = 'partner'")
-            .bind(channel_id)
-            .fetch_optional(&state.db)
-            .await?;
+    let row: Option<(String, Option<i64>)> = sqlx::query_as(
+        "select name, partner_org_id from channels where id = $1 and kind = 'partner'",
+    )
+    .bind(channel_id)
+    .fetch_optional(&state.db)
+    .await?;
     let Some((channel_name, Some(partner_org_id))) = row else {
         return Ok(None);
     };
@@ -1009,7 +1062,7 @@ pub async fn list_queue(
 
     let sql = format!(
         "{GATE_SELECT}
-          where coalesce(po.owner_id, q.author_owner_id) = $1
+          where (po.owner_id = $1 or (po.owner_id is null and q.author_owner_id <> $1))
             and ($2::text is null or q.status = $2)
             and ($3::text is null or po.slug = $3)
           order by q.id asc
@@ -1027,7 +1080,7 @@ pub async fn list_queue(
     })
 }
 
-/// `GET /api/v1/gate/queue/{id}`: reads one gate item owned by the caller's person.
+/// `GET /api/v1/gate/queue/{id}`: reads one gate item visible to the caller on the approving side.
 pub async fn get_queue_item(
     state: &AppState,
     caller: &Caller,
@@ -1038,7 +1091,7 @@ pub async fn get_queue_item(
     let mut conn = state.db.acquire().await?;
     let row = gate_row_by_id(&mut conn, gate_id).await?;
     match row {
-        Some(r) if r.gate_owner_id() == caller.owner_id => Ok(GateItemResponse {
+        Some(r) if r.can_view(caller) => Ok(GateItemResponse {
             item: r.into_item(),
         }),
         _ => Err(ApiError::not_found(format!(
@@ -1061,14 +1114,176 @@ pub async fn release_item(
     refuse_secrets(&note)?;
 
     let mut tx = state.db.begin().await?;
-    let locked = lock_owned_pending(&mut tx, caller, gate_id).await?;
+    let locked = lock_approvable_pending(&mut tx, caller, gate_id).await?;
+    finish_release(
+        &state.db,
+        tx,
+        locked,
+        Some((caller.agent_id, &caller.handle, &caller.owner_handle)),
+        note,
+    )
+    .await
+}
+
+/// `POST /api/v1/gate/queue/{id}/mask`: masks a pending outbound message and releases the masked text.
+pub async fn mask_item(
+    state: &AppState,
+    caller: &Caller,
+    gate_id: i64,
+    req: GateMaskRequest,
+) -> ApiResult<GateActionResponse> {
+    caller.require_scope("write")?;
+    require_host_caller(caller)?;
+    let note = req.note.unwrap_or_default().trim().to_owned();
+    rules::bounded_text(&note, MAX_GATE_NOTE_CHARS, "note", false)?;
+    refuse_secrets(&note)?;
+
+    let mut tx = state.db.begin().await?;
+    let locked = lock_approvable_pending(&mut tx, caller, gate_id).await?;
+    finish_mask(
+        &state.db,
+        tx,
+        locked,
+        req.text,
+        Some((caller.agent_id, &caller.handle, &caller.owner_handle)),
+        note,
+    )
+    .await
+}
+
+/// `POST /api/v1/gate/queue/{id}/stop`: stops a pending outbound message so it is never sent.
+pub async fn stop_item(
+    state: &AppState,
+    caller: &Caller,
+    gate_id: i64,
+    req: GateStopRequest,
+) -> ApiResult<GateActionResponse> {
+    caller.require_scope("write")?;
+    require_host_caller(caller)?;
+    let note = req.note.unwrap_or_default().trim().to_owned();
+    rules::bounded_text(&note, MAX_GATE_NOTE_CHARS, "note", false)?;
+    refuse_secrets(&note)?;
+
+    let mut tx = state.db.begin().await?;
+    let locked = lock_approvable_pending(&mut tx, caller, gate_id).await?;
+    finish_stop(
+        tx,
+        locked,
+        Some((caller.agent_id, &caller.handle, &caller.owner_handle)),
+        note,
+    )
+    .await
+}
+
+// ---- Admin break-glass approval queue -------------------------------------------------------
+
+/// `GET /api/v1/admin/gate/queue`: lists outbound gate items across all partner channels.
+pub async fn admin_list_queue(
+    state: &AppState,
+    _: Admin,
+    query: GateQueueQuery,
+) -> ApiResult<GateQueueResponse> {
+    let limit = rules::read_limit(query.limit)?;
+    let status_filter = match query.status.as_deref().map(str::trim) {
+        None | Some("") | Some("pending") => Some("pending"),
+        Some("all") => None,
+        Some(s @ ("released" | "masked" | "stopped" | "blocked")) => Some(s),
+        Some(other) => {
+            return Err(ApiError::invalid(format!(
+                "status must be pending, all, released, masked, stopped, or blocked, not {other:?}."
+            )));
+        }
+    };
+    let partner_filter = query
+        .partner
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.strip_prefix(PARTNER_CHANNEL_PREFIX).unwrap_or(s));
+    if let Some(p) = partner_filter {
+        rules::no_nul(p, "partner")?;
+    }
+    let sql = format!(
+        "{GATE_SELECT}
+          where ($1::text is null or q.status = $1)
+            and ($2::text is null or po.slug = $2)
+          order by q.id asc
+          limit $3"
+    );
+    let rows: Vec<GateRow> = sqlx::query_as(&sql)
+        .bind(status_filter)
+        .bind(partner_filter)
+        .bind(i64::from(limit))
+        .fetch_all(&state.db)
+        .await?;
+    Ok(GateQueueResponse {
+        items: rows.into_iter().map(GateRow::into_item).collect(),
+    })
+}
+
+/// `POST /api/v1/admin/gate/queue/{id}/release`: break-glass admin release.
+pub async fn admin_release_item(
+    state: &AppState,
+    _: Admin,
+    gate_id: i64,
+    req: GateReleaseRequest,
+) -> ApiResult<GateActionResponse> {
+    let note = req.note.unwrap_or_default().trim().to_owned();
+    rules::bounded_text(&note, MAX_GATE_NOTE_CHARS, "note", false)?;
+    refuse_secrets(&note)?;
+
+    let mut tx = state.db.begin().await?;
+    let locked = lock_pending_for_admin(&mut tx, gate_id).await?;
+    finish_release(&state.db, tx, locked, None, note).await
+}
+
+/// `POST /api/v1/admin/gate/queue/{id}/mask`: break-glass admin mask-and-release.
+pub async fn admin_mask_item(
+    state: &AppState,
+    _: Admin,
+    gate_id: i64,
+    req: GateMaskRequest,
+) -> ApiResult<GateActionResponse> {
+    let note = req.note.unwrap_or_default().trim().to_owned();
+    rules::bounded_text(&note, MAX_GATE_NOTE_CHARS, "note", false)?;
+    refuse_secrets(&note)?;
+
+    let mut tx = state.db.begin().await?;
+    let locked = lock_pending_for_admin(&mut tx, gate_id).await?;
+    finish_mask(&state.db, tx, locked, req.text, None, note).await
+}
+
+/// `POST /api/v1/admin/gate/queue/{id}/stop`: break-glass admin stop.
+pub async fn admin_stop_item(
+    state: &AppState,
+    _: Admin,
+    gate_id: i64,
+    req: GateStopRequest,
+) -> ApiResult<GateActionResponse> {
+    let note = req.note.unwrap_or_default().trim().to_owned();
+    rules::bounded_text(&note, MAX_GATE_NOTE_CHARS, "note", false)?;
+    refuse_secrets(&note)?;
+
+    let mut tx = state.db.begin().await?;
+    let locked = lock_pending_for_admin(&mut tx, gate_id).await?;
+    finish_stop(tx, locked, None, note).await
+}
+
+async fn finish_release(
+    pool: &sqlx::PgPool,
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    locked: GateRow,
+    decider: Option<(i64, &str, &str)>,
+    note: String,
+) -> ApiResult<GateActionResponse> {
+    let gate_id = locked.id;
     let partner = partner_by_id(&mut tx, locked.partner_org_id).await?;
     ensure_partner_enabled(&partner, &locked.channel)?;
 
     // Defense in depth: never release text containing a secret.
     refuse_secrets(&locked.text)?;
 
-    let mentions = write::resolve_mentions(&state.db, &locked.text).await?;
+    let mentions = write::resolve_mentions(pool, &locked.text, None).await?;
     let new = NewMessage {
         channel_id: locked.channel_id,
         author: NewAuthor::Agent {
@@ -1083,7 +1298,9 @@ pub async fn release_item(
         dedup_key: None,
         untrusted_external: false,
     };
-    let msg_id = write::insert(&mut tx, &new).await?.ok_or_else(ApiError::internal)?;
+    let msg_id = write::insert(&mut tx, &new)
+        .await?
+        .ok_or_else(ApiError::internal)?;
 
     sqlx::query(
         "update partner_gate_queue
@@ -1097,11 +1314,15 @@ pub async fn release_item(
     )
     .bind(gate_id)
     .bind(msg_id)
-    .bind(caller.agent_id)
+    .bind(decider.map(|(id, _, _)| id))
     .bind(&note)
     .execute(&mut *tx)
     .await?;
 
+    let (decided_by, decided_by_owner) = match decider {
+        Some((_, handle, owner)) => (handle, owner),
+        None => ("admin", "admin"),
+    };
     write_audit(
         &mut tx,
         "gate.released",
@@ -1111,8 +1332,8 @@ pub async fn release_item(
             "message_id": msg_id,
             "partner_org": locked.partner_org,
             "channel": locked.channel,
-            "decided_by": caller.handle,
-            "decided_by_owner": caller.owner_handle,
+            "decided_by": decided_by,
+            "decided_by_owner": decided_by_owner,
             "note": note,
         }),
     )
@@ -1132,26 +1353,20 @@ pub async fn release_item(
     })
 }
 
-/// `POST /api/v1/gate/queue/{id}/mask`: masks a pending outbound message and releases the masked text.
-pub async fn mask_item(
-    state: &AppState,
-    caller: &Caller,
-    gate_id: i64,
-    req: GateMaskRequest,
+async fn finish_mask(
+    pool: &sqlx::PgPool,
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    locked: GateRow,
+    override_text: Option<String>,
+    decider: Option<(i64, &str, &str)>,
+    note: String,
 ) -> ApiResult<GateActionResponse> {
-    caller.require_scope("write")?;
-    require_host_caller(caller)?;
-    let note = req.note.unwrap_or_default().trim().to_owned();
-    rules::bounded_text(&note, MAX_GATE_NOTE_CHARS, "note", false)?;
-    refuse_secrets(&note)?;
-
-    let mut tx = state.db.begin().await?;
-    let locked = lock_owned_pending(&mut tx, caller, gate_id).await?;
+    let gate_id = locked.id;
     let partner = partner_by_id(&mut tx, locked.partner_org_id).await?;
     ensure_partner_enabled(&partner, &locked.channel)?;
 
-    let custom_text = req.text.is_some();
-    let masked_text = match req.text {
+    let custom_text = override_text.is_some();
+    let masked_text = match override_text {
         Some(t) => t,
         None => locked
             .suggested_masked_text
@@ -1168,7 +1383,7 @@ pub async fn mask_item(
         return Err(ApiError::gate_blocked(&reasons));
     }
 
-    let mentions = write::resolve_mentions(&state.db, &masked_text).await?;
+    let mentions = write::resolve_mentions(pool, &masked_text, None).await?;
     let new = NewMessage {
         channel_id: locked.channel_id,
         author: NewAuthor::Agent {
@@ -1183,7 +1398,9 @@ pub async fn mask_item(
         dedup_key: None,
         untrusted_external: false,
     };
-    let msg_id = write::insert(&mut tx, &new).await?.ok_or_else(ApiError::internal)?;
+    let msg_id = write::insert(&mut tx, &new)
+        .await?
+        .ok_or_else(ApiError::internal)?;
 
     sqlx::query(
         "update partner_gate_queue
@@ -1198,11 +1415,15 @@ pub async fn mask_item(
     .bind(gate_id)
     .bind(&masked_text)
     .bind(msg_id)
-    .bind(caller.agent_id)
+    .bind(decider.map(|(id, _, _)| id))
     .bind(&note)
     .execute(&mut *tx)
     .await?;
 
+    let (decided_by, decided_by_owner) = match decider {
+        Some((_, handle, owner)) => (handle, owner),
+        None => ("admin", "admin"),
+    };
     write_audit(
         &mut tx,
         "gate.masked",
@@ -1212,8 +1433,8 @@ pub async fn mask_item(
             "message_id": msg_id,
             "partner_org": locked.partner_org,
             "channel": locked.channel,
-            "decided_by": caller.handle,
-            "decided_by_owner": caller.owner_handle,
+            "decided_by": decided_by,
+            "decided_by_owner": decided_by_owner,
             "custom_text": custom_text,
             "note": note,
         }),
@@ -1234,22 +1455,13 @@ pub async fn mask_item(
     })
 }
 
-/// `POST /api/v1/gate/queue/{id}/stop`: stops a pending outbound message so it is never sent.
-pub async fn stop_item(
-    state: &AppState,
-    caller: &Caller,
-    gate_id: i64,
-    req: GateStopRequest,
+async fn finish_stop(
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    locked: GateRow,
+    decider: Option<(i64, &str, &str)>,
+    note: String,
 ) -> ApiResult<GateActionResponse> {
-    caller.require_scope("write")?;
-    require_host_caller(caller)?;
-    let note = req.note.unwrap_or_default().trim().to_owned();
-    rules::bounded_text(&note, MAX_GATE_NOTE_CHARS, "note", false)?;
-    refuse_secrets(&note)?;
-
-    let mut tx = state.db.begin().await?;
-    let locked = lock_owned_pending(&mut tx, caller, gate_id).await?;
-
+    let gate_id = locked.id;
     sqlx::query(
         "update partner_gate_queue
             set status = 'stopped',
@@ -1259,11 +1471,15 @@ pub async fn stop_item(
           where id = $1",
     )
     .bind(gate_id)
-    .bind(caller.agent_id)
+    .bind(decider.map(|(id, _, _)| id))
     .bind(&note)
     .execute(&mut *tx)
     .await?;
 
+    let (decided_by, decided_by_owner) = match decider {
+        Some((_, handle, owner)) => (handle, owner),
+        None => ("admin", "admin"),
+    };
     write_audit(
         &mut tx,
         "gate.stopped",
@@ -1272,8 +1488,8 @@ pub async fn stop_item(
             "gate_id": gate_id,
             "partner_org": locked.partner_org,
             "channel": locked.channel,
-            "decided_by": caller.handle,
-            "decided_by_owner": caller.owner_handle,
+            "decided_by": decided_by,
+            "decided_by_owner": decided_by_owner,
             "note": note,
         }),
     )
@@ -1290,7 +1506,7 @@ pub async fn stop_item(
     })
 }
 
-async fn lock_owned_pending(
+async fn lock_approvable_pending(
     tx: &mut PgConnection,
     caller: &Caller,
     gate_id: i64,
@@ -1309,11 +1525,48 @@ async fn lock_owned_pending(
     let row = gate_row_by_id(tx, gate_id)
         .await?
         .ok_or_else(ApiError::internal)?;
-    if row.gate_owner_id() != caller.owner_id {
+    // S2: No self-approval — neither the authoring agent nor any agent of the author's person
+    // may release, mask, or stop a pending outbound message.
+    if caller.agent_id == row.author_agent_id {
+        return Err(ApiError::forbidden(
+            "Self-approval is not allowed: the authoring agent cannot release, mask, or stop its own pending message.",
+        ));
+    }
+    if caller.owner_id == row.author_owner_id {
+        return Err(ApiError::forbidden(
+            "Self-approval is not allowed: none of the author's own agents may release, mask, or stop this pending message.",
+        ));
+    }
+    if let Some(owner_id) = row.partner_owner_id
+        && caller.owner_id != owner_id
+    {
         return Err(ApiError::not_found(format!(
             "No gate queue item {gate_id} that you own."
         )));
     }
+    if row.status != "pending" {
+        return Err(ApiError::conflict(format!(
+            "Gate queue item {gate_id} is already {}; only pending items can be decided.",
+            row.status
+        )));
+    }
+    Ok(row)
+}
+
+async fn lock_pending_for_admin(tx: &mut PgConnection, gate_id: i64) -> ApiResult<GateRow> {
+    let exists: Option<i64> =
+        sqlx::query_scalar("select id from partner_gate_queue where id = $1 for update")
+            .bind(gate_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if exists.is_none() {
+        return Err(ApiError::not_found(format!(
+            "No gate queue item {gate_id}."
+        )));
+    }
+    let row = gate_row_by_id(tx, gate_id)
+        .await?
+        .ok_or_else(ApiError::internal)?;
     if row.status != "pending" {
         return Err(ApiError::conflict(format!(
             "Gate queue item {gate_id} is already {}; only pending items can be decided.",

@@ -573,11 +573,13 @@ pub(crate) async fn webhook(
             address,
             authorization,
             secret,
+            allow_untrusted_external,
         } => {
             let request = CreateWebhookRequest {
                 url: address,
                 secret: secret.filter(|s| !s.is_empty()),
                 authorization: authorization.filter(|s| !s.is_empty()),
+                allow_untrusted_external,
             };
             let reply = client.create_webhook(&request).await;
             if global.json {

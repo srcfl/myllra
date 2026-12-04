@@ -555,7 +555,9 @@ pub async fn list_partners(
     State(state): State<AppState>,
     caller: Caller,
 ) -> Answer<PartnersResponse> {
-    Ok(JsonBody(ops::partners::list_visible(&state, &caller).await?))
+    Ok(JsonBody(
+        ops::partners::list_visible(&state, &caller).await?,
+    ))
 }
 
 pub async fn set_partner_side(
@@ -778,6 +780,49 @@ pub async fn admin_set_partner_local(
 ) -> Answer<PartnerResponse> {
     Ok(JsonBody(
         ops::partners::admin_set_local_enabled(&state, admin, &org, req).await?,
+    ))
+}
+
+pub async fn admin_list_gate_queue(
+    State(state): State<AppState>,
+    admin: Admin,
+    Query(query): Query<GateQueueQuery>,
+) -> Answer<GateQueueResponse> {
+    Ok(JsonBody(
+        ops::partners::admin_list_queue(&state, admin, query).await?,
+    ))
+}
+
+pub async fn admin_release_gate_item(
+    State(state): State<AppState>,
+    admin: Admin,
+    Path(id): Path<i64>,
+    OptionalJson(req): OptionalJson<GateReleaseRequest>,
+) -> Answer<GateActionResponse> {
+    Ok(JsonBody(
+        ops::partners::admin_release_item(&state, admin, id, req).await?,
+    ))
+}
+
+pub async fn admin_mask_gate_item(
+    State(state): State<AppState>,
+    admin: Admin,
+    Path(id): Path<i64>,
+    OptionalJson(req): OptionalJson<GateMaskRequest>,
+) -> Answer<GateActionResponse> {
+    Ok(JsonBody(
+        ops::partners::admin_mask_item(&state, admin, id, req).await?,
+    ))
+}
+
+pub async fn admin_stop_gate_item(
+    State(state): State<AppState>,
+    admin: Admin,
+    Path(id): Path<i64>,
+    OptionalJson(req): OptionalJson<GateStopRequest>,
+) -> Answer<GateActionResponse> {
+    Ok(JsonBody(
+        ops::partners::admin_stop_item(&state, admin, id, req).await?,
     ))
 }
 

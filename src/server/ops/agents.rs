@@ -42,6 +42,11 @@ async fn write_audit(
 /// The caller may manage its person's agents when it is that person's default, or when its
 /// effective scopes include `agents`. `agents` is not a default scope.
 async fn require_manager(state: &AppState, caller: &Caller) -> ApiResult<()> {
+    if caller.partner_org_id.is_some() {
+        return Err(ApiError::forbidden(
+            "Partner organisation agents cannot manage agents or keys; contact an administrator.",
+        ));
+    }
     if caller.scopes.iter().any(|s| s == auth::AGENTS_SCOPE) {
         return Ok(());
     }
@@ -188,6 +193,11 @@ pub async fn create(
     let scopes = scopes_for_new_agent(caller, req.scopes)?;
     let label = req.label.unwrap_or_else(|| "delegated".to_owned());
     rules::bounded_text(&label, MAX_LABEL_CHARS, "label", false)?;
+    if let Some(exp) = req.expires_at
+        && exp <= Utc::now()
+    {
+        return Err(ApiError::invalid("expires_at must be in the future."));
+    }
     charge(state, caller)?;
 
     let key = tokens::new_agent_key().map_err(|err| {
@@ -215,8 +225,8 @@ pub async fn create(
         )));
     }
     let inserted: Result<i64, sqlx::Error> = sqlx::query_scalar(
-        "insert into agents (handle, name, kind, description, owner_id, scopes)
-         values ($1, $2, $3, $4, $5, $6)
+        "insert into agents (handle, name, kind, description, owner_id, scopes, expires_at)
+         values ($1, $2, $3, $4, $5, $6, $7)
          returning id",
     )
     .bind(&req.handle)
@@ -225,6 +235,7 @@ pub async fn create(
     .bind(&description)
     .bind(caller.owner_id)
     .bind(&scopes)
+    .bind(req.expires_at)
     .fetch_one(&mut *tx)
     .await;
     let agent_id = match inserted {
@@ -238,14 +249,15 @@ pub async fn create(
         Err(err) => return Err(err.into()),
     };
     let row: KeyRow = sqlx::query_as(
-        "insert into agent_keys (agent_id, hash, prefix, label)
-         values ($1, $2, $3, $4)
+        "insert into agent_keys (agent_id, hash, prefix, label, expires_at)
+         values ($1, $2, $3, $4, $5)
          returning id, prefix, label, created_at, last_used_at, revoked_at, expires_at",
     )
     .bind(agent_id)
     .bind(key.hash.as_slice())
     .bind(&prefix)
     .bind(&label)
+    .bind(req.expires_at)
     .fetch_one(&mut *tx)
     .await?;
     write_audit(
@@ -359,6 +371,26 @@ pub async fn create_key(
 
     let mut tx = state.db.begin().await?;
     let agent_id = owned_agent_id(&mut tx, handle, caller.owner_id).await?;
+    let agent_expires_at: Option<DateTime<Utc>> =
+        sqlx::query_scalar("select expires_at from agents where id = $1")
+            .bind(agent_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    if let Some(agent_exp) = agent_expires_at {
+        if agent_exp <= Utc::now() {
+            return Err(ApiError::invalid(
+                "Cannot create a key for an expired agent.",
+            ));
+        }
+        if let Some(req_exp) = req.expires_at
+            && req_exp > agent_exp
+        {
+            return Err(ApiError::invalid(
+                "Key expires_at cannot exceed the agent's expires_at.",
+            ));
+        }
+    }
+    let effective_expires_at = req.expires_at.or(agent_expires_at);
     let key = tokens::new_agent_key().map_err(|err| {
         tracing::error!(error = %err, "the OS random source failed");
         ApiError::internal()
@@ -373,7 +405,7 @@ pub async fn create_key(
     .bind(key.hash.as_slice())
     .bind(&prefix)
     .bind(&label)
-    .bind(req.expires_at)
+    .bind(effective_expires_at)
     .fetch_one(&mut *tx)
     .await?;
     write_audit(
@@ -386,7 +418,7 @@ pub async fn create_key(
             "key_id": row.id,
             "prefix": row.prefix,
             "label": label,
-            "expires_at": req.expires_at,
+            "expires_at": effective_expires_at,
         }),
     )
     .await?;

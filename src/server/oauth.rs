@@ -741,7 +741,8 @@ async fn resolve_caller(
             rules::no_nul(&handle, "agent")?;
             sqlx::query_as::<_, AgentLookup>(
                 "select id, handle, name, kind, scopes from agents
-                  where handle = $1 and owner_id = $2 and removed_at is null",
+                  where handle = $1 and owner_id = $2 and removed_at is null
+                    and (expires_at is null or expires_at > now())",
             )
             .bind(&handle)
             .bind(person.id)
@@ -757,7 +758,7 @@ async fn resolve_caller(
         None => resolve_or_create_oauth_agent(db, &person).await?,
     };
 
-    let scopes = match token_scopes {
+    let mut scopes = match token_scopes {
         Some(ts) => agent
             .scopes
             .into_iter()
@@ -765,6 +766,9 @@ async fn resolve_caller(
             .collect(),
         None => agent.scopes,
     };
+    if person.partner_org_id.is_some() {
+        scopes.retain(|s| super::auth::PARTNER_SCOPES.contains(&s.as_str()));
+    }
 
     Ok(Caller {
         agent_id: agent.id,
@@ -792,7 +796,8 @@ async fn resolve_or_create_oauth_agent(
     if default_handle.len() <= 32
         && let Some(existing) = sqlx::query_as::<_, AgentLookup>(
             "select id, handle, name, kind, scopes from agents
-              where handle = $1 and owner_id = $2 and removed_at is null",
+              where handle = $1 and owner_id = $2 and removed_at is null
+                and (expires_at is null or expires_at > now())",
         )
         .bind(&default_handle)
         .bind(person.id)

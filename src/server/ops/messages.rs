@@ -53,8 +53,7 @@ pub async fn post(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(&req.text);
-        let resolved =
-            routing::resolve_and_record(state, Some(caller.agent_id), raw_to, intent).await?;
+        let resolved = routing::resolve_and_record(state, Some(caller), raw_to, intent).await?;
         if resolved.response.outcome == RouteStatus::Unroutable {
             let suggestion = resolved
                 .response
@@ -103,7 +102,8 @@ pub async fn post(
         req.text
     };
 
-    let mut mentions = write::resolve_mentions(&state.db, &final_text).await?;
+    let mut mentions =
+        write::resolve_mentions(&state.db, &final_text, caller.partner_org_id).await?;
     if let Some(target_id) = routed_agent_id
         && !mentions.agent_ids.contains(&target_id)
     {

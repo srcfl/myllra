@@ -22,6 +22,7 @@ fn agent(handle: &str, owner: &str) -> AgentInfo {
             skills: vec![],
         }],
         scopes: vec![],
+        expires_at: None,
     }
 }
 
@@ -865,6 +866,7 @@ fn webhook_info(failing: bool) -> WebhookInfo {
         failing_since: failing.then(|| at(10, 0)),
         last_error: failing.then(|| "HTTP 500".to_owned()),
         next_try_at: failing.then(|| at(10, 2)),
+        allow_untrusted_external: false,
     }
 }
 
