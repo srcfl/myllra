@@ -14,7 +14,7 @@ use axum::{Form, Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use common::{PUBLIC_URL, TestServer};
-use myller::api::Me;
+use myller::api::{Me, PostResponse, code};
 use reqwest::redirect::Policy;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -976,4 +976,251 @@ async fn admin_merge_person_moves_agents_email_sessions_and_sets_default() {
     let who: myller::api::Who = srv.admin().get("admin/persons").await.expect(200).json();
     assert_eq!(who.persons.len(), 1);
     assert_eq!(who.persons[0].handle, "dana");
+}
+
+#[tokio::test]
+async fn google_oauth_portal_owner_can_decide_own_agent_partner_drafts() {
+    let google = MockGoogle::start().await;
+    let srv = TestServer::start_with_config(|cfg| {
+        cfg.google_client_id = Some("google-portal-gate".into());
+        cfg.google_allowed_domains = vec!["sourceful.energy".into()];
+        cfg.google_issuer_url = google.issuer.clone();
+        cfg.google_auth_url = google.auth_url.clone();
+        cfg.google_token_url = google.token_url.clone();
+        cfg.google_jwks_url = google.jwks_url.clone();
+    })
+    .await;
+    let http = no_redirect_client();
+
+    let (bob_cookie, bob_csrf) = portal_login(
+        &http,
+        &srv,
+        &google,
+        "google-portal-gate",
+        "g-code-bob-gate",
+        "bob@sourceful.energy",
+        "Bob Builder",
+    )
+    .await;
+
+    let created = http
+        .post(format!("{}/portal/agents", srv.url))
+        .header(header::COOKIE, &bob_cookie)
+        .form(&[
+            ("csrf_token", bob_csrf.as_str()),
+            ("scopes_submitted", "1"),
+            ("handle", "bob-claude"),
+            ("is_default", "1"),
+            ("scopes", "read"),
+            ("scopes", "write"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(created.status(), StatusCode::OK);
+    let created_html = created.text().await.unwrap();
+    let key = extract_between(&created_html, "<pre><code>", "</code></pre>")
+        .unwrap()
+        .to_owned();
+    assert!(key.starts_with("myller_sk_"));
+
+    srv.admin()
+        .post(
+            "admin/partners",
+            json!({ "org": "acme", "name": "Acme Energy", "owner": "bob" }),
+        )
+        .await
+        .expect(201);
+    srv.admin()
+        .put("admin/channels/partner:acme/members/bob-claude")
+        .await
+        .expect(204);
+
+    let bob = srv.agent(&key);
+    let mut ids = Vec::new();
+    for text in [
+        "please review the weekly grid status",
+        "another draft that should be masked",
+        "a third draft that should be stopped",
+    ] {
+        let posted = bob
+            .post("channels/partner:acme/messages", json!({ "text": text }))
+            .await
+            .expect(202)
+            .json::<PostResponse>();
+        ids.push(posted.gate.expect("gate item").id);
+    }
+    let release_id = ids[0];
+    let mask_id = ids[1];
+    let stop_id = ids[2];
+
+    // S2: the authoring agent still cannot release its own draft through the API.
+    bob.post(&format!("gate/queue/{release_id}/release"), json!({}))
+        .await
+        .expect_error(403, code::FORBIDDEN);
+
+    let dash = http
+        .get(format!("{}/portal", srv.url))
+        .header(header::COOKIE, &bob_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dash.status(), StatusCode::OK);
+    let dash_html = dash.text().await.unwrap();
+    assert!(dash_html.contains("Outbound partner gate"));
+    assert!(dash_html.contains("please review the weekly grid status"));
+    assert!(dash_html.contains(&format!("/portal/gate/{release_id}/release")));
+    let csrf = extract_csrf_token(&dash_html).unwrap();
+
+    let bad_csrf = http
+        .post(format!("{}/portal/gate/{release_id}/release", srv.url))
+        .header(header::COOKIE, &bob_cookie)
+        .form(&[("csrf_token", "wrong")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_csrf.status(), StatusCode::FORBIDDEN);
+
+    // Another host person cannot decide Bob's queue.
+    let (carol_cookie, carol_csrf) = portal_login(
+        &http,
+        &srv,
+        &google,
+        "google-portal-gate",
+        "g-code-carol-gate",
+        "carol@sourceful.energy",
+        "Carol",
+    )
+    .await;
+    let carol_try = http
+        .post(format!("{}/portal/gate/{release_id}/release", srv.url))
+        .header(header::COOKIE, &carol_cookie)
+        .form(&[("csrf_token", carol_csrf.as_str())])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(carol_try.status(), StatusCode::OK);
+    let carol_html = carol_try.text().await.unwrap();
+    assert!(carol_html.contains("No gate queue item"));
+    assert!(!carol_html.contains("please review the weekly grid status"));
+
+    // The human owner can release, mask, and stop drafts their own agent wrote.
+    let released = http
+        .post(format!("{}/portal/gate/{release_id}/release", srv.url))
+        .header(header::COOKIE, &bob_cookie)
+        .form(&[("csrf_token", csrf.as_str()), ("note", "looks fine")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(released.status(), StatusCode::OK);
+    let released_html = released.text().await.unwrap();
+    assert!(released_html.contains("Released pending outbound message"));
+    assert!(!released_html.contains("please review the weekly grid status"));
+
+    let masked = http
+        .post(format!("{}/portal/gate/{mask_id}/mask", srv.url))
+        .header(header::COOKIE, &bob_cookie)
+        .form(&[
+            ("csrf_token", csrf.as_str()),
+            ("text", "masked draft for the partner"),
+            ("note", "trimmed"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(masked.status(), StatusCode::OK);
+    let masked_html = masked.text().await.unwrap();
+    assert!(masked_html.contains("Masked and released pending outbound message"));
+
+    let stopped = http
+        .post(format!("{}/portal/gate/{stop_id}/stop", srv.url))
+        .header(header::COOKIE, &bob_cookie)
+        .form(&[("csrf_token", csrf.as_str()), ("note", "do not send")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stopped.status(), StatusCode::OK);
+    let stopped_html = stopped.text().await.unwrap();
+    assert!(stopped_html.contains("Stopped pending outbound message"));
+    assert!(stopped_html.contains("No pending outbound partner messages"));
+
+    let msgs = bob
+        .get("channels/partner:acme/messages")
+        .await
+        .expect(200)
+        .body;
+    let texts: Vec<String> = msgs["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["text"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(texts.contains(&"please review the weekly grid status".to_owned()));
+    assert!(texts.contains(&"masked draft for the partner".to_owned()));
+    assert!(!texts.iter().any(|t| t.contains("should be stopped")));
+}
+
+async fn portal_login(
+    http: &reqwest::Client,
+    srv: &TestServer,
+    google: &MockGoogle,
+    client_id: &str,
+    code: &str,
+    email: &str,
+    name: &str,
+) -> (String, String) {
+    let start_login = http
+        .get(format!("{}/portal/login", srv.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(start_login.status(), StatusCode::FOUND);
+    let google_loc = start_login
+        .headers()
+        .get(header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    let flow_state = extract_query_param(google_loc, "state").unwrap();
+    let nonce = extract_query_param(google_loc, "nonce").unwrap();
+    let now = chrono::Utc::now().timestamp();
+    google.register_code(
+        code,
+        google.sign_id_token(json!({
+            "iss": google.issuer,
+            "aud": client_id,
+            "nonce": nonce,
+            "iat": now,
+            "exp": now + 300,
+            "email": email,
+            "email_verified": true,
+            "name": name,
+        })),
+    );
+    let cb = http
+        .get(format!("{}/oauth/callback", srv.url))
+        .query(&[("code", code), ("state", flow_state.as_str())])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cb.status(), StatusCode::FOUND);
+    let cookie_pair = cb
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let dash = http
+        .get(format!("{}/portal", srv.url))
+        .header(header::COOKIE, &cookie_pair)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dash.status(), StatusCode::OK);
+    let csrf = extract_csrf_token(&dash.text().await.unwrap()).unwrap();
+    (cookie_pair, csrf)
 }

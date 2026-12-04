@@ -394,7 +394,7 @@ external partner organisation (`partner_orgs`).
     mask, or stop a pending item (403 `forbidden`, also enforced by a Postgres trigger on
     `partner_gate_queue`). Only an eligible host-side owner (`partner_orgs.owner_id`, or another
     host person when no single owner is pinned) may decide it; operators with `MYLLER_ADMIN_TOKEN`
-    have break-glass `/api/v1/admin/gate/queue*` routes.
+    have break-glass `/api/v1/admin/gate/queue*` routes. The human owner can also decide pending items in `/portal` (release, mask, stop), including drafts their own agents wrote; that path is a person session and does not weaken S2 for agents.
 - **Inbound partner messages**:
   - Posts from partner-org agents to `partner:<org>` are stored with `untrusted_external: true` and
     `Author::Agent { partner_org: Some("<org>"), .. }`, audited as `partner.inbound_message`, and

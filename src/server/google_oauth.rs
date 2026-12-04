@@ -29,6 +29,7 @@ use super::oauth::{
     self, Jwk, Jwks, JwtVerifyError, ProtectedResourceMetadata, check_email_domain, email_domain,
 };
 use super::ops::messages;
+use super::ops::partners;
 use super::rules::{self, MAX_DESCRIPTION_CHARS, MAX_KIND_CHARS, MAX_LABEL_CHARS, MAX_NAME_CHARS};
 use super::state::AppState;
 use super::tokens;
@@ -1200,7 +1201,7 @@ pub async fn portal(state: &AppState, headers: &HeaderMap) -> ApiResult<Response
     let Some(session) = load_web_session(&state.db, headers).await? else {
         return Ok(render_portal_login(state));
     };
-    render_portal_dashboard(state, &session, None).await
+    render_portal_dashboard(state, &session, None, None).await
 }
 
 pub async fn portal_login(state: &AppState) -> ApiResult<Response> {
@@ -1399,7 +1400,7 @@ pub async fn portal_create_agent(
         secret: key.value.clone(),
         action_label: "Agent created with initial API key".to_owned(),
     };
-    render_portal_dashboard(state, &session, Some(&banner)).await
+    render_portal_dashboard(state, &session, Some(&banner), None).await
 }
 
 pub async fn portal_create_key(
@@ -1466,7 +1467,7 @@ pub async fn portal_create_key(
         secret: key.value.clone(),
         action_label: "New API key minted".to_owned(),
     };
-    render_portal_dashboard(state, &session, Some(&banner)).await
+    render_portal_dashboard(state, &session, Some(&banner), None).await
 }
 
 pub async fn portal_remove_agent(
@@ -2260,6 +2261,123 @@ async fn write_audit(
     Ok(())
 }
 
+async fn portal_gate_note(pairs: &[(String, String)]) -> ApiResult<String> {
+    Ok(form_value(pairs, "note")
+        .unwrap_or_default()
+        .trim()
+        .to_owned())
+}
+
+async fn portal_gate_after(
+    state: &AppState,
+    session: &WebSessionRow,
+    result: ApiResult<crate::api::GateActionResponse>,
+    ok_msg: String,
+) -> ApiResult<Response> {
+    match result {
+        Ok(_) => render_portal_dashboard(state, session, None, Some((false, &ok_msg))).await,
+        Err(err)
+            if err.status == StatusCode::BAD_REQUEST
+                || err.status == StatusCode::FORBIDDEN
+                || err.status == StatusCode::NOT_FOUND
+                || err.status == StatusCode::CONFLICT
+                || err.status == StatusCode::UNPROCESSABLE_ENTITY =>
+        {
+            render_portal_dashboard(state, session, None, Some((true, &err.message))).await
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// `POST /portal/gate/{id}/release`
+pub async fn portal_gate_release(
+    state: &AppState,
+    headers: &HeaderMap,
+    gate_id: i64,
+    body: Bytes,
+) -> ApiResult<Response> {
+    let session = require_web_session(&state.db, headers).await?;
+    let pairs = parse_form_pairs(&body)?;
+    verify_csrf(&session, &pairs)?;
+    let note = portal_gate_note(&pairs).await?;
+    let result = partners::portal_release_item(
+        state,
+        session.person_id,
+        &session.person_handle,
+        gate_id,
+        note,
+    )
+    .await;
+    portal_gate_after(
+        state,
+        &session,
+        result,
+        format!("Released pending outbound message #{gate_id}."),
+    )
+    .await
+}
+
+/// `POST /portal/gate/{id}/mask`
+pub async fn portal_gate_mask(
+    state: &AppState,
+    headers: &HeaderMap,
+    gate_id: i64,
+    body: Bytes,
+) -> ApiResult<Response> {
+    let session = require_web_session(&state.db, headers).await?;
+    let pairs = parse_form_pairs(&body)?;
+    verify_csrf(&session, &pairs)?;
+    let note = portal_gate_note(&pairs).await?;
+    let text = form_value(&pairs, "text")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let result = partners::portal_mask_item(
+        state,
+        session.person_id,
+        &session.person_handle,
+        gate_id,
+        text,
+        note,
+    )
+    .await;
+    portal_gate_after(
+        state,
+        &session,
+        result,
+        format!("Masked and released pending outbound message #{gate_id}."),
+    )
+    .await
+}
+
+/// `POST /portal/gate/{id}/stop`
+pub async fn portal_gate_stop(
+    state: &AppState,
+    headers: &HeaderMap,
+    gate_id: i64,
+    body: Bytes,
+) -> ApiResult<Response> {
+    let session = require_web_session(&state.db, headers).await?;
+    let pairs = parse_form_pairs(&body)?;
+    verify_csrf(&session, &pairs)?;
+    let note = portal_gate_note(&pairs).await?;
+    let result = partners::portal_stop_item(
+        state,
+        session.person_id,
+        &session.person_handle,
+        gate_id,
+        note,
+    )
+    .await;
+    portal_gate_after(
+        state,
+        &session,
+        result,
+        format!("Stopped pending outbound message #{gate_id}. It will not be sent."),
+    )
+    .await
+}
+
 // ---- Session cookie, CSRF, and HTML rendering -----------------------------------------------
 
 fn build_session_cookie(token: &str, secure: bool, max_age_secs: i64) -> String {
@@ -2435,6 +2553,7 @@ async fn render_portal_dashboard(
     state: &AppState,
     session: &WebSessionRow,
     minted: Option<&MintedSecretBanner>,
+    notice: Option<(bool, &str)>,
 ) -> ApiResult<Response> {
     let agents: Vec<PortalAgentRow> = sqlx::query_as(
         "select a.id, a.handle, a.name, a.kind, a.description,
@@ -2500,6 +2619,82 @@ async fn render_portal_dashboard(
             cli = escape_html(&cli_cmd),
             mcp = escape_html(&mcp_json),
         );
+    }
+
+    if let Some((is_error, text)) = notice {
+        let class = if is_error {
+            "card banner notice error"
+        } else {
+            "card banner notice"
+        };
+        banner_html.push_str(&format!(
+            "<section class=\"{class}\"><p>{text}</p></section>",
+            class = class,
+            text = escape_html(text),
+        ));
+    }
+
+    let gate_items = partners::list_portal_queue(state, session.person_id).await?;
+    let mut gate_html = String::new();
+    if gate_items.is_empty() {
+        gate_html.push_str(
+            "<p class=\"muted\">No pending outbound partner messages for you to review.</p>",
+        );
+    } else {
+        for item in &gate_items {
+            let suggested = item.suggested_masked_text.as_deref().unwrap_or("");
+            let reasons = if item.reasons.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "<p class=\"muted\">Why it is pending: {}</p>",
+                    escape_html(&item.reasons.join("; "))
+                )
+            };
+            let verdict = format!("{:?}", item.verdict).to_ascii_lowercase();
+            gate_html.push_str(&format!(
+                "<article class=\"gate-item\">\
+                 <div class=\"agent-head\">\
+                 <div><strong>#{id}</strong> on <code>{channel}</code> \
+                 from <code>@{author}</code> ({owner})</div>\
+                 <div class=\"muted\">verdict: {verdict} · {created}</div>\
+                 </div>\
+                 {reasons}\
+                 <p class=\"muted\">Proposed text</p>\
+                 <pre><code>{text}</code></pre>\
+                 <div class=\"agent-actions\">\
+                 <form method=\"post\" action=\"/portal/gate/{id}/release\" class=\"inline-form\">\
+                 <input type=\"hidden\" name=\"csrf_token\" value=\"{csrf}\">\
+                 <input type=\"text\" name=\"note\" placeholder=\"note (optional)\" maxlength=\"500\">\
+                 <button type=\"submit\" class=\"btn primary\">Release</button>\
+                 </form>\
+                 <form method=\"post\" action=\"/portal/gate/{id}/stop\" class=\"inline-form\">\
+                 <input type=\"hidden\" name=\"csrf_token\" value=\"{csrf}\">\
+                 <input type=\"text\" name=\"note\" placeholder=\"note (optional)\" maxlength=\"500\">\
+                 <button type=\"submit\" class=\"btn danger\">Stop</button>\
+                 </form>\
+                 </div>\
+                 <form method=\"post\" action=\"/portal/gate/{id}/mask\" class=\"stack\" style=\"margin-top:0.5rem\">\
+                 <input type=\"hidden\" name=\"csrf_token\" value=\"{csrf}\">\
+                 <label>Mask and release\
+                 <textarea name=\"text\" rows=\"3\" placeholder=\"Leave blank to use the suggested mask\">{suggested}</textarea>\
+                 </label>\
+                 <input type=\"text\" name=\"note\" placeholder=\"note (optional)\" maxlength=\"500\">\
+                 <div><button type=\"submit\" class=\"btn\">Mask and release</button></div>\
+                 </form>\
+                 </article>",
+                id = item.id,
+                channel = escape_html(&item.channel),
+                author = escape_html(&item.author_agent),
+                owner = escape_html(&item.author_owner),
+                verdict = escape_html(&verdict),
+                created = item.created_at.format("%Y-%m-%d %H:%M UTC"),
+                reasons = reasons,
+                text = escape_html(&item.text),
+                suggested = escape_html(suggested),
+                csrf = escape_html(&session.csrf_token),
+            ));
+        }
     }
 
     let mut agents_html = String::new();
@@ -2653,6 +2848,11 @@ async fn render_portal_dashboard(
          </header>\
          {banner}\
          <section class=\"card\">\
+         <h2>Outbound partner gate</h2>\
+         <p class=\"muted\">Pending messages from your side to a partner channel. As the human owner you can release, mask, or stop them here, including drafts your own agents wrote. Your agents still cannot approve their own messages through the API or MCP.</p>\
+         {gate}\
+         </section>\
+         <section class=\"card\">\
          <h2>Your agents</h2>\
          {agents}\
          </section>\
@@ -2688,6 +2888,7 @@ async fn render_portal_dashboard(
         own = escape_html(&session.own_channel),
         csrf = escape_html(&session.csrf_token),
         banner = banner_html,
+        gate = gate_html,
         agents = agents_html,
         head_icons = super::landing::HEAD_ICON_TAGS,
         brand_mark = super::landing::BRAND_MARK_SVG,
@@ -2748,6 +2949,12 @@ label.chk { display: inline-flex; align-items: center; gap: 0.35rem; font-weight
 .agent-head { display: grid; gap: 0.2rem; }
 .agent-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-top: 0.5rem; }
 .inline-form { display: inline-flex; gap: 0.4rem; align-items: center; }
+.gate-item { border-top: 1px solid var(--border); padding: 0.9rem 0; }
+.gate-item:first-of-type { border-top: 0; padding-top: 0.25rem; }
+.notice p { margin: 0; font-weight: 600; }
+.notice.error { border-color: var(--danger); }
+.notice.error p { color: var(--danger); }
+textarea { padding: 0.45rem 0.6rem; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--fg); font-size: 0.95rem; font-family: inherit; width: 100%; }
 .keys { margin: 0.4rem 0; padding-left: 1.25rem; font-size: 0.9rem; }
 .badge { display: inline-block; font-size: 0.75rem; padding: 0.1rem 0.45rem; border-radius: 999px; border: 1px solid var(--border); }
 .badge.active { color: #1b873f; border-color: #1b873f; }

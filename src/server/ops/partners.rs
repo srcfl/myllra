@@ -1119,7 +1119,11 @@ pub async fn release_item(
         &state.db,
         tx,
         locked,
-        Some((caller.agent_id, &caller.handle, &caller.owner_handle)),
+        GateDecider::Agent {
+            id: caller.agent_id,
+            handle: &caller.handle,
+            owner: &caller.owner_handle,
+        },
         note,
     )
     .await
@@ -1145,7 +1149,11 @@ pub async fn mask_item(
         tx,
         locked,
         req.text,
-        Some((caller.agent_id, &caller.handle, &caller.owner_handle)),
+        GateDecider::Agent {
+            id: caller.agent_id,
+            handle: &caller.handle,
+            owner: &caller.owner_handle,
+        },
         note,
     )
     .await
@@ -1169,7 +1177,11 @@ pub async fn stop_item(
     finish_stop(
         tx,
         locked,
-        Some((caller.agent_id, &caller.handle, &caller.owner_handle)),
+        GateDecider::Agent {
+            id: caller.agent_id,
+            handle: &caller.handle,
+            owner: &caller.owner_handle,
+        },
         note,
     )
     .await
@@ -1234,7 +1246,7 @@ pub async fn admin_release_item(
 
     let mut tx = state.db.begin().await?;
     let locked = lock_pending_for_admin(&mut tx, gate_id).await?;
-    finish_release(&state.db, tx, locked, None, note).await
+    finish_release(&state.db, tx, locked, GateDecider::Admin, note).await
 }
 
 /// `POST /api/v1/admin/gate/queue/{id}/mask`: break-glass admin mask-and-release.
@@ -1250,7 +1262,7 @@ pub async fn admin_mask_item(
 
     let mut tx = state.db.begin().await?;
     let locked = lock_pending_for_admin(&mut tx, gate_id).await?;
-    finish_mask(&state.db, tx, locked, req.text, None, note).await
+    finish_mask(&state.db, tx, locked, req.text, GateDecider::Admin, note).await
 }
 
 /// `POST /api/v1/admin/gate/queue/{id}/stop`: break-glass admin stop.
@@ -1266,14 +1278,191 @@ pub async fn admin_stop_item(
 
     let mut tx = state.db.begin().await?;
     let locked = lock_pending_for_admin(&mut tx, gate_id).await?;
-    finish_stop(tx, locked, None, note).await
+    finish_stop(tx, locked, GateDecider::Admin, note).await
+}
+
+/// Pending items a human owner may decide in `/portal`: every pending item for a
+/// partner org they own, or — when no owner is pinned — drafts authored by their
+/// own agents. Partner-org persons see nothing. This path is what lets a human
+/// approve their agents' drafts without weakening S2 for agent API/MCP callers.
+pub async fn list_portal_queue(state: &AppState, person_id: i64) -> ApiResult<Vec<GateItem>> {
+    if person_is_partner(state, person_id).await? {
+        return Ok(Vec::new());
+    }
+    let sql = format!(
+        "{GATE_SELECT}
+          where q.status = 'pending'
+            and (po.owner_id = $1 or (po.owner_id is null and q.author_owner_id = $1))
+          order by q.id asc
+          limit 200"
+    );
+    let rows: Vec<GateRow> = sqlx::query_as(&sql)
+        .bind(person_id)
+        .fetch_all(&state.db)
+        .await?;
+    Ok(rows.into_iter().map(GateRow::into_item).collect())
+}
+
+/// `/portal` release of a pending item by the human owner (S2 does not apply to persons).
+pub async fn portal_release_item(
+    state: &AppState,
+    person_id: i64,
+    person_handle: &str,
+    gate_id: i64,
+    note: String,
+) -> ApiResult<GateActionResponse> {
+    rules::bounded_text(&note, MAX_GATE_NOTE_CHARS, "note", false)?;
+    refuse_secrets(&note)?;
+    let mut tx = state.db.begin().await?;
+    let locked = lock_approvable_pending_for_person(&mut tx, person_id, gate_id).await?;
+    finish_release(
+        &state.db,
+        tx,
+        locked,
+        GateDecider::Portal { person_handle },
+        note,
+    )
+    .await
+}
+
+/// `/portal` mask-and-release of a pending item by the human owner.
+pub async fn portal_mask_item(
+    state: &AppState,
+    person_id: i64,
+    person_handle: &str,
+    gate_id: i64,
+    text: Option<String>,
+    note: String,
+) -> ApiResult<GateActionResponse> {
+    rules::bounded_text(&note, MAX_GATE_NOTE_CHARS, "note", false)?;
+    refuse_secrets(&note)?;
+    let mut tx = state.db.begin().await?;
+    let locked = lock_approvable_pending_for_person(&mut tx, person_id, gate_id).await?;
+    finish_mask(
+        &state.db,
+        tx,
+        locked,
+        text,
+        GateDecider::Portal { person_handle },
+        note,
+    )
+    .await
+}
+
+/// `/portal` stop of a pending item by the human owner.
+pub async fn portal_stop_item(
+    state: &AppState,
+    person_id: i64,
+    person_handle: &str,
+    gate_id: i64,
+    note: String,
+) -> ApiResult<GateActionResponse> {
+    rules::bounded_text(&note, MAX_GATE_NOTE_CHARS, "note", false)?;
+    refuse_secrets(&note)?;
+    let mut tx = state.db.begin().await?;
+    let locked = lock_approvable_pending_for_person(&mut tx, person_id, gate_id).await?;
+    finish_stop(tx, locked, GateDecider::Portal { person_handle }, note).await
+}
+
+async fn person_is_partner(state: &AppState, person_id: i64) -> ApiResult<bool> {
+    let partner_org_id: Option<Option<i64>> = sqlx::query_scalar(
+        "select partner_org_id from persons where id = $1 and removed_at is null",
+    )
+    .bind(person_id)
+    .fetch_optional(&state.db)
+    .await?;
+    Ok(partner_org_id.flatten().is_some())
+}
+
+fn portal_person_can_decide(person_id: i64, row: &GateRow) -> bool {
+    match row.partner_owner_id {
+        Some(owner_id) => owner_id == person_id,
+        None => row.author_owner_id == person_id,
+    }
+}
+
+async fn lock_approvable_pending_for_person(
+    tx: &mut PgConnection,
+    person_id: i64,
+    gate_id: i64,
+) -> ApiResult<GateRow> {
+    let is_partner: Option<i64> = sqlx::query_scalar(
+        "select partner_org_id from persons where id = $1 and removed_at is null",
+    )
+    .bind(person_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .flatten();
+    if is_partner.is_some() {
+        return Err(ApiError::forbidden(
+            "Partner organisation persons cannot decide the host outbound gate queue.",
+        ));
+    }
+    let exists: Option<i64> =
+        sqlx::query_scalar("select id from partner_gate_queue where id = $1 for update")
+            .bind(gate_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if exists.is_none() {
+        return Err(ApiError::not_found(format!(
+            "No gate queue item {gate_id} that you own."
+        )));
+    }
+    let row = gate_row_by_id(tx, gate_id)
+        .await?
+        .ok_or_else(ApiError::internal)?;
+    if !portal_person_can_decide(person_id, &row) {
+        return Err(ApiError::not_found(format!(
+            "No gate queue item {gate_id} that you own."
+        )));
+    }
+    if row.status != "pending" {
+        return Err(ApiError::conflict(format!(
+            "Gate queue item {gate_id} is already {}; only pending items can be decided.",
+            row.status
+        )));
+    }
+    Ok(row)
+}
+
+/// Who decided a pending outbound item. Agents remain subject to S2 (no self-approval).
+/// A human owner at `/portal` is not an agent, so they may decide drafts their own
+/// agents authored. Admin break-glass and portal decisions leave `decided_by_agent_id`
+/// unset, which the `partner_gate_queue_guard` trigger treats as allowed.
+enum GateDecider<'a> {
+    Agent {
+        id: i64,
+        handle: &'a str,
+        owner: &'a str,
+    },
+    Admin,
+    Portal {
+        person_handle: &'a str,
+    },
+}
+
+impl GateDecider<'_> {
+    fn agent_id(&self) -> Option<i64> {
+        match self {
+            Self::Agent { id, .. } => Some(*id),
+            Self::Admin | Self::Portal { .. } => None,
+        }
+    }
+
+    fn audit_names(&self) -> (&str, &str) {
+        match self {
+            Self::Agent { handle, owner, .. } => (*handle, *owner),
+            Self::Admin => ("admin", "admin"),
+            Self::Portal { person_handle } => ("portal", *person_handle),
+        }
+    }
 }
 
 async fn finish_release(
     pool: &sqlx::PgPool,
     mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
     locked: GateRow,
-    decider: Option<(i64, &str, &str)>,
+    decider: GateDecider<'_>,
     note: String,
 ) -> ApiResult<GateActionResponse> {
     let gate_id = locked.id;
@@ -1314,15 +1503,12 @@ async fn finish_release(
     )
     .bind(gate_id)
     .bind(msg_id)
-    .bind(decider.map(|(id, _, _)| id))
+    .bind(decider.agent_id())
     .bind(&note)
     .execute(&mut *tx)
     .await?;
 
-    let (decided_by, decided_by_owner) = match decider {
-        Some((_, handle, owner)) => (handle, owner),
-        None => ("admin", "admin"),
-    };
+    let (decided_by, decided_by_owner) = decider.audit_names();
     write_audit(
         &mut tx,
         "gate.released",
@@ -1358,7 +1544,7 @@ async fn finish_mask(
     mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
     locked: GateRow,
     override_text: Option<String>,
-    decider: Option<(i64, &str, &str)>,
+    decider: GateDecider<'_>,
     note: String,
 ) -> ApiResult<GateActionResponse> {
     let gate_id = locked.id;
@@ -1415,15 +1601,12 @@ async fn finish_mask(
     .bind(gate_id)
     .bind(&masked_text)
     .bind(msg_id)
-    .bind(decider.map(|(id, _, _)| id))
+    .bind(decider.agent_id())
     .bind(&note)
     .execute(&mut *tx)
     .await?;
 
-    let (decided_by, decided_by_owner) = match decider {
-        Some((_, handle, owner)) => (handle, owner),
-        None => ("admin", "admin"),
-    };
+    let (decided_by, decided_by_owner) = decider.audit_names();
     write_audit(
         &mut tx,
         "gate.masked",
@@ -1458,7 +1641,7 @@ async fn finish_mask(
 async fn finish_stop(
     mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
     locked: GateRow,
-    decider: Option<(i64, &str, &str)>,
+    decider: GateDecider<'_>,
     note: String,
 ) -> ApiResult<GateActionResponse> {
     let gate_id = locked.id;
@@ -1471,15 +1654,12 @@ async fn finish_stop(
           where id = $1",
     )
     .bind(gate_id)
-    .bind(decider.map(|(id, _, _)| id))
+    .bind(decider.agent_id())
     .bind(&note)
     .execute(&mut *tx)
     .await?;
 
-    let (decided_by, decided_by_owner) = match decider {
-        Some((_, handle, owner)) => (handle, owner),
-        None => ("admin", "admin"),
-    };
+    let (decided_by, decided_by_owner) = decider.audit_names();
     write_audit(
         &mut tx,
         "gate.stopped",
