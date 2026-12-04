@@ -4,19 +4,23 @@
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
-use crate::api::{AgentInfo, Me, PersonInfo, SessionInfo, Skill, Who, WhoQuery};
+use crate::api::{
+    AgentInfo, AgentResponse, Me, PersonInfo, SessionInfo, Skill, UpdateAgentProfileRequest, Who,
+    WhoQuery,
+};
 
 use super::super::auth::Caller;
-use super::super::error::ApiResult;
-use super::super::rules;
+use super::super::error::{ApiError, ApiResult};
+use super::super::rules::{self, MAX_DESCRIPTION_CHARS};
 use super::super::state::AppState;
-use super::{claims, skills};
+use super::{claims, messages, skills};
 
 #[derive(sqlx::FromRow)]
 struct PersonRow {
     id: i64,
     handle: String,
     name: String,
+    default_agent_id: Option<i64>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -25,6 +29,7 @@ struct AgentRow {
     handle: String,
     name: String,
     kind: String,
+    description: String,
     owner_id: i64,
     owner: String,
     last_seen_at: Option<DateTime<Utc>>,
@@ -54,15 +59,15 @@ async fn persons(
     skill: Option<&str>,
 ) -> ApiResult<Vec<PersonInfo>> {
     let persons_fut = sqlx::query_as::<_, PersonRow>(
-        "select id, handle, name from persons
+        "select id, handle, name, default_agent_id from persons
           where removed_at is null and ($1::bigint is null or id = $1)
           order by handle",
     )
     .bind(only)
     .fetch_all(db);
     let agents_fut = sqlx::query_as::<_, AgentRow>(
-        "select a.id, a.handle, a.name, a.kind, a.owner_id, p.handle as owner, a.last_seen_at,
-                a.scopes
+        "select a.id, a.handle, a.name, a.kind, a.description, a.owner_id, p.handle as owner,
+                a.last_seen_at, a.scopes
            from agents a join persons p on p.id = a.owner_id
           where a.removed_at is null and p.removed_at is null
             and ($1::bigint is null or a.owner_id = $1)
@@ -106,7 +111,12 @@ async fn persons(
     let mut out = Vec::new();
     for p in persons {
         let mut person_agents = Vec::new();
+        let mut default_agent = None;
         for a in agents.iter().filter(|a| a.owner_id == p.id) {
+            let is_default = p.default_agent_id == Some(a.id);
+            if is_default {
+                default_agent = Some(a.handle.clone());
+            }
             let agent_sessions: Vec<SessionInfo> = sessions
                 .iter()
                 .filter(|s| s.agent_id == a.id)
@@ -120,6 +130,8 @@ async fn persons(
                 handle: a.handle.clone(),
                 name: a.name.clone(),
                 kind: a.kind.clone(),
+                description: a.description.clone(),
+                is_default,
                 owner: a.owner.clone(),
                 last_seen_at: a.last_seen_at,
                 sessions: agent_sessions,
@@ -132,10 +144,19 @@ async fn persons(
         out.push(PersonInfo {
             handle: p.handle,
             name: p.name,
+            default_agent,
             agents: person_agents,
         });
     }
     Ok(out)
+}
+
+pub async fn person_by_id(state: &AppState, person_id: i64) -> ApiResult<PersonInfo> {
+    persons(&state.db, Some(person_id), None)
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(ApiError::internal)
 }
 
 /// `GET /api/v1/who`, and the admin's list of persons.
@@ -184,6 +205,7 @@ pub async fn me(state: &AppState, caller: &Caller) -> ApiResult<Me> {
     let owner = owner_list.into_iter().next().unwrap_or_else(|| PersonInfo {
         handle: caller.owner_handle.clone(),
         name: caller.owner_name.clone(),
+        default_agent: None,
         agents: Vec::new(),
     });
     let agent = owner
@@ -195,6 +217,8 @@ pub async fn me(state: &AppState, caller: &Caller) -> ApiResult<Me> {
             handle: caller.handle.clone(),
             name: caller.name.clone(),
             kind: caller.kind.clone(),
+            description: String::new(),
+            is_default: false,
             owner: caller.owner_handle.clone(),
             last_seen_at: None,
             sessions: Vec::new(),
@@ -210,4 +234,28 @@ pub async fn me(state: &AppState, caller: &Caller) -> ApiResult<Me> {
         open_asks,
         skills,
     })
+}
+
+/// `PATCH /api/v1/me/profile`: updates this agent's routing description.
+pub async fn update_profile(
+    state: &AppState,
+    caller: &Caller,
+    req: UpdateAgentProfileRequest,
+) -> ApiResult<AgentResponse> {
+    caller.require_scope("write")?;
+    let trimmed = req.description.trim();
+    rules::bounded_text(trimmed, MAX_DESCRIPTION_CHARS, "description", false)?;
+    messages::refuse_secrets(trimmed)?;
+    sqlx::query("update agents set description = $1 where id = $2 and removed_at is null")
+        .bind(trimmed)
+        .bind(caller.agent_id)
+        .execute(&state.db)
+        .await?;
+    let owner = person_by_id(state, caller.owner_id).await?;
+    let agent = owner
+        .agents
+        .into_iter()
+        .find(|a| a.handle == caller.handle)
+        .ok_or_else(ApiError::internal)?;
+    Ok(AgentResponse { agent })
 }

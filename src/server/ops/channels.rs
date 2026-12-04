@@ -4,11 +4,12 @@ use chrono::{DateTime, Utc};
 
 use crate::api::{
     ChannelInfo, ChannelKind, ChannelResponse, ChannelsResponse, CreateChannelRequest,
+    UpdateChannelRequest,
 };
 
 use super::super::auth::Caller;
 use super::super::error::{ApiError, ApiResult, is_unique_violation};
-use super::super::rules::{self, MAX_TOPIC_CHARS};
+use super::super::rules;
 use super::super::state::AppState;
 use super::{access, messages};
 
@@ -66,7 +67,7 @@ pub async fn create(
     caller.require_scope("channels")?;
     rules::team_channel_name(&req.name)?;
     let topic = req.topic.unwrap_or_default();
-    rules::bounded_text(&topic, MAX_TOPIC_CHARS, "topic", false)?;
+    rules::topic(&topic)?;
     messages::refuse_secrets(&topic)?;
     state
         .channel_creates
@@ -115,6 +116,69 @@ pub async fn create(
             last_message_id: None,
             last_message_at: None,
             restricted: req.restricted,
+        },
+    })
+}
+
+/// `PATCH /api/v1/channels/{channel}`: updates a team channel's topic and logs it to `audit_log`.
+pub async fn update_topic(
+    state: &AppState,
+    caller: &Caller,
+    name: &str,
+    req: UpdateChannelRequest,
+) -> ApiResult<ChannelResponse> {
+    caller.require_scope("channels")?;
+    let ch = access::channel(state, caller, name).await?;
+    if ch.kind != ChannelKind::Team {
+        return Err(ApiError::invalid(
+            "Only team channels have an editable topic.",
+        ));
+    }
+    rules::topic(&req.topic)?;
+    messages::refuse_secrets(&req.topic)?;
+
+    let mut tx = state.db.begin().await?;
+    sqlx::query("update channels set topic = $2 where id = $1")
+        .bind(ch.id)
+        .bind(&req.topic)
+        .execute(&mut *tx)
+        .await?;
+    let row: ChannelRow = sqlx::query_as(
+        "select c.name, c.kind, c.topic,
+                agent_follows($2, c.id, c.kind) as following,
+                last.id as last_message_id, last.created_at as last_message_at,
+                c.restricted
+           from channels c
+           left join lateral (select m.id, m.created_at from messages m
+                               where m.channel_id = c.id
+                               order by m.id desc limit 1) last on true
+          where c.id = $1",
+    )
+    .bind(ch.id)
+    .bind(caller.agent_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query("insert into audit_log (action, target, detail) values ($1, $2, $3)")
+        .bind("channel.topic_updated")
+        .bind(&row.name)
+        .bind(serde_json::json!({
+            "agent": caller.handle,
+            "owner": caller.owner_handle,
+            "topic": &req.topic,
+        }))
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+
+    Ok(ChannelResponse {
+        channel: ChannelInfo {
+            kind: access::kind_of(&row.kind),
+            name: row.name,
+            topic: row.topic,
+            following: row.following,
+            last_message_id: row.last_message_id,
+            last_message_at: row.last_message_at,
+            restricted: row.restricted,
         },
     })
 }

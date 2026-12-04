@@ -172,6 +172,9 @@ pub struct Metrics {
     pub auth_rate_limited: AtomicU64,
     pub webhook_deliveries: AtomicU64,
     pub webhook_failures: AtomicU64,
+    pub routing_matched: AtomicU64,
+    pub routing_fallback: AtomicU64,
+    pub routing_unroutable: AtomicU64,
 }
 
 /// Rounds up, and never answers 0: a `Retry-After: 0` invites a retry that fails again.

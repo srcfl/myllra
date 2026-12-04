@@ -1,13 +1,17 @@
 //! Posting and reading messages.
 
-use crate::api::{MessageResponse, MessagesResponse, PostRequest, PostResponse, ReadQuery};
+use crate::api::{
+    MessageResponse, MessagesResponse, PostRequest, PostResponse, ReadQuery, RouteStatus,
+};
 
 use super::super::auth::Caller;
 use super::super::error::{ApiError, ApiResult};
+use super::super::mentions;
 use super::super::state::AppState;
 use super::super::{rules, secrets};
 use super::access;
 use super::render::{self, MESSAGE_SELECT, MessageRow};
+use super::routing;
 use super::write::{self, NewAuthor, NewMessage};
 
 /// The most replies `GET /api/v1/messages/{id}` returns.
@@ -32,7 +36,72 @@ pub async fn post(
         .agent_posts
         .hit(caller.agent_id)
         .map_err(ApiError::rate_limited)?;
-    let mentions = write::resolve_mentions(&state.db, &req.text).await?;
+
+    let mut routing_outcome = None;
+    let mut routed_agent_id = None;
+    let final_text = if let Some(raw_to) = req.to_person.as_deref() {
+        let intent = req
+            .intent
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&req.text);
+        let resolved =
+            routing::resolve_and_record(state, Some(caller.agent_id), raw_to, intent).await?;
+        if resolved.response.outcome == RouteStatus::Unroutable {
+            let suggestion = resolved
+                .response
+                .suggestion
+                .as_deref()
+                .map(|s| format!(" {s}"))
+                .unwrap_or_default();
+            return Err(ApiError::not_found(format!(
+                "{}{suggestion}",
+                resolved.response.reason
+            )));
+        }
+        let target_id = resolved.target_agent_id.ok_or_else(ApiError::internal)?;
+        let target_handle = resolved
+            .response
+            .target_agent
+            .as_deref()
+            .ok_or_else(ApiError::internal)?;
+        let already_mentioned = mentions::parse(&req.text)
+            .iter()
+            .any(|h| h == target_handle);
+        let assembled = if already_mentioned {
+            req.text
+        } else {
+            match resolved.response.outcome {
+                RouteStatus::Matched => format!("@{target_handle} {}", req.text),
+                RouteStatus::FallbackDefault | RouteStatus::AmbiguousFallback => {
+                    let person_label = resolved
+                        .response
+                        .person
+                        .as_deref()
+                        .unwrap_or_else(|| raw_to.trim().trim_start_matches('@'));
+                    let reason_plain = resolved.response.reason.replace('@', "");
+                    format!(
+                        "@{target_handle} [routed via default for person {person_label}: {reason_plain}] {}",
+                        req.text
+                    )
+                }
+                RouteStatus::Unroutable => unreachable!(),
+            }
+        };
+        routed_agent_id = Some(target_id);
+        routing_outcome = Some(resolved.response);
+        rules::cut(assembled)
+    } else {
+        req.text
+    };
+
+    let mut mentions = write::resolve_mentions(&state.db, &final_text).await?;
+    if let Some(target_id) = routed_agent_id
+        && !mentions.agent_ids.contains(&target_id)
+    {
+        mentions.agent_ids.push(target_id);
+    }
     let unknown_mentions = mentions.unknown.clone();
     let new = NewMessage {
         channel_id: ch.id,
@@ -40,7 +109,7 @@ pub async fn post(
             agent_id: caller.agent_id,
             session: caller.session.clone(),
         },
-        text: req.text,
+        text: final_text,
         reply_to: req.reply_to,
         ask: req.ask,
         mentions,
@@ -71,6 +140,7 @@ pub async fn post(
         message,
         unknown_mentions,
         duplicate,
+        routing: routing_outcome,
     })
 }
 

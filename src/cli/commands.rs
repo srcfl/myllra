@@ -5,15 +5,17 @@ use std::io::{IsTerminal, Read};
 use std::time::Duration;
 
 use crate::api::{
-    ClaimRequest, CreateChannelRequest, CreateHookRequest, CreateWebhookRequest, DoneRequest,
-    MAX_CLAIM_SECONDS, MIN_CLAIM_SECONDS, OpenQuery, PostRequest, ReadQuery, SetSkillRequest,
+    Author, ClaimRequest, CreateChannelRequest, CreateHookRequest, CreateWebhookRequest,
+    DoneRequest, MAX_CLAIM_SECONDS, MIN_CLAIM_SECONDS, Message, OpenQuery, PostRequest, ReadQuery,
+    RouteQuery, RouteStatus, RoutingFeedbackQuery, SetSkillRequest, UpdateAgentProfileRequest,
     WhoQuery,
 };
 use crate::cli::client::Client;
 use crate::cli::config::{self, Env};
 use crate::cli::{
-    ClaimArgs, DoneArgs, Fail, FollowArgs, Global, HookCommand, Outcome, PostArgs, ReadArgs,
-    Result, SkillCommand, WebhookCommand, WhoArgs, emit, note, render, show_done, show_reply,
+    ClaimArgs, DoneArgs, ExportArgs, ExportFormat, Fail, FollowArgs, Global, HookCommand,
+    LoginArgs, Outcome, PostArgs, ProfileArgs, ReadArgs, Result, RouteArgs, SkillCommand,
+    WebhookCommand, WhoArgs, emit, emit_json, note, oauth, render, show_done, show_reply,
 };
 
 /// The pause before `post` tries a failed send again.
@@ -27,11 +29,19 @@ pub(crate) fn agent_client(global: &Global, env: Env<'_>) -> Result<Client> {
     Ok(Client::new(&target.url, &target.token, &session)?)
 }
 
-pub(crate) async fn login(global: &Global, env: Env<'_>) -> Result<Outcome> {
+pub(crate) async fn login(global: &Global, env: Env<'_>, args: LoginArgs) -> Result<Outcome> {
     let url = config::login_url(global.url.as_deref(), env).map_err(Fail)?;
-    let key = match global.key.as_deref().filter(|k| !k.is_empty()) {
-        Some(key) => key.to_owned(),
-        None => read_key()?,
+    let key = if args.oauth {
+        if global.key.as_deref().is_some_and(|k| !k.is_empty()) {
+            return Err(Fail("--oauth cannot be used together with --key".into()));
+        }
+        let tokens = oauth::login(&url, args.no_browser).await?;
+        tokens.access_token.as_str().to_owned()
+    } else {
+        match global.key.as_deref().filter(|k| !k.is_empty()) {
+            Some(key) => key.to_owned(),
+            None => read_key()?,
+        }
     };
     let session = config::session(global.session.as_deref(), env);
     let me = Client::new(&url, &key, &session)?.me().await?;
@@ -83,6 +93,48 @@ fn read_key() -> Result<String> {
 pub(crate) async fn me(global: &Global, env: Env<'_>) -> Result<Outcome> {
     let reply = agent_client(global, env)?.me().await;
     show_reply(global, reply, render::me)
+}
+
+pub(crate) async fn profile(global: &Global, env: Env<'_>, args: ProfileArgs) -> Result<Outcome> {
+    let request = UpdateAgentProfileRequest {
+        description: args.description,
+    };
+    let reply = agent_client(global, env)?.update_profile(&request).await;
+    show_reply(global, reply, |r| {
+        if r.agent.description.is_empty() {
+            format!(
+                "cleared description of {}\n",
+                render::clean_line(&r.agent.handle)
+            )
+        } else {
+            format!(
+                "updated {}: {}\n",
+                render::clean_line(&r.agent.handle),
+                render::clean_line(&r.agent.description)
+            )
+        }
+    })
+}
+
+pub(crate) async fn route(global: &Global, env: Env<'_>, args: RouteArgs) -> Result<Outcome> {
+    let client = agent_client(global, env)?;
+    if args.feedback {
+        let query = RoutingFeedbackQuery {
+            limit: args.limit,
+            outcome: args.outcome,
+        };
+        let reply = client.routing_feedback(&query).await;
+        return show_reply(global, reply, |r| render::routing_feedback(&r.events));
+    }
+    let to = args
+        .to
+        .ok_or_else(|| Fail("pass a person to route to, or --feedback".into()))?;
+    let query = RouteQuery {
+        to,
+        intent: args.intent,
+    };
+    let reply = client.route(&query).await;
+    show_reply(global, reply, render::route)
 }
 
 pub(crate) async fn who(global: &Global, env: Env<'_>, args: WhoArgs) -> Result<Outcome> {
@@ -140,6 +192,26 @@ pub(crate) async fn channel_add(
     })
 }
 
+pub(crate) async fn channel_topic(
+    global: &Global,
+    env: Env<'_>,
+    channel: String,
+    topic: String,
+) -> Result<Outcome> {
+    let reply = agent_client(global, env)?
+        .update_channel_topic(&channel, &topic)
+        .await;
+    show_reply(global, reply, |r| {
+        let name = render::clean_line(&r.channel.name);
+        let topic = render::clean_line(&r.channel.topic);
+        if topic.is_empty() {
+            format!("cleared topic of #{name}\n")
+        } else {
+            format!("updated topic of #{name}: {topic}\n")
+        }
+    })
+}
+
 pub(crate) async fn follow(
     global: &Global,
     env: Env<'_>,
@@ -179,6 +251,8 @@ pub(crate) async fn post(global: &Global, env: Env<'_>, args: PostArgs) -> Resul
         ask: args.ask,
         // The same id on the second try lets the server spot a post it already stored.
         client_id: Some(format!("{:032x}", rand::random::<u128>())),
+        to_person: args.to_person,
+        intent: args.intent,
     };
     let reply = match client.post(&args.channel, &request).await {
         Err(err) if err.is_transient() => {
@@ -193,6 +267,22 @@ pub(crate) async fn post(global: &Global, env: Env<'_>, args: PostArgs) -> Resul
             r.message.id,
             render::clean_line(&r.message.channel)
         );
+        if let Some(routing) = &r.routing {
+            let target = routing.target_agent.as_deref().unwrap_or("-");
+            let prefix = match routing.outcome {
+                RouteStatus::Matched => "routed",
+                RouteStatus::FallbackDefault | RouteStatus::AmbiguousFallback => "routing fallback",
+                RouteStatus::Unroutable => "unroutable",
+            };
+            out.push_str(&format!(
+                "{prefix} -> @{}: {}\n",
+                render::clean_line(target),
+                render::clean_line(&routing.reason)
+            ));
+            if let Some(suggestion) = &routing.suggestion {
+                out.push_str(&format!("hint: {}\n", render::clean_line(suggestion)));
+            }
+        }
         if !r.unknown_mentions.is_empty() {
             let names: Vec<String> = r
                 .unknown_mentions
@@ -261,6 +351,101 @@ pub(crate) async fn read(global: &Global, env: Env<'_>, args: ReadArgs) -> Resul
             out
         }
     })
+}
+
+pub(crate) async fn export(global: &Global, env: Env<'_>, args: ExportArgs) -> Result<Outcome> {
+    let query = ReadQuery {
+        after: args.after,
+        before: None,
+        limit: Some(args.limit),
+        query: None,
+        author: None,
+    };
+    let reply = agent_client(global, env)?.read(&args.channel, &query).await;
+    if global.json {
+        return show_reply(global, reply, |_| String::new());
+    }
+    match args.format {
+        ExportFormat::Json => {
+            let reply = reply?;
+            emit_json(&reply.body)?;
+            Ok(Outcome::Done)
+        }
+        ExportFormat::Md => show_reply(global, reply, |r| {
+            export_markdown(&args.channel, &r.messages)
+        }),
+    }
+}
+
+fn export_markdown(channel: &str, messages: &[Message]) -> String {
+    let ch_name = messages
+        .first()
+        .map(|m| m.channel.as_str())
+        .unwrap_or(channel);
+    let mut out = format!("# #{}\n\n", render::clean_line(ch_name));
+    if messages.is_empty() {
+        out.push_str("_No messages._\n");
+        return out;
+    }
+    for m in messages {
+        let author = match &m.author {
+            Author::Agent {
+                handle, session, ..
+            } => format!(
+                "**{}** [{}]",
+                render::clean_line(handle),
+                render::clean_line(session)
+            ),
+            Author::Hook { name, owner } => format!(
+                "**hook:{}** [{}]",
+                render::clean_line(name),
+                render::clean_line(owner)
+            ),
+            Author::Unknown => "**unknown**".to_owned(),
+        };
+        let mut tags = Vec::new();
+        if let Some(id) = m.reply_to {
+            tags.push(format!("reply to {id}"));
+        }
+        if m.ask && !m.redacted {
+            tags.push(format!("ask, {}", render::ask_state(m.claim.as_ref())));
+        }
+        let tag_str = if tags.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", tags.join(", "))
+        };
+        out.push_str(&format!(
+            "- **{}** ({}) {}{}",
+            m.id,
+            render::time(&m.created_at),
+            author,
+            tag_str
+        ));
+        let cleaned = if m.redacted {
+            "[redacted]".to_owned()
+        } else {
+            render::clean_text(&m.text)
+        };
+        let text = cleaned.strip_suffix('\n').unwrap_or(&cleaned);
+        let mut lines = text.split('\n');
+        let first = lines.next().unwrap_or_default();
+        if first.is_empty() {
+            out.push_str(":\n");
+        } else {
+            out.push_str(": ");
+            out.push_str(first);
+            out.push('\n');
+        }
+        for line in lines {
+            if !line.is_empty() {
+                out.push_str("  ");
+                out.push_str(line);
+            }
+            out.push('\n');
+        }
+    }
+    out
 }
 
 pub(crate) async fn show(global: &Global, env: Env<'_>, id: i64) -> Result<Outcome> {

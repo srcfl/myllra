@@ -32,6 +32,7 @@ pub struct OAuthConfig {
     pub audience: String,
     pub max_token_age_secs: u64,
     pub public_url: String,
+    pub allowed_domains: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -51,8 +52,8 @@ struct OidcDiscovery {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-struct Jwks {
-    keys: Vec<Jwk>,
+pub struct Jwks {
+    pub keys: Vec<Jwk>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -85,10 +86,10 @@ struct Cache {
 }
 
 #[derive(Debug, Deserialize)]
-struct JwtHeader {
-    alg: String,
+pub struct JwtHeader {
+    pub alg: String,
     #[serde(default)]
-    kid: Option<String>,
+    pub kid: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -193,54 +194,24 @@ impl OAuthValidator {
     }
 
     async fn verify_jwt(&self, token: &str) -> ApiResult<VerifiedClaims> {
-        let mut parts = token.split('.');
-        let header_b64 = parts
-            .next()
-            .ok_or_else(|| ApiError::unauthorized("Malformed bearer token."))?;
-        let payload_b64 = parts
-            .next()
-            .ok_or_else(|| ApiError::unauthorized("Malformed bearer token."))?;
-        let sig_b64 = parts
-            .next()
-            .ok_or_else(|| ApiError::unauthorized("Malformed bearer token."))?;
-        if parts.next().is_some() {
-            return Err(ApiError::unauthorized("Malformed bearer token."));
-        }
-
-        let header_bytes = URL_SAFE_NO_PAD
-            .decode(header_b64)
-            .map_err(|_| ApiError::unauthorized("Invalid token header encoding."))?;
-        let header: JwtHeader = serde_json::from_slice(&header_bytes)
-            .map_err(|_| ApiError::unauthorized("Invalid token header JSON."))?;
-
-        if !is_supported_alg(&header.alg) {
-            return Err(ApiError::unauthorized(
-                "Unsupported or insecure token signature algorithm.",
-            ));
-        }
-
-        let signing_input = format!("{header_b64}.{payload_b64}");
-        let sig = URL_SAFE_NO_PAD
-            .decode(sig_b64)
-            .map_err(|_| ApiError::unauthorized("Invalid token signature encoding."))?;
-
         let keys = self.jwks(false).await?;
-        let verified = verify_with_keys(&keys, &header, signing_input.as_bytes(), &sig);
-        if !verified {
-            // Refresh once on signature/kid miss in case the IdP rotated keys.
-            let fresh_keys = self.jwks(true).await?;
-            if !verify_with_keys(&fresh_keys, &header, signing_input.as_bytes(), &sig) {
-                return Err(ApiError::unauthorized(
-                    "Token signature could not be verified.",
-                ));
+        let payload = match verify_jwt_with_keys(token, &keys) {
+            Ok(payload) => payload,
+            Err(JwtVerifyError::SignatureMiss) => {
+                // Refresh once on signature/kid miss in case the IdP rotated keys.
+                let fresh_keys = self.jwks(true).await?;
+                match verify_jwt_with_keys(token, &fresh_keys) {
+                    Ok(payload) => payload,
+                    Err(JwtVerifyError::SignatureMiss) => {
+                        return Err(ApiError::unauthorized(
+                            "Token signature could not be verified.",
+                        ));
+                    }
+                    Err(JwtVerifyError::Invalid(err)) => return Err(err),
+                }
             }
-        }
-
-        let payload_bytes = URL_SAFE_NO_PAD
-            .decode(payload_b64)
-            .map_err(|_| ApiError::unauthorized("Invalid token payload encoding."))?;
-        let payload: Value = serde_json::from_slice(&payload_bytes)
-            .map_err(|_| ApiError::unauthorized("Invalid token payload JSON."))?;
+            Err(JwtVerifyError::Invalid(err)) => return Err(err),
+        };
         validate_claims_value(&payload, &self.cfg)
     }
 
@@ -383,7 +354,9 @@ impl OAuthValidator {
         {
             return Err(ApiError::unauthorized("OAuth token is not valid yet."));
         }
-        if info.email_verified == Some(false) {
+        if info.email_verified == Some(false)
+            || (!self.cfg.allowed_domains.is_empty() && info.email_verified != Some(true))
+        {
             return Err(ApiError::forbidden("OAuth account e-mail is not verified."));
         }
         let email = info
@@ -393,6 +366,7 @@ impl OAuthValidator {
             .ok_or_else(|| {
                 ApiError::forbidden("OAuth token lacks an e-mail claim to map to a person.")
             })?;
+        check_email_domain(&email, &self.cfg.allowed_domains)?;
         let scopes = info.scope.as_deref().and_then(parse_oauth_scopes);
         Ok(VerifiedClaims {
             email,
@@ -402,14 +376,67 @@ impl OAuthValidator {
     }
 }
 
-fn is_supported_alg(alg: &str) -> bool {
+pub enum JwtVerifyError {
+    SignatureMiss,
+    Invalid(ApiError),
+}
+
+/// Parses a compact JWS (`header.payload.sig`), checks the algorithm, verifies the signature
+/// against `keys` using `aws-lc-rs`, and decodes the JSON payload.
+pub fn verify_jwt_with_keys(token: &str, keys: &[Jwk]) -> Result<Value, JwtVerifyError> {
+    let mut parts = token.split('.');
+    let header_b64 = parts.next().ok_or_else(|| {
+        JwtVerifyError::Invalid(ApiError::unauthorized("Malformed bearer token."))
+    })?;
+    let payload_b64 = parts.next().ok_or_else(|| {
+        JwtVerifyError::Invalid(ApiError::unauthorized("Malformed bearer token."))
+    })?;
+    let sig_b64 = parts.next().ok_or_else(|| {
+        JwtVerifyError::Invalid(ApiError::unauthorized("Malformed bearer token."))
+    })?;
+    if parts.next().is_some() {
+        return Err(JwtVerifyError::Invalid(ApiError::unauthorized(
+            "Malformed bearer token.",
+        )));
+    }
+
+    let header_bytes = URL_SAFE_NO_PAD.decode(header_b64).map_err(|_| {
+        JwtVerifyError::Invalid(ApiError::unauthorized("Invalid token header encoding."))
+    })?;
+    let header: JwtHeader = serde_json::from_slice(&header_bytes).map_err(|_| {
+        JwtVerifyError::Invalid(ApiError::unauthorized("Invalid token header JSON."))
+    })?;
+
+    if !is_supported_alg(&header.alg) {
+        return Err(JwtVerifyError::Invalid(ApiError::unauthorized(
+            "Unsupported or insecure token signature algorithm.",
+        )));
+    }
+
+    let signing_input = format!("{header_b64}.{payload_b64}");
+    let sig = URL_SAFE_NO_PAD.decode(sig_b64).map_err(|_| {
+        JwtVerifyError::Invalid(ApiError::unauthorized("Invalid token signature encoding."))
+    })?;
+
+    if !verify_with_keys(keys, &header, signing_input.as_bytes(), &sig) {
+        return Err(JwtVerifyError::SignatureMiss);
+    }
+
+    let payload_bytes = URL_SAFE_NO_PAD.decode(payload_b64).map_err(|_| {
+        JwtVerifyError::Invalid(ApiError::unauthorized("Invalid token payload encoding."))
+    })?;
+    serde_json::from_slice(&payload_bytes)
+        .map_err(|_| JwtVerifyError::Invalid(ApiError::unauthorized("Invalid token payload JSON.")))
+}
+
+pub fn is_supported_alg(alg: &str) -> bool {
     matches!(
         alg,
         "ES256" | "ES384" | "EdDSA" | "RS256" | "RS384" | "PS256" | "PS384"
     )
 }
 
-fn verify_with_keys(keys: &[Jwk], header: &JwtHeader, message: &[u8], sig: &[u8]) -> bool {
+pub fn verify_with_keys(keys: &[Jwk], header: &JwtHeader, message: &[u8], sig: &[u8]) -> bool {
     for jwk in keys {
         if let Some(kid) = &header.kid
             && jwk.kid.as_deref() != Some(kid.as_str())
@@ -554,8 +581,14 @@ pub fn validate_claims_value(payload: &Value, cfg: &OAuthConfig) -> ApiResult<Ve
             "Token lifetime exceeds server maximum.",
         ));
     }
-    if obj.get("email_verified").and_then(Value::as_bool) == Some(false) {
-        return Err(ApiError::forbidden("OAuth account e-mail is not verified."));
+    match obj.get("email_verified") {
+        Some(v) if v.as_bool() != Some(true) => {
+            return Err(ApiError::forbidden("OAuth account e-mail is not verified."));
+        }
+        None if !cfg.allowed_domains.is_empty() => {
+            return Err(ApiError::forbidden("OAuth account e-mail is not verified."));
+        }
+        _ => {}
     }
     let email = obj
         .get("email")
@@ -563,6 +596,7 @@ pub fn validate_claims_value(payload: &Value, cfg: &OAuthConfig) -> ApiResult<Ve
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| ApiError::forbidden("Token is missing a verified email claim."))?
         .to_owned();
+    check_email_domain(&email, &cfg.allowed_domains)?;
 
     let scopes = obj
         .get("scope")
@@ -583,6 +617,38 @@ pub fn validate_claims_value(payload: &Value, cfg: &OAuthConfig) -> ApiResult<Ve
         scopes,
         agent,
     })
+}
+
+/// Extracts the domain part after `@` from an e-mail address.
+pub fn email_domain(email: &str) -> Option<&str> {
+    let trimmed = email.trim();
+    let (local, domain) = trimmed.split_once('@')?;
+    if local.is_empty() || domain.is_empty() || domain.contains('@') {
+        return None;
+    }
+    Some(domain)
+}
+
+/// Enforces `allowed_domains` (when non-empty) on `email`.
+pub fn check_email_domain(email: &str, allowed_domains: &[String]) -> ApiResult<()> {
+    if allowed_domains.is_empty() {
+        return Ok(());
+    }
+    let Some(domain) = email_domain(email) else {
+        return Err(ApiError::forbidden(
+            "OAuth account e-mail address is malformed.",
+        ));
+    };
+    if allowed_domains
+        .iter()
+        .any(|allowed| allowed.eq_ignore_ascii_case(domain))
+    {
+        Ok(())
+    } else {
+        Err(ApiError::forbidden(
+            "OAuth account e-mail domain is not permitted on this server.",
+        ))
+    }
 }
 
 fn audience_matches(aud: &Value, cfg: &OAuthConfig) -> bool {
@@ -819,6 +885,7 @@ mod tests {
             audience: "https://myller.example.com/mcp".into(),
             max_token_age_secs: 3600,
             public_url: "https://myller.example.com".into(),
+            allowed_domains: Vec::new(),
         }
     }
 
@@ -929,9 +996,26 @@ mod tests {
         assert!(validate_claims_value(&bad, &cfg).is_err());
 
         // Unverified email
-        let mut bad = ok;
+        let mut bad = ok.clone();
         bad["email_verified"] = json!(false);
         assert!(validate_claims_value(&bad, &cfg).is_err());
+
+        // Allowed domains enforcement
+        let mut restricted = test_cfg();
+        restricted.allowed_domains = vec!["sourceful.energy".into()];
+        assert!(validate_claims_value(&ok, &restricted).is_err());
+
+        let mut domain_ok = ok.clone();
+        domain_ok["email"] = json!("fredrik@Sourceful.Energy");
+        assert!(validate_claims_value(&domain_ok, &restricted).is_ok());
+
+        // Missing email_verified when allowed_domains is configured
+        let mut missing_verified = domain_ok;
+        missing_verified
+            .as_object_mut()
+            .unwrap()
+            .remove("email_verified");
+        assert!(validate_claims_value(&missing_verified, &restricted).is_err());
 
         // Unsupported alg
         assert!(!is_supported_alg("none"));

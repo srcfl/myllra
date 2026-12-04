@@ -10,15 +10,17 @@ use sqlx::PgConnection;
 use crate::api::{
     AgentInfo, AgentResponse, AuditEntry, AuditResponse, CreateAgentRequest, CreateKeyRequest,
     CreatePersonRequest, KeyInfo, KeyResponse, KeysResponse, PersonInfo, PersonResponse,
-    SetScopesRequest, Who,
+    SetDefaultAgentRequest, SetScopesRequest, Who,
 };
 
 use super::super::auth::{self, Admin};
 use super::super::error::{ApiError, ApiResult, is_unique_violation};
-use super::super::rules::{self, MAX_EMAIL_CHARS, MAX_KIND_CHARS, MAX_LABEL_CHARS, MAX_NAME_CHARS};
+use super::super::rules::{
+    self, MAX_DESCRIPTION_CHARS, MAX_EMAIL_CHARS, MAX_KIND_CHARS, MAX_LABEL_CHARS, MAX_NAME_CHARS,
+};
 use super::super::state::AppState;
 use super::super::tokens;
-use super::people;
+use super::{messages, people};
 
 /// Held while a handle is checked and taken, so persons and agents share one namespace.
 const HANDLES_LOCK: i64 = 7_586_002;
@@ -111,6 +113,7 @@ pub async fn create_person(
         person: PersonInfo {
             handle: req.handle,
             name: req.name,
+            default_agent: None,
             agents: Vec::new(),
         },
     })
@@ -127,6 +130,9 @@ pub async fn create_agent(
     rules::bounded_text(&name, MAX_NAME_CHARS, "name", true)?;
     let kind = req.kind.unwrap_or_default();
     rules::bounded_text(&kind, MAX_KIND_CHARS, "kind", false)?;
+    let description = req.description.unwrap_or_default().trim().to_owned();
+    rules::bounded_text(&description, MAX_DESCRIPTION_CHARS, "description", false)?;
+    messages::refuse_secrets(&description)?;
     let scopes = match req.scopes {
         Some(s) => {
             auth::validate_scopes(&s)?;
@@ -138,32 +144,50 @@ pub async fn create_agent(
     rules::no_nul(&req.owner, "owner")?;
     let mut tx = state.db.begin().await?;
     claim_handle(&mut tx, &req.handle).await?;
-    let owner_id: Option<i64> =
-        sqlx::query_scalar("select id from persons where handle = $1 and removed_at is null")
-            .bind(&req.owner)
-            .fetch_optional(&mut *tx)
-            .await?;
-    let owner_id = owner_id.ok_or_else(|| {
+    let owner_row: Option<(i64, Option<i64>)> = sqlx::query_as(
+        "select id, default_agent_id from persons where handle = $1 and removed_at is null",
+    )
+    .bind(&req.owner)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (owner_id, current_default_id) = owner_row.ok_or_else(|| {
         ApiError::invalid(format!(
             "No person has the handle \"{}\"; make the person first.",
             req.owner
         ))
     })?;
-    sqlx::query(
-        "insert into agents (handle, name, kind, owner_id, scopes) values ($1, $2, $3, $4, $5)",
+    let agent_id: i64 = sqlx::query_scalar(
+        "insert into agents (handle, name, kind, description, owner_id, scopes)
+         values ($1, $2, $3, $4, $5, $6)
+         returning id",
     )
     .bind(&req.handle)
     .bind(&name)
     .bind(&kind)
+    .bind(&description)
     .bind(owner_id)
     .bind(&scopes)
-    .execute(&mut *tx)
+    .fetch_one(&mut *tx)
     .await?;
+    let make_default = req.is_default.unwrap_or(false) || current_default_id.is_none();
+    if make_default {
+        sqlx::query("update persons set default_agent_id = $1 where id = $2")
+            .bind(agent_id)
+            .bind(owner_id)
+            .execute(&mut *tx)
+            .await?;
+    }
     write_audit(
         &mut tx,
         "agent.create",
         &req.handle,
-        json!({ "owner": req.owner, "kind": kind, "scopes": scopes }),
+        json!({
+            "owner": req.owner,
+            "kind": kind,
+            "description": description,
+            "is_default": make_default,
+            "scopes": scopes,
+        }),
     )
     .await?;
     tx.commit().await?;
@@ -172,6 +196,8 @@ pub async fn create_agent(
             handle: req.handle,
             name,
             kind,
+            description,
+            is_default: make_default,
             owner: req.owner,
             last_seen_at: None,
             sessions: Vec::new(),
@@ -185,17 +211,30 @@ pub async fn create_agent(
 pub async fn remove_agent(state: &AppState, _: Admin, handle: &str) -> ApiResult<()> {
     rules::no_nul(handle, "The handle")?;
     let mut tx = state.db.begin().await?;
-    let agent_id: Option<i64> = sqlx::query_scalar(
+    let removed: Option<(i64, i64)> = sqlx::query_as(
         "update agents set removed_at = now()
           where handle = $1 and removed_at is null
-         returning id",
+         returning id, owner_id",
     )
     .bind(handle)
     .fetch_optional(&mut *tx)
     .await?;
-    let agent_id = agent_id.ok_or_else(|| {
+    let (agent_id, owner_id) = removed.ok_or_else(|| {
         ApiError::not_found(format!("No live agent has the handle \"{handle}\"."))
     })?;
+    sqlx::query(
+        "update persons
+            set default_agent_id = (
+                select a.id from agents a
+                 where a.owner_id = $1 and a.removed_at is null
+                 order by a.id asc limit 1
+            )
+          where id = $1 and default_agent_id = $2",
+    )
+    .bind(owner_id)
+    .bind(agent_id)
+    .execute(&mut *tx)
+    .await?;
     sqlx::query(
         "update agent_keys set revoked_at = now() where agent_id = $1 and revoked_at is null",
     )
@@ -209,6 +248,57 @@ pub async fn remove_agent(state: &AppState, _: Admin, handle: &str) -> ApiResult
     write_audit(&mut tx, "agent.remove", handle, json!({})).await?;
     tx.commit().await?;
     Ok(())
+}
+
+/// `PUT /api/v1/admin/persons/{handle}/default-agent`: selects a person's default fallback bot.
+pub async fn set_default_agent(
+    state: &AppState,
+    _: Admin,
+    person_handle: &str,
+    req: SetDefaultAgentRequest,
+) -> ApiResult<PersonResponse> {
+    rules::no_nul(person_handle, "The person handle")?;
+    rules::no_nul(&req.agent, "agent")?;
+    let mut tx = state.db.begin().await?;
+    let person_id: Option<i64> =
+        sqlx::query_scalar("select id from persons where handle = $1 and removed_at is null")
+            .bind(person_handle)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let person_id = person_id.ok_or_else(|| {
+        ApiError::not_found(format!(
+            "No live person has the handle \"{person_handle}\"."
+        ))
+    })?;
+    let agent_id: Option<i64> = sqlx::query_scalar(
+        "select id from agents where handle = $1 and owner_id = $2 and removed_at is null",
+    )
+    .bind(&req.agent)
+    .bind(person_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let agent_id = agent_id.ok_or_else(|| {
+        ApiError::invalid(format!(
+            "No live agent named \"{}\" belongs to \"{person_handle}\".",
+            req.agent
+        ))
+    })?;
+    sqlx::query("update persons set default_agent_id = $1 where id = $2")
+        .bind(agent_id)
+        .bind(person_id)
+        .execute(&mut *tx)
+        .await?;
+    write_audit(
+        &mut tx,
+        "person.set_default_agent",
+        person_handle,
+        json!({ "default_agent": req.agent }),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(PersonResponse {
+        person: people::person_by_id(state, person_id).await?,
+    })
 }
 
 #[derive(sqlx::FromRow)]
@@ -488,6 +578,9 @@ pub fn metrics(state: &AppState, _: Admin) -> String {
     let auth_rate_limited = state.metrics.auth_rate_limited.load(Ordering::Relaxed);
     let webhook_deliveries = state.metrics.webhook_deliveries.load(Ordering::Relaxed);
     let webhook_failures = state.metrics.webhook_failures.load(Ordering::Relaxed);
+    let routing_matched = state.metrics.routing_matched.load(Ordering::Relaxed);
+    let routing_fallback = state.metrics.routing_fallback.load(Ordering::Relaxed);
+    let routing_unroutable = state.metrics.routing_unroutable.load(Ordering::Relaxed);
     let db_size = state.db.size();
     let db_idle = state.db.num_idle();
     format!(
@@ -509,6 +602,15 @@ pub fn metrics(state: &AppState, _: Admin) -> String {
          # HELP myller_webhook_failures_total Failed outgoing webhook deliveries.\n\
          # TYPE myller_webhook_failures_total counter\n\
          myller_webhook_failures_total {webhook_failures}\n\
+         # HELP myller_routing_matched_total Direct person-first route matches.\n\
+         # TYPE myller_routing_matched_total counter\n\
+         myller_routing_matched_total {routing_matched}\n\
+         # HELP myller_routing_fallback_total Person-first routes that fell back to a default bot.\n\
+         # TYPE myller_routing_fallback_total counter\n\
+         myller_routing_fallback_total {routing_fallback}\n\
+         # HELP myller_routing_unroutable_total Person-first routes that could not be resolved.\n\
+         # TYPE myller_routing_unroutable_total counter\n\
+         myller_routing_unroutable_total {routing_unroutable}\n\
          # HELP myller_db_pool_connections Open Postgres pool connections.\n\
          # TYPE myller_db_pool_connections gauge\n\
          myller_db_pool_connections {db_size}\n\

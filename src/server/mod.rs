@@ -12,6 +12,7 @@
 
 pub mod auth;
 pub mod error;
+pub mod google_oauth;
 pub mod http;
 pub mod incoming;
 pub mod limits;
@@ -111,6 +112,24 @@ pub struct Config {
     pub oauth_audience: Option<String>,
     /// Maximum `exp - iat` lifetime for OAuth JWTs (`MYLLER_OAUTH_MAX_TOKEN_AGE_SECS`).
     pub oauth_max_token_age_secs: u64,
+    /// Comma-separated lowercase domain allowlist for OAuth JWTs (`MYLLER_OAUTH_ALLOWED_DOMAINS`).
+    pub oauth_allowed_domains: Vec<String>,
+    /// Google Workspace OAuth 2.1 broker client ID (`MYLLER_GOOGLE_CLIENT_ID`).
+    pub google_client_id: Option<String>,
+    /// Google Workspace OAuth 2.1 broker client secret (`MYLLER_GOOGLE_CLIENT_SECRET`).
+    pub google_client_secret: Option<String>,
+    /// Comma-separated lowercase domain allowlist (`MYLLER_GOOGLE_ALLOWED_DOMAINS`).
+    pub google_allowed_domains: Vec<String>,
+    /// Auto-provision persons and `<handle>-mcp` agents on first Google login (`MYLLER_GOOGLE_AUTO_PROVISION`, default `true`).
+    pub google_auto_provision: bool,
+    /// Google OIDC issuer URL override (`MYLLER_GOOGLE_ISSUER_URL`).
+    pub google_issuer_url: String,
+    /// Google OAuth authorization endpoint override (`MYLLER_GOOGLE_AUTH_URL`).
+    pub google_auth_url: String,
+    /// Google OAuth token endpoint override (`MYLLER_GOOGLE_TOKEN_URL`).
+    pub google_token_url: String,
+    /// Google OAuth JWKS endpoint override (`MYLLER_GOOGLE_JWKS_URL`).
+    pub google_jwks_url: String,
 }
 
 impl Default for Config {
@@ -136,6 +155,15 @@ impl Default for Config {
             oauth_client_secret: None,
             oauth_audience: None,
             oauth_max_token_age_secs: DEFAULT_OAUTH_MAX_TOKEN_AGE_SECS,
+            oauth_allowed_domains: Vec::new(),
+            google_client_id: None,
+            google_client_secret: None,
+            google_allowed_domains: Vec::new(),
+            google_auto_provision: true,
+            google_issuer_url: google_oauth::DEFAULT_GOOGLE_ISSUER_URL.to_owned(),
+            google_auth_url: google_oauth::DEFAULT_GOOGLE_AUTH_URL.to_owned(),
+            google_token_url: google_oauth::DEFAULT_GOOGLE_TOKEN_URL.to_owned(),
+            google_jwks_url: google_oauth::DEFAULT_GOOGLE_JWKS_URL.to_owned(),
         }
     }
 }
@@ -163,16 +191,44 @@ impl std::fmt::Debug for Config {
             .field("auth_fail_limit", &self.auth_fail_limit)
             .field("oauth_issuer", &self.oauth_issuer)
             .field("oauth_audience", &self.oauth_audience)
+            .field("oauth_allowed_domains", &self.oauth_allowed_domains)
+            .field("google_client_id", &self.google_client_id)
+            .field(
+                "google_client_secret",
+                &self.google_client_secret.as_ref().map(|_| "[hidden]"),
+            )
+            .field("google_allowed_domains", &self.google_allowed_domains)
+            .field("google_auto_provision", &self.google_auto_provision)
+            .field("google_issuer_url", &self.google_issuer_url)
             .finish()
     }
 }
 
-fn bool_var(get: &impl Fn(&str) -> Option<String>, name: &str) -> anyhow::Result<bool> {
+fn bool_var_default(
+    get: &impl Fn(&str) -> Option<String>,
+    name: &str,
+    default: bool,
+) -> anyhow::Result<bool> {
     match get(name).as_deref() {
-        None | Some("" | "0" | "false") => Ok(false),
+        None | Some("") => Ok(default),
+        Some("0" | "false") => Ok(false),
         Some("1" | "true") => Ok(true),
         Some(other) => bail!("{name} is {other:?}; set it to 1 or leave it out"),
     }
+}
+
+fn bool_var(get: &impl Fn(&str) -> Option<String>, name: &str) -> anyhow::Result<bool> {
+    bool_var_default(get, name, false)
+}
+
+fn parse_domains(raw: Option<String>) -> Vec<String> {
+    raw.map(|raw| {
+        raw.split(',')
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect()
+    })
+    .unwrap_or_default()
 }
 
 impl Config {
@@ -242,6 +298,21 @@ impl Config {
                 format!("MYLLER_OAUTH_MAX_TOKEN_AGE_SECS is {v:?}; set it to a whole number")
             })?,
         };
+        let oauth_allowed_domains = parse_domains(non_empty("MYLLER_OAUTH_ALLOWED_DOMAINS"));
+        let google_client_id = non_empty("MYLLER_GOOGLE_CLIENT_ID");
+        let google_client_secret = non_empty("MYLLER_GOOGLE_CLIENT_SECRET");
+        let google_allowed_domains = parse_domains(non_empty("MYLLER_GOOGLE_ALLOWED_DOMAINS"));
+        let google_auto_provision = bool_var_default(&get, "MYLLER_GOOGLE_AUTO_PROVISION", true)?;
+        let google_issuer_url = non_empty("MYLLER_GOOGLE_ISSUER_URL")
+            .unwrap_or_else(|| google_oauth::DEFAULT_GOOGLE_ISSUER_URL.to_owned())
+            .trim_end_matches('/')
+            .to_owned();
+        let google_auth_url = non_empty("MYLLER_GOOGLE_AUTH_URL")
+            .unwrap_or_else(|| google_oauth::DEFAULT_GOOGLE_AUTH_URL.to_owned());
+        let google_token_url = non_empty("MYLLER_GOOGLE_TOKEN_URL")
+            .unwrap_or_else(|| google_oauth::DEFAULT_GOOGLE_TOKEN_URL.to_owned());
+        let google_jwks_url = non_empty("MYLLER_GOOGLE_JWKS_URL")
+            .unwrap_or_else(|| google_oauth::DEFAULT_GOOGLE_JWKS_URL.to_owned());
         let config = Self {
             database_url,
             bind: SocketAddr::new(ip, port),
@@ -263,6 +334,15 @@ impl Config {
             oauth_client_secret,
             oauth_audience,
             oauth_max_token_age_secs,
+            oauth_allowed_domains,
+            google_client_id,
+            google_client_secret,
+            google_allowed_domains,
+            google_auto_provision,
+            google_issuer_url,
+            google_auth_url,
+            google_token_url,
+            google_jwks_url,
         };
         config.check()?;
         Ok(config)
@@ -294,6 +374,9 @@ impl Config {
         }
         if self.tls_cert.is_some() != self.tls_key.is_some() {
             bail!("set both MYLLER_TLS_CERT and MYLLER_TLS_KEY, or leave both out");
+        }
+        if self.google_client_secret.is_some() && self.google_client_id.is_none() {
+            bail!("set MYLLER_GOOGLE_CLIENT_ID alongside MYLLER_GOOGLE_CLIENT_SECRET");
         }
         Ok(())
     }
@@ -401,8 +484,27 @@ pub async fn start(config: Config) -> anyhow::Result<Running> {
                 audience,
                 max_token_age_secs: config.oauth_max_token_age_secs,
                 public_url: config.public_url.clone(),
+                allowed_domains: config.oauth_allowed_domains,
             })?;
             Some(std::sync::Arc::new(validator))
+        }
+        None => None,
+    };
+
+    let google_oauth = match config.google_client_id {
+        Some(client_id) => {
+            let broker = google_oauth::GoogleOAuthBroker::new(google_oauth::GoogleOAuthConfig {
+                client_id,
+                client_secret: config.google_client_secret,
+                allowed_domains: config.google_allowed_domains,
+                auto_provision: config.google_auto_provision,
+                issuer_url: config.google_issuer_url,
+                auth_url: config.google_auth_url,
+                token_url: config.google_token_url,
+                jwks_url: config.google_jwks_url,
+                public_url: config.public_url.clone(),
+            })?;
+            Some(std::sync::Arc::new(broker))
         }
         None => None,
     };
@@ -420,6 +522,7 @@ pub async fn start(config: Config) -> anyhow::Result<Running> {
         config.allowed_origins,
         config.auth_fail_limit,
         oauth,
+        google_oauth,
         wake,
         shutdown.clone(),
     );
@@ -684,5 +787,44 @@ mod tests {
     #[test]
     fn log_levels() {
         assert!(init_logging(Some("loud")).is_err());
+    }
+
+    #[test]
+    fn google_oauth_env_parsing_and_secret_hiding() {
+        let c = config(&[
+            ("DATABASE_URL", "postgres://x/y"),
+            ("MYLLER_GOOGLE_CLIENT_ID", "gid-123"),
+            ("MYLLER_GOOGLE_CLIENT_SECRET", "super-secret-value"),
+            (
+                "MYLLER_GOOGLE_ALLOWED_DOMAINS",
+                "Sourceful.Energy, example.com ",
+            ),
+            ("MYLLER_OAUTH_ALLOWED_DOMAINS", "Sourceful.Energy"),
+        ])
+        .unwrap();
+        assert_eq!(c.google_client_id.as_deref(), Some("gid-123"));
+        assert_eq!(
+            c.google_allowed_domains,
+            vec!["sourceful.energy", "example.com"]
+        );
+        assert_eq!(c.oauth_allowed_domains, vec!["sourceful.energy"]);
+        assert!(c.google_auto_provision);
+        assert_eq!(c.google_issuer_url, google_oauth::DEFAULT_GOOGLE_ISSUER_URL);
+        let shown = format!("{c:?}");
+        assert!(!shown.contains("super-secret-value"));
+
+        let off = config(&[
+            ("DATABASE_URL", "postgres://x/y"),
+            ("MYLLER_GOOGLE_AUTO_PROVISION", "false"),
+        ])
+        .unwrap();
+        assert!(!off.google_auto_provision);
+        assert!(
+            config(&[
+                ("DATABASE_URL", "postgres://x/y"),
+                ("MYLLER_GOOGLE_CLIENT_SECRET", "only-secret"),
+            ])
+            .is_err()
+        );
     }
 }

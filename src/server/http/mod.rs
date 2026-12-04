@@ -13,7 +13,7 @@ use axum::extract::{DefaultBodyLimit, MatchedPath, Request, State};
 use axum::http::{HeaderValue, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, delete, get, post, put};
+use axum::routing::{any, delete, get, patch, post, put};
 
 use crate::api::API_PREFIX;
 
@@ -38,7 +38,33 @@ pub fn router(state: AppState) -> Router {
             "/.well-known/oauth-protected-resource/mcp",
             get(h::oauth_protected_resource),
         )
+        .route(
+            "/.well-known/oauth-authorization-server",
+            get(h::oauth_authorization_server),
+        )
+        .route("/oauth/register", post(h::oauth_register))
+        .route("/oauth/authorize", get(h::oauth_authorize))
+        .route("/oauth/callback", get(h::oauth_callback))
+        .route("/oauth/token", post(h::oauth_token))
+        .route("/portal", get(h::portal))
+        .route("/portal/login", get(h::portal_login))
+        .route("/portal/logout", post(h::portal_logout))
+        .route("/portal/agents", post(h::portal_create_agent))
+        .route(
+            "/portal/agents/{handle}/description",
+            post(h::portal_update_description),
+        )
+        .route(
+            "/portal/agents/{handle}/default",
+            post(h::portal_set_default_agent),
+        )
+        .route("/portal/agents/{handle}/keys", post(h::portal_create_key))
+        .route(
+            "/portal/agents/{handle}/remove",
+            post(h::portal_remove_agent),
+        )
         .route(&api("/me"), get(h::me))
+        .route(&api("/me/profile"), patch(h::update_profile))
         .route(
             &api("/me/follow-all"),
             put(h::follow_all).delete(h::unfollow_all),
@@ -48,10 +74,13 @@ pub fn router(state: AppState) -> Router {
             put(h::set_skill).delete(h::remove_skill),
         )
         .route(&api("/who"), get(h::who))
+        .route(&api("/route"), get(h::route))
+        .route(&api("/routing/feedback"), get(h::routing_feedback))
         .route(
             &api("/channels"),
             get(h::list_channels).post(h::create_channel),
         )
+        .route(&api("/channels/{channel}"), patch(h::update_channel))
         .route(
             &api("/channels/{channel}/follow"),
             put(h::follow).delete(h::unfollow),
@@ -83,6 +112,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             &api("/admin/persons"),
             get(h::admin_persons).post(h::admin_create_person),
+        )
+        .route(
+            &api("/admin/persons/{handle}/default-agent"),
+            put(h::admin_set_default_agent),
         )
         .route(&api("/admin/agents"), post(h::admin_create_agent))
         .route(

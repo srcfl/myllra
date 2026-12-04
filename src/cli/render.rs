@@ -224,11 +224,78 @@ fn agent_line(agent: &AgentInfo) -> String {
     if agent.name != agent.handle && !agent.name.is_empty() {
         line.push_str(&format!(" ({})", clean_line(&agent.name)));
     }
+    if agent.is_default {
+        line.push_str(" [default]");
+    }
     if !agent.kind.is_empty() {
         line.push_str(&format!(", {}", clean_line(&agent.kind)));
     }
     line.push_str(&format!(", {}", seen(agent.last_seen_at.as_ref())));
+    if !agent.description.is_empty() {
+        line.push_str(&format!(" — {}", clean_line(&agent.description)));
+    }
     line
+}
+
+pub fn route(r: &crate::api::RouteResponse) -> String {
+    let mut out = format!(
+        "outcome: {}\ntarget: {}\nreason: {}\n",
+        r.outcome.as_str(),
+        r.target_agent
+            .as_deref()
+            .map(|a| format!("@{}", clean_line(a)))
+            .unwrap_or_else(|| "none".to_owned()),
+        clean_line(&r.reason),
+    );
+    if let Some(person) = &r.person {
+        out.push_str(&format!("person: @{}\n", clean_line(person)));
+    }
+    if let Some(suggestion) = &r.suggestion {
+        out.push_str(&format!("suggestion: {}\n", clean_line(suggestion)));
+    }
+    if !r.candidates.is_empty() {
+        out.push_str("candidates:\n");
+        for c in &r.candidates {
+            let def_tag = if c.is_default { " [default]" } else { "" };
+            let desc = if c.description.is_empty() {
+                String::new()
+            } else {
+                format!(" — {}", clean_line(&c.description))
+            };
+            out.push_str(&format!(
+                "  @{} (score {}){}{}\n",
+                clean_line(&c.agent),
+                c.score,
+                def_tag,
+                desc,
+            ));
+        }
+    }
+    out
+}
+
+pub fn routing_feedback(events: &[crate::api::RoutingEventInfo]) -> String {
+    if events.is_empty() {
+        return "no routing events\n".to_owned();
+    }
+    let mut out = String::new();
+    for ev in events {
+        let resolved = ev
+            .resolved_agent
+            .as_deref()
+            .map(|a| format!("@{}", clean_line(a)))
+            .unwrap_or_else(|| "none".to_owned());
+        out.push_str(&format!(
+            "{} {} {} query={:?} -> {} {}\n",
+            ev.id,
+            time(&ev.created_at),
+            ev.outcome.as_str(),
+            clean_line(&ev.target_query),
+            resolved,
+            clean_line(&ev.reason),
+        ));
+    }
+    out
 }
 
 pub fn me(me: &Me) -> String {
@@ -617,10 +684,13 @@ pub(crate) mod tests {
             PersonInfo {
                 handle: "fredrik".into(),
                 name: "Fredrik".into(),
+                default_agent: None,
                 agents: vec![AgentInfo {
                     handle: "fredrik-claude".into(),
                     name: "fredrik-claude".into(),
                     kind: "claude-code".into(),
+                    description: String::new(),
+                    is_default: false,
                     owner: "fredrik".into(),
                     last_seen_at: Some(at(10, 4)),
                     sessions: vec![SessionInfo {
@@ -643,6 +713,7 @@ pub(crate) mod tests {
             PersonInfo {
                 handle: "tobias".into(),
                 name: "Tobias".into(),
+                default_agent: None,
                 agents: vec![],
             },
         ];

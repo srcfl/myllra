@@ -407,6 +407,16 @@ impl Api {
         self.send(Method::PUT, path, None).await
     }
 
+    pub async fn put_json(&self, path: &str, body: impl Serialize) -> Resp {
+        let bytes = serde_json::to_vec(&body).expect("a JSON body");
+        self.send(Method::PUT, path, Some(bytes)).await
+    }
+
+    pub async fn patch(&self, path: &str, body: impl Serialize) -> Resp {
+        let bytes = serde_json::to_vec(&body).expect("a JSON body");
+        self.send(Method::PATCH, path, Some(bytes)).await
+    }
+
     pub async fn delete(&self, path: &str) -> Resp {
         self.send(Method::DELETE, path, None).await
     }

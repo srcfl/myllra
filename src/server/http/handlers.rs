@@ -3,7 +3,7 @@
 
 use axum::Json as JsonBody;
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 
@@ -12,12 +12,15 @@ use crate::api::{
     ClaimRequest, ClaimResponse, CreateAgentRequest, CreateChannelRequest, CreateHookRequest,
     CreateKeyRequest, CreatePersonRequest, CreateWebhookRequest, DoneRequest, HookResponse,
     HooksResponse, KeyResponse, KeysResponse, Me, MessageResponse, MessagesResponse, OpenQuery,
-    PersonResponse, PostRequest, ReadQuery, SetScopesRequest, SetSkillRequest, SkillsResponse,
-    StreamQuery, WaitQuery, WaitResponse, WebhookResponse, WebhooksResponse, Who, WhoQuery,
+    PersonResponse, PostRequest, ReadQuery, RouteQuery, RouteResponse, RoutingFeedbackQuery,
+    RoutingFeedbackResponse, SetDefaultAgentRequest, SetScopesRequest, SetSkillRequest,
+    SkillsResponse, StreamQuery, UpdateAgentProfileRequest, UpdateChannelRequest, WaitQuery,
+    WaitResponse, WebhookResponse, WebhooksResponse, Who, WhoQuery,
 };
 
 use super::super::auth::{self, Admin, Caller, ClientIp};
 use super::super::error::{ApiError, ApiResult};
+use super::super::google_oauth::{self, AuthorizeQuery, CallbackQuery, RegisterClientRequest};
 use super::super::ops;
 use super::super::state::AppState;
 use super::extract::{Body, Json, OptionalJson, Path, Query};
@@ -34,6 +37,9 @@ pub async fn healthz(State(state): State<AppState>) -> ApiResult<Response> {
 }
 
 pub async fn oauth_protected_resource(State(state): State<AppState>) -> ApiResult<Response> {
+    if let Some(broker) = &state.google_oauth {
+        return Ok(JsonBody(broker.protected_resource_metadata()).into_response());
+    }
     let Some(oauth) = &state.oauth else {
         return Err(ApiError::not_found(
             "OAuth 2.1 is not enabled on this server.",
@@ -42,8 +48,120 @@ pub async fn oauth_protected_resource(State(state): State<AppState>) -> ApiResul
     Ok(JsonBody(oauth.metadata()).into_response())
 }
 
+pub async fn oauth_authorization_server(State(state): State<AppState>) -> ApiResult<Response> {
+    let Some(broker) = &state.google_oauth else {
+        return Err(ApiError::not_found(
+            "Google OAuth authorization server is not enabled on this server.",
+        ));
+    };
+    Ok(JsonBody(broker.authorization_server_metadata()).into_response())
+}
+
+pub async fn oauth_register(
+    State(state): State<AppState>,
+    Json(req): Json<RegisterClientRequest>,
+) -> Response {
+    google_oauth::register_client(&state, req)
+        .await
+        .into_response()
+}
+
+pub async fn oauth_authorize(
+    State(state): State<AppState>,
+    Query(query): Query<AuthorizeQuery>,
+) -> Response {
+    google_oauth::authorize(&state, query).await.into_response()
+}
+
+pub async fn oauth_callback(
+    State(state): State<AppState>,
+    Query(query): Query<CallbackQuery>,
+) -> Response {
+    google_oauth::callback(&state, query).await.into_response()
+}
+
+pub async fn oauth_token(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Body(body): Body,
+) -> Response {
+    google_oauth::token(&state, &headers, body)
+        .await
+        .into_response()
+}
+
+pub async fn portal(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Response> {
+    google_oauth::portal(&state, &headers).await
+}
+
+pub async fn portal_login(State(state): State<AppState>) -> ApiResult<Response> {
+    google_oauth::portal_login(&state).await
+}
+
+pub async fn portal_logout(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Body(body): Body,
+) -> ApiResult<Response> {
+    google_oauth::portal_logout(&state, &headers, body).await
+}
+
+pub async fn portal_create_agent(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Body(body): Body,
+) -> ApiResult<Response> {
+    google_oauth::portal_create_agent(&state, &headers, body).await
+}
+
+pub async fn portal_create_key(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(handle): Path<String>,
+    Body(body): Body,
+) -> ApiResult<Response> {
+    google_oauth::portal_create_key(&state, &headers, &handle, body).await
+}
+
+pub async fn portal_remove_agent(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(handle): Path<String>,
+    Body(body): Body,
+) -> ApiResult<Response> {
+    google_oauth::portal_remove_agent(&state, &headers, &handle, body).await
+}
+
+pub async fn portal_update_description(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(handle): Path<String>,
+    Body(body): Body,
+) -> ApiResult<Response> {
+    google_oauth::portal_update_description(&state, &headers, &handle, body).await
+}
+
+pub async fn portal_set_default_agent(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(handle): Path<String>,
+    Body(body): Body,
+) -> ApiResult<Response> {
+    google_oauth::portal_set_default_agent(&state, &headers, &handle, body).await
+}
+
 pub async fn me(State(state): State<AppState>, caller: Caller) -> Answer<Me> {
     Ok(JsonBody(ops::people::me(&state, &caller).await?))
+}
+
+pub async fn update_profile(
+    State(state): State<AppState>,
+    caller: Caller,
+    Json(req): Json<UpdateAgentProfileRequest>,
+) -> Answer<AgentResponse> {
+    Ok(JsonBody(
+        ops::people::update_profile(&state, &caller, req).await?,
+    ))
 }
 
 pub async fn who(
@@ -52,6 +170,24 @@ pub async fn who(
     Query(query): Query<WhoQuery>,
 ) -> Answer<Who> {
     Ok(JsonBody(ops::people::who(&state, query).await?))
+}
+
+pub async fn route(
+    State(state): State<AppState>,
+    caller: Caller,
+    Query(query): Query<RouteQuery>,
+) -> Answer<RouteResponse> {
+    Ok(JsonBody(ops::routing::route(&state, &caller, query).await?))
+}
+
+pub async fn routing_feedback(
+    State(state): State<AppState>,
+    caller: Caller,
+    Query(query): Query<RoutingFeedbackQuery>,
+) -> Answer<RoutingFeedbackResponse> {
+    Ok(JsonBody(
+        ops::routing::feedback(&state, &caller, query).await?,
+    ))
 }
 
 pub async fn set_skill(
@@ -87,6 +223,17 @@ pub async fn create_channel(
 ) -> ApiResult<Response> {
     let body: ChannelResponse = ops::channels::create(&state, &caller, req).await?;
     Ok(created(body))
+}
+
+pub async fn update_channel(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(channel): Path<String>,
+    Json(req): Json<UpdateChannelRequest>,
+) -> Answer<ChannelResponse> {
+    Ok(JsonBody(
+        ops::channels::update_topic(&state, &caller, &channel, req).await?,
+    ))
 }
 
 pub async fn follow(
@@ -339,6 +486,17 @@ pub async fn admin_create_person(
 ) -> ApiResult<Response> {
     let body: PersonResponse = ops::admin::create_person(&state, admin, req).await?;
     Ok(created(body))
+}
+
+pub async fn admin_set_default_agent(
+    State(state): State<AppState>,
+    admin: Admin,
+    Path(handle): Path<String>,
+    Json(req): Json<SetDefaultAgentRequest>,
+) -> Answer<PersonResponse> {
+    Ok(JsonBody(
+        ops::admin::set_default_agent(&state, admin, &handle, req).await?,
+    ))
 }
 
 pub async fn admin_create_agent(

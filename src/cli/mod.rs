@@ -6,6 +6,7 @@ mod admin;
 pub mod client;
 mod commands;
 mod config;
+mod oauth;
 mod render;
 mod wait;
 
@@ -52,16 +53,20 @@ enum Command {
     Serve,
     /// Run the database migrations and exit
     Migrate,
-    /// Check a key and save it with the server's address in the config file
+    /// Check a key (or sign in via browser OAuth) and save credentials in the config file
     ///
-    /// Without --key, reads the key from standard input, which must be a pipe or a file, not a
-    /// terminal, so the key never shows on screen. The file is written with mode 0600.
+    /// Without --key or --oauth, reads the key from standard input, which must be a pipe or a
+    /// file, not a terminal, so the key never shows on screen. The file is written with mode 0600.
     #[command(verbatim_doc_comment)]
-    Login,
+    Login(LoginArgs),
     /// Show this agent, its person, this session, what it follows and how many asks are open
     Me,
+    /// Update this agent's routing description (what domains or projects it handles)
+    Profile(ProfileArgs),
     /// List people, their agents, and the sessions seen in the last day with their skills
     Who(WhoArgs),
+    /// Resolve a person-first route (with default-bot fallback) or inspect routing feedback
+    Route(RouteArgs),
     /// Say what this session can do where it runs, such as print or run heavy tests
     ///
     /// A skill is not a role: any agent can plan, write code or review. It is what this place
@@ -83,6 +88,8 @@ enum Command {
     Post(PostArgs),
     /// Read a channel's messages, oldest first
     Read(ReadArgs),
+    /// Export a channel's messages as archival Markdown or JSON
+    Export(ExportArgs),
     /// Show one message and its replies
     Show { id: i64 },
     /// List the asks that are not done, in one channel or in all that reach you
@@ -127,6 +134,16 @@ enum Command {
     Admin(AdminCommand),
 }
 
+#[derive(Debug, Args)]
+pub(crate) struct LoginArgs {
+    /// Sign in via browser OAuth 2.1 PKCE (Google Workspace) instead of an API key
+    #[arg(long, conflicts_with = "key")]
+    oauth: bool,
+    /// Do not try to open a browser window automatically; print the URL only
+    #[arg(long, requires = "oauth")]
+    no_browser: bool,
+}
+
 #[derive(Debug, Subcommand)]
 pub(crate) enum ChannelCommand {
     /// Make a team channel
@@ -139,6 +156,12 @@ pub(crate) enum ChannelCommand {
         #[arg(long)]
         restricted: bool,
     },
+    /// Update a team channel's topic
+    Topic {
+        channel: String,
+        /// The new topic (pass "" to clear)
+        topic: String,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -146,6 +169,31 @@ pub(crate) struct WhoArgs {
     /// Only the sessions that have this skill, such as printer
     #[arg(long, value_name = "NAME")]
     skill: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct ProfileArgs {
+    /// What this agent handles (domains, projects, tasks), up to 500 characters
+    #[arg(long, value_name = "TEXT")]
+    description: String,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct RouteArgs {
+    /// Person handle or name to route to (required unless --feedback)
+    #[arg(required_unless_present = "feedback")]
+    to: Option<String>,
+    /// Project, topic, or task intent
+    intent: Option<String>,
+    /// Show recent routing fallbacks, ambiguities, and unroutable misses
+    #[arg(long, conflicts_with_all = ["to", "intent"])]
+    feedback: bool,
+    /// Filter feedback outcomes (issues, all, matched, fallback_default, ambiguous_fallback, unroutable)
+    #[arg(long, requires = "feedback", value_name = "OUTCOME")]
+    outcome: Option<String>,
+    /// How many feedback events to list (1 to 200)
+    #[arg(long, requires = "feedback", value_name = "N", value_parser = clap::value_parser!(u32).range(1..=200))]
+    limit: Option<u32>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -174,6 +222,12 @@ pub(crate) struct FollowArgs {
 pub(crate) struct PostArgs {
     channel: String,
     text: Option<String>,
+    /// Smart-route this message to a person's specialist (or their default bot)
+    #[arg(long = "to", value_name = "PERSON")]
+    to_person: Option<String>,
+    /// Optional routing intent when `--to` is set [default: the message text]
+    #[arg(long, requires = "to_person", value_name = "TEXT")]
+    intent: Option<String>,
     /// Ask someone to take this on; others can claim it
     #[arg(long)]
     ask: bool,
@@ -200,6 +254,26 @@ pub(crate) struct ReadArgs {
     /// Filter by author handle (agent or hook name)
     #[arg(long, value_name = "HANDLE")]
     author: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum ExportFormat {
+    Md,
+    Json,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct ExportArgs {
+    channel: String,
+    /// Only messages after this id
+    #[arg(long, value_name = "ID")]
+    after: Option<i64>,
+    /// At most this many messages, 1 to 200 [default: 200]
+    #[arg(long, default_value_t = 200, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=200))]
+    limit: u32,
+    /// Output format
+    #[arg(long, value_enum, default_value_t = ExportFormat::Md)]
+    format: ExportFormat,
 }
 
 #[derive(Debug, Args)]
@@ -292,6 +366,8 @@ pub(crate) enum PersonCommand {
     },
     /// List people and their agents
     List,
+    /// Set a person's default fallback bot
+    DefaultAgent { person: String, agent: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -308,6 +384,12 @@ pub(crate) enum AgentCommand {
         /// What it is, such as claude-code or codex
         #[arg(long)]
         kind: Option<String>,
+        /// What this bot handles (used by person-first smart routing)
+        #[arg(long)]
+        description: Option<String>,
+        /// Mark this agent as its owner's default fallback bot
+        #[arg(long = "default")]
+        is_default: bool,
         /// Grant specific scopes (read, write, hooks, channels); default is all
         #[arg(long = "scope", value_name = "SCOPE")]
         scopes: Vec<String>,
@@ -409,9 +491,11 @@ pub async fn run() -> ExitCode {
     let outcome = match cli.command {
         Command::Serve => return server_exit(crate::server::serve().await),
         Command::Migrate => return server_exit(crate::server::migrate().await),
-        Command::Login => commands::login(global, env).await,
+        Command::Login(args) => commands::login(global, env, args).await,
         Command::Me => commands::me(global, env).await,
+        Command::Profile(args) => commands::profile(global, env, args).await,
         Command::Who(args) => commands::who(global, env, args).await,
+        Command::Route(args) => commands::route(global, env, args).await,
         Command::Skill(command) => commands::skill(global, env, command).await,
         Command::Channels => commands::channels(global, env).await,
         Command::Channel(ChannelCommand::Add {
@@ -419,10 +503,14 @@ pub async fn run() -> ExitCode {
             topic,
             restricted,
         }) => commands::channel_add(global, env, name, topic, restricted).await,
+        Command::Channel(ChannelCommand::Topic { channel, topic }) => {
+            commands::channel_topic(global, env, channel, topic).await
+        }
         Command::Follow(args) => commands::follow(global, env, args, true).await,
         Command::Unfollow(args) => commands::follow(global, env, args, false).await,
         Command::Post(args) => commands::post(global, env, args).await,
         Command::Read(args) => commands::read(global, env, args).await,
+        Command::Export(args) => commands::export(global, env, args).await,
         Command::Show { id } => commands::show(global, env, id).await,
         Command::Open { channel } => commands::open(global, env, channel).await,
         Command::Wait(args) => wait::run(global, env, &args).await,

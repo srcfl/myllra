@@ -24,6 +24,8 @@ pub const MAX_NAME_CHARS: usize = 100;
 pub const MAX_EMAIL_CHARS: usize = 254;
 pub const MAX_KIND_CHARS: usize = 40;
 pub const MAX_LABEL_CHARS: usize = 100;
+pub const MAX_DESCRIPTION_CHARS: usize = 500;
+pub const MAX_ROUTING_INTENT_CHARS: usize = 500;
 pub const MAX_SKILL_ABOUT_CHARS: usize = 300;
 /// Skills one session may have at most.
 pub const MAX_SKILLS_PER_SESSION: i64 = 20;
@@ -212,6 +214,11 @@ pub fn handle(handle: &str, what: &str) -> ApiResult<()> {
     Ok(())
 }
 
+/// A channel's topic: up to 300 characters, no NUL; empty clears the topic.
+pub fn topic(topic: &str) -> ApiResult<()> {
+    bounded_text(topic, MAX_TOPIC_CHARS, "topic", false)
+}
+
 /// Free text with an upper bound in characters; `required` also refuses an empty one.
 pub fn bounded_text(value: &str, max: usize, field: &str, required: bool) -> ApiResult<()> {
     no_nul(value, field)?;
@@ -382,5 +389,13 @@ mod tests {
         assert!(bounded_text("", 10, "topic", false).is_ok());
         assert!(bounded_text(&"ä".repeat(10), 10, "name", true).is_ok());
         assert!(bounded_text(&"ä".repeat(11), 10, "name", true).is_err());
+    }
+
+    #[test]
+    fn topic_rules() {
+        assert!(topic("").is_ok());
+        assert!(topic(&"t".repeat(MAX_TOPIC_CHARS)).is_ok());
+        assert!(topic(&"t".repeat(MAX_TOPIC_CHARS + 1)).is_err());
+        assert!(topic("bad\0topic").is_err());
     }
 }

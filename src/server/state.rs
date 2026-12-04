@@ -9,6 +9,7 @@ use tokio::sync::watch;
 
 use crate::crypto::SecretCipher;
 
+use super::google_oauth::SharedGoogleOAuth;
 use super::limits::{
     AGENT_POSTS_PER_MINUTE, CHANNEL_CREATES_PER_MINUTE, DEFAULT_AUTH_FAIL_PER_MINUTE,
     HOOK_CREATES_PER_MINUTE, HOOK_POSTS_PER_MINUTE, MAX_SSE_STREAMS_PER_AGENT, Metrics,
@@ -46,6 +47,8 @@ pub struct Inner {
     pub allowed_origins: Vec<String>,
     /// Optional OAuth 2.1 validator (`MYLLER_OAUTH_ISSUER`).
     pub oauth: Option<SharedOAuth>,
+    /// Optional Google Workspace OAuth 2.1 broker (`MYLLER_GOOGLE_CLIENT_ID`).
+    pub google_oauth: Option<SharedGoogleOAuth>,
     /// Bumped each time a message lands anywhere. A waiter subscribes before it looks, so a
     /// message that lands between the look and the sleep still wakes it.
     pub wake: watch::Sender<WakeSignal>,
@@ -81,6 +84,7 @@ impl AppState {
             Vec::new(),
             DEFAULT_AUTH_FAIL_PER_MINUTE,
             None,
+            None,
             wake,
             shutdown,
         )
@@ -97,6 +101,7 @@ impl AppState {
         allowed_origins: Vec<String>,
         auth_fail_limit: usize,
         oauth: Option<SharedOAuth>,
+        google_oauth: Option<SharedGoogleOAuth>,
         wake: watch::Sender<WakeSignal>,
         shutdown: watch::Sender<bool>,
     ) -> Self {
@@ -109,6 +114,7 @@ impl AppState {
             trust_proxy,
             allowed_origins,
             oauth,
+            google_oauth,
             wake,
             shutdown,
             agent_posts: RateLimiter::per_minute(AGENT_POSTS_PER_MINUTE),

@@ -19,8 +19,10 @@ use crate::api::{
     CreateHookRequest, CreateKeyRequest, CreatePersonRequest, CreateWebhookRequest, DoneRequest,
     DoneResponse, ErrorBody, ErrorDetail, HookResponse, HooksResponse, KeyResponse, KeysResponse,
     Me, MessageResponse, MessagesResponse, OpenQuery, PersonResponse, PostRequest, PostResponse,
-    ReadQuery, SESSION_HEADER, SetSkillRequest, SkillsResponse, WaitQuery, WaitResponse,
-    WebhookResponse, WebhooksResponse, Who, WhoQuery, Why,
+    ReadQuery, RouteQuery, RouteResponse, RoutingFeedbackQuery, RoutingFeedbackResponse,
+    SESSION_HEADER, SetDefaultAgentRequest, SetSkillRequest, SkillsResponse,
+    UpdateAgentProfileRequest, UpdateChannelRequest, WaitQuery, WaitResponse, WebhookResponse,
+    WebhooksResponse, Who, WhoQuery, Why,
 };
 use crate::cli::render;
 
@@ -292,6 +294,36 @@ impl Client {
             .await
     }
 
+    /// `PATCH /api/v1/me/profile`
+    pub async fn update_profile(
+        &self,
+        request: &UpdateAgentProfileRequest,
+    ) -> Result<Reply<AgentResponse>, Error> {
+        self.call(
+            self.request(Method::PATCH, &["me", "profile"])?
+                .json(request),
+        )
+        .await
+    }
+
+    /// `GET /api/v1/route`
+    pub async fn route(&self, query: &RouteQuery) -> Result<Reply<RouteResponse>, Error> {
+        self.call(self.request(Method::GET, &["route"])?.query(query))
+            .await
+    }
+
+    /// `GET /api/v1/routing/feedback`
+    pub async fn routing_feedback(
+        &self,
+        query: &RoutingFeedbackQuery,
+    ) -> Result<Reply<RoutingFeedbackResponse>, Error> {
+        self.call(
+            self.request(Method::GET, &["routing", "feedback"])?
+                .query(query),
+        )
+        .await
+    }
+
     /// `PUT /api/v1/me/skills/{name}`
     pub async fn set_skill(
         &self,
@@ -322,6 +354,20 @@ impl Client {
         request: &CreateChannelRequest,
     ) -> Result<Reply<ChannelResponse>, Error> {
         self.post_json(&["channels"], request).await
+    }
+
+    /// `PATCH /api/v1/channels/{channel}`
+    pub async fn update_channel_topic(
+        &self,
+        channel: &str,
+        topic: &str,
+    ) -> Result<Reply<ChannelResponse>, Error> {
+        self.call(self.request(Method::PATCH, &["channels", channel])?.json(
+            &UpdateChannelRequest {
+                topic: topic.to_owned(),
+            },
+        ))
+        .await
     }
 
     /// `PUT /api/v1/channels/{channel}/follow`
@@ -502,6 +548,19 @@ impl Client {
         request: &CreatePersonRequest,
     ) -> Result<Reply<PersonResponse>, Error> {
         self.post_json(&["admin", "persons"], request).await
+    }
+
+    /// `PUT /api/v1/admin/persons/{handle}/default-agent`
+    pub async fn admin_set_default_agent(
+        &self,
+        person: &str,
+        request: &SetDefaultAgentRequest,
+    ) -> Result<Reply<PersonResponse>, Error> {
+        self.call(
+            self.request(Method::PUT, &["admin", "persons", person, "default-agent"])?
+                .json(request),
+        )
+        .await
     }
 
     /// `POST /api/v1/admin/agents`

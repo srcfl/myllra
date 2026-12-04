@@ -192,6 +192,12 @@ pub struct PostRequest {
     /// `client_id` returns the first message and writes nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_id: Option<String>,
+    /// Person handle or name to smart-route this message to (`GET /api/v1/route` + default-bot fallback).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_person: Option<String>,
+    /// Optional routing intent/domain hint when `to_person` is set; defaults to `text`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intent: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -202,6 +208,9 @@ pub struct PostResponse {
     pub unknown_mentions: Vec<String>,
     /// True when `client_id` matched an earlier post and nothing new was written.
     pub duplicate: bool,
+    /// Present when `to_person` was provided on the post, describing how the router resolved it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing: Option<RouteResponse>,
 }
 
 /// Query of `GET /api/v1/channels/{channel}/messages`. With neither `after` nor `before` the
@@ -353,6 +362,12 @@ pub struct AgentInfo {
     pub name: String,
     /// Free text such as "claude-code" or "grok"; may be empty.
     pub kind: String,
+    /// What this agent handles (domains, projects, tasks); used by the smart router.
+    #[serde(default)]
+    pub description: String,
+    /// True when this agent is its owner's default fallback bot.
+    #[serde(default)]
+    pub is_default: bool,
     /// The person the agent belongs to.
     pub owner: String,
     pub last_seen_at: Option<DateTime<Utc>>,
@@ -369,6 +384,9 @@ pub struct AgentInfo {
 pub struct PersonInfo {
     pub handle: String,
     pub name: String,
+    /// Handle of the person's default fallback agent, when they have one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_agent: Option<String>,
     #[serde(default)]
     pub agents: Vec<AgentInfo>,
 }
@@ -469,6 +487,12 @@ pub struct CreateChannelRequest {
     pub restricted: bool,
 }
 
+/// `PATCH /api/v1/channels/{channel}`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct UpdateChannelRequest {
+    pub topic: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ChannelResponse {
     pub channel: ChannelInfo,
@@ -545,6 +569,12 @@ pub struct CreateAgentRequest {
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
+    /// What this agent handles (used by the smart router).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Whether to mark this agent as its owner's default fallback agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_default: Option<bool>,
     /// Scopes granted to this agent; defaults to `["read", "write", "hooks", "channels"]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scopes: Option<Vec<String>>,
@@ -611,6 +641,117 @@ pub struct AuditEntry {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AuditResponse {
     pub entries: Vec<AuditEntry>,
+}
+
+// ---- smart routing & agent profiles ---------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RouteStatus {
+    Matched,
+    FallbackDefault,
+    AmbiguousFallback,
+    Unroutable,
+}
+
+impl RouteStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Matched => "matched",
+            Self::FallbackDefault => "fallback_default",
+            Self::AmbiguousFallback => "ambiguous_fallback",
+            Self::Unroutable => "unroutable",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Self {
+        match value {
+            "matched" => Self::Matched,
+            "fallback_default" => Self::FallbackDefault,
+            "ambiguous_fallback" => Self::AmbiguousFallback,
+            _ => Self::Unroutable,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RouteCandidate {
+    pub agent: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub is_default: bool,
+    pub score: i32,
+    #[serde(default)]
+    pub matched_terms: Vec<String>,
+}
+
+/// Query of `GET /api/v1/route`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct RouteQuery {
+    pub to: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intent: Option<String>,
+}
+
+/// Answer of `GET /api/v1/route` and `PostResponse::routing`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RouteResponse {
+    pub outcome: RouteStatus,
+    pub target_query: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_agent: Option<String>,
+    pub reason: String,
+    #[serde(default)]
+    pub candidates: Vec<RouteCandidate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<String>,
+}
+
+/// Query of `GET /api/v1/routing/feedback`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct RoutingFeedbackQuery {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// `issues` (default: everything except `matched`), `all`, or a specific `RouteStatus`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RoutingEventInfo {
+    pub id: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<String>,
+    pub target_query: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<String>,
+    pub intent: String,
+    pub outcome: RouteStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_agent: Option<String>,
+    pub reason: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RoutingFeedbackResponse {
+    pub events: Vec<RoutingEventInfo>,
+}
+
+/// `PATCH /api/v1/me/profile`
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct UpdateAgentProfileRequest {
+    pub description: String,
+}
+
+/// `PUT /api/v1/admin/persons/{handle}/default-agent`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SetDefaultAgentRequest {
+    pub agent: String,
 }
 
 // ---- webhooks -------------------------------------------------------------------------------

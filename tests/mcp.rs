@@ -300,7 +300,7 @@ async fn notifications_and_responses_get_202_and_no_body() {
 }
 
 #[tokio::test]
-async fn tools_list_shows_the_ten_tools_with_strict_schemas() {
+async fn tools_list_shows_the_eleven_tools_with_strict_schemas() {
     let srv = TestServer::start().await;
     srv.create_person("fredrik").await;
     let fa = agent(&srv, "fredrik-a", "fredrik").await;
@@ -310,7 +310,8 @@ async fn tools_list_shows_the_ten_tools_with_strict_schemas() {
     assert_eq!(
         names,
         [
-            "who", "post", "read", "wait", "claim", "release", "done", "follow", "channel", "skill"
+            "who", "post", "read", "wait", "claim", "release", "done", "follow", "channel",
+            "skill", "route"
         ]
     );
     for tool in tools {
@@ -1251,7 +1252,10 @@ async fn resources_and_prompts_work_end_to_end() {
         .iter()
         .map(|p| p["name"].as_str().unwrap())
         .collect();
-    assert_eq!(pnames, ["check-inbox", "handoff", "triage-asks"]);
+    assert_eq!(
+        pnames,
+        ["check-inbox", "handoff", "triage-asks", "judge-review"]
+    );
 
     let pget = fa
         .mcp
@@ -1265,6 +1269,21 @@ async fn resources_and_prompts_work_end_to_end() {
         .unwrap();
     assert!(content.contains("general"));
     assert!(content.contains("Deploy v2"));
+
+    let jget = fa
+        .mcp
+        .request(
+            "prompts/get",
+            json!({ "name": "judge-review", "arguments": { "channel": "decisions", "subject": "PR #42" } }),
+        )
+        .await;
+    let jcontent = jget["result"]["messages"][0]["content"]["text"]
+        .as_str()
+        .unwrap();
+    assert!(jcontent.contains("decisions"));
+    assert!(jcontent.contains("PR #42"));
+    assert!(jcontent.contains("constitution"));
+    assert!(jcontent.contains("done"));
 }
 
 #[tokio::test]

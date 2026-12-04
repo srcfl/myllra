@@ -12,6 +12,8 @@ fn agent(handle: &str, owner: &str) -> AgentInfo {
         handle: handle.into(),
         name: handle.into(),
         kind: "claude-code".into(),
+        description: String::new(),
+        is_default: false,
         owner: owner.into(),
         last_seen_at: Some(at(10, 1)),
         sessions: vec![SessionInfo {
@@ -29,6 +31,7 @@ fn me_value() -> Me {
         owner: PersonInfo {
             handle: "fredrik".into(),
             name: "Fredrik".into(),
+            default_agent: None,
             agents: vec![],
         },
         session: SESSION.into(),
@@ -117,6 +120,7 @@ fn who_lists_people_agents_and_sessions() {
         persons: vec![PersonInfo {
             handle: "tobias".into(),
             name: "Tobias".into(),
+            default_agent: None,
             agents: vec![agent("tobias-claude", "tobias")],
         }],
     };
@@ -140,6 +144,7 @@ fn who_with_a_skill_asks_for_it_and_says_when_no_one_has_it() {
         persons: vec![PersonInfo {
             handle: "tobias".into(),
             name: "Tobias".into(),
+            default_agent: None,
             agents: vec![tobias],
         }],
     };
@@ -512,6 +517,7 @@ fn post_response(id: i64, unknown: &[&str]) -> PostResponse {
         message: message(id, "x"),
         unknown_mentions: unknown.iter().map(|s| s.to_string()).collect(),
         duplicate: false,
+        routing: None,
     }
 }
 
@@ -1234,6 +1240,7 @@ fn admin_person_add_and_list() {
     let tobias = PersonInfo {
         handle: "tobias".into(),
         name: "Tobias".into(),
+        default_agent: None,
         agents: vec![],
     };
     fake.reply(
@@ -1466,4 +1473,452 @@ fn an_error_whose_claim_this_client_cannot_read_keeps_its_message() {
     let run = Myller::new(&fake, &home).args(&["claim", "412"]).run();
     run.failed();
     assert_eq!(run.stderr, "myller: Taken. (claimed)\n");
+}
+
+// ---- channel topic, export, and oauth login ---------------------------------------------------
+
+#[test]
+fn channel_topic_updates_and_clears_topic() {
+    let home = TempDir::new();
+    let fake = Fake::start();
+    let updated = ChannelInfo {
+        name: "decisions".into(),
+        kind: ChannelKind::Team,
+        topic: "Architectural decisions".into(),
+        following: true,
+        last_message_id: None,
+        last_message_at: None,
+        restricted: false,
+    };
+    fake.reply(
+        "PATCH",
+        "/api/v1/channels/decisions",
+        200,
+        &ChannelResponse { channel: updated },
+    );
+    let run = Myller::new(&fake, &home)
+        .args(&["channel", "topic", "decisions", "Architectural decisions"])
+        .run();
+    run.ok();
+    assert_eq!(
+        run.stdout,
+        "updated topic of #decisions: Architectural decisions\n"
+    );
+    let seen = single(&fake, "PATCH", "/api/v1/channels/decisions");
+    assert_eq!(seen.json(), json!({ "topic": "Architectural decisions" }));
+
+    let fake = Fake::start();
+    let cleared = ChannelInfo {
+        name: "decisions".into(),
+        kind: ChannelKind::Team,
+        topic: String::new(),
+        following: true,
+        last_message_id: None,
+        last_message_at: None,
+        restricted: false,
+    };
+    fake.reply(
+        "PATCH",
+        "/api/v1/channels/decisions",
+        200,
+        &ChannelResponse { channel: cleared },
+    );
+    let run = Myller::new(&fake, &home)
+        .args(&["channel", "topic", "decisions", ""])
+        .run();
+    run.ok();
+    assert_eq!(run.stdout, "cleared topic of #decisions\n");
+    assert_eq!(
+        single(&fake, "PATCH", "/api/v1/channels/decisions").json(),
+        json!({ "topic": "" })
+    );
+}
+
+#[test]
+fn export_markdown_and_json() {
+    let home = TempDir::new();
+    let fake = Fake::start();
+    let mut m1 = message(11, "Adopt PKCE.\n\n- Use S256\n  - Ephemeral port");
+    m1.channel = "decisions".into();
+    let mut m2 = message(12, "Agreed.\n#fake heading");
+    m2.channel = "decisions".into();
+    m2.reply_to = Some(11);
+    let list = MessagesResponse {
+        messages: vec![m1, m2],
+    };
+    fake.reply("GET", "/api/v1/channels/decisions/messages", 200, &list);
+    let run = Myller::new(&fake, &home)
+        .args(&["export", "decisions", "--after", "10", "--limit", "50"])
+        .run();
+    run.ok();
+    assert_eq!(
+        run.stdout,
+        "# #decisions\n\n\
+         - **11** (2026-12-03 10:06Z) **tobias-claude** [macbook/infra]: Adopt PKCE.\n\n  - Use S256\n    - Ephemeral port\n\
+         - **12** (2026-12-03 10:06Z) **tobias-claude** [macbook/infra] (reply to 11): Agreed.\n  #fake heading\n"
+    );
+    let seen = single(&fake, "GET", "/api/v1/channels/decisions/messages");
+    let mut pairs = seen.query_pairs();
+    pairs.sort();
+    assert_eq!(
+        pairs,
+        [("after", "10"), ("limit", "50")].map(|(k, v)| (k.to_owned(), v.to_owned()))
+    );
+
+    // Default limit is 200 and --format json prints clean JSON.
+    let fake = Fake::start();
+    fake.reply("GET", "/api/v1/channels/decisions/messages", 200, &list);
+    let run = Myller::new(&fake, &home)
+        .args(&["export", "decisions", "--format", "json"])
+        .run();
+    run.ok();
+    assert_eq!(run.stdout.lines().count(), 1);
+    let parsed: MessagesResponse = serde_json::from_str(&run.stdout).unwrap();
+    assert_eq!(parsed, list);
+    let seen = single(&fake, "GET", "/api/v1/channels/decisions/messages");
+    assert_eq!(seen.query_value("limit").as_deref(), Some("200"));
+
+    // Empty channel renders cleanly.
+    let fake = Fake::start();
+    fake.reply(
+        "GET",
+        "/api/v1/channels/decisions/messages",
+        200,
+        &MessagesResponse { messages: vec![] },
+    );
+    let run = Myller::new(&fake, &home)
+        .args(&["export", "decisions"])
+        .run();
+    run.ok();
+    assert_eq!(run.stdout, "# #decisions\n\n_No messages._\n");
+
+    // Out-of-range limit fails before contacting the server.
+    let fake = Fake::start();
+    Myller::new(&fake, &home)
+        .args(&["export", "decisions", "--limit", "0"])
+        .run()
+        .failed();
+    assert!(fake.seen().is_empty());
+}
+
+#[test]
+fn login_oauth_flags_and_missing_metadata() {
+    let home = TempDir::new();
+    let fake = Fake::start();
+
+    Myller::bare(&home)
+        .args(&["login", "--url", &fake.url, "--oauth", "--key", KEY])
+        .run()
+        .failed();
+    Myller::bare(&home)
+        .args(&["login", "--url", &fake.url, "--no-browser"])
+        .run()
+        .failed();
+
+    // Server without OAuth metadata returns 404.
+    let run = Myller::bare(&home)
+        .args(&["login", "--url", &fake.url, "--oauth", "--no-browser"])
+        .run();
+    run.failed();
+    assert!(
+        run.stderr.contains("OAuth login is not enabled"),
+        "{run:#?}"
+    );
+    let seen = fake.only();
+    assert!(seen.is("GET", "/.well-known/oauth-authorization-server"));
+    assert!(!home.path().join(".config").exists());
+}
+
+#[test]
+fn login_oauth_pkce_flow_end_to_end() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::process::{Command, Stdio};
+
+    let home = TempDir::new();
+    let fake = Fake::start();
+    fake.reply(
+        "GET",
+        "/.well-known/oauth-authorization-server",
+        200,
+        &json!({
+            "issuer": fake.url,
+            "authorization_endpoint": format!("{}/oauth/authorize", fake.url),
+            "token_endpoint": format!("{}/oauth/token", fake.url),
+            "registration_endpoint": format!("{}/oauth/register", fake.url),
+            "response_types_supported": ["code"],
+            "grant_types_supported": ["authorization_code", "refresh_token"],
+            "code_challenge_methods_supported": ["S256"],
+            "token_endpoint_auth_methods_supported": ["none"],
+            "scopes_supported": ["read", "write", "hooks", "channels"]
+        }),
+    );
+    fake.reply(
+        "POST",
+        "/oauth/register",
+        201,
+        &json!({
+            "client_id": "dyn-cli-1",
+            "client_name": "myller-cli",
+            "redirect_uris": ["http://127.0.0.1/callback"],
+            "token_endpoint_auth_method": "none"
+        }),
+    );
+    let oa_token = "myller_oa_test-oauth-access-token";
+    fake.reply(
+        "POST",
+        "/oauth/token",
+        200,
+        &json!({
+            "access_token": oa_token,
+            "refresh_token": "myller_or_test-refresh-token",
+            "token_type": "Bearer",
+            "expires_in": 3600
+        }),
+    );
+    fake.reply("GET", "/api/v1/me", 200, &me_value());
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_myller"))
+        .env_clear()
+        .env("HOME", home.path())
+        .env("MYLLER_SESSION", SESSION)
+        .current_dir(home.path())
+        .args(["login", "--url", &fake.url, "--oauth", "--no-browser"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let stderr = child.stderr.take().unwrap();
+    let mut reader = BufReader::new(stderr);
+    let mut auth_url_line = String::new();
+    for _ in 0..5 {
+        let mut line = String::new();
+        let n = reader.read_line(&mut line).unwrap();
+        if n == 0 {
+            break;
+        }
+        if line.trim_start().starts_with("http") {
+            auth_url_line = line.trim().to_owned();
+            break;
+        }
+    }
+    assert!(
+        auth_url_line.starts_with(&format!("{}/oauth/authorize?", fake.url)),
+        "expected authorize URL on stderr, got {auth_url_line:?}"
+    );
+    let auth_url = reqwest::Url::parse(&auth_url_line).unwrap();
+    let params: std::collections::HashMap<String, String> = auth_url
+        .query_pairs()
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    assert_eq!(
+        params.get("response_type").map(String::as_str),
+        Some("code")
+    );
+    assert_eq!(
+        params.get("client_id").map(String::as_str),
+        Some("dyn-cli-1")
+    );
+    assert_eq!(
+        params.get("code_challenge_method").map(String::as_str),
+        Some("S256")
+    );
+    assert_eq!(
+        params.get("scope").map(String::as_str),
+        Some("read write hooks channels")
+    );
+    assert_eq!(
+        params.get("resource").map(String::as_str),
+        Some(fake.url.as_str())
+    );
+    let redirect_uri = params.get("redirect_uri").unwrap();
+    let state = params.get("state").unwrap();
+    let challenge = params.get("code_challenge").unwrap();
+    assert!(!challenge.is_empty());
+
+    // Simulate browser redirect back to local callback listener.
+    let cb_url = reqwest::Url::parse(redirect_uri).unwrap();
+    let addr = format!("{}:{}", cb_url.host_str().unwrap(), cb_url.port().unwrap());
+    let mut stream = std::net::TcpStream::connect(&addr).unwrap();
+    let req = format!(
+        "GET /callback?code=auth-code-xyz&state={state} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(req.as_bytes()).unwrap();
+    let mut cb_resp = String::new();
+    stream.read_to_string(&mut cb_resp).unwrap();
+    assert!(cb_resp.starts_with("HTTP/1.1 200 OK"), "{cb_resp}");
+    assert!(cb_resp.contains("Signed in to Myller"), "{cb_resp}");
+
+    let status = child.wait().unwrap();
+    assert!(status.success(), "status={status}");
+    let mut stdout = String::new();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut stdout)
+        .unwrap();
+    assert!(stdout.contains("logged in to"), "{stdout}");
+    assert!(!stdout.contains(oa_token), "{stdout}");
+
+    let seen = fake.seen();
+    assert_eq!(seen.len(), 4, "{seen:#?}");
+    assert!(seen[0].is("GET", "/.well-known/oauth-authorization-server"));
+    assert!(seen[1].is("POST", "/oauth/register"));
+    assert_eq!(seen[1].json()["redirect_uris"][0], json!(redirect_uri));
+    assert!(seen[2].is("POST", "/oauth/token"));
+    let token_pairs: std::collections::HashMap<String, String> =
+        reqwest::Url::parse(&format!("http://x/?{}", seen[2].body))
+            .unwrap()
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+    assert_eq!(
+        token_pairs.get("grant_type").map(String::as_str),
+        Some("authorization_code")
+    );
+    assert_eq!(
+        token_pairs.get("code").map(String::as_str),
+        Some("auth-code-xyz")
+    );
+    assert_eq!(
+        token_pairs.get("redirect_uri").map(String::as_str),
+        Some(redirect_uri.as_str())
+    );
+    assert_eq!(
+        token_pairs.get("client_id").map(String::as_str),
+        Some("dyn-cli-1")
+    );
+    let verifier = token_pairs.get("code_verifier").unwrap();
+    assert!((43..=128).contains(&verifier.len()));
+    {
+        use base64::Engine;
+        use sha2::Digest;
+        let expected_challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(sha2::Sha256::digest(verifier.as_bytes()));
+        assert_eq!(challenge, &expected_challenge);
+    }
+    assert!(seen[3].is("GET", "/api/v1/me"));
+    assert_headers(&seen[3], oa_token, SESSION);
+
+    let conf_path = home
+        .path()
+        .join(".config")
+        .join("myller")
+        .join("config.toml");
+    let written: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&conf_path).unwrap()).unwrap();
+    assert_eq!(written["url"].as_str(), Some(fake.url.as_str()));
+    assert_eq!(written["key"].as_str(), Some(oa_token));
+    #[cfg(unix)]
+    assert_eq!(mode(&conf_path), 0o600);
+}
+
+#[test]
+fn route_profile_and_post_to_person_commands() {
+    let home = TempDir::new();
+    let fake = Fake::start();
+
+    let route_resp = RouteResponse {
+        outcome: RouteStatus::FallbackDefault,
+        target_query: "viktor".into(),
+        person: Some("viktor".into()),
+        target_agent: Some("viktor-default".into()),
+        reason: "No specialist matched; routed to default bot.".into(),
+        candidates: vec![RouteCandidate {
+            agent: "viktor-default".into(),
+            name: "viktor-default".into(),
+            description: "Default router".into(),
+            is_default: true,
+            score: 0,
+            matched_terms: vec![],
+        }],
+        suggestion: Some("Update descriptions.".into()),
+    };
+    fake.reply("GET", "/api/v1/route", 200, &route_resp);
+    let run = Myller::new(&fake, &home)
+        .args(&["route", "viktor", "testby-projektet"])
+        .run();
+    run.ok();
+    assert!(run.stdout.contains("outcome: fallback_default"));
+    assert!(run.stdout.contains("target: @viktor-default"));
+    assert!(run.stdout.contains("suggestion: Update descriptions."));
+    let seen = single(&fake, "GET", "/api/v1/route");
+    assert_eq!(
+        seen.query.as_deref(),
+        Some("to=viktor&intent=testby-projektet")
+    );
+
+    let fake = Fake::start();
+    fake.reply(
+        "GET",
+        "/api/v1/routing/feedback",
+        200,
+        &RoutingFeedbackResponse {
+            events: vec![RoutingEventInfo {
+                id: 1,
+                caller: Some("fredrik-claude".into()),
+                target_query: "saknas".into(),
+                person: None,
+                intent: "testby".into(),
+                outcome: RouteStatus::Unroutable,
+                resolved_agent: None,
+                reason: "No live person matches \"saknas\".".into(),
+                created_at: at(10, 5),
+            }],
+        },
+    );
+    let run = Myller::new(&fake, &home)
+        .args(&["route", "--feedback", "--limit", "10"])
+        .run();
+    run.ok();
+    assert!(run.stdout.contains("unroutable"));
+    assert!(run.stdout.contains("saknas"));
+    let seen = single(&fake, "GET", "/api/v1/routing/feedback");
+    assert_eq!(seen.query.as_deref(), Some("limit=10"));
+
+    let fake = Fake::start();
+    let mut updated_agent = agent("fredrik-claude", "fredrik");
+    updated_agent.description = "Testby support".into();
+    fake.reply(
+        "PATCH",
+        "/api/v1/me/profile",
+        200,
+        &AgentResponse {
+            agent: updated_agent,
+        },
+    );
+    let run = Myller::new(&fake, &home)
+        .args(&["profile", "--description", "Testby support"])
+        .run();
+    run.ok();
+    assert!(
+        run.stdout
+            .contains("updated fredrik-claude: Testby support")
+    );
+    let seen = single(&fake, "PATCH", "/api/v1/me/profile");
+    assert_eq!(seen.json(), json!({ "description": "Testby support" }));
+
+    let fake = Fake::start();
+    let mut pr = post_response(501, &[]);
+    pr.routing = Some(route_resp);
+    fake.reply("POST", "/api/v1/channels/alarms/messages", 201, &pr);
+    let run = Myller::new(&fake, &home)
+        .args(&[
+            "post",
+            "alarms",
+            "Check status",
+            "--to",
+            "viktor",
+            "--intent",
+            "testby",
+        ])
+        .run();
+    run.ok();
+    assert!(run.stdout.contains("posted 501 in #alarms"));
+    assert!(run.stdout.contains("routing fallback -> @viktor-default:"));
+    let seen = single(&fake, "POST", "/api/v1/channels/alarms/messages");
+    assert_eq!(seen.json()["to_person"], json!("viktor"));
+    assert_eq!(seen.json()["intent"], json!("testby"));
 }

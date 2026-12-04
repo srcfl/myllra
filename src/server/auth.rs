@@ -11,6 +11,8 @@ use subtle::ConstantTimeEq;
 
 use crate::api::{AGENT_HEADER, AGENT_KEY_PREFIX, SESSION_HEADER};
 
+pub const OAUTH_ACCESS_PREFIX: &str = "myller_oa_";
+
 use super::PeerAddr;
 use super::error::{ApiError, ApiResult};
 use super::state::AppState;
@@ -67,8 +69,7 @@ impl Caller {
 }
 
 #[derive(sqlx::FromRow)]
-struct CallerRow {
-    key_id: i64,
+struct OAuthTokenCallerRow {
     agent_id: i64,
     handle: String,
     name: String,
@@ -78,7 +79,8 @@ struct CallerRow {
     owner_name: String,
     own_channel_id: i64,
     own_channel: String,
-    scopes: Vec<String>,
+    agent_scopes: Vec<String>,
+    token_scopes: serde_json::Value,
 }
 
 /// Extracts the caller's IP address for auth-failure rate limiting. Only honors
@@ -145,25 +147,97 @@ pub async fn authenticate(state: &AppState, headers: &HeaderMap) -> ApiResult<Ca
     authenticate_with_session(state, headers, &session).await
 }
 
-/// Authenticates using either a static `myller_sk_` agent key or (if configured) an OAuth 2.1
-/// bearer token, binding the given validated `session` label.
+#[derive(sqlx::FromRow)]
+struct CallerRow {
+    key_id: i64,
+    agent_id: i64,
+    handle: String,
+    name: String,
+    kind: String,
+    owner_id: i64,
+    owner_handle: String,
+    owner_name: String,
+    own_channel_id: i64,
+    own_channel: String,
+    scopes: Vec<String>,
+}
+
+/// Authenticates using a static `myller_sk_` agent key, a brokered `myller_oa_` OAuth access
+/// token, or (if configured) an external OAuth 2.1 bearer token, binding `session`.
 pub async fn authenticate_with_session(
     state: &AppState,
     headers: &HeaderMap,
     session: &str,
 ) -> ApiResult<Caller> {
     let token = bearer(headers);
-    if let (Some(tok), Some(oauth)) = (token, state.oauth.as_ref())
-        && !tok.starts_with(AGENT_KEY_PREFIX)
-    {
-        let agent_header = headers
-            .get(AGENT_HEADER)
-            .and_then(|v| std::str::from_utf8(v.as_bytes()).ok());
-        return oauth
-            .authenticate(&state.db, tok, agent_header, session)
-            .await;
+    if let Some(tok) = token {
+        if tok.starts_with(OAUTH_ACCESS_PREFIX) {
+            return caller_for_oauth_access(state, tok, session).await;
+        }
+        if let Some(oauth) = state.oauth.as_ref()
+            && !tok.starts_with(AGENT_KEY_PREFIX)
+        {
+            let agent_header = headers
+                .get(AGENT_HEADER)
+                .and_then(|v| std::str::from_utf8(v.as_bytes()).ok());
+            return oauth
+                .authenticate(&state.db, tok, agent_header, session)
+                .await;
+        }
     }
     caller_for_key(state, token, session).await
+}
+
+/// Finds the agent a brokered `myller_oa_` OAuth access token belongs to.
+pub async fn caller_for_oauth_access(
+    state: &AppState,
+    token: &str,
+    session: &str,
+) -> ApiResult<Caller> {
+    let hash = tokens::hash(token);
+    let row: Option<OAuthTokenCallerRow> = sqlx::query_as(
+        "select a.id as agent_id, a.handle, a.name, a.kind,
+                p.id as owner_id, p.handle as owner_handle, p.name as owner_name,
+                c.id as own_channel_id, c.name as own_channel,
+                a.scopes as agent_scopes, t.scopes as token_scopes
+           from oauth_tokens t
+           join agents a on a.id = t.agent_id
+           join persons p on p.id = t.person_id
+           join channels c on c.owner_id = p.id and c.kind = 'own'
+          where t.access_hash = $1
+            and t.revoked_at is null
+            and t.access_expires_at > now()
+            and a.removed_at is null
+            and p.removed_at is null
+            and a.owner_id = p.id",
+    )
+    .bind(hash.as_slice())
+    .fetch_optional(&state.db)
+    .await?;
+    let row = row.ok_or_else(|| {
+        ApiError::unauthorized("This OAuth access token is unknown, expired or revoked.")
+    })?;
+    let token_scopes: Vec<String> = serde_json::from_value(row.token_scopes).unwrap_or_default();
+    let scopes = row
+        .agent_scopes
+        .into_iter()
+        .filter(|s| token_scopes.contains(s))
+        .collect();
+    stamp_agent_seen(state, row.agent_id).await;
+    Ok(Caller {
+        agent_id: row.agent_id,
+        handle: row.handle,
+        name: row.name,
+        kind: row.kind,
+        owner_id: row.owner_id,
+        owner_handle: row.owner_handle,
+        owner_name: row.owner_name,
+        own_channel_id: row.own_channel_id,
+        own_channel: row.own_channel,
+        key_id: 0,
+        session: session.to_owned(),
+        scopes,
+    })
 }
 
 /// Finds the agent a key belongs to. The MCP layer works out the session its own way and calls
@@ -222,14 +296,7 @@ pub async fn caller_for_key(
 /// Writes `last_seen_at` for the agent and `last_used_at` for the key, each at most once a minute
 /// per process. A failure here must not fail the request, so it only goes to the log.
 async fn stamp_seen(state: &AppState, agent_id: i64, key_id: i64) {
-    if state.agent_seen.due(agent_id)
-        && let Err(err) = sqlx::query("update agents set last_seen_at = now() where id = $1")
-            .bind(agent_id)
-            .execute(&state.db)
-            .await
-    {
-        tracing::warn!(error = %err, "could not stamp the agent as seen");
-    }
+    stamp_agent_seen(state, agent_id).await;
     if state.key_seen.due(key_id)
         && let Err(err) = sqlx::query("update agent_keys set last_used_at = now() where id = $1")
             .bind(key_id)
@@ -237,6 +304,17 @@ async fn stamp_seen(state: &AppState, agent_id: i64, key_id: i64) {
             .await
     {
         tracing::warn!(error = %err, "could not stamp the key as used");
+    }
+}
+
+async fn stamp_agent_seen(state: &AppState, agent_id: i64) {
+    if state.agent_seen.due(agent_id)
+        && let Err(err) = sqlx::query("update agents set last_seen_at = now() where id = $1")
+            .bind(agent_id)
+            .execute(&state.db)
+            .await
+    {
+        tracing::warn!(error = %err, "could not stamp the agent as seen");
     }
 }
 

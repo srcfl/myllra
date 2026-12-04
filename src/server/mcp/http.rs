@@ -295,12 +295,18 @@ fn refuse(state: &AppState, err: ApiError) -> Response {
     let unauthorized = err.status == StatusCode::UNAUTHORIZED;
     let mut response = err.into_response();
     if unauthorized {
-        let header_val = match &state.oauth {
-            Some(oauth) => format!(
+        let header_val = if state.google_oauth.is_some() {
+            format!(
+                "Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource/mcp\"",
+                state.public_url.trim_end_matches('/')
+            )
+        } else if let Some(oauth) = &state.oauth {
+            format!(
                 "Bearer resource_metadata=\"{}\"",
                 oauth.resource_metadata_url()
-            ),
-            None => "Bearer".to_owned(),
+            )
+        } else {
+            "Bearer".to_owned()
         };
         if let Ok(hv) = HeaderValue::from_str(&header_val) {
             response.headers_mut().insert(header::WWW_AUTHENTICATE, hv);

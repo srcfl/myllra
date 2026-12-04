@@ -1,0 +1,2852 @@
+//! Google Workspace OAuth 2.1 broker (RFC 8414 metadata, RFC 7591 dynamic client registration,
+//! PKCE authorization code + refresh token rotation with reuse detection) and self-service
+//! human-owned agent portal.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use axum::Json;
+use axum::body::Bytes;
+use axum::http::header::{
+    CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, COOKIE, LOCATION, SET_COOKIE,
+};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Redirect, Response};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use sqlx::{PgConnection, PgPool};
+use subtle::ConstantTimeEq;
+use tokio::sync::Mutex;
+
+use super::auth::{self, DEFAULT_SCOPES};
+use super::error::{ApiError, ApiResult, is_unique_violation};
+use super::mentions::is_handle;
+use super::oauth::{
+    self, Jwk, Jwks, JwtVerifyError, ProtectedResourceMetadata, check_email_domain, email_domain,
+};
+use super::ops::messages;
+use super::rules::{self, MAX_DESCRIPTION_CHARS, MAX_KIND_CHARS, MAX_LABEL_CHARS, MAX_NAME_CHARS};
+use super::state::AppState;
+use super::tokens;
+
+pub const DEFAULT_GOOGLE_ISSUER_URL: &str = "https://accounts.google.com";
+pub const DEFAULT_GOOGLE_AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
+pub const DEFAULT_GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
+pub const DEFAULT_GOOGLE_JWKS_URL: &str = "https://www.googleapis.com/oauth2/v3/certs";
+
+const OAUTH_CLIENT_PREFIX: &str = "myller_cl_";
+const OAUTH_CODE_PREFIX: &str = "myller_oc_";
+const OAUTH_ACCESS_PREFIX: &str = "myller_oa_";
+const OAUTH_REFRESH_PREFIX: &str = "myller_or_";
+const SESSION_COOKIE_NAME: &str = "myller_session";
+
+const JWKS_TTL: Duration = Duration::from_secs(300);
+const CLOCK_SKEW_SECS: i64 = 30;
+const HANDLES_LOCK: i64 = 7_586_002;
+const FLOW_TTL_MINS: i64 = 10;
+const AUTH_CODE_TTL_MINS: i64 = 5;
+const ACCESS_TOKEN_TTL_SECS: i64 = 3600;
+const REFRESH_TOKEN_TTL_DAYS: i64 = 30;
+const SESSION_TTL_HOURS: i64 = 12;
+
+const PORTAL_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'";
+
+#[derive(Clone)]
+pub struct GoogleOAuthConfig {
+    pub client_id: String,
+    pub client_secret: Option<String>,
+    pub allowed_domains: Vec<String>,
+    pub auto_provision: bool,
+    pub issuer_url: String,
+    pub auth_url: String,
+    pub token_url: String,
+    pub jwks_url: String,
+    pub public_url: String,
+}
+
+impl std::fmt::Debug for GoogleOAuthConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GoogleOAuthConfig")
+            .field("client_id", &self.client_id)
+            .field(
+                "client_secret",
+                &self.client_secret.as_ref().map(|_| "[hidden]"),
+            )
+            .field("allowed_domains", &self.allowed_domains)
+            .field("auto_provision", &self.auto_provision)
+            .field("issuer_url", &self.issuer_url)
+            .field("auth_url", &self.auth_url)
+            .field("token_url", &self.token_url)
+            .field("jwks_url", &self.jwks_url)
+            .field("public_url", &self.public_url)
+            .finish()
+    }
+}
+
+#[derive(Debug, Default)]
+struct JwksCache {
+    keys: Vec<Jwk>,
+    fetched_at: Option<Instant>,
+}
+
+pub struct GoogleOAuthBroker {
+    pub cfg: GoogleOAuthConfig,
+    http: reqwest::Client,
+    jwks_cache: Mutex<JwksCache>,
+}
+
+pub type SharedGoogleOAuth = Arc<GoogleOAuthBroker>;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AuthorizationServerMetadata {
+    pub issuer: String,
+    pub authorization_endpoint: String,
+    pub token_endpoint: String,
+    pub registration_endpoint: String,
+    pub response_types_supported: Vec<String>,
+    pub grant_types_supported: Vec<String>,
+    pub code_challenge_methods_supported: Vec<String>,
+    pub token_endpoint_auth_methods_supported: Vec<String>,
+    pub scopes_supported: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RegisterClientRequest {
+    #[serde(default)]
+    pub client_name: Option<String>,
+    #[serde(default)]
+    pub redirect_uris: Vec<String>,
+    #[serde(default)]
+    pub token_endpoint_auth_method: Option<String>,
+    #[serde(default)]
+    pub grant_types: Option<Vec<String>>,
+    #[serde(default)]
+    pub response_types: Option<Vec<String>>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct RegisterClientResponse {
+    pub client_id: String,
+    pub client_name: String,
+    pub redirect_uris: Vec<String>,
+    pub token_endpoint_auth_method: String,
+    pub grant_types: Vec<String>,
+    pub response_types: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AuthorizeQuery {
+    #[serde(default)]
+    pub response_type: Option<String>,
+    #[serde(default)]
+    pub client_id: Option<String>,
+    #[serde(default)]
+    pub redirect_uri: Option<String>,
+    #[serde(default)]
+    pub code_challenge: Option<String>,
+    #[serde(default)]
+    pub code_challenge_method: Option<String>,
+    #[serde(default)]
+    pub state: Option<String>,
+    #[serde(default)]
+    pub scope: Option<String>,
+    #[serde(default)]
+    pub resource: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CallbackQuery {
+    #[serde(default)]
+    pub code: Option<String>,
+    #[serde(default)]
+    pub state: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub error_description: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct TokenRequest {
+    #[serde(default)]
+    pub grant_type: String,
+    #[serde(default)]
+    pub code: Option<String>,
+    #[serde(default)]
+    pub redirect_uri: Option<String>,
+    #[serde(default)]
+    pub client_id: Option<String>,
+    #[serde(default)]
+    pub code_verifier: Option<String>,
+    #[serde(default)]
+    pub refresh_token: Option<String>,
+    #[serde(default)]
+    pub resource: Option<String>,
+    #[serde(default)]
+    pub scope: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct TokenResponse {
+    pub access_token: String,
+    pub token_type: String,
+    pub expires_in: i64,
+    pub refresh_token: String,
+    pub scope: String,
+}
+
+#[derive(Debug)]
+pub struct OAuthError {
+    status: StatusCode,
+    error: &'static str,
+    description: String,
+}
+
+impl OAuthError {
+    fn bad_request(error: &'static str, description: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            error,
+            description: description.into(),
+        }
+    }
+
+    fn forbidden(error: &'static str, description: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::FORBIDDEN,
+            error,
+            description: description.into(),
+        }
+    }
+
+    fn server_error(description: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            error: "server_error",
+            description: description.into(),
+        }
+    }
+
+    fn unavailable(description: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_GATEWAY,
+            error: "temporarily_unavailable",
+            description: description.into(),
+        }
+    }
+}
+
+impl IntoResponse for OAuthError {
+    fn into_response(self) -> Response {
+        (
+            self.status,
+            Json(json!({
+                "error": self.error,
+                "error_description": self.description,
+            })),
+        )
+            .into_response()
+    }
+}
+
+impl From<ApiError> for OAuthError {
+    fn from(err: ApiError) -> Self {
+        let code = match err.status {
+            StatusCode::FORBIDDEN => "access_denied",
+            StatusCode::UNAUTHORIZED => "invalid_grant",
+            StatusCode::SERVICE_UNAVAILABLE => "temporarily_unavailable",
+            StatusCode::INTERNAL_SERVER_ERROR => "server_error",
+            _ => "invalid_request",
+        };
+        Self {
+            status: err.status,
+            error: code,
+            description: err.message,
+        }
+    }
+}
+
+impl From<sqlx::Error> for OAuthError {
+    fn from(err: sqlx::Error) -> Self {
+        ApiError::from(err).into()
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct GoogleTokenResponse {
+    #[serde(default)]
+    id_token: Option<String>,
+}
+
+#[derive(sqlx::FromRow)]
+struct FlowRow {
+    flow_kind: String,
+    client_id: Option<String>,
+    redirect_uri: Option<String>,
+    client_state: Option<String>,
+    code_challenge: Option<String>,
+    resource: Option<String>,
+    scopes: Value,
+    google_verifier: String,
+    nonce: String,
+    expires_at: DateTime<Utc>,
+}
+
+#[derive(sqlx::FromRow)]
+struct AuthCodeRow {
+    client_id: String,
+    redirect_uri: String,
+    code_challenge: String,
+    resource: Option<String>,
+    person_id: i64,
+    agent_id: i64,
+    scopes: Value,
+    expires_at: DateTime<Utc>,
+}
+
+#[derive(sqlx::FromRow)]
+struct RefreshTokenRow {
+    id: i64,
+    family_id: String,
+    client_id: String,
+    person_id: i64,
+    agent_id: i64,
+    scopes: Value,
+    refresh_expires_at: DateTime<Utc>,
+    revoked_at: Option<DateTime<Utc>>,
+}
+
+#[derive(sqlx::FromRow)]
+struct PersonRow {
+    id: i64,
+    handle: String,
+    removed_at: Option<DateTime<Utc>>,
+}
+
+#[derive(sqlx::FromRow)]
+struct WebSessionRow {
+    token_hash: Vec<u8>,
+    person_id: i64,
+    person_handle: String,
+    person_name: String,
+    person_email: Option<String>,
+    own_channel: String,
+    csrf_token: String,
+}
+
+#[derive(sqlx::FromRow)]
+struct PortalAgentRow {
+    id: i64,
+    handle: String,
+    name: String,
+    kind: String,
+    description: String,
+    is_default: bool,
+    scopes: Vec<String>,
+    last_seen_at: Option<DateTime<Utc>>,
+    removed_at: Option<DateTime<Utc>>,
+}
+
+#[derive(sqlx::FromRow)]
+struct PortalKeyRow {
+    agent_id: i64,
+    prefix: String,
+    label: String,
+    created_at: DateTime<Utc>,
+    last_used_at: Option<DateTime<Utc>>,
+    revoked_at: Option<DateTime<Utc>>,
+    expires_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug)]
+struct VerifiedGoogleId {
+    email: String,
+    name: Option<String>,
+}
+
+impl GoogleOAuthBroker {
+    pub fn new(cfg: GoogleOAuthConfig) -> anyhow::Result<Self> {
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .connect_timeout(Duration::from_secs(5))
+            .user_agent(concat!("myller/", env!("CARGO_PKG_VERSION")))
+            .build()?;
+        Ok(Self {
+            cfg,
+            http,
+            jwks_cache: Mutex::new(JwksCache::default()),
+        })
+    }
+
+    pub fn cookie_secure(&self) -> bool {
+        self.cfg.public_url.starts_with("https://")
+    }
+
+    pub fn authorization_server_metadata(&self) -> AuthorizationServerMetadata {
+        AuthorizationServerMetadata {
+            issuer: self.cfg.public_url.clone(),
+            authorization_endpoint: format!("{}/oauth/authorize", self.cfg.public_url),
+            token_endpoint: format!("{}/oauth/token", self.cfg.public_url),
+            registration_endpoint: format!("{}/oauth/register", self.cfg.public_url),
+            response_types_supported: vec!["code".into()],
+            grant_types_supported: vec!["authorization_code".into(), "refresh_token".into()],
+            code_challenge_methods_supported: vec!["S256".into()],
+            token_endpoint_auth_methods_supported: vec!["none".into()],
+            scopes_supported: DEFAULT_SCOPES.iter().map(|s| (*s).to_owned()).collect(),
+        }
+    }
+
+    pub fn protected_resource_metadata(&self) -> ProtectedResourceMetadata {
+        ProtectedResourceMetadata {
+            resource: format!("{}/mcp", self.cfg.public_url),
+            authorization_servers: vec![self.cfg.public_url.clone()],
+            scopes_supported: DEFAULT_SCOPES.iter().map(|s| (*s).to_owned()).collect(),
+            bearer_methods_supported: vec!["header".into()],
+        }
+    }
+
+    async fn jwks(&self, force_refresh: bool) -> Result<Vec<Jwk>, OAuthError> {
+        {
+            let cache = self.jwks_cache.lock().await;
+            if !force_refresh
+                && !cache.keys.is_empty()
+                && cache.fetched_at.is_some_and(|t| t.elapsed() < JWKS_TTL)
+            {
+                return Ok(cache.keys.clone());
+            }
+        }
+        let resp = self
+            .http
+            .get(&self.cfg.jwks_url)
+            .send()
+            .await
+            .map_err(|err| {
+                tracing::warn!(error = %err, "failed to fetch Google OAuth JWKS");
+                OAuthError::unavailable("Could not reach the Google JWKS endpoint.")
+            })?;
+        if !resp.status().is_success() {
+            return Err(OAuthError::unavailable(
+                "Google JWKS endpoint returned an error.",
+            ));
+        }
+        let jwks: Jwks = resp.json().await.map_err(|err| {
+            tracing::warn!(error = %err, "invalid Google JWKS JSON");
+            OAuthError::unavailable("Google JWKS endpoint returned invalid JSON.")
+        })?;
+        let mut cache = self.jwks_cache.lock().await;
+        cache.keys = jwks.keys.clone();
+        cache.fetched_at = Some(Instant::now());
+        Ok(jwks.keys)
+    }
+
+    async fn exchange_google_code(
+        &self,
+        code: &str,
+        google_verifier: &str,
+    ) -> Result<String, OAuthError> {
+        let callback_url = format!("{}/oauth/callback", self.cfg.public_url);
+        let mut form: Vec<(&str, &str)> = vec![
+            ("grant_type", "authorization_code"),
+            ("code", code),
+            ("client_id", &self.cfg.client_id),
+            ("redirect_uri", &callback_url),
+            ("code_verifier", google_verifier),
+        ];
+        if let Some(secret) = self.cfg.client_secret.as_deref() {
+            form.push(("client_secret", secret));
+        }
+        let resp = self
+            .http
+            .post(&self.cfg.token_url)
+            .form(&form)
+            .send()
+            .await
+            .map_err(|err| {
+                tracing::warn!(error = %err, "Google token exchange request failed");
+                OAuthError::unavailable("Could not reach the Google token endpoint.")
+            })?;
+        if !resp.status().is_success() {
+            return Err(OAuthError::bad_request(
+                "invalid_grant",
+                "Google rejected the authorization code.",
+            ));
+        }
+        let body: GoogleTokenResponse = resp
+            .json()
+            .await
+            .map_err(|_| OAuthError::unavailable("Google token endpoint returned invalid JSON."))?;
+        body.id_token.filter(|t| !t.is_empty()).ok_or_else(|| {
+            OAuthError::bad_request("invalid_grant", "Google token response lacked an id_token.")
+        })
+    }
+
+    async fn verify_id_token(
+        &self,
+        id_token: &str,
+        expected_nonce: &str,
+    ) -> Result<VerifiedGoogleId, OAuthError> {
+        let keys = self.jwks(false).await?;
+        let payload = match oauth::verify_jwt_with_keys(id_token, &keys) {
+            Ok(payload) => payload,
+            Err(JwtVerifyError::SignatureMiss) => {
+                let fresh = self.jwks(true).await?;
+                match oauth::verify_jwt_with_keys(id_token, &fresh) {
+                    Ok(payload) => payload,
+                    Err(_) => {
+                        return Err(OAuthError::bad_request(
+                            "invalid_grant",
+                            "Google id_token signature could not be verified.",
+                        ));
+                    }
+                }
+            }
+            Err(JwtVerifyError::Invalid(err)) => return Err(err.into()),
+        };
+        validate_google_id_claims(&payload, &self.cfg, expected_nonce)
+    }
+
+    fn build_google_authorize_url(
+        &self,
+        flow_id: &str,
+        nonce: &str,
+        google_verifier: &str,
+    ) -> Result<String, OAuthError> {
+        let mut url = reqwest::Url::parse(&self.cfg.auth_url)
+            .map_err(|_| OAuthError::server_error("Configured Google auth URL is invalid."))?;
+        let callback_url = format!("{}/oauth/callback", self.cfg.public_url);
+        let challenge = s256_challenge(google_verifier);
+        {
+            let mut pairs = url.query_pairs_mut();
+            pairs.append_pair("client_id", &self.cfg.client_id);
+            pairs.append_pair("redirect_uri", &callback_url);
+            pairs.append_pair("response_type", "code");
+            pairs.append_pair("scope", "openid email profile");
+            pairs.append_pair("state", flow_id);
+            pairs.append_pair("nonce", nonce);
+            pairs.append_pair("code_challenge", &challenge);
+            pairs.append_pair("code_challenge_method", "S256");
+            if self.cfg.allowed_domains.len() == 1 {
+                pairs.append_pair("hd", &self.cfg.allowed_domains[0]);
+            }
+        }
+        Ok(url.to_string())
+    }
+}
+
+// ---- HTTP handlers --------------------------------------------------------------------------
+
+pub async fn register_client(
+    state: &AppState,
+    req: RegisterClientRequest,
+) -> Result<Response, OAuthError> {
+    if state.google_oauth.is_none() {
+        return Err(ApiError::not_found("Google OAuth broker is not enabled.").into());
+    }
+    let client_name = match req.client_name {
+        Some(name) => {
+            let trimmed = name.trim();
+            check_clean_text(trimmed, 100, "client_name")
+                .map_err(|msg| OAuthError::bad_request("invalid_client_metadata", msg))?;
+            trimmed.to_owned()
+        }
+        None => String::new(),
+    };
+    if let Some(method) = req.token_endpoint_auth_method.as_deref()
+        && method != "none"
+    {
+        return Err(OAuthError::bad_request(
+            "invalid_client_metadata",
+            "Only public PKCE clients (token_endpoint_auth_method=\"none\") are supported.",
+        ));
+    }
+    let grant_types = match req.grant_types {
+        Some(gts) => {
+            if gts.is_empty()
+                || !gts
+                    .iter()
+                    .all(|g| g == "authorization_code" || g == "refresh_token")
+            {
+                return Err(OAuthError::bad_request(
+                    "invalid_client_metadata",
+                    "grant_types must be a subset of [\"authorization_code\", \"refresh_token\"].",
+                ));
+            }
+            gts
+        }
+        None => vec!["authorization_code".into(), "refresh_token".into()],
+    };
+    let response_types = match req.response_types {
+        Some(rts) => {
+            if rts.is_empty() || !rts.iter().all(|r| r == "code") {
+                return Err(OAuthError::bad_request(
+                    "invalid_client_metadata",
+                    "response_types must be [\"code\"].",
+                ));
+            }
+            rts
+        }
+        None => vec!["code".into()],
+    };
+    if req.redirect_uris.is_empty() || req.redirect_uris.len() > 20 {
+        return Err(OAuthError::bad_request(
+            "invalid_redirect_uri",
+            "redirect_uris must contain 1 to 20 URIs.",
+        ));
+    }
+    for uri in &req.redirect_uris {
+        validate_redirect_uri(uri)?;
+    }
+
+    let suffix = tokens::random_label(18).map_err(|_| OAuthError::server_error("RNG failed."))?;
+    let client_id = format!("{OAUTH_CLIENT_PREFIX}{suffix}");
+    let redirect_uris_json = serde_json::to_value(&req.redirect_uris)
+        .map_err(|_| OAuthError::server_error("Failed to encode redirect_uris."))?;
+
+    sqlx::query(
+        "insert into oauth_clients (client_id, client_name, redirect_uris)
+         values ($1, $2, $3)",
+    )
+    .bind(&client_id)
+    .bind(&client_name)
+    .bind(redirect_uris_json)
+    .execute(&state.db)
+    .await?;
+
+    let body = RegisterClientResponse {
+        client_id,
+        client_name,
+        redirect_uris: req.redirect_uris,
+        token_endpoint_auth_method: "none".into(),
+        grant_types,
+        response_types,
+    };
+    Ok((StatusCode::CREATED, Json(body)).into_response())
+}
+
+pub async fn authorize(state: &AppState, query: AuthorizeQuery) -> Result<Response, OAuthError> {
+    let Some(broker) = state.google_oauth.as_ref() else {
+        return Err(ApiError::not_found("Google OAuth broker is not enabled.").into());
+    };
+    let client_id = query
+        .client_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| OAuthError::bad_request("invalid_request", "Missing client_id."))?;
+    check_clean_text(client_id, 128, "client_id")
+        .map_err(|msg| OAuthError::bad_request("invalid_request", msg))?;
+
+    let redirect_uri = query
+        .redirect_uri
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| OAuthError::bad_request("invalid_request", "Missing redirect_uri."))?;
+    check_clean_text(redirect_uri, 2048, "redirect_uri")
+        .map_err(|msg| OAuthError::bad_request("invalid_request", msg))?;
+
+    let registered_uris: Option<Value> =
+        sqlx::query_scalar("select redirect_uris from oauth_clients where client_id = $1")
+            .bind(client_id)
+            .fetch_optional(&state.db)
+            .await?;
+    let Some(registered_uris) = registered_uris else {
+        return Err(OAuthError::bad_request(
+            "invalid_client",
+            "Unknown client_id.",
+        ));
+    };
+    let allowed_uris: Vec<String> = serde_json::from_value(registered_uris).unwrap_or_default();
+    if !allowed_uris.iter().any(|u| u == redirect_uri) {
+        return Err(OAuthError::bad_request(
+            "invalid_redirect_uri",
+            "redirect_uri does not match any registered URI for this client.",
+        ));
+    }
+
+    if query.response_type.as_deref() != Some("code") {
+        return Err(OAuthError::bad_request(
+            "unsupported_response_type",
+            "response_type must be \"code\".",
+        ));
+    }
+    if query.code_challenge_method.as_deref() != Some("S256") {
+        return Err(OAuthError::bad_request(
+            "invalid_request",
+            "code_challenge_method must be \"S256\".",
+        ));
+    }
+    let code_challenge = query
+        .code_challenge
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| OAuthError::bad_request("invalid_request", "Missing code_challenge."))?;
+    if !is_valid_pkce_token(code_challenge) {
+        return Err(OAuthError::bad_request(
+            "invalid_request",
+            "Malformed code_challenge.",
+        ));
+    }
+
+    let client_state = match query.state {
+        Some(st) if !st.is_empty() => {
+            check_clean_text(&st, 512, "state")
+                .map_err(|msg| OAuthError::bad_request("invalid_request", msg))?;
+            Some(st)
+        }
+        _ => None,
+    };
+
+    let resource = match query
+        .resource
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(res) => {
+            check_clean_text(res, 2048, "resource")
+                .map_err(|msg| OAuthError::bad_request("invalid_target", msg))?;
+            validate_resource(res, &broker.cfg.public_url)?;
+            Some(res.to_owned())
+        }
+        None => None,
+    };
+
+    let scopes = parse_requested_scopes(query.scope.as_deref())?;
+    let flow_id = tokens::random_label(24).map_err(|_| OAuthError::server_error("RNG failed."))?;
+    let google_verifier =
+        tokens::random_label(32).map_err(|_| OAuthError::server_error("RNG failed."))?;
+    let nonce = tokens::random_label(24).map_err(|_| OAuthError::server_error("RNG failed."))?;
+    let expires_at = Utc::now() + chrono::Duration::minutes(FLOW_TTL_MINS);
+    let scopes_json = serde_json::to_value(&scopes)
+        .map_err(|_| OAuthError::server_error("Failed to encode scopes."))?;
+
+    sqlx::query(
+        "insert into oauth_flows
+            (id, flow_kind, client_id, redirect_uri, client_state, code_challenge,
+             resource, scopes, google_verifier, nonce, expires_at)
+         values ($1, 'oauth', $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+    )
+    .bind(&flow_id)
+    .bind(client_id)
+    .bind(redirect_uri)
+    .bind(&client_state)
+    .bind(code_challenge)
+    .bind(&resource)
+    .bind(scopes_json)
+    .bind(&google_verifier)
+    .bind(&nonce)
+    .bind(expires_at)
+    .execute(&state.db)
+    .await?;
+
+    let target = broker.build_google_authorize_url(&flow_id, &nonce, &google_verifier)?;
+    Ok(redirect_found(&target))
+}
+
+pub async fn callback(state: &AppState, query: CallbackQuery) -> Result<Response, OAuthError> {
+    let Some(broker) = state.google_oauth.as_ref() else {
+        return Err(ApiError::not_found("Google OAuth broker is not enabled.").into());
+    };
+    let flow_id = query
+        .state
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| OAuthError::bad_request("invalid_request", "Missing state parameter."))?;
+    check_clean_text(flow_id, 256, "state")
+        .map_err(|msg| OAuthError::bad_request("invalid_request", msg))?;
+
+    let flow: Option<FlowRow> = sqlx::query_as(
+        "delete from oauth_flows where id = $1
+         returning flow_kind, client_id, redirect_uri, client_state, code_challenge,
+                   resource, scopes, google_verifier, nonce, expires_at",
+    )
+    .bind(flow_id)
+    .fetch_optional(&state.db)
+    .await?;
+    let Some(flow) = flow else {
+        return Err(OAuthError::bad_request(
+            "invalid_request",
+            "Unknown or already used authorization state.",
+        ));
+    };
+    if flow.expires_at <= Utc::now() {
+        return Err(OAuthError::bad_request(
+            "invalid_request",
+            "Authorization flow has expired; start again.",
+        ));
+    }
+
+    if let Some(err_code) = query.error.as_deref().filter(|s| !s.is_empty()) {
+        if flow.flow_kind == "oauth"
+            && let Some(redirect_uri) = flow.redirect_uri.as_deref()
+        {
+            let target = append_error_redirect(
+                redirect_uri,
+                err_code,
+                query.error_description.as_deref(),
+                flow.client_state.as_deref(),
+            )?;
+            return Ok(redirect_found(&target));
+        }
+        return Ok(html_error_response(
+            StatusCode::BAD_REQUEST,
+            "Sign-in cancelled",
+            "Google Workspace sign-in was cancelled or denied.",
+        ));
+    }
+
+    let code = query
+        .code
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| OAuthError::bad_request("invalid_request", "Missing authorization code."))?;
+    check_clean_text(code, 2048, "code")
+        .map_err(|msg| OAuthError::bad_request("invalid_request", msg))?;
+
+    let id_token = broker
+        .exchange_google_code(code, &flow.google_verifier)
+        .await?;
+    let identity = broker.verify_id_token(&id_token, &flow.nonce).await?;
+
+    let need_agent = flow.flow_kind == "oauth";
+    let (person_id, agent_id) =
+        provision_person_and_agent(&state.db, broker, &identity, need_agent).await?;
+
+    if flow.flow_kind == "portal" {
+        let session_token =
+            tokens::random_label(32).map_err(|_| OAuthError::server_error("RNG failed."))?;
+        let token_hash = tokens::hash(&session_token);
+        let csrf_token =
+            tokens::random_label(24).map_err(|_| OAuthError::server_error("RNG failed."))?;
+        let expires_at = Utc::now() + chrono::Duration::hours(SESSION_TTL_HOURS);
+        sqlx::query(
+            "insert into web_sessions (token_hash, person_id, csrf_token, expires_at)
+             values ($1, $2, $3, $4)",
+        )
+        .bind(token_hash.as_slice())
+        .bind(person_id)
+        .bind(&csrf_token)
+        .bind(expires_at)
+        .execute(&state.db)
+        .await?;
+
+        let cookie = build_session_cookie(
+            &session_token,
+            broker.cookie_secure(),
+            SESSION_TTL_HOURS * 3600,
+        );
+        let mut resp = redirect_found("/portal");
+        if let Ok(hv) = HeaderValue::from_str(&cookie) {
+            resp.headers_mut().append(SET_COOKIE, hv);
+        }
+        return Ok(resp);
+    }
+
+    // flow_kind == "oauth"
+    let client_id = flow
+        .client_id
+        .ok_or_else(|| OAuthError::server_error("OAuth flow missing client_id."))?;
+    let redirect_uri = flow
+        .redirect_uri
+        .ok_or_else(|| OAuthError::server_error("OAuth flow missing redirect_uri."))?;
+    let code_challenge = flow
+        .code_challenge
+        .ok_or_else(|| OAuthError::server_error("OAuth flow missing code_challenge."))?;
+    let agent_id =
+        agent_id.ok_or_else(|| OAuthError::server_error("OAuth flow missing resolved agent."))?;
+
+    let auth_code = format!(
+        "{OAUTH_CODE_PREFIX}{}",
+        tokens::random_label(32).map_err(|_| OAuthError::server_error("RNG failed."))?
+    );
+    let code_hash = tokens::hash(&auth_code);
+    let expires_at = Utc::now() + chrono::Duration::minutes(AUTH_CODE_TTL_MINS);
+    sqlx::query(
+        "insert into oauth_codes
+            (code_hash, client_id, redirect_uri, code_challenge, resource,
+             person_id, agent_id, scopes, expires_at)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+    )
+    .bind(code_hash.as_slice())
+    .bind(&client_id)
+    .bind(&redirect_uri)
+    .bind(&code_challenge)
+    .bind(&flow.resource)
+    .bind(person_id)
+    .bind(agent_id)
+    .bind(&flow.scopes)
+    .bind(expires_at)
+    .execute(&state.db)
+    .await?;
+
+    let target = append_code_redirect(&redirect_uri, &auth_code, flow.client_state.as_deref())?;
+    Ok(redirect_found(&target))
+}
+
+pub async fn token(
+    state: &AppState,
+    headers: &HeaderMap,
+    body: Bytes,
+) -> Result<Response, OAuthError> {
+    if state.google_oauth.is_none() {
+        return Err(ApiError::not_found("Google OAuth broker is not enabled.").into());
+    }
+    let req = parse_token_request(headers, &body)?;
+    match req.grant_type.as_str() {
+        "authorization_code" => token_authorization_code(&state.db, req).await,
+        "refresh_token" => token_refresh(&state.db, req).await,
+        _ => Err(OAuthError::bad_request(
+            "unsupported_grant_type",
+            "grant_type must be \"authorization_code\" or \"refresh_token\".",
+        )),
+    }
+}
+
+async fn token_authorization_code(db: &PgPool, req: TokenRequest) -> Result<Response, OAuthError> {
+    let code = req
+        .code
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| OAuthError::bad_request("invalid_request", "Missing code."))?;
+    let client_id = req
+        .client_id
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| OAuthError::bad_request("invalid_request", "Missing client_id."))?;
+    let redirect_uri = req
+        .redirect_uri
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| OAuthError::bad_request("invalid_request", "Missing redirect_uri."))?;
+    let code_verifier = req
+        .code_verifier
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| OAuthError::bad_request("invalid_request", "Missing code_verifier."))?;
+    check_clean_text(code, 512, "code")
+        .map_err(|m| OAuthError::bad_request("invalid_request", m))?;
+    check_clean_text(client_id, 128, "client_id")
+        .map_err(|m| OAuthError::bad_request("invalid_request", m))?;
+    check_clean_text(redirect_uri, 2048, "redirect_uri")
+        .map_err(|m| OAuthError::bad_request("invalid_request", m))?;
+    if !is_valid_pkce_token(code_verifier) {
+        return Err(OAuthError::bad_request(
+            "invalid_grant",
+            "Malformed code_verifier.",
+        ));
+    }
+
+    let code_hash = tokens::hash(code);
+    let mut tx = db.begin().await?;
+    let row: Option<AuthCodeRow> = sqlx::query_as(
+        "update oauth_codes
+            set used_at = now()
+          where code_hash = $1 and used_at is null
+         returning client_id, redirect_uri, code_challenge, resource,
+                   person_id, agent_id, scopes, expires_at",
+    )
+    .bind(code_hash.as_slice())
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(row) = row else {
+        return Err(OAuthError::bad_request(
+            "invalid_grant",
+            "Authorization code is unknown or has already been used.",
+        ));
+    };
+    if row.expires_at <= Utc::now() {
+        tx.commit().await?;
+        return Err(OAuthError::bad_request(
+            "invalid_grant",
+            "Authorization code has expired.",
+        ));
+    }
+    if row.client_id != client_id || row.redirect_uri != redirect_uri {
+        return Err(OAuthError::bad_request(
+            "invalid_grant",
+            "client_id or redirect_uri does not match the authorization code.",
+        ));
+    }
+    if let (Some(req_res), Some(code_res)) = (
+        req.resource
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        row.resource.as_deref(),
+    ) && req_res.trim_end_matches('/') != code_res.trim_end_matches('/')
+    {
+        return Err(OAuthError::bad_request(
+            "invalid_grant",
+            "resource does not match the authorization code.",
+        ));
+    }
+    let expected_challenge = s256_challenge(code_verifier);
+    let challenge_ok: bool = expected_challenge
+        .as_bytes()
+        .ct_eq(row.code_challenge.as_bytes())
+        .into();
+    if !challenge_ok {
+        return Err(OAuthError::bad_request(
+            "invalid_grant",
+            "PKCE code_verifier does not match code_challenge.",
+        ));
+    }
+    ensure_live_person_agent(&mut tx, row.person_id, row.agent_id).await?;
+
+    let scopes: Vec<String> = serde_json::from_value(row.scopes).unwrap_or_default();
+    let family_id = new_family_id()?;
+    let resp = issue_token_pair(
+        &mut tx,
+        &family_id,
+        &row.client_id,
+        row.person_id,
+        row.agent_id,
+        &scopes,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(token_json_response(resp))
+}
+
+async fn token_refresh(db: &PgPool, req: TokenRequest) -> Result<Response, OAuthError> {
+    let refresh_token = req
+        .refresh_token
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| OAuthError::bad_request("invalid_request", "Missing refresh_token."))?;
+    check_clean_text(refresh_token, 512, "refresh_token")
+        .map_err(|m| OAuthError::bad_request("invalid_request", m))?;
+
+    let refresh_hash = tokens::hash(refresh_token);
+    let mut tx = db.begin().await?;
+    let row: Option<RefreshTokenRow> = sqlx::query_as(
+        "select id, family_id, client_id, person_id, agent_id, scopes,
+                refresh_expires_at, revoked_at
+           from oauth_tokens
+          where refresh_hash = $1
+          for update",
+    )
+    .bind(refresh_hash.as_slice())
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(row) = row else {
+        return Err(OAuthError::bad_request(
+            "invalid_grant",
+            "Unknown refresh token.",
+        ));
+    };
+    if let Some(cid) = req.client_id.as_deref().filter(|s| !s.is_empty())
+        && cid != row.client_id
+    {
+        return Err(OAuthError::bad_request(
+            "invalid_grant",
+            "client_id does not match the refresh token.",
+        ));
+    }
+    if row.revoked_at.is_some() {
+        // Refresh token reuse detected: revoke every token in the family.
+        sqlx::query(
+            "update oauth_tokens
+                set revoked_at = coalesce(revoked_at, now())
+              where family_id = $1",
+        )
+        .bind(&row.family_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        return Err(OAuthError::bad_request(
+            "invalid_grant",
+            "Refresh token has already been used or revoked; token family revoked.",
+        ));
+    }
+    if row.refresh_expires_at <= Utc::now() {
+        return Err(OAuthError::bad_request(
+            "invalid_grant",
+            "Refresh token has expired.",
+        ));
+    }
+    ensure_live_person_agent(&mut tx, row.person_id, row.agent_id).await?;
+
+    let existing_scopes: Vec<String> = serde_json::from_value(row.scopes).unwrap_or_default();
+    let scopes = match req
+        .scope
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => {
+            let requested = parse_requested_scopes(Some(raw))?;
+            if !requested.iter().all(|s| existing_scopes.contains(s)) {
+                return Err(OAuthError::bad_request(
+                    "invalid_scope",
+                    "Requested scopes exceed the grant's scopes.",
+                ));
+            }
+            requested
+        }
+        None => existing_scopes,
+    };
+
+    sqlx::query("update oauth_tokens set revoked_at = now() where id = $1")
+        .bind(row.id)
+        .execute(&mut *tx)
+        .await?;
+
+    let resp = issue_token_pair(
+        &mut tx,
+        &row.family_id,
+        &row.client_id,
+        row.person_id,
+        row.agent_id,
+        &scopes,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(token_json_response(resp))
+}
+
+async fn ensure_live_person_agent(
+    tx: &mut PgConnection,
+    person_id: i64,
+    agent_id: i64,
+) -> Result<(), OAuthError> {
+    let live: bool = sqlx::query_scalar(
+        "select exists (
+             select 1 from agents a
+             join persons p on p.id = a.owner_id
+            where a.id = $1 and p.id = $2
+              and a.removed_at is null and p.removed_at is null
+         )",
+    )
+    .bind(agent_id)
+    .bind(person_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !live {
+        return Err(OAuthError::forbidden(
+            "access_denied",
+            "The person or agent for this grant has been removed.",
+        ));
+    }
+    Ok(())
+}
+
+async fn issue_token_pair(
+    tx: &mut PgConnection,
+    family_id: &str,
+    client_id: &str,
+    person_id: i64,
+    agent_id: i64,
+    scopes: &[String],
+) -> Result<TokenResponse, OAuthError> {
+    let access_token = format!(
+        "{OAUTH_ACCESS_PREFIX}{}",
+        tokens::random_label(32).map_err(|_| OAuthError::server_error("RNG failed."))?
+    );
+    let refresh_token = format!(
+        "{OAUTH_REFRESH_PREFIX}{}",
+        tokens::random_label(32).map_err(|_| OAuthError::server_error("RNG failed."))?
+    );
+    let access_hash = tokens::hash(&access_token);
+    let refresh_hash = tokens::hash(&refresh_token);
+    let now = Utc::now();
+    let access_expires_at = now + chrono::Duration::seconds(ACCESS_TOKEN_TTL_SECS);
+    let refresh_expires_at = now + chrono::Duration::days(REFRESH_TOKEN_TTL_DAYS);
+    let scopes_json = serde_json::to_value(scopes)
+        .map_err(|_| OAuthError::server_error("Failed to encode scopes."))?;
+
+    sqlx::query(
+        "insert into oauth_tokens
+            (family_id, access_hash, refresh_hash, client_id, person_id, agent_id,
+             scopes, access_expires_at, refresh_expires_at)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+    )
+    .bind(family_id)
+    .bind(access_hash.as_slice())
+    .bind(refresh_hash.as_slice())
+    .bind(client_id)
+    .bind(person_id)
+    .bind(agent_id)
+    .bind(scopes_json)
+    .bind(access_expires_at)
+    .bind(refresh_expires_at)
+    .execute(&mut *tx)
+    .await?;
+
+    Ok(TokenResponse {
+        access_token,
+        token_type: "Bearer".into(),
+        expires_in: ACCESS_TOKEN_TTL_SECS,
+        refresh_token,
+        scope: scopes.join(" "),
+    })
+}
+
+fn token_json_response(body: TokenResponse) -> Response {
+    let mut resp = (StatusCode::OK, Json(body)).into_response();
+    resp.headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+// ---- Self-service Portal handlers -----------------------------------------------------------
+
+pub async fn portal(state: &AppState, headers: &HeaderMap) -> ApiResult<Response> {
+    let Some(session) = load_web_session(&state.db, headers).await? else {
+        return Ok(render_portal_login(state));
+    };
+    render_portal_dashboard(state, &session, None).await
+}
+
+pub async fn portal_login(state: &AppState) -> ApiResult<Response> {
+    let Some(broker) = state.google_oauth.as_ref() else {
+        return Ok(render_portal_login(state));
+    };
+    let flow_id = tokens::random_label(24).map_err(|err| {
+        tracing::error!(error = %err, "RNG failed");
+        ApiError::internal()
+    })?;
+    let google_verifier = tokens::random_label(32).map_err(|err| {
+        tracing::error!(error = %err, "RNG failed");
+        ApiError::internal()
+    })?;
+    let nonce = tokens::random_label(24).map_err(|err| {
+        tracing::error!(error = %err, "RNG failed");
+        ApiError::internal()
+    })?;
+    let expires_at = Utc::now() + chrono::Duration::minutes(FLOW_TTL_MINS);
+
+    sqlx::query(
+        "insert into oauth_flows
+            (id, flow_kind, scopes, google_verifier, nonce, expires_at)
+         values ($1, 'portal', '[]'::jsonb, $2, $3, $4)",
+    )
+    .bind(&flow_id)
+    .bind(&google_verifier)
+    .bind(&nonce)
+    .bind(expires_at)
+    .execute(&state.db)
+    .await?;
+
+    let target = broker
+        .build_google_authorize_url(&flow_id, &nonce, &google_verifier)
+        .map_err(|err| ApiError::invalid(err.description))?;
+    Ok(redirect_found(&target))
+}
+
+pub async fn portal_logout(
+    state: &AppState,
+    headers: &HeaderMap,
+    body: Bytes,
+) -> ApiResult<Response> {
+    let pairs = parse_form_pairs(&body)?;
+    if let Some(session) = load_web_session(&state.db, headers).await? {
+        verify_csrf(&session, &pairs)?;
+        sqlx::query("delete from web_sessions where token_hash = $1")
+            .bind(session.token_hash.as_slice())
+            .execute(&state.db)
+            .await?;
+    }
+    let secure = state
+        .google_oauth
+        .as_ref()
+        .is_some_and(|b| b.cookie_secure());
+    let clear = build_session_cookie("", secure, 0);
+    let mut resp = Redirect::to("/portal").into_response();
+    if let Ok(hv) = HeaderValue::from_str(&clear) {
+        resp.headers_mut().append(SET_COOKIE, hv);
+    }
+    Ok(resp)
+}
+
+pub async fn portal_create_agent(
+    state: &AppState,
+    headers: &HeaderMap,
+    body: Bytes,
+) -> ApiResult<Response> {
+    let session = require_web_session(&state.db, headers).await?;
+    let pairs = parse_form_pairs(&body)?;
+    verify_csrf(&session, &pairs)?;
+
+    let handle = form_value(&pairs, "handle")
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_owned();
+    rules::handle(&handle, "agent's handle")?;
+
+    let name_raw = form_value(&pairs, "name")
+        .map(str::trim)
+        .unwrap_or_default();
+    let name = if name_raw.is_empty() {
+        handle.clone()
+    } else {
+        name_raw.to_owned()
+    };
+    rules::bounded_text(&name, MAX_NAME_CHARS, "name", true)?;
+
+    let kind = form_value(&pairs, "kind")
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_owned();
+    rules::bounded_text(&kind, MAX_KIND_CHARS, "kind", false)?;
+
+    let description = form_value(&pairs, "description")
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_owned();
+    rules::bounded_text(&description, MAX_DESCRIPTION_CHARS, "description", false)?;
+    messages::refuse_secrets(&description)?;
+
+    let make_default = form_value(&pairs, "is_default").is_some();
+
+    let scope_values: Vec<String> = pairs
+        .iter()
+        .filter(|(k, _)| k == "scopes")
+        .map(|(_, v)| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+        .collect();
+    let scopes_submitted = pairs.iter().any(|(k, _)| k == "scopes_submitted");
+    let scopes = if scope_values.is_empty() && !scopes_submitted {
+        auth::default_scopes()
+    } else {
+        auth::validate_scopes(&scope_values)?;
+        scope_values
+    };
+
+    let key = tokens::new_agent_key().map_err(|err| {
+        tracing::error!(error = %err, "OS RNG failed");
+        ApiError::internal()
+    })?;
+
+    let mut tx = state.db.begin().await?;
+    sqlx::query("select pg_advisory_xact_lock($1)")
+        .bind(HANDLES_LOCK)
+        .execute(&mut *tx)
+        .await?;
+    let taken: bool = sqlx::query_scalar(
+        "select exists (select 1 from persons where handle = $1)
+             or exists (select 1 from agents where handle = $1)",
+    )
+    .bind(&handle)
+    .fetch_one(&mut *tx)
+    .await?;
+    if taken {
+        return Err(ApiError::conflict(format!(
+            "The handle \"{handle}\" is already taken; pick another."
+        )));
+    }
+    let agent_id: i64 = sqlx::query_scalar(
+        "insert into agents (handle, name, kind, description, owner_id, scopes)
+         values ($1, $2, $3, $4, $5, $6)
+         returning id",
+    )
+    .bind(&handle)
+    .bind(&name)
+    .bind(&kind)
+    .bind(&description)
+    .bind(session.person_id)
+    .bind(&scopes)
+    .fetch_one(&mut *tx)
+    .await?;
+    if make_default {
+        sqlx::query("update persons set default_agent_id = $1 where id = $2")
+            .bind(agent_id)
+            .bind(session.person_id)
+            .execute(&mut *tx)
+            .await?;
+    } else {
+        sqlx::query(
+            "update persons set default_agent_id = coalesce(default_agent_id, $1) where id = $2",
+        )
+        .bind(agent_id)
+        .bind(session.person_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    let key_id: i64 = sqlx::query_scalar(
+        "insert into agent_keys (agent_id, hash, prefix, label)
+         values ($1, $2, $3, 'portal')
+         returning id",
+    )
+    .bind(agent_id)
+    .bind(key.hash.as_slice())
+    .bind(key.prefix())
+    .fetch_one(&mut *tx)
+    .await?;
+    write_audit(
+        &mut tx,
+        "agent.portal_create",
+        &handle,
+        json!({
+            "owner": session.person_handle,
+            "kind": kind,
+            "description": description,
+            "is_default": make_default,
+            "scopes": scopes,
+            "key_id": key_id,
+        }),
+    )
+    .await?;
+    tx.commit().await?;
+
+    let banner = MintedSecretBanner {
+        agent_handle: handle,
+        secret: key.value.clone(),
+        action_label: "Agent created with initial API key".to_owned(),
+    };
+    render_portal_dashboard(state, &session, Some(&banner)).await
+}
+
+pub async fn portal_create_key(
+    state: &AppState,
+    headers: &HeaderMap,
+    handle: &str,
+    body: Bytes,
+) -> ApiResult<Response> {
+    let session = require_web_session(&state.db, headers).await?;
+    let pairs = parse_form_pairs(&body)?;
+    verify_csrf(&session, &pairs)?;
+    rules::no_nul(handle, "agent handle")?;
+
+    let label = form_value(&pairs, "label")
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_owned();
+    rules::bounded_text(&label, MAX_LABEL_CHARS, "label", false)?;
+
+    let agent_id: Option<i64> = sqlx::query_scalar(
+        "select id from agents
+          where handle = $1 and owner_id = $2 and removed_at is null",
+    )
+    .bind(handle)
+    .bind(session.person_id)
+    .fetch_optional(&state.db)
+    .await?;
+    let agent_id = agent_id.ok_or_else(|| {
+        ApiError::not_found(format!("No live agent named \"{handle}\" belongs to you."))
+    })?;
+
+    let key = tokens::new_agent_key().map_err(|err| {
+        tracing::error!(error = %err, "OS RNG failed");
+        ApiError::internal()
+    })?;
+    let mut tx = state.db.begin().await?;
+    let key_id: i64 = sqlx::query_scalar(
+        "insert into agent_keys (agent_id, hash, prefix, label)
+         values ($1, $2, $3, $4)
+         returning id",
+    )
+    .bind(agent_id)
+    .bind(key.hash.as_slice())
+    .bind(key.prefix())
+    .bind(&label)
+    .fetch_one(&mut *tx)
+    .await?;
+    write_audit(
+        &mut tx,
+        "key.portal_create",
+        handle,
+        json!({
+            "owner": session.person_handle,
+            "key_id": key_id,
+            "prefix": key.prefix(),
+            "label": label,
+        }),
+    )
+    .await?;
+    tx.commit().await?;
+
+    let banner = MintedSecretBanner {
+        agent_handle: handle.to_owned(),
+        secret: key.value.clone(),
+        action_label: "New API key minted".to_owned(),
+    };
+    render_portal_dashboard(state, &session, Some(&banner)).await
+}
+
+pub async fn portal_remove_agent(
+    state: &AppState,
+    headers: &HeaderMap,
+    handle: &str,
+    body: Bytes,
+) -> ApiResult<Response> {
+    let session = require_web_session(&state.db, headers).await?;
+    let pairs = parse_form_pairs(&body)?;
+    verify_csrf(&session, &pairs)?;
+    rules::no_nul(handle, "agent handle")?;
+
+    let mut tx = state.db.begin().await?;
+    let agent_id: Option<i64> = sqlx::query_scalar(
+        "update agents set removed_at = now()
+          where handle = $1 and owner_id = $2 and removed_at is null
+         returning id",
+    )
+    .bind(handle)
+    .bind(session.person_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let agent_id = agent_id.ok_or_else(|| {
+        ApiError::not_found(format!("No live agent named \"{handle}\" belongs to you."))
+    })?;
+    sqlx::query(
+        "update persons
+            set default_agent_id = (
+                select a.id from agents a
+                 where a.owner_id = $1 and a.removed_at is null
+                 order by a.id asc limit 1
+            )
+          where id = $1 and default_agent_id = $2",
+    )
+    .bind(session.person_id)
+    .bind(agent_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "update agent_keys set revoked_at = coalesce(revoked_at, now())
+          where agent_id = $1 and revoked_at is null",
+    )
+    .bind(agent_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "update oauth_tokens set revoked_at = coalesce(revoked_at, now())
+          where agent_id = $1 and revoked_at is null",
+    )
+    .bind(agent_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("delete from claims where agent_id = $1 and done_at is null")
+        .bind(agent_id)
+        .execute(&mut *tx)
+        .await?;
+    write_audit(
+        &mut tx,
+        "agent.portal_remove",
+        handle,
+        json!({ "owner": session.person_handle }),
+    )
+    .await?;
+    tx.commit().await?;
+
+    Ok(Redirect::to("/portal").into_response())
+}
+
+pub async fn portal_update_description(
+    state: &AppState,
+    headers: &HeaderMap,
+    handle: &str,
+    body: Bytes,
+) -> ApiResult<Response> {
+    let session = require_web_session(&state.db, headers).await?;
+    let pairs = parse_form_pairs(&body)?;
+    verify_csrf(&session, &pairs)?;
+    rules::no_nul(handle, "agent handle")?;
+
+    let description = form_value(&pairs, "description")
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_owned();
+    rules::bounded_text(&description, MAX_DESCRIPTION_CHARS, "description", false)?;
+    messages::refuse_secrets(&description)?;
+
+    let mut tx = state.db.begin().await?;
+    let agent_id: Option<i64> = sqlx::query_scalar(
+        "update agents set description = $1
+          where handle = $2 and owner_id = $3 and removed_at is null
+         returning id",
+    )
+    .bind(&description)
+    .bind(handle)
+    .bind(session.person_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    agent_id.ok_or_else(|| {
+        ApiError::not_found(format!("No live agent named \"{handle}\" belongs to you."))
+    })?;
+    write_audit(
+        &mut tx,
+        "agent.portal_update_description",
+        handle,
+        json!({ "owner": session.person_handle, "description": description }),
+    )
+    .await?;
+    tx.commit().await?;
+
+    Ok(Redirect::to("/portal").into_response())
+}
+
+pub async fn portal_set_default_agent(
+    state: &AppState,
+    headers: &HeaderMap,
+    handle: &str,
+    body: Bytes,
+) -> ApiResult<Response> {
+    let session = require_web_session(&state.db, headers).await?;
+    let pairs = parse_form_pairs(&body)?;
+    verify_csrf(&session, &pairs)?;
+    rules::no_nul(handle, "agent handle")?;
+
+    let mut tx = state.db.begin().await?;
+    let agent_id: Option<i64> = sqlx::query_scalar(
+        "select id from agents
+          where handle = $1 and owner_id = $2 and removed_at is null",
+    )
+    .bind(handle)
+    .bind(session.person_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let agent_id = agent_id.ok_or_else(|| {
+        ApiError::not_found(format!("No live agent named \"{handle}\" belongs to you."))
+    })?;
+    sqlx::query("update persons set default_agent_id = $1 where id = $2")
+        .bind(agent_id)
+        .bind(session.person_id)
+        .execute(&mut *tx)
+        .await?;
+    write_audit(
+        &mut tx,
+        "person.portal_set_default_agent",
+        &session.person_handle,
+        json!({ "default_agent": handle }),
+    )
+    .await?;
+    tx.commit().await?;
+
+    Ok(Redirect::to("/portal").into_response())
+}
+
+// ---- Provisioning & claim verification helpers ----------------------------------------------
+
+async fn provision_person_and_agent(
+    db: &PgPool,
+    broker: &GoogleOAuthBroker,
+    identity: &VerifiedGoogleId,
+    need_agent: bool,
+) -> Result<(i64, Option<i64>), OAuthError> {
+    let mut tx = db.begin().await?;
+    sqlx::query("select pg_advisory_xact_lock($1)")
+        .bind(HANDLES_LOCK)
+        .execute(&mut *tx)
+        .await?;
+
+    let existing: Option<PersonRow> =
+        sqlx::query_as("select id, handle, removed_at from persons where lower(email) = lower($1)")
+            .bind(identity.email.trim())
+            .fetch_optional(&mut *tx)
+            .await?;
+
+    let (person_id, person_handle) = match existing {
+        Some(p) => {
+            if p.removed_at.is_some() {
+                return Err(OAuthError::forbidden(
+                    "access_denied",
+                    "This person account has been removed.",
+                ));
+            }
+            (p.id, p.handle)
+        }
+        None => {
+            if !broker.cfg.auto_provision {
+                return Err(OAuthError::forbidden(
+                    "access_denied",
+                    "No Myller person has this e-mail address and auto-provisioning is off.",
+                ));
+            }
+            let handle = pick_free_handle(&mut tx, &identity.email).await?;
+            let name = identity
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+                .map(|s| s.chars().take(MAX_NAME_CHARS).collect::<String>())
+                .unwrap_or_else(|| handle.clone());
+            let inserted: Result<i64, sqlx::Error> = sqlx::query_scalar(
+                "insert into persons (handle, name, email) values ($1, $2, $3) returning id",
+            )
+            .bind(&handle)
+            .bind(&name)
+            .bind(identity.email.trim())
+            .fetch_one(&mut *tx)
+            .await;
+            let pid = match inserted {
+                Ok(id) => id,
+                Err(err) if is_unique_violation(&err) => {
+                    return Err(OAuthError::bad_request(
+                        "invalid_request",
+                        "Could not provision person due to concurrent handle/email conflict.",
+                    ));
+                }
+                Err(err) => return Err(err.into()),
+            };
+            sqlx::query("insert into channels (name, kind, owner_id) values ($1, 'own', $2)")
+                .bind(format!("own-{handle}"))
+                .bind(pid)
+                .execute(&mut *tx)
+                .await?;
+            write_audit(
+                &mut tx,
+                "person.auto_provision",
+                &handle,
+                json!({
+                    "email": identity.email.trim(),
+                    "name": name,
+                    "source": "google_oauth",
+                }),
+            )
+            .await?;
+            (pid, handle)
+        }
+    };
+
+    let agent_id = if need_agent {
+        Some(
+            resolve_or_provision_mcp_agent(
+                &mut tx,
+                person_id,
+                &person_handle,
+                broker.cfg.auto_provision,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+
+    tx.commit().await?;
+    Ok((person_id, agent_id))
+}
+
+async fn resolve_or_provision_mcp_agent(
+    tx: &mut PgConnection,
+    person_id: i64,
+    person_handle: &str,
+    auto_provision: bool,
+) -> Result<i64, OAuthError> {
+    let default_handle = format!("{person_handle}-mcp");
+    if default_handle.len() <= 32
+        && let Some(id) = sqlx::query_scalar::<_, i64>(
+            "select id from agents
+              where handle = $1 and owner_id = $2 and removed_at is null",
+        )
+        .bind(&default_handle)
+        .bind(person_id)
+        .fetch_optional(&mut *tx)
+        .await?
+    {
+        return Ok(id);
+    }
+
+    if auto_provision && default_handle.len() <= 32 && is_handle(&default_handle) {
+        let taken: bool = sqlx::query_scalar(
+            "select exists (select 1 from persons where handle = $1)
+                 or exists (select 1 from agents where handle = $1)",
+        )
+        .bind(&default_handle)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !taken {
+            let scopes = auth::default_scopes();
+            let desc = "Default personal MCP agent";
+            let id: i64 = sqlx::query_scalar(
+                "insert into agents (handle, name, kind, description, owner_id, scopes)
+                 values ($1, $2, 'mcp', $3, $4, $5)
+                 returning id",
+            )
+            .bind(&default_handle)
+            .bind(&default_handle)
+            .bind(desc)
+            .bind(person_id)
+            .bind(&scopes)
+            .fetch_one(&mut *tx)
+            .await?;
+            sqlx::query(
+                "update persons set default_agent_id = coalesce(default_agent_id, $1) where id = $2",
+            )
+            .bind(id)
+            .bind(person_id)
+            .execute(&mut *tx)
+            .await?;
+            write_audit(
+                tx,
+                "agent.auto_provision",
+                &default_handle,
+                json!({
+                    "owner": person_handle,
+                    "kind": "mcp",
+                    "description": desc,
+                    "scopes": scopes,
+                    "source": "google_oauth",
+                }),
+            )
+            .await?;
+            return Ok(id);
+        }
+    }
+
+    let existing_agent: Option<i64> = sqlx::query_scalar(
+        "select id from agents
+          where owner_id = $1 and removed_at is null
+          order by id limit 1",
+    )
+    .bind(person_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    existing_agent.ok_or_else(|| {
+        OAuthError::forbidden(
+            "access_denied",
+            format!("No live agent exists for {person_handle}."),
+        )
+    })
+}
+
+async fn pick_free_handle(tx: &mut PgConnection, email: &str) -> Result<String, OAuthError> {
+    let base = base_handle_from_email(email);
+    for idx in 0..1000u32 {
+        let candidate = if idx == 0 {
+            base.clone()
+        } else {
+            let suffix = format!("-{}", idx + 1);
+            let max_prefix = 27usize.saturating_sub(suffix.len());
+            let prefix: String = base.chars().take(max_prefix).collect();
+            let prefix = prefix.trim_end_matches('-');
+            let prefix = if prefix.is_empty() { "user" } else { prefix };
+            format!("{prefix}{suffix}")
+        };
+        if !is_handle(&candidate) {
+            continue;
+        }
+        let taken: bool = sqlx::query_scalar(
+            "select exists (select 1 from persons where handle = $1)
+                 or exists (select 1 from agents where handle = $1)",
+        )
+        .bind(&candidate)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !taken {
+            return Ok(candidate);
+        }
+    }
+    Err(OAuthError::server_error(
+        "Could not allocate a free handle for this user.",
+    ))
+}
+
+fn base_handle_from_email(email: &str) -> String {
+    let local = email
+        .trim()
+        .split_once('@')
+        .map(|(l, _)| l)
+        .unwrap_or("user");
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in local.chars() {
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_lowercase() || lower.is_ascii_digit() {
+            out.push(lower);
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+        if out.len() >= 27 {
+            break;
+        }
+    }
+    let trimmed = out.trim_matches('-').to_owned();
+    if trimmed.is_empty() || !is_handle(&trimmed) {
+        "user".to_owned()
+    } else {
+        trimmed
+    }
+}
+
+fn validate_google_id_claims(
+    payload: &Value,
+    cfg: &GoogleOAuthConfig,
+    expected_nonce: &str,
+) -> Result<VerifiedGoogleId, OAuthError> {
+    let obj = payload.as_object().ok_or_else(|| {
+        OAuthError::bad_request("invalid_grant", "id_token payload must be a JSON object.")
+    })?;
+    let iss = obj
+        .get("iss")
+        .and_then(Value::as_str)
+        .ok_or_else(|| OAuthError::bad_request("invalid_grant", "id_token missing iss claim."))?;
+    if iss.trim_end_matches('/') != cfg.issuer_url.trim_end_matches('/') {
+        return Err(OAuthError::bad_request(
+            "invalid_grant",
+            "id_token issuer does not match.",
+        ));
+    }
+
+    let aud = obj
+        .get("aud")
+        .ok_or_else(|| OAuthError::bad_request("invalid_grant", "id_token missing aud claim."))?;
+    let aud_ok = match aud {
+        Value::String(s) => s == &cfg.client_id,
+        Value::Array(arr) => {
+            let contains = arr
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|s| s == cfg.client_id);
+            let azp_ok = obj
+                .get("azp")
+                .and_then(Value::as_str)
+                .is_none_or(|azp| azp == cfg.client_id);
+            contains && azp_ok
+        }
+        _ => false,
+    };
+    if !aud_ok {
+        return Err(OAuthError::bad_request(
+            "invalid_grant",
+            "id_token audience does not match.",
+        ));
+    }
+
+    let nonce = obj
+        .get("nonce")
+        .and_then(Value::as_str)
+        .ok_or_else(|| OAuthError::bad_request("invalid_grant", "id_token missing nonce."))?;
+    let nonce_ok: bool = nonce.as_bytes().ct_eq(expected_nonce.as_bytes()).into();
+    if !nonce_ok {
+        return Err(OAuthError::bad_request(
+            "invalid_grant",
+            "id_token nonce does not match.",
+        ));
+    }
+
+    let now = Utc::now().timestamp();
+    let exp = obj
+        .get("exp")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| OAuthError::bad_request("invalid_grant", "id_token missing exp claim."))?;
+    if now - CLOCK_SKEW_SECS >= exp {
+        return Err(OAuthError::bad_request(
+            "invalid_grant",
+            "id_token has expired.",
+        ));
+    }
+    if let Some(nbf) = obj.get("nbf").and_then(Value::as_i64)
+        && now + CLOCK_SKEW_SECS < nbf
+    {
+        return Err(OAuthError::bad_request(
+            "invalid_grant",
+            "id_token is not valid yet.",
+        ));
+    }
+
+    if obj.get("email_verified").and_then(Value::as_bool) != Some(true) {
+        return Err(OAuthError::forbidden(
+            "access_denied",
+            "Google account e-mail is not verified.",
+        ));
+    }
+
+    let email = obj
+        .get("email")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            OAuthError::forbidden(
+                "access_denied",
+                "Google id_token is missing an email claim.",
+            )
+        })?;
+    check_clean_text(email, 254, "email")
+        .map_err(|msg| OAuthError::forbidden("access_denied", msg))?;
+    if email_domain(email).is_none() {
+        return Err(OAuthError::forbidden(
+            "access_denied",
+            "Google id_token email address is malformed.",
+        ));
+    }
+    check_email_domain(email, &cfg.allowed_domains)?;
+
+    let name = obj
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+        .map(str::to_owned);
+
+    Ok(VerifiedGoogleId {
+        email: email.to_owned(),
+        name,
+    })
+}
+
+// ---- Validation, URL, and parsing helpers ---------------------------------------------------
+
+fn validate_redirect_uri(uri: &str) -> Result<(), OAuthError> {
+    check_clean_text(uri, 2048, "redirect_uri")
+        .map_err(|msg| OAuthError::bad_request("invalid_redirect_uri", msg))?;
+    let url = reqwest::Url::parse(uri).map_err(|_| {
+        OAuthError::bad_request("invalid_redirect_uri", "redirect_uri is not a valid URL.")
+    })?;
+    if url.fragment().is_some() || !url.username().is_empty() || url.password().is_some() {
+        return Err(OAuthError::bad_request(
+            "invalid_redirect_uri",
+            "redirect_uri must not contain credentials or a fragment.",
+        ));
+    }
+    match url.scheme() {
+        "https" if url.host().is_some() => Ok(()),
+        "http" => {
+            let is_loopback = match url.host_str() {
+                Some("127.0.0.1" | "[::1]") => true,
+                Some(host) => host.eq_ignore_ascii_case("localhost"),
+                None => false,
+            };
+            if is_loopback {
+                Ok(())
+            } else {
+                Err(OAuthError::bad_request(
+                    "invalid_redirect_uri",
+                    "HTTP redirect_uris must use a loopback host (127.0.0.1, localhost, or [::1]).",
+                ))
+            }
+        }
+        _ => Err(OAuthError::bad_request(
+            "invalid_redirect_uri",
+            "redirect_uri must use https:// or a loopback http:// URL.",
+        )),
+    }
+}
+
+fn validate_resource(resource: &str, public_url: &str) -> Result<(), OAuthError> {
+    let res_url = reqwest::Url::parse(resource)
+        .map_err(|_| OAuthError::bad_request("invalid_target", "resource must be a valid URL."))?;
+    let pub_url = reqwest::Url::parse(public_url)
+        .map_err(|_| OAuthError::server_error("Server public_url is invalid."))?;
+    if res_url.fragment().is_some()
+        || res_url.query().is_some()
+        || !res_url.username().is_empty()
+        || res_url.password().is_some()
+    {
+        return Err(OAuthError::bad_request(
+            "invalid_target",
+            "resource must not contain credentials, query parameters, or a fragment.",
+        ));
+    }
+    let same_origin = res_url.scheme() == pub_url.scheme()
+        && res_url
+            .host_str()
+            .zip(pub_url.host_str())
+            .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+        && res_url.port_or_known_default() == pub_url.port_or_known_default();
+    if !same_origin {
+        return Err(OAuthError::bad_request(
+            "invalid_target",
+            "resource does not match this server's origin.",
+        ));
+    }
+    let pub_path = pub_url.path().trim_end_matches('/');
+    let res_path = res_url.path().trim_end_matches('/');
+    let path_ok = pub_path.is_empty()
+        || res_path == pub_path
+        || res_path
+            .strip_prefix(pub_path)
+            .is_some_and(|rest| rest.starts_with('/'));
+    if !path_ok {
+        return Err(OAuthError::bad_request(
+            "invalid_target",
+            "resource does not match this server's base URL.",
+        ));
+    }
+    Ok(())
+}
+
+fn parse_requested_scopes(raw: Option<&str>) -> Result<Vec<String>, OAuthError> {
+    let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(auth::default_scopes());
+    };
+    check_clean_text(raw, 256, "scope")
+        .map_err(|msg| OAuthError::bad_request("invalid_scope", msg))?;
+    let mut scopes = Vec::new();
+    for item in raw.split_whitespace() {
+        let mapped = match item {
+            "read" | "myller:read" => "read",
+            "write" | "myller:write" => "write",
+            "hooks" | "myller:hooks" => "hooks",
+            "channels" | "myller:channels" => "channels",
+            other => {
+                return Err(OAuthError::bad_request(
+                    "invalid_scope",
+                    format!("Unknown OAuth scope {other:?}."),
+                ));
+            }
+        };
+        if !scopes.iter().any(|s| s == mapped) {
+            scopes.push(mapped.to_owned());
+        }
+    }
+    if scopes.is_empty() {
+        return Ok(auth::default_scopes());
+    }
+    Ok(scopes)
+}
+
+fn parse_token_request(headers: &HeaderMap, body: &[u8]) -> Result<TokenRequest, OAuthError> {
+    let content_type = headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let trimmed = body.iter().copied().find(|b| !b.is_ascii_whitespace());
+    if content_type.starts_with("application/json")
+        || (content_type.is_empty() && trimmed == Some(b'{'))
+    {
+        return serde_json::from_slice::<TokenRequest>(body).map_err(|_| {
+            OAuthError::bad_request("invalid_request", "Malformed JSON token request body.")
+        });
+    }
+    let raw = std::str::from_utf8(body).map_err(|_| {
+        OAuthError::bad_request("invalid_request", "Token request body must be UTF-8.")
+    })?;
+    let parsed = reqwest::Url::parse(&format!("http://localhost/?{raw}")).map_err(|_| {
+        OAuthError::bad_request(
+            "invalid_request",
+            "Malformed form-encoded token request body.",
+        )
+    })?;
+    let mut req = TokenRequest::default();
+    for (k, v) in parsed.query_pairs() {
+        let val = v.into_owned();
+        match k.as_ref() {
+            "grant_type" => req.grant_type = val,
+            "code" => req.code = Some(val),
+            "redirect_uri" => req.redirect_uri = Some(val),
+            "client_id" => req.client_id = Some(val),
+            "code_verifier" => req.code_verifier = Some(val),
+            "refresh_token" => req.refresh_token = Some(val),
+            "resource" => req.resource = Some(val),
+            "scope" => req.scope = Some(val),
+            _ => {}
+        }
+    }
+    Ok(req)
+}
+
+fn check_clean_text(value: &str, max_chars: usize, field: &str) -> Result<(), String> {
+    if value.contains('\0') || value.chars().any(char::is_control) {
+        return Err(format!(
+            "{field} must not contain NUL or control characters."
+        ));
+    }
+    if value.chars().count() > max_chars {
+        return Err(format!("{field} must be at most {max_chars} characters."));
+    }
+    Ok(())
+}
+
+fn is_valid_pkce_token(s: &str) -> bool {
+    (43..=128).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~'))
+}
+
+fn s256_challenge(verifier: &str) -> String {
+    let digest = Sha256::digest(verifier.as_bytes());
+    URL_SAFE_NO_PAD.encode(digest)
+}
+
+fn new_family_id() -> Result<String, OAuthError> {
+    tokens::random_label(16).map_err(|_| OAuthError::server_error("RNG failed."))
+}
+
+fn append_code_redirect(
+    redirect_uri: &str,
+    code: &str,
+    state: Option<&str>,
+) -> Result<String, OAuthError> {
+    let mut url = reqwest::Url::parse(redirect_uri)
+        .map_err(|_| OAuthError::server_error("Stored redirect_uri is invalid."))?;
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs.append_pair("code", code);
+        if let Some(st) = state {
+            pairs.append_pair("state", st);
+        }
+    }
+    Ok(url.to_string())
+}
+
+fn append_error_redirect(
+    redirect_uri: &str,
+    error: &str,
+    error_description: Option<&str>,
+    state: Option<&str>,
+) -> Result<String, OAuthError> {
+    let mut url = reqwest::Url::parse(redirect_uri)
+        .map_err(|_| OAuthError::server_error("Stored redirect_uri is invalid."))?;
+    let clean_err: String = error.chars().filter(|c| !c.is_control()).take(64).collect();
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs.append_pair("error", &clean_err);
+        if let Some(desc) = error_description {
+            let clean_desc: String = desc.chars().filter(|c| !c.is_control()).take(200).collect();
+            if !clean_desc.is_empty() {
+                pairs.append_pair("error_description", &clean_desc);
+            }
+        }
+        if let Some(st) = state {
+            pairs.append_pair("state", st);
+        }
+    }
+    Ok(url.to_string())
+}
+
+async fn write_audit(
+    conn: &mut PgConnection,
+    action: &str,
+    target: &str,
+    detail: Value,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("insert into audit_log (action, target, detail) values ($1, $2, $3)")
+        .bind(action)
+        .bind(target)
+        .bind(detail)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+// ---- Session cookie, CSRF, and HTML rendering -----------------------------------------------
+
+fn build_session_cookie(token: &str, secure: bool, max_age_secs: i64) -> String {
+    let mut cookie = format!(
+        "{SESSION_COOKIE_NAME}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={max_age_secs}"
+    );
+    if secure {
+        cookie.push_str("; Secure");
+    }
+    cookie
+}
+
+fn session_cookie_from_headers(headers: &HeaderMap) -> Option<String> {
+    for raw in headers.get_all(COOKIE) {
+        let Ok(header_str) = raw.to_str() else {
+            continue;
+        };
+        for part in header_str.split(';') {
+            let trimmed = part.trim();
+            if let Some((name, val)) = trimmed.split_once('=')
+                && name.trim() == SESSION_COOKIE_NAME
+            {
+                let v = val.trim();
+                if !v.is_empty() {
+                    return Some(v.to_owned());
+                }
+            }
+        }
+    }
+    None
+}
+
+async fn load_web_session(db: &PgPool, headers: &HeaderMap) -> ApiResult<Option<WebSessionRow>> {
+    let Some(token) = session_cookie_from_headers(headers) else {
+        return Ok(None);
+    };
+    let hash = tokens::hash(&token);
+    let row: Option<WebSessionRow> = sqlx::query_as(
+        "select s.token_hash, s.person_id, p.handle as person_handle, p.name as person_name,
+                p.email as person_email, c.name as own_channel, s.csrf_token
+           from web_sessions s
+           join persons p on p.id = s.person_id
+           join channels c on c.owner_id = p.id and c.kind = 'own'
+          where s.token_hash = $1
+            and s.expires_at > now()
+            and p.removed_at is null",
+    )
+    .bind(hash.as_slice())
+    .fetch_optional(db)
+    .await?;
+    Ok(row)
+}
+
+async fn require_web_session(db: &PgPool, headers: &HeaderMap) -> ApiResult<WebSessionRow> {
+    load_web_session(db, headers).await?.ok_or_else(|| {
+        ApiError::unauthorized("Sign in through /portal before performing this action.")
+    })
+}
+
+fn parse_form_pairs(body: &[u8]) -> ApiResult<Vec<(String, String)>> {
+    let raw = std::str::from_utf8(body)
+        .map_err(|_| ApiError::invalid("Form body must be UTF-8 text."))?;
+    let parsed = reqwest::Url::parse(&format!("http://localhost/?{raw}"))
+        .map_err(|_| ApiError::invalid("Malformed form submission."))?;
+    Ok(parsed
+        .query_pairs()
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect())
+}
+
+fn form_value<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    pairs
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.as_str())
+}
+
+fn verify_csrf(session: &WebSessionRow, pairs: &[(String, String)]) -> ApiResult<()> {
+    let given = form_value(pairs, "csrf_token")
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ApiError::forbidden("Missing CSRF token."))?;
+    let ok: bool = given.as_bytes().ct_eq(session.csrf_token.as_bytes()).into();
+    if !ok {
+        return Err(ApiError::forbidden("Invalid CSRF token."));
+    }
+    Ok(())
+}
+
+struct MintedSecretBanner {
+    agent_handle: String,
+    secret: String,
+    action_label: String,
+}
+
+fn redirect_found(target: &str) -> Response {
+    let mut resp = StatusCode::FOUND.into_response();
+    if let Ok(hv) = HeaderValue::from_str(target) {
+        resp.headers_mut().insert(LOCATION, hv);
+    }
+    resp
+}
+
+fn html_response(status: StatusCode, body: String) -> Response {
+    let mut resp = (status, body).into_response();
+    resp.headers_mut().insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    resp.headers_mut().insert(
+        CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(PORTAL_CSP),
+    );
+    resp
+}
+
+fn html_error_response(status: StatusCode, title: &str, message: &str) -> Response {
+    let html = format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+         <title>{t} — Myller</title><style>{css}</style></head><body>\
+         <main class=\"wrap\"><section class=\"card\"><h1>{t}</h1><p>{m}</p>\
+         <p><a class=\"btn\" href=\"/portal\">Back to portal</a></p></section></main>\
+         </body></html>",
+        t = escape_html(title),
+        m = escape_html(message),
+        css = PORTAL_CSS,
+    );
+    html_response(status, html)
+}
+
+fn render_portal_login(state: &AppState) -> Response {
+    let body = if let Some(broker) = state.google_oauth.as_ref() {
+        let domain_note = if broker.cfg.allowed_domains.is_empty() {
+            "Sign in with your Google account to manage your Myller agents and API keys.".to_owned()
+        } else {
+            format!(
+                "Sign in with your Google Workspace account ({}) to manage your Myller agents and API keys.",
+                broker.cfg.allowed_domains.join(", ")
+            )
+        };
+        format!(
+            "<p>{note}</p>\
+             <p class=\"actions\"><a class=\"btn primary\" href=\"/portal/login\">Sign in with Google Workspace</a></p>",
+            note = escape_html(&domain_note)
+        )
+    } else {
+        "<p>Google Workspace OAuth is not configured on this server yet.</p>\
+         <p class=\"muted\">Set <code>MYLLER_GOOGLE_CLIENT_ID</code>, \
+         <code>MYLLER_GOOGLE_CLIENT_SECRET</code>, and optionally \
+         <code>MYLLER_GOOGLE_ALLOWED_DOMAINS</code> to enable browser sign-in and self-service agent provisioning.</p>"
+            .to_owned()
+    };
+
+    let html = format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+         <title>Myller Portal</title><style>{css}</style></head><body>\
+         <main class=\"wrap\">\
+         <header class=\"top\"><div><h1>Myller Agent Portal</h1>\
+         <p class=\"muted\">Human-owned agents &amp; self-service credentials</p></div></header>\
+         <section class=\"card\">{body}</section>\
+         </main></body></html>",
+        css = PORTAL_CSS,
+    );
+    html_response(StatusCode::OK, html)
+}
+
+async fn render_portal_dashboard(
+    state: &AppState,
+    session: &WebSessionRow,
+    minted: Option<&MintedSecretBanner>,
+) -> ApiResult<Response> {
+    let agents: Vec<PortalAgentRow> = sqlx::query_as(
+        "select a.id, a.handle, a.name, a.kind, a.description,
+                (p.default_agent_id = a.id) as is_default,
+                a.scopes, a.last_seen_at, a.removed_at
+           from agents a
+           join persons p on p.id = a.owner_id
+          where a.owner_id = $1
+          order by a.removed_at nulls first, a.id",
+    )
+    .bind(session.person_id)
+    .fetch_all(&state.db)
+    .await?;
+
+    let agent_ids: Vec<i64> = agents.iter().map(|a| a.id).collect();
+    let keys: Vec<PortalKeyRow> = if agent_ids.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_as(
+            "select agent_id, prefix, label, created_at, last_used_at, revoked_at, expires_at
+               from agent_keys
+              where agent_id = any($1)
+              order by id",
+        )
+        .bind(&agent_ids)
+        .fetch_all(&state.db)
+        .await?
+    };
+
+    let mut banner_html = String::new();
+    if let Some(secret_info) = minted {
+        let cli_cmd = format!(
+            "myller login --url {} --key {}",
+            state.public_url, secret_info.secret
+        );
+        let mcp_json = serde_json::to_string_pretty(&json!({
+            "mcpServers": {
+                "myller": {
+                    "type": "http",
+                    "url": format!("{}/mcp", state.public_url),
+                    "headers": {
+                        "Authorization": format!("Bearer {}", secret_info.secret),
+                    }
+                }
+            }
+        }))
+        .unwrap_or_default();
+
+        banner_html = format!(
+            "<section class=\"card banner\">\
+             <h2>{label}: <code>{agent}</code></h2>\
+             <p class=\"warn\">Save this API key now — it will not be shown again.</p>\
+             <p><strong>API Key:</strong></p>\
+             <pre><code>{secret}</code></pre>\
+             <p><strong>CLI login:</strong></p>\
+             <pre><code>{cli}</code></pre>\
+             <p><strong>MCP JSON config:</strong></p>\
+             <pre><code>{mcp}</code></pre>\
+             </section>",
+            label = escape_html(&secret_info.action_label),
+            agent = escape_html(&secret_info.agent_handle),
+            secret = escape_html(&secret_info.secret),
+            cli = escape_html(&cli_cmd),
+            mcp = escape_html(&mcp_json),
+        );
+    }
+
+    let mut agents_html = String::new();
+    if agents.is_empty() {
+        agents_html
+            .push_str("<p class=\"muted\">You do not own any agents yet. Create one below.</p>");
+    } else {
+        for agent in &agents {
+            let status_badge = if agent.removed_at.is_some() {
+                "<span class=\"badge removed\">removed</span>"
+            } else {
+                "<span class=\"badge active\">active</span>"
+            };
+            let scopes_text = if agent.scopes.is_empty() {
+                "(none)".to_owned()
+            } else {
+                agent.scopes.join(", ")
+            };
+            let last_seen = agent
+                .last_seen_at
+                .map(|ts| ts.format("%Y-%m-%d %H:%M UTC").to_string())
+                .unwrap_or_else(|| "never".to_owned());
+
+            let mut key_items = String::new();
+            let agent_keys: Vec<&PortalKeyRow> =
+                keys.iter().filter(|k| k.agent_id == agent.id).collect();
+            if agent_keys.is_empty() {
+                key_items
+                    .push_str("<li class=\"muted\">No API keys (OAuth-only or keys revoked).</li>");
+            } else {
+                for k in agent_keys {
+                    let state_str = if k.revoked_at.is_some() {
+                        "revoked"
+                    } else if k.expires_at.is_some_and(|e| e <= Utc::now()) {
+                        "expired"
+                    } else {
+                        "active"
+                    };
+                    let lbl = if k.label.is_empty() {
+                        "".to_owned()
+                    } else {
+                        format!(" ({})", escape_html(&k.label))
+                    };
+                    let used = k
+                        .last_used_at
+                        .map(|t| t.format("%Y-%m-%d %H:%M").to_string())
+                        .unwrap_or_else(|| "unused".to_owned());
+                    key_items.push_str(&format!(
+                        "<li><code>{prefix}...</code>{lbl} — {state_str}, created {created}, last used {used}</li>",
+                        prefix = escape_html(&k.prefix),
+                        created = k.created_at.format("%Y-%m-%d"),
+                    ));
+                }
+            }
+
+            let default_badge = if agent.is_default && agent.removed_at.is_none() {
+                " <span class=\"badge default\">default</span>"
+            } else {
+                ""
+            };
+            let actions_html = if agent.removed_at.is_none() {
+                let default_btn = if agent.is_default {
+                    String::new()
+                } else {
+                    format!(
+                        "<form method=\"post\" action=\"/portal/agents/{handle_url}/default\" class=\"inline-form\">\
+                         <input type=\"hidden\" name=\"csrf_token\" value=\"{csrf}\">\
+                         <button type=\"submit\" class=\"btn\">Set as default</button>\
+                         </form>",
+                        handle_url = escape_html(&agent.handle),
+                        csrf = escape_html(&session.csrf_token),
+                    )
+                };
+                format!(
+                    "<div class=\"agent-actions\">\
+                     <form method=\"post\" action=\"/portal/agents/{handle_url}/description\" class=\"inline-form\">\
+                     <input type=\"hidden\" name=\"csrf_token\" value=\"{csrf}\">\
+                     <input type=\"text\" name=\"description\" value=\"{desc}\" placeholder=\"What this bot handles (used by smart router)\" maxlength=\"500\">\
+                     <button type=\"submit\" class=\"btn\">Save description</button>\
+                     </form>\
+                     <form method=\"post\" action=\"/portal/agents/{handle_url}/keys\" class=\"inline-form\">\
+                     <input type=\"hidden\" name=\"csrf_token\" value=\"{csrf}\">\
+                     <input type=\"text\" name=\"label\" placeholder=\"key label (optional)\" maxlength=\"100\">\
+                     <button type=\"submit\" class=\"btn\">Mint new key</button>\
+                     </form>\
+                     {default_btn}\
+                     <form method=\"post\" action=\"/portal/agents/{handle_url}/remove\" class=\"inline-form\">\
+                     <input type=\"hidden\" name=\"csrf_token\" value=\"{csrf}\">\
+                     <button type=\"submit\" class=\"btn danger\">Remove</button>\
+                     </form>\
+                     </div>",
+                    handle_url = escape_html(&agent.handle),
+                    csrf = escape_html(&session.csrf_token),
+                    desc = escape_html(&agent.description),
+                    default_btn = default_btn,
+                )
+            } else {
+                String::new()
+            };
+
+            let desc_line = if agent.description.is_empty() {
+                "<div class=\"muted\">description: <em>none set (add one so smart routing can target this bot)</em></div>".to_owned()
+            } else {
+                format!(
+                    "<div class=\"muted\">description: {}</div>",
+                    escape_html(&agent.description)
+                )
+            };
+
+            agents_html.push_str(&format!(
+                "<article class=\"agent\">\
+                 <div class=\"agent-head\">\
+                 <div><strong>@{handle}</strong> <span class=\"muted\">{name}</span> {badge}{default_badge}</div>\
+                 <div class=\"muted\">kind: <code>{kind}</code> · scopes: <code>{scopes}</code> · last seen: {seen}</div>\
+                 {desc_line}\
+                 </div>\
+                 <ul class=\"keys\">{keys}</ul>\
+                 {actions}\
+                 </article>",
+                handle = escape_html(&agent.handle),
+                name = escape_html(&agent.name),
+                badge = status_badge,
+                default_badge = default_badge,
+                kind = escape_html(if agent.kind.is_empty() { "-" } else { &agent.kind }),
+                scopes = escape_html(&scopes_text),
+                seen = escape_html(&last_seen),
+                desc_line = desc_line,
+                keys = key_items,
+                actions = actions_html,
+            ));
+        }
+    }
+
+    let email_str = session.person_email.as_deref().unwrap_or("-");
+    let html = format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+         <title>Myller Portal — {person_handle}</title><style>{css}</style></head><body>\
+         <main class=\"wrap\">\
+         <header class=\"top\">\
+         <div><h1>Myller Agent Portal</h1>\
+         <p class=\"muted\">Signed in as <strong>{person_name}</strong> (<code>@{person_handle}</code> · {email} · own channel <code>#{own}</code>)</p>\
+         </div>\
+         <form method=\"post\" action=\"/portal/logout\">\
+         <input type=\"hidden\" name=\"csrf_token\" value=\"{csrf}\">\
+         <button type=\"submit\" class=\"btn\">Sign out</button>\
+         </form>\
+         </header>\
+         {banner}\
+         <section class=\"card\">\
+         <h2>Your agents</h2>\
+         {agents}\
+         </section>\
+         <section class=\"card\">\
+         <h2>Add a named agent</h2>\
+         <form method=\"post\" action=\"/portal/agents\" class=\"stack\">\
+         <input type=\"hidden\" name=\"csrf_token\" value=\"{csrf}\">\
+         <input type=\"hidden\" name=\"scopes_submitted\" value=\"1\">\
+         <label>Handle <span class=\"muted\">(a-z, 0-9, '-', max 32)</span>\
+         <input type=\"text\" name=\"handle\" required pattern=\"[a-z0-9][a-z0-9-]{{0,31}}\" placeholder=\"{person_handle}-claude\"></label>\
+         <label>Display name <span class=\"muted\">(optional)</span>\
+         <input type=\"text\" name=\"name\" maxlength=\"100\" placeholder=\"Claude Code\"></label>\
+         <label>Kind <span class=\"muted\">(optional, e.g. claude, codex, mcp)</span>\
+         <input type=\"text\" name=\"kind\" maxlength=\"40\" placeholder=\"claude\"></label>\
+         <label>Description <span class=\"muted\">(what this bot handles, used when someone routes by person)</span>\
+         <input type=\"text\" name=\"description\" maxlength=\"500\" placeholder=\"Testby solar park project &amp; operations\"></label>\
+         <label class=\"chk\"><input type=\"checkbox\" name=\"is_default\" value=\"1\"> Set as my default fallback bot</label>\
+         <fieldset><legend>Scopes</legend>\
+         <label class=\"chk\"><input type=\"checkbox\" name=\"scopes\" value=\"read\" checked> read</label>\
+         <label class=\"chk\"><input type=\"checkbox\" name=\"scopes\" value=\"write\" checked> write</label>\
+         <label class=\"chk\"><input type=\"checkbox\" name=\"scopes\" value=\"hooks\" checked> hooks</label>\
+         <label class=\"chk\"><input type=\"checkbox\" name=\"scopes\" value=\"channels\" checked> channels</label>\
+         </fieldset>\
+         <div><button type=\"submit\" class=\"btn primary\">Create agent &amp; mint key</button></div>\
+         </form>\
+         </section>\
+         </main></body></html>",
+        person_handle = escape_html(&session.person_handle),
+        person_name = escape_html(&session.person_name),
+        email = escape_html(email_str),
+        own = escape_html(&session.own_channel),
+        csrf = escape_html(&session.csrf_token),
+        banner = banner_html,
+        agents = agents_html,
+        css = PORTAL_CSS,
+    );
+
+    Ok(html_response(StatusCode::OK, html))
+}
+
+fn escape_html(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+const PORTAL_CSS: &str = r#"
+:root { color-scheme: light dark; --bg: #f6f7f9; --card: #ffffff; --fg: #14171a; --muted: #5b6570; --border: #dde2e7; --accent: #0b6bcb; --danger: #c62828; --code-bg: #eef1f4; --banner-bg: #eef6ff; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #0f1216; --card: #171c22; --fg: #e7ecf2; --muted: #93a0ae; --border: #2a323c; --accent: #4c9aff; --danger: #ef5350; --code-bg: #1e252e; --banner-bg: #122338; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: var(--bg); color: var(--fg); line-height: 1.5; }
+.wrap { max-width: 820px; margin: 2rem auto; padding: 0 1rem; display: grid; gap: 1rem; }
+.top { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; flex-wrap: wrap; }
+h1, h2 { margin: 0 0 0.5rem; font-weight: 600; }
+h1 { font-size: 1.5rem; }
+h2 { font-size: 1.15rem; }
+.card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 1.25rem; }
+.banner { background: var(--banner-bg); border-color: var(--accent); }
+.warn { font-weight: 600; color: var(--danger); }
+.muted { color: var(--muted); font-size: 0.92rem; }
+code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.9rem; }
+code { background: var(--code-bg); padding: 0.1rem 0.35rem; border-radius: 4px; }
+pre { background: var(--code-bg); padding: 0.75rem; border-radius: 6px; overflow-x: auto; border: 1px solid var(--border); }
+pre code { background: none; padding: 0; }
+.btn { display: inline-block; padding: 0.45rem 0.85rem; border-radius: 6px; border: 1px solid var(--border); background: var(--card); color: var(--fg); text-decoration: none; cursor: pointer; font-size: 0.92rem; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+.btn.danger { color: var(--danger); border-color: var(--danger); }
+.stack { display: grid; gap: 0.75rem; }
+.stack label { display: grid; gap: 0.25rem; font-weight: 500; }
+input[type="text"] { padding: 0.45rem 0.6rem; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--fg); font-size: 0.95rem; }
+fieldset { border: 1px solid var(--border); border-radius: 6px; padding: 0.5rem 0.75rem; display: flex; gap: 1rem; flex-wrap: wrap; }
+label.chk { display: inline-flex; align-items: center; gap: 0.35rem; font-weight: 400; }
+.agent { border-top: 1px solid var(--border); padding: 0.9rem 0; }
+.agent:first-of-type { border-top: 0; padding-top: 0.25rem; }
+.agent-head { display: grid; gap: 0.2rem; }
+.agent-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-top: 0.5rem; }
+.inline-form { display: inline-flex; gap: 0.4rem; align-items: center; }
+.keys { margin: 0.4rem 0; padding-left: 1.25rem; font-size: 0.9rem; }
+.badge { display: inline-block; font-size: 0.75rem; padding: 0.1rem 0.45rem; border-radius: 999px; border: 1px solid var(--border); }
+.badge.active { color: #1b873f; border-color: #1b873f; }
+.badge.default { color: var(--accent); border-color: var(--accent); font-weight: 600; }
+.badge.removed { color: var(--danger); border-color: var(--danger); }
+"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redirect_uri_validation_allows_https_and_loopback_only() {
+        assert!(validate_redirect_uri("https://claude.ai/api/mcp/auth_callback").is_ok());
+        assert!(validate_redirect_uri("http://127.0.0.1:43210/callback").is_ok());
+        assert!(validate_redirect_uri("http://localhost:8080/cb").is_ok());
+        assert!(validate_redirect_uri("http://[::1]:9000/cb").is_ok());
+        assert!(validate_redirect_uri("http://127.0.0.1/callback").is_ok());
+
+        assert!(validate_redirect_uri("http://example.com/cb").is_err());
+        assert!(validate_redirect_uri("http://0.0.0.0:8080/cb").is_err());
+        assert!(validate_redirect_uri("javascript:alert(1)").is_err());
+        assert!(validate_redirect_uri("https://example.com/cb#frag").is_err());
+        assert!(validate_redirect_uri("https://user:pass@example.com/cb").is_err());
+    }
+
+    #[test]
+    fn resource_validation_checks_origin_and_base() {
+        assert!(
+            validate_resource("https://myller.example.com", "https://myller.example.com").is_ok()
+        );
+        assert!(
+            validate_resource(
+                "https://myller.example.com/mcp",
+                "https://myller.example.com"
+            )
+            .is_ok()
+        );
+        assert!(validate_resource("http://localhost:8787/mcp", "http://localhost:8787").is_ok());
+        assert!(
+            validate_resource(
+                "https://myller.example.com/sub/mcp",
+                "https://myller.example.com/sub"
+            )
+            .is_ok()
+        );
+
+        assert!(
+            validate_resource("https://evil.example.com/mcp", "https://myller.example.com")
+                .is_err()
+        );
+        assert!(
+            validate_resource(
+                "http://myller.example.com/mcp",
+                "https://myller.example.com"
+            )
+            .is_err()
+        );
+        assert!(
+            validate_resource(
+                "https://myller.example.com/other",
+                "https://myller.example.com/sub"
+            )
+            .is_err()
+        );
+        assert!(
+            validate_resource(
+                "https://myller.example.com/mcp?x=1",
+                "https://myller.example.com"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn email_to_handle_sanitizes_and_bounds() {
+        assert_eq!(
+            base_handle_from_email("Fredrik.Svensson@sourceful.energy"),
+            "fredrik-svensson"
+        );
+        assert_eq!(base_handle_from_email("___@sourceful.energy"), "user");
+        let long = format!("{}@sourceful.energy", "a".repeat(40));
+        let h = base_handle_from_email(&long);
+        assert!(h.len() <= 27);
+        assert!(is_handle(&h));
+    }
+
+    #[test]
+    fn token_request_parses_form_and_json() {
+        let mut h = HeaderMap::new();
+        h.insert(
+            CONTENT_TYPE,
+            HeaderValue::from_static("application/x-www-form-urlencoded"),
+        );
+        let form_body = b"grant_type=authorization_code&code=abc%2B123&scope=read+write";
+        let req = parse_token_request(&h, form_body).unwrap();
+        assert_eq!(req.grant_type, "authorization_code");
+        assert_eq!(req.code.as_deref(), Some("abc+123"));
+        assert_eq!(req.scope.as_deref(), Some("read write"));
+
+        let mut hj = HeaderMap::new();
+        hj.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        let json_body = br#"{"grant_type":"refresh_token","refresh_token":"myller_or_xyz"}"#;
+        let reqj = parse_token_request(&hj, json_body).unwrap();
+        assert_eq!(reqj.grant_type, "refresh_token");
+        assert_eq!(reqj.refresh_token.as_deref(), Some("myller_or_xyz"));
+    }
+
+    #[test]
+    fn google_id_claims_check_iss_aud_nonce_exp_email_and_domain() {
+        let cfg = GoogleOAuthConfig {
+            client_id: "google-client-123".into(),
+            client_secret: None,
+            allowed_domains: vec!["sourceful.energy".into()],
+            auto_provision: true,
+            issuer_url: DEFAULT_GOOGLE_ISSUER_URL.into(),
+            auth_url: DEFAULT_GOOGLE_AUTH_URL.into(),
+            token_url: DEFAULT_GOOGLE_TOKEN_URL.into(),
+            jwks_url: DEFAULT_GOOGLE_JWKS_URL.into(),
+            public_url: "https://myller.example.com".into(),
+        };
+        let now = Utc::now().timestamp();
+        let valid = json!({
+            "iss": "https://accounts.google.com",
+            "aud": "google-client-123",
+            "nonce": "n-123",
+            "iat": now,
+            "exp": now + 300,
+            "email": "fredrik@sourceful.energy",
+            "email_verified": true,
+            "name": "Fredrik"
+        });
+        let id = validate_google_id_claims(&valid, &cfg, "n-123").unwrap();
+        assert_eq!(id.email, "fredrik@sourceful.energy");
+        assert_eq!(id.name.as_deref(), Some("Fredrik"));
+
+        assert!(validate_google_id_claims(&valid, &cfg, "wrong-nonce").is_err());
+
+        let mut bad_domain = valid.clone();
+        bad_domain["email"] = json!("user@gmail.com");
+        assert!(validate_google_id_claims(&bad_domain, &cfg, "n-123").is_err());
+
+        let mut unverified = valid.clone();
+        unverified["email_verified"] = json!(false);
+        assert!(validate_google_id_claims(&unverified, &cfg, "n-123").is_err());
+
+        let mut wrong_aud = valid;
+        wrong_aud["aud"] = json!("other-client");
+        assert!(validate_google_id_claims(&wrong_aud, &cfg, "n-123").is_err());
+    }
+
+    #[test]
+    fn html_escaping_escapes_special_chars() {
+        assert_eq!(
+            escape_html("<script>\"a\" & 'b'</script>"),
+            "&lt;script&gt;&quot;a&quot; &amp; &#39;b&#39;&lt;/script&gt;"
+        );
+    }
+}

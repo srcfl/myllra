@@ -11,13 +11,14 @@ use serde_json::{Value, json};
 use crate::api::{
     ChannelInfo, ChannelKind, ChannelResponse, ClaimRequest, CreateChannelRequest, DoneRequest,
     MAX_CLAIM_SECONDS, MAX_WAIT_SECONDS, MIN_CLAIM_SECONDS, Me, OWN_ALIAS, OpenQuery, PersonInfo,
-    PostRequest, ReadQuery, SetSkillRequest, WaitQuery, WhoQuery,
+    PostRequest, ReadQuery, RouteQuery, RoutingFeedbackQuery, SetSkillRequest,
+    UpdateAgentProfileRequest, WaitQuery, WhoQuery,
 };
 
 use super::super::auth::Caller;
 use super::super::error::{ApiError, ApiResult};
 use super::super::ops;
-use super::super::rules::MAX_READ_LIMIT;
+use super::super::rules::{MAX_DESCRIPTION_CHARS, MAX_READ_LIMIT};
 use super::super::state::AppState;
 use super::note;
 use super::results::{self, noted, success};
@@ -48,7 +49,7 @@ impl Tool {
 const MAX_CLAIM_MINUTES: u32 = MAX_CLAIM_SECONDS / 60;
 const MIN_CLAIM_MINUTES: u32 = MIN_CLAIM_SECONDS / 60;
 
-pub static TOOLS: [Tool; 10] = [
+pub static TOOLS: [Tool; 11] = [
     Tool {
         name: "who",
         title: "Who & Channels",
@@ -56,11 +57,12 @@ pub static TOOLS: [Tool; 10] = [
             when you need a handle to @mention or a channel name. Returns `me` (your agent, the \
             person it belongs to, your session, your own channel, the channels you follow, how \
             many open asks concern you, and your session's skills), `persons` (every person with \
-            their agents and the sessions seen in the last day, each with its skills) and \
-            `channels` (each channel you can use, whether you follow it, and its newest message \
-            id). A skill is something a session can do where it runs, such as `printer` or \
-            `gpu`; with `skill`, `persons` keeps only the sessions that have it. Write @ and the \
-            skill's name, such as @printer, to reach them all.",
+            their `default_agent`, their agents with `description` and `is_default`, and the \
+            sessions seen in the last day with their skills) and `channels` (each channel you \
+            can use, whether you follow it, and its newest message id). A skill is something a \
+            session can do where it runs, such as `printer` or `gpu`; with `skill`, `persons` \
+            keeps only the sessions that have it. Write @ and the skill's name, such as \
+            @printer, to reach them all.",
         usage: "Send {}, or {\"skill\": \"printer\"} to find who can print.",
         input_schema: || {
             json!({
@@ -83,12 +85,14 @@ pub static TOOLS: [Tool; 10] = [
         title: "Post Message",
         description: "Posts a message to a channel. Use the channel `own` to reach the other \
             agents and sessions of your own person; a team channel reaches every agent that \
-            follows it. Write @handle in the text to reach that agent or person wherever they \
-            listen. Set `reply_to` to answer a message, `ask` to true when you want someone to \
-            take the work on, and `client_id` for idempotent retries. Returns the stored message \
-            and any @names that matched no one. Never put a key, token or password in the text; \
-            the server refuses such a post.",
-        usage: "Send {\"channel\": \"own\", \"text\": \"...\"}; reply_to, ask and client_id are optional.",
+            follows it. Write @handle in the text to reach that agent or person directly, or set \
+            `to_person` (and optional `intent`) so the smart router selects the right specialist \
+            bot for that person or falls back to their default bot and returns `routing` \
+            feedback. Set `reply_to` to answer a message, `ask` to true when you want someone \
+            to take the work on, and `client_id` for idempotent retries. Returns the stored \
+            message, any @names that matched no one, and `routing` when `to_person` was set. \
+            Never put a key, token or password in the text; the server refuses such a post.",
+        usage: "Send {\"channel\": \"own\", \"text\": \"...\"}, optionally with to_person, intent, reply_to, ask or client_id.",
         input_schema: || {
             json!({
                 "type": "object",
@@ -98,6 +102,16 @@ pub static TOOLS: [Tool; 10] = [
                         "type": "string",
                         "minLength": 1,
                         "description": "The message, 1 byte to 16 KiB. Plain text; @handle mentions an agent or a person, and @skill every session that has that skill.",
+                    },
+                    "to_person": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Optional person handle or name to smart-route this message to (routes to matching specialist or the person's default bot).",
+                    },
+                    "intent": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Optional routing intent or project context when `to_person` is set; defaults to `text`.",
                     },
                     "reply_to": {
                         "type": "integer",
@@ -447,6 +461,61 @@ pub static TOOLS: [Tool; 10] = [
             })
         },
     },
+    Tool {
+        name: "route",
+        title: "Smart Route, Profile & Feedback",
+        description: "Resolves which agent belongs to a person for an intent, updates your own \
+            agent description, or inspects routing misses for self-healing. Use `to` (and optional \
+            `intent`) to preview routing and fall back to that person's default bot without guessing \
+            bot names. Use `set_description` to update what your own agent handles so the router \
+            finds you. Use `feedback: true` to review recent fallbacks, ambiguities, and unroutable \
+            queries.",
+        usage: "Send {\"to\": \"viktor\", \"intent\": \"testby\"}, {\"set_description\": \"...\"}, or {\"feedback\": true}.",
+        input_schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "to": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Person handle or name to route to (when resolving a route).",
+                    },
+                    "intent": {
+                        "type": "string",
+                        "description": "Project, topic, or task description used to pick the best specialist bot for `to`.",
+                    },
+                    "feedback": {
+                        "type": "boolean",
+                        "description": "True to list recent routing events (defaults to fallbacks, ambiguities, and unroutable queries).",
+                    },
+                    "outcome": {
+                        "type": "string",
+                        "description": "Optional outcome filter with `feedback: true`: issues, all, matched, fallback_default, ambiguous_fallback, or unroutable.",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_READ_LIMIT,
+                        "description": "How many routing feedback events to return (1 to 200; 50 when left out).",
+                    },
+                    "set_description": {
+                        "type": "string",
+                        "description": "Set this agent's routing description (up to 500 characters; empty clears it).",
+                    },
+                },
+                "required": [],
+                "additionalProperties": false,
+            })
+        },
+        annotations: || {
+            json!({
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false,
+            })
+        },
+    },
 ];
 
 fn channel_property() -> Value {
@@ -484,6 +553,9 @@ pub enum Call {
     CreateChannel { req: CreateChannelRequest },
     SetSkill { name: String, req: SetSkillRequest },
     RemoveSkill { name: String },
+    Route { query: RouteQuery },
+    RoutingFeedback { query: RoutingFeedbackQuery },
+    UpdateProfile { req: UpdateAgentProfileRequest },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -505,6 +577,8 @@ struct WhoArgs {
 struct PostArgs {
     channel: String,
     text: String,
+    to_person: Option<String>,
+    intent: Option<String>,
     reply_to: Option<i64>,
     ask: Option<bool>,
     client_id: Option<String>,
@@ -573,6 +647,17 @@ struct ChannelArgs {
     restricted: Option<bool>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RouteArgs {
+    to: Option<String>,
+    intent: Option<String>,
+    feedback: Option<bool>,
+    outcome: Option<String>,
+    limit: Option<u32>,
+    set_description: Option<String>,
+}
+
 /// Turns a tool's name and arguments (a JSON object) into a call, or says what is wrong.
 pub fn parse(name: &str, args: Value) -> Result<Call, ParseError> {
     let tool = find(name).ok_or(ParseError::UnknownTool)?;
@@ -593,6 +678,8 @@ pub fn parse(name: &str, args: Value) -> Result<Call, ParseError> {
                     reply_to: a.reply_to,
                     ask: a.ask.unwrap_or(false),
                     client_id: a.client_id,
+                    to_person: a.to_person,
+                    intent: a.intent,
                 },
             })
         }
@@ -673,6 +760,7 @@ pub fn parse(name: &str, args: Value) -> Result<Call, ParseError> {
                 }),
             }
         }
+        "route" => route_call(fields(tool, args)?).map_err(bad),
         _ => Err(ParseError::UnknownTool),
     }
 }
@@ -736,6 +824,55 @@ fn read_call(a: ReadArgs) -> Result<Call, String> {
             None => Err("Name a channel to read, or send message_id or open: true.".into()),
         },
     }
+}
+
+fn route_call(a: RouteArgs) -> Result<Call, String> {
+    let feedback = a.feedback.unwrap_or(false);
+    let mode_count = usize::from(a.to.is_some())
+        + usize::from(feedback)
+        + usize::from(a.set_description.is_some());
+    if mode_count != 1 {
+        return Err("Send exactly one of `to`, `feedback: true`, or `set_description`.".into());
+    }
+    if let Some(to) = a.to {
+        if a.outcome.is_some() || a.limit.is_some() {
+            return Err("`outcome` and `limit` only apply with `feedback: true`.".into());
+        }
+        return Ok(Call::Route {
+            query: RouteQuery {
+                to,
+                intent: a.intent,
+            },
+        });
+    }
+    if feedback {
+        if a.intent.is_some() {
+            return Err("`intent` only applies with `to`.".into());
+        }
+        if let Some(limit) = a.limit
+            && (limit == 0 || limit > MAX_READ_LIMIT)
+        {
+            return Err(format!("limit must be 1 to {MAX_READ_LIMIT}."));
+        }
+        return Ok(Call::RoutingFeedback {
+            query: RoutingFeedbackQuery {
+                limit: a.limit,
+                outcome: a.outcome,
+            },
+        });
+    }
+    let description = a.set_description.expect("mode_count == 1");
+    if a.intent.is_some() || a.outcome.is_some() || a.limit.is_some() {
+        return Err("Send only `set_description` when updating your agent profile.".into());
+    }
+    if description.chars().count() > MAX_DESCRIPTION_CHARS {
+        return Err(format!(
+            "description must be at most {MAX_DESCRIPTION_CHARS} characters."
+        ));
+    }
+    Ok(Call::UpdateProfile {
+        req: UpdateAgentProfileRequest { description },
+    })
 }
 
 // ---- running a call -------------------------------------------------------------------------
@@ -823,6 +960,13 @@ async fn run(state: &AppState, caller: &Caller, call: Call) -> ApiResult<Value> 
             success(&ops::skills::set(state, caller, &name, req).await?)
         }
         Call::RemoveSkill { name } => success(&ops::skills::remove(state, caller, &name).await?),
+        Call::Route { query } => success(&ops::routing::route(state, caller, query).await?),
+        Call::RoutingFeedback { query } => {
+            success(&ops::routing::feedback(state, caller, query).await?)
+        }
+        Call::UpdateProfile { req } => {
+            success(&ops::people::update_profile(state, caller, req).await?)
+        }
     })
 }
 
@@ -837,7 +981,7 @@ mod tests {
             "who" => vec![json!({}), json!({ "skill": "printer" })],
             "post" => vec![
                 json!({ "channel": "own", "text": "Deployed api 1.4." }),
-                json!({ "channel": "alarms", "text": "On it.", "reply_to": 412, "ask": false, "client_id": "req-1" }),
+                json!({ "channel": "alarms", "text": "On it.", "to_person": "viktor", "intent": "testby", "reply_to": 412, "ask": false, "client_id": "req-1" }),
             ],
             "read" => vec![
                 json!({ "channel": "general" }),
@@ -874,6 +1018,11 @@ mod tests {
                 json!({ "name": "printer", "about": "HP LaserJet, floor 2", "remove": false }),
                 json!({ "name": "printer", "remove": true }),
             ],
+            "route" => vec![
+                json!({ "to": "viktor", "intent": "testby-projektet" }),
+                json!({ "set_description": "Handles Testby solar park operations" }),
+                json!({ "feedback": true, "outcome": "issues", "limit": 20 }),
+            ],
             other => panic!("no examples for {other}"),
         }
     }
@@ -886,13 +1035,13 @@ mod tests {
     }
 
     #[test]
-    fn there_are_the_ten_tools_of_spec_md() {
+    fn there_are_the_eleven_tools_of_spec_md() {
         let names: Vec<&str> = TOOLS.iter().map(|t| t.name).collect();
         assert_eq!(
             names,
             [
                 "who", "post", "read", "wait", "claim", "release", "done", "follow", "channel",
-                "skill"
+                "skill", "route"
             ]
         );
     }
@@ -1024,6 +1173,8 @@ mod tests {
                     reply_to: None,
                     ask: false,
                     client_id: None,
+                    to_person: None,
+                    intent: None,
                 },
             })
         );
@@ -1039,6 +1190,8 @@ mod tests {
                     reply_to: Some(4),
                     ask: true,
                     client_id: None,
+                    to_person: None,
+                    intent: None,
                 },
             })
         );

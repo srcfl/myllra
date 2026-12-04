@@ -227,7 +227,7 @@ async fn bootstrap_with_the_admin_token_then_login_writes_a_private_config() {
     run.ok();
     assert!(
         run.stdout
-            .starts_with("agent: fredrik-claude, claude-code, "),
+            .starts_with("agent: fredrik-claude [default], claude-code, "),
         "{run:#?}"
     );
     for line in [
@@ -256,7 +256,7 @@ async fn bootstrap_with_the_admin_token_then_login_writes_a_private_config() {
     assert!(
         run.stdout
             .lines()
-            .any(|l| l.starts_with("  fredrik-claude, claude-code, ")),
+            .any(|l| l.starts_with("  fredrik-claude [default], claude-code, ")),
         "{run:#?}"
     );
 }

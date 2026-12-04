@@ -1,6 +1,8 @@
 //! `myller admin`: people, agents, keys and redaction, with the admin token.
 
-use crate::api::{CreateAgentRequest, CreateKeyRequest, CreatePersonRequest};
+use crate::api::{
+    CreateAgentRequest, CreateKeyRequest, CreatePersonRequest, SetDefaultAgentRequest,
+};
 use crate::cli::client::Client;
 use crate::cli::config::{self, Env};
 use crate::cli::{
@@ -45,11 +47,25 @@ pub(crate) async fn run(global: &Global, env: Env<'_>, command: AdminCommand) ->
             let reply = client.admin_persons().await;
             show_reply(global, reply, |who| render::persons(&who.persons))
         }
+        AdminCommand::Person(PersonCommand::DefaultAgent { person, agent }) => {
+            let reply = client
+                .admin_set_default_agent(&person, &SetDefaultAgentRequest { agent })
+                .await;
+            show_reply(global, reply, |r| {
+                format!(
+                    "default agent for {} is now {}\n",
+                    render::clean_line(&r.person.handle),
+                    render::clean_line(r.person.default_agent.as_deref().unwrap_or("-"))
+                )
+            })
+        }
         AdminCommand::Agent(AgentCommand::Add {
             handle,
             owner,
             name,
             kind,
+            description,
+            is_default,
             scopes,
         }) => {
             let request = CreateAgentRequest {
@@ -57,6 +73,8 @@ pub(crate) async fn run(global: &Global, env: Env<'_>, command: AdminCommand) ->
                 owner,
                 name: non_empty(name),
                 kind: non_empty(kind),
+                description: non_empty(description),
+                is_default: is_default.then_some(true),
                 scopes: (!scopes.is_empty()).then_some(scopes),
             };
             let reply = client.admin_create_agent(&request).await;
