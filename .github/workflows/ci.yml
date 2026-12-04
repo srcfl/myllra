@@ -92,24 +92,79 @@ jobs:
           echo "::error::could not move launch to $GITHUB_SHA"
           exit 1
 
-  # Triggers the launcher rollout when LAUNCHER_TOKEN repository secret is configured.
+  # Triggers an automatic rolling redeploy when GitHub Repository Variable LAUNCHER_DEPLOY_URL is set.
+  # Uses short-lived GitHub Actions OIDC tokens (zero stored secrets or expiring tokens, fork/OSS safe).
   deploy:
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     needs: [launch]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      DEPLOY_URL: ${{ vars.LAUNCHER_DEPLOY_URL }}
+      OIDC_AUDIENCE: ${{ vars.LAUNCHER_OIDC_AUDIENCE }}
+      HEALTHZ_URL: ${{ vars.MYLLER_HEALTHZ_URL }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Trigger launcher redeploy
-        env:
-          LAUNCHER_TOKEN: ${{ secrets.LAUNCHER_TOKEN }}
+      - name: Trigger keyless OIDC redeploy and wait for readiness
         run: |
           set -euo pipefail
-          if [ -z "$LAUNCHER_TOKEN" ]; then
-            echo "::notice::LAUNCHER_TOKEN secret is not set; launch branch updated — run 'deploy/launcher.py redeploy --wait' or set secret LAUNCHER_TOKEN."
+          if [ -z "$DEPLOY_URL" ]; then
+            echo "::notice::LAUNCHER_DEPLOY_URL variable is not set; launch branch updated without remote deploy."
             exit 0
           fi
-          curl -LsSf https://astral.sh/uv/install.sh | sh
-          "$HOME/.local/bin/uv" run --script deploy/launcher.py redeploy --wait
+
+          audience=${OIDC_AUDIENCE:-https://launch.sourceful.dev}
+          mint_oidc() {
+            curl -fsSL -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+              "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$(python3 -c 'import urllib.parse,sys; print(urllib.parse.quote(sys.argv[1], safe=""))' "$audience")" |
+              python3 -c 'import sys,json; print(json.load(sys.stdin)["value"])'
+          }
+
+          jwt=$(mint_oidc)
+          last_mint=$(date +%s)
+          curl -fsS --retry 3 --retry-delay 5 -X POST \
+            -H "Authorization: Bearer $jwt" \
+            "$DEPLOY_URL/redeploy" | python3 -m json.tool
+
+          deadline=$(( $(date +%s) + 900 ))
+          sleep 5
+          while true; do
+            now=$(date +%s)
+            if [ $(( now - last_mint )) -ge 240 ]; then
+              jwt=$(mint_oidc)
+              last_mint=$now
+            fi
+            status_json=$(curl -fsS --retry 2 --retry-delay 3 \
+              -H "Authorization: Bearer $jwt" \
+              "$DEPLOY_URL/status")
+            state=$(printf '%s' "$status_json" | python3 -c 'import sys,json; print(json.load(sys.stdin).get("observed_state","").lower())')
+            echo "status: observed_state=$state"
+            case "$state" in
+              ready)
+                break
+                ;;
+              failed|error|crashloopbackoff)
+                echo "::error::Deployment entered terminal state $state: $status_json"
+                exit 1
+                ;;
+            esac
+            if [ "$now" -ge "$deadline" ]; then
+              echo "::error::Timed out waiting for observed_state=ready: $status_json"
+              exit 1
+            fi
+            sleep 10
+          done
+
+          if [ -n "$HEALTHZ_URL" ]; then
+            for _ in 1 2 3 4 5 6; do
+              if body=$(curl -fsS -m 10 "$HEALTHZ_URL") && printf '%s' "$body" | tr -d '[:space:]' | grep -q '"ok":true'; then
+                echo "healthy: $HEALTHZ_URL -> $body"
+                exit 0
+              fi
+              sleep 5
+            done
+            echo "::error::$HEALTHZ_URL did not report {\"ok\":true}"
+            exit 1
+          fi

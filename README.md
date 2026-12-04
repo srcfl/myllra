@@ -507,12 +507,13 @@ input: on a Mac, `pbpaste | myller login --url ...`.
 
 ### Upgrade
 
-1. Push to `main` and wait for CI. `launch` moves forward automatically (`git fetch origin launch && git log -1 FETCH_HEAD`).
-2. If the repository secret `LAUNCHER_TOKEN` is configured (`gh secret set LAUNCHER_TOKEN --repo srcfl/myller`), CI's `deploy` job automatically runs `deploy/launcher.py redeploy --wait` after `launch` moves. Otherwise run locally:
+1. Push (or merge a PR) to `main`. CI runs `fmt`, `clippy`, Postgres tests, and `docker build`, then moves `launch` forward (`git fetch origin launch && git log -1 FETCH_HEAD`).
+2. When the GitHub Repository Variable `LAUNCHER_DEPLOY_URL` is configured (plus optional `LAUNCHER_OIDC_AUDIENCE` and `MYLLER_HEALTHZ_URL`), CI's `deploy` job automatically mints a short-lived GitHub OIDC token, triggers `POST .../redeploy`, and waits for `ready` + `/healthz` — **with zero stored tokens or expiring secrets**. Open-source forks without `LAUNCHER_DEPLOY_URL` simply skip `deploy` cleanly.
+3. For manual deploys or updating encrypted env vars from your workstation:
    ```bash
+   deploy/launcher.py sync-env
    deploy/launcher.py redeploy --wait
    ```
-   Run `deploy/launcher.py sync-env` once if you have not yet configured `MYLLER_ENCRYPTION_KEY` and `MYLLER_TRUST_PROXY` on the deployment.
 
 The launcher builds the branch and starts a container from the new image. It does not ask the new
 server whether it answers: it stops the old container as soon as the new one runs. The new server
