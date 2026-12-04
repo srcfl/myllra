@@ -1922,3 +1922,147 @@ fn route_profile_and_post_to_person_commands() {
     assert_eq!(seen.json()["to_person"], json!("viktor"));
     assert_eq!(seen.json()["intent"], json!("bergkvara"));
 }
+
+#[test]
+fn agent_commands_manage_the_callers_agents_and_print_a_key_once() {
+    let home = TempDir::new();
+    let secret = "myller_sk_once-only-key";
+    let mut made = agent("johan-codex", "johan");
+    made.name = "Johan Codex".into();
+    made.kind = "codex".into();
+    made.description = "Billing".into();
+    made.scopes = vec!["read".into(), "write".into()];
+    let mut key = key_info();
+    key.agent = "johan-codex".into();
+
+    let fake = Fake::start();
+    fake.reply(
+        "POST",
+        "/api/v1/agents",
+        201,
+        &CreatedOwnedAgentResponse {
+            agent: made.clone(),
+            key: key.clone(),
+            secret: secret.into(),
+        },
+    );
+    let run = Myller::new(&fake, &home)
+        .args(&[
+            "agent",
+            "add",
+            "johan-codex",
+            "--name",
+            "Johan Codex",
+            "--kind",
+            "codex",
+            "--description",
+            "Billing",
+            "--scope",
+            "read",
+            "--scope",
+            "write",
+            "--label",
+            "onboarding",
+        ])
+        .run();
+    assert_eq!(run.code, Some(0), "{run:#?}");
+    assert_eq!(run.stdout, format!("{secret}\n"));
+    assert!(run.stderr.contains("shown only this once"), "{run:#?}");
+    assert!(!run.stderr.contains("myller_sk_"), "{run:#?}");
+    let seen = single(&fake, "POST", "/api/v1/agents");
+    assert_eq!(
+        seen.json(),
+        json!({
+            "handle": "johan-codex",
+            "name": "Johan Codex",
+            "kind": "codex",
+            "description": "Billing",
+            "scopes": ["read", "write"],
+            "label": "onboarding",
+        })
+    );
+
+    let fake = Fake::start();
+    fake.reply(
+        "GET",
+        "/api/v1/agents",
+        200,
+        &AgentsResponse {
+            agents: vec![made.clone()],
+        },
+    );
+    let run = Myller::new(&fake, &home).args(&["agent", "list"]).run();
+    run.ok();
+    assert!(run.stdout.contains("johan-codex"), "{run:#?}");
+    assert!(run.stdout.contains("Billing"), "{run:#?}");
+    assert!(run.stdout.contains("scopes: read, write"), "{run:#?}");
+    single(&fake, "GET", "/api/v1/agents");
+
+    let fake = Fake::start();
+    made.description = "Invoices only".into();
+    fake.reply(
+        "PATCH",
+        "/api/v1/agents/johan-codex",
+        200,
+        &AgentResponse { agent: made },
+    );
+    let run = Myller::new(&fake, &home)
+        .args(&[
+            "agent",
+            "describe",
+            "johan-codex",
+            "--description",
+            "Invoices only",
+        ])
+        .run();
+    run.ok();
+    assert!(
+        run.stdout.contains("updated johan-codex: Invoices only"),
+        "{run:#?}"
+    );
+    let seen = single(&fake, "PATCH", "/api/v1/agents/johan-codex");
+    assert_eq!(seen.json(), json!({ "description": "Invoices only" }));
+
+    let fake = Fake::start();
+    fake.reply(
+        "POST",
+        "/api/v1/agents/johan-codex/keys",
+        201,
+        &KeyResponse {
+            key: key.clone(),
+            secret: Some(secret.into()),
+        },
+    );
+    let run = Myller::new(&fake, &home)
+        .args(&["agent", "key", "add", "johan-codex", "--label", "spare"])
+        .run();
+    assert_eq!(run.code, Some(0), "{run:#?}");
+    assert_eq!(run.stdout, format!("{secret}\n"));
+    assert!(run.stderr.contains("shown only this once"), "{run:#?}");
+    assert!(!run.stderr.contains(secret), "{run:#?}");
+    let seen = single(&fake, "POST", "/api/v1/agents/johan-codex/keys");
+    assert_eq!(seen.json(), json!({ "label": "spare" }));
+
+    let fake = Fake::start();
+    fake.reply(
+        "GET",
+        "/api/v1/agents/johan-codex/keys",
+        200,
+        &KeysResponse { keys: vec![key] },
+    );
+    let run = Myller::new(&fake, &home)
+        .args(&["agent", "key", "list", "johan-codex"])
+        .run();
+    run.ok();
+    assert!(run.stdout.contains("12 "), "{run:#?}");
+    single(&fake, "GET", "/api/v1/agents/johan-codex/keys");
+
+    let fake = Fake::start();
+    fake.reply_empty("DELETE", "/api/v1/agents/johan-codex/keys/12", 204);
+    let run = Myller::new(&fake, &home)
+        .args(&["agent", "key", "revoke", "johan-codex", "12"])
+        .run();
+    run.ok();
+    assert_eq!(run.stdout, "revoked key 12 of johan-codex\n");
+    single(&fake, "DELETE", "/api/v1/agents/johan-codex/keys/12");
+}

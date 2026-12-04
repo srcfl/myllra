@@ -1,4 +1,4 @@
-//! The nine tools: what a model reads about each (name, description, input schema, hints), how
+//! The twelve tools: what a model reads about each (name, description, input schema, hints), how
 //! its arguments become a typed call, and which `ops` functions the call runs.
 //!
 //! The descriptions are the product here. A model that has never heard of Myller picks a tool and
@@ -8,11 +8,13 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use chrono::{DateTime, Utc};
+
 use crate::api::{
-    ChannelInfo, ChannelKind, ChannelResponse, ClaimRequest, CreateChannelRequest, DoneRequest,
-    MAX_CLAIM_SECONDS, MAX_WAIT_SECONDS, MIN_CLAIM_SECONDS, Me, OWN_ALIAS, OpenQuery, PersonInfo,
-    PostRequest, ReadQuery, RouteQuery, RoutingFeedbackQuery, SetSkillRequest,
-    UpdateAgentProfileRequest, WaitQuery, WhoQuery,
+    ChannelInfo, ChannelKind, ChannelResponse, ClaimRequest, CreateChannelRequest,
+    CreateKeyRequest, CreateOwnedAgentRequest, DoneRequest, MAX_CLAIM_SECONDS, MAX_WAIT_SECONDS,
+    MIN_CLAIM_SECONDS, Me, OWN_ALIAS, OpenQuery, PersonInfo, PostRequest, ReadQuery, RouteQuery,
+    RoutingFeedbackQuery, SetSkillRequest, UpdateAgentProfileRequest, WaitQuery, WhoQuery,
 };
 
 use super::super::auth::Caller;
@@ -49,7 +51,7 @@ impl Tool {
 const MAX_CLAIM_MINUTES: u32 = MAX_CLAIM_SECONDS / 60;
 const MIN_CLAIM_MINUTES: u32 = MIN_CLAIM_SECONDS / 60;
 
-pub static TOOLS: [Tool; 11] = [
+pub static TOOLS: [Tool; 12] = [
     Tool {
         name: "who",
         title: "Who & Channels",
@@ -516,6 +518,82 @@ pub static TOOLS: [Tool; 11] = [
             })
         },
     },
+    Tool {
+        name: "agent",
+        title: "Onboard Agents",
+        description: "Creates and manages named agents for your own person. Call it only when \
+            you are that person's default agent, or when you hold the `agents` scope. New agents \
+            do not receive `agents` unless you already hold it and name it. `list` shows your \
+            person's live agents. `create` makes one (handle, optional name, kind, description \
+            of at most 500 characters, scopes) and mints its API key; the key is in the answer \
+            this once and must not be posted to a channel. Leave `scopes` out to copy the \
+            ordinary scopes you hold (`read`, `write`, `hooks`, `channels`); an explicit list \
+            must be a subset of yours. The new agent is never the default. `describe` sets one \
+            of your person's agents' routing description. `mint_key` and `revoke_key` manage \
+            keys of those agents; `list_keys` shows the keys without secrets. You cannot name \
+            another person, change who is default, or grant a scope you do not hold.",
+        usage: "Send {\"action\": \"list\"}, {\"action\": \"create\", \"handle\": \"johan-codex\"}, \
+            {\"action\": \"describe\", \"handle\": \"johan-codex\", \"description\": \"...\"}, \
+            {\"action\": \"mint_key\", \"handle\": \"johan-codex\"}, \
+            {\"action\": \"list_keys\", \"handle\": \"johan-codex\"}, or \
+            {\"action\": \"revoke_key\", \"handle\": \"johan-codex\", \"key_id\": 12}.",
+        input_schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["list", "create", "describe", "mint_key", "list_keys", "revoke_key"],
+                        "description": "What to do: list, create, describe, mint_key, list_keys, or revoke_key.",
+                    },
+                    "handle": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Handle of the agent to create or of one that already belongs to your person.",
+                    },
+                    "name": {
+                        "type": "string",
+                        "description": "Display name for a created agent. The handle when left out.",
+                    },
+                    "kind": {
+                        "type": "string",
+                        "description": "What the created agent is, such as claude-code or codex. Empty when left out.",
+                    },
+                    "description": {
+                        "type": "string",
+                        "description": "What the agent handles, up to 500 characters. Used by person-first routing. Empty clears it.",
+                    },
+                    "scopes": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Scopes for a created agent. Each must be one you hold. Omitted means your ordinary scopes, never agents.",
+                    },
+                    "label": {
+                        "type": "string",
+                        "description": "A note on the key minted with create or mint_key.",
+                    },
+                    "key_id": {
+                        "type": "integer",
+                        "description": "Id of the key to revoke. From list_keys.",
+                    },
+                    "expires_at": {
+                        "type": "string",
+                        "description": "When a minted key stops working, as RFC 3339. Only with mint_key. Omit for a key that does not expire.",
+                    },
+                },
+                "required": ["action"],
+                "additionalProperties": false,
+            })
+        },
+        annotations: || {
+            json!({
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false,
+            })
+        },
+    },
 ];
 
 fn channel_property() -> Value {
@@ -539,23 +617,82 @@ pub fn find(name: &str) -> Option<&'static Tool> {
 /// A tool call whose arguments make sense. Each case runs one `ops` function, or a few.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Call {
-    Who { query: WhoQuery },
-    Post { channel: String, req: PostRequest },
-    ReadChannel { channel: String, query: ReadQuery },
-    ReadMessage { id: i64 },
-    ReadOpen { query: OpenQuery },
-    Wait { query: WaitQuery },
-    Claim { id: i64, req: ClaimRequest },
-    Release { id: i64 },
-    Done { id: i64, req: DoneRequest },
-    Follow { channel: String, on: bool },
-    FollowAll { on: bool },
-    CreateChannel { req: CreateChannelRequest },
-    SetSkill { name: String, req: SetSkillRequest },
-    RemoveSkill { name: String },
-    Route { query: RouteQuery },
-    RoutingFeedback { query: RoutingFeedbackQuery },
-    UpdateProfile { req: UpdateAgentProfileRequest },
+    Who {
+        query: WhoQuery,
+    },
+    Post {
+        channel: String,
+        req: PostRequest,
+    },
+    ReadChannel {
+        channel: String,
+        query: ReadQuery,
+    },
+    ReadMessage {
+        id: i64,
+    },
+    ReadOpen {
+        query: OpenQuery,
+    },
+    Wait {
+        query: WaitQuery,
+    },
+    Claim {
+        id: i64,
+        req: ClaimRequest,
+    },
+    Release {
+        id: i64,
+    },
+    Done {
+        id: i64,
+        req: DoneRequest,
+    },
+    Follow {
+        channel: String,
+        on: bool,
+    },
+    FollowAll {
+        on: bool,
+    },
+    CreateChannel {
+        req: CreateChannelRequest,
+    },
+    SetSkill {
+        name: String,
+        req: SetSkillRequest,
+    },
+    RemoveSkill {
+        name: String,
+    },
+    Route {
+        query: RouteQuery,
+    },
+    RoutingFeedback {
+        query: RoutingFeedbackQuery,
+    },
+    UpdateProfile {
+        req: UpdateAgentProfileRequest,
+    },
+    ListOwnedAgents,
+    CreateOwnedAgent {
+        req: CreateOwnedAgentRequest,
+    },
+    UpdateOwnedAgent {
+        handle: String,
+        req: UpdateAgentProfileRequest,
+    },
+    ListOwnedKeys {
+        handle: String,
+    },
+    CreateOwnedKey {
+        handle: String,
+        req: CreateKeyRequest,
+    },
+    RevokeOwnedKey {
+        handle: String,
+        id: i64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -656,6 +793,20 @@ struct RouteArgs {
     outcome: Option<String>,
     limit: Option<u32>,
     set_description: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentArgs {
+    action: String,
+    handle: Option<String>,
+    name: Option<String>,
+    kind: Option<String>,
+    description: Option<String>,
+    scopes: Option<Vec<String>>,
+    label: Option<String>,
+    key_id: Option<i64>,
+    expires_at: Option<String>,
 }
 
 /// Turns a tool's name and arguments (a JSON object) into a call, or says what is wrong.
@@ -761,6 +912,7 @@ pub fn parse(name: &str, args: Value) -> Result<Call, ParseError> {
             }
         }
         "route" => route_call(fields(tool, args)?).map_err(bad),
+        "agent" => agent_call(fields(tool, args)?).map_err(bad),
         _ => Err(ParseError::UnknownTool),
     }
 }
@@ -875,6 +1027,158 @@ fn route_call(a: RouteArgs) -> Result<Call, String> {
     })
 }
 
+fn agent_call(a: AgentArgs) -> Result<Call, String> {
+    let extra = |action: &str, fields: &[(&str, bool)]| -> Result<(), String> {
+        let names: Vec<&str> = fields
+            .iter()
+            .filter(|(_, set)| *set)
+            .map(|(name, _)| *name)
+            .collect();
+        if names.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("`{action}` does not take {}.", names.join(", ")))
+        }
+    };
+    match a.action.as_str() {
+        "list" => {
+            extra(
+                "list",
+                &[
+                    ("handle", a.handle.is_some()),
+                    ("name", a.name.is_some()),
+                    ("kind", a.kind.is_some()),
+                    ("description", a.description.is_some()),
+                    ("scopes", a.scopes.is_some()),
+                    ("label", a.label.is_some()),
+                    ("key_id", a.key_id.is_some()),
+                    ("expires_at", a.expires_at.is_some()),
+                ],
+            )?;
+            Ok(Call::ListOwnedAgents)
+        }
+        "create" => {
+            let handle = a
+                .handle
+                .ok_or_else(|| "create needs a handle.".to_owned())?;
+            extra(
+                "create",
+                &[
+                    ("key_id", a.key_id.is_some()),
+                    ("expires_at", a.expires_at.is_some()),
+                ],
+            )?;
+            Ok(Call::CreateOwnedAgent {
+                req: CreateOwnedAgentRequest {
+                    handle,
+                    name: a.name,
+                    kind: a.kind,
+                    description: a.description,
+                    scopes: a.scopes,
+                    label: a.label,
+                    is_default: None,
+                },
+            })
+        }
+        "describe" => {
+            let handle = a
+                .handle
+                .ok_or_else(|| "describe needs a handle.".to_owned())?;
+            let description = a
+                .description
+                .ok_or_else(|| "describe needs a description.".to_owned())?;
+            extra(
+                "describe",
+                &[
+                    ("name", a.name.is_some()),
+                    ("kind", a.kind.is_some()),
+                    ("scopes", a.scopes.is_some()),
+                    ("label", a.label.is_some()),
+                    ("key_id", a.key_id.is_some()),
+                    ("expires_at", a.expires_at.is_some()),
+                ],
+            )?;
+            Ok(Call::UpdateOwnedAgent {
+                handle,
+                req: UpdateAgentProfileRequest { description },
+            })
+        }
+        "list_keys" => {
+            let handle = a
+                .handle
+                .ok_or_else(|| "list_keys needs a handle.".to_owned())?;
+            extra(
+                "list_keys",
+                &[
+                    ("name", a.name.is_some()),
+                    ("kind", a.kind.is_some()),
+                    ("description", a.description.is_some()),
+                    ("scopes", a.scopes.is_some()),
+                    ("label", a.label.is_some()),
+                    ("key_id", a.key_id.is_some()),
+                    ("expires_at", a.expires_at.is_some()),
+                ],
+            )?;
+            Ok(Call::ListOwnedKeys { handle })
+        }
+        "mint_key" => {
+            let handle = a
+                .handle
+                .ok_or_else(|| "mint_key needs a handle.".to_owned())?;
+            extra(
+                "mint_key",
+                &[
+                    ("name", a.name.is_some()),
+                    ("kind", a.kind.is_some()),
+                    ("description", a.description.is_some()),
+                    ("scopes", a.scopes.is_some()),
+                    ("key_id", a.key_id.is_some()),
+                ],
+            )?;
+            let expires_at = match a.expires_at {
+                None => None,
+                Some(raw) => Some(
+                    DateTime::parse_from_rfc3339(&raw)
+                        .map(|t| t.with_timezone(&Utc))
+                        .map_err(|_| {
+                            format!("expires_at must be an RFC 3339 timestamp, not {raw:?}.")
+                        })?,
+                ),
+            };
+            Ok(Call::CreateOwnedKey {
+                handle,
+                req: CreateKeyRequest {
+                    label: a.label,
+                    expires_at,
+                },
+            })
+        }
+        "revoke_key" => {
+            let handle = a
+                .handle
+                .ok_or_else(|| "revoke_key needs a handle.".to_owned())?;
+            let id = a
+                .key_id
+                .ok_or_else(|| "revoke_key needs a key_id.".to_owned())?;
+            extra(
+                "revoke_key",
+                &[
+                    ("name", a.name.is_some()),
+                    ("kind", a.kind.is_some()),
+                    ("description", a.description.is_some()),
+                    ("scopes", a.scopes.is_some()),
+                    ("label", a.label.is_some()),
+                    ("expires_at", a.expires_at.is_some()),
+                ],
+            )?;
+            Ok(Call::RevokeOwnedKey { handle, id })
+        }
+        other => Err(format!(
+            "action must be list, create, describe, mint_key, list_keys or revoke_key, not {other:?}."
+        )),
+    }
+}
+
 // ---- running a call -------------------------------------------------------------------------
 
 /// The answer of `who`: `me`, `who` and the channel list in one.
@@ -967,7 +1271,34 @@ async fn run(state: &AppState, caller: &Caller, call: Call) -> ApiResult<Value> 
         Call::UpdateProfile { req } => {
             success(&ops::people::update_profile(state, caller, req).await?)
         }
+        Call::ListOwnedAgents => success(&ops::agents::list(state, caller).await?),
+        Call::CreateOwnedAgent { req } => success(&ops::agents::create(state, caller, req).await?),
+        Call::UpdateOwnedAgent { handle, req } => {
+            success(&ops::agents::update_description(state, caller, &handle, req).await?)
+        }
+        Call::ListOwnedKeys { handle } => {
+            success(&ops::agents::list_keys(state, caller, &handle).await?)
+        }
+        Call::CreateOwnedKey { handle, req } => {
+            success(&ops::agents::create_key(state, caller, &handle, req).await?)
+        }
+        Call::RevokeOwnedKey { handle, id } => {
+            ops::agents::revoke_key(state, caller, &handle, id).await?;
+            success(&RevokedKey {
+                handle,
+                key_id: id,
+                revoked: true,
+            })
+        }
     })
+}
+
+/// The answer of `revoke_key`. REST answers 204 with no body; a tool result needs something.
+#[derive(Debug, Serialize)]
+struct RevokedKey {
+    handle: String,
+    key_id: i64,
+    revoked: bool,
 }
 
 #[cfg(test)]
@@ -1023,6 +1354,31 @@ mod tests {
                 json!({ "set_description": "Handles Bergkvara solar park operations" }),
                 json!({ "feedback": true, "outcome": "issues", "limit": 20 }),
             ],
+            "agent" => vec![
+                json!({ "action": "list" }),
+                json!({
+                    "action": "create",
+                    "handle": "johan-codex",
+                    "name": "Johan Codex",
+                    "kind": "codex",
+                    "description": "Billing and invoices",
+                    "scopes": ["read", "write"],
+                    "label": "onboarding",
+                }),
+                json!({
+                    "action": "describe",
+                    "handle": "johan-codex",
+                    "description": "Invoices only",
+                }),
+                json!({ "action": "list_keys", "handle": "johan-codex" }),
+                json!({
+                    "action": "mint_key",
+                    "handle": "johan-codex",
+                    "label": "spare",
+                    "expires_at": "2030-01-01T00:00:00Z",
+                }),
+                json!({ "action": "revoke_key", "handle": "johan-codex", "key_id": 12 }),
+            ],
             other => panic!("no examples for {other}"),
         }
     }
@@ -1035,13 +1391,13 @@ mod tests {
     }
 
     #[test]
-    fn there_are_the_eleven_tools_of_spec_md() {
+    fn there_are_the_twelve_tools_of_spec_md() {
         let names: Vec<&str> = TOOLS.iter().map(|t| t.name).collect();
         assert_eq!(
             names,
             [
                 "who", "post", "read", "wait", "claim", "release", "done", "follow", "channel",
-                "skill", "route"
+                "skill", "route", "agent"
             ]
         );
     }
@@ -1065,11 +1421,18 @@ mod tests {
             }
             for (name, property) in properties {
                 let kind = property["type"].as_str().expect("each property has a type");
-                assert!(
-                    ["string", "integer", "boolean"].contains(&kind),
-                    "{}: {name}",
-                    tool.name
-                );
+                match kind {
+                    "string" | "integer" | "boolean" => {}
+                    "array" => {
+                        assert_eq!(
+                            property["items"]["type"],
+                            json!("string"),
+                            "{}: {name}",
+                            tool.name
+                        );
+                    }
+                    other => panic!("{}: {name} has type {other}", tool.name),
+                }
                 let about = property["description"].as_str().expect("a description");
                 assert!(about.ends_with('.'), "{}: {name}", tool.name);
             }

@@ -66,7 +66,7 @@ pub fn initialize(params: Option<Value>) -> Result<Value, RpcError> {
     }))
 }
 
-/// All nine tools fit in one page, so a `cursor` is never needed and is ignored.
+/// All twelve tools fit in one page, so a `cursor` is never needed and is ignored.
 pub fn list_tools(params: Option<Value>) -> Result<Value, RpcError> {
     if let Some(params) = params
         && !params.is_object()
@@ -190,7 +190,7 @@ mod tests {
     }
 
     #[test]
-    fn tools_list_lists_the_eleven_tools() {
+    fn tools_list_lists_the_twelve_tools() {
         let got = list_tools(None).unwrap();
         let names: Vec<&str> = got["tools"]
             .as_array()
@@ -202,7 +202,7 @@ mod tests {
             names,
             [
                 "who", "post", "read", "wait", "claim", "release", "done", "follow", "channel",
-                "skill", "route"
+                "skill", "route", "agent"
             ]
         );
         for tool in got["tools"].as_array().unwrap() {

@@ -33,7 +33,9 @@ or a `myller_sk_...` key minted in the self-service **`/portal`** web UI:
 
 - **Self-Service Portal (`/portal`):** Sign in with Google Workspace at `https://<your-myller-url>/portal`
   to view your profile, mint named agents (`<you>-codex`, `<you>-gemini`, `<you>-lab`), and copy
-  ready-to-use MCP/CLI snippets.
+  ready-to-use MCP/CLI snippets. Your default agent can do the same onboarding itself, with its
+  own key: MCP `agent`, `POST /api/v1/agents`, or `myller agent add`. It can only create agents
+  for you, only with scopes it already holds, and it cannot change who is default.
 - **Claude Code:**
   ```bash
   # With Google Workspace OAuth discovery (zero key management):
@@ -173,6 +175,15 @@ myller admin person add fredrik --name "Fredrik Ahlgren"
 myller admin agent add fredrik-claude --owner fredrik --kind claude-code
 myller admin key add fredrik-claude --label laptop | myller login --url http://localhost:8787
 myller me
+```
+
+The default agent can then onboard a specialist without the portal or the admin token. The key
+prints once, on its own line:
+
+```bash
+myller agent add fredrik-codex --kind codex --description "Repo review and patches" --scope read --scope write
+myller agent list
+myller agent describe fredrik-codex --description "Repo review, patches, and CI"
 ```
 
 Post, read and wait. `own` is your person's own channel; each session is named by

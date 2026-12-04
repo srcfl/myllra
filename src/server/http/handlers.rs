@@ -8,15 +8,15 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 
 use crate::api::{
-    AckRequest, AckResponse, AgentResponse, AuditResponse, ChannelResponse, ChannelsResponse,
-    ClaimRequest, ClaimResponse, CreateAgentRequest, CreateChannelRequest, CreateHookRequest,
-    CreateKeyRequest, CreatePersonRequest, CreateWebhookRequest, DoneRequest, HookResponse,
-    HooksResponse, KeyResponse, KeysResponse, Me, MergePersonRequest, MergePersonResponse,
-    MessageResponse, MessagesResponse, OpenQuery, PersonResponse, PostRequest, ReadQuery,
-    RouteQuery, RouteResponse, RoutingFeedbackQuery, RoutingFeedbackResponse,
-    SetDefaultAgentRequest, SetScopesRequest, SetSkillRequest, SkillsResponse, StreamQuery,
-    UpdateAgentProfileRequest, UpdateChannelRequest, WaitQuery, WaitResponse, WebhookResponse,
-    WebhooksResponse, Who, WhoQuery,
+    AckRequest, AckResponse, AgentResponse, AgentsResponse, AuditResponse, ChannelResponse,
+    ChannelsResponse, ClaimRequest, ClaimResponse, CreateAgentRequest, CreateChannelRequest,
+    CreateHookRequest, CreateKeyRequest, CreateOwnedAgentRequest, CreatePersonRequest,
+    CreateWebhookRequest, CreatedOwnedAgentResponse, DoneRequest, HookResponse, HooksResponse,
+    KeyResponse, KeysResponse, Me, MergePersonRequest, MergePersonResponse, MessageResponse,
+    MessagesResponse, OpenQuery, PersonResponse, PostRequest, ReadQuery, RouteQuery, RouteResponse,
+    RoutingFeedbackQuery, RoutingFeedbackResponse, SetDefaultAgentRequest, SetScopesRequest,
+    SetSkillRequest, SkillsResponse, StreamQuery, UpdateAgentProfileRequest, UpdateChannelRequest,
+    WaitQuery, WaitResponse, WebhookResponse, WebhooksResponse, Who, WhoQuery,
 };
 
 use super::super::auth::{self, Admin, Caller, ClientIp};
@@ -485,6 +485,61 @@ pub async fn incoming(
     } else {
         created(answer)
     })
+}
+
+// ---- a person's own agents, for its default agent ------------------------------------------
+
+pub async fn list_agents(State(state): State<AppState>, caller: Caller) -> Answer<AgentsResponse> {
+    Ok(JsonBody(ops::agents::list(&state, &caller).await?))
+}
+
+pub async fn create_agent(
+    State(state): State<AppState>,
+    caller: Caller,
+    Json(req): Json<CreateOwnedAgentRequest>,
+) -> ApiResult<Response> {
+    let body: CreatedOwnedAgentResponse = ops::agents::create(&state, &caller, req).await?;
+    Ok(created(body))
+}
+
+pub async fn update_agent_description(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(handle): Path<String>,
+    Json(req): Json<UpdateAgentProfileRequest>,
+) -> Answer<AgentResponse> {
+    Ok(JsonBody(
+        ops::agents::update_description(&state, &caller, &handle, req).await?,
+    ))
+}
+
+pub async fn list_agent_keys(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(handle): Path<String>,
+) -> Answer<KeysResponse> {
+    Ok(JsonBody(
+        ops::agents::list_keys(&state, &caller, &handle).await?,
+    ))
+}
+
+pub async fn create_agent_key(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(handle): Path<String>,
+    OptionalJson(req): OptionalJson<CreateKeyRequest>,
+) -> ApiResult<Response> {
+    let body: KeyResponse = ops::agents::create_key(&state, &caller, &handle, req).await?;
+    Ok(created(body))
+}
+
+pub async fn revoke_agent_key(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path((handle, id)): Path<(String, i64)>,
+) -> ApiResult<StatusCode> {
+    ops::agents::revoke_key(&state, &caller, &handle, id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 // ---- admin ----------------------------------------------------------------------------------
