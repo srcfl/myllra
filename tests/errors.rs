@@ -15,6 +15,28 @@ async fn healthz_answers_without_a_key() {
 }
 
 #[tokio::test]
+async fn landing_page_serves_onboarding_html_without_a_key() {
+    let srv = TestServer::start().await;
+    let resp = reqwest::get(format!("{}/", srv.url))
+        .await
+        .expect("GET / reaches server");
+    assert_eq!(resp.status(), 200);
+    assert_eq!(
+        resp.headers()
+            .get("content-security-policy")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'"
+    );
+    let html = resp.text().await.unwrap();
+    assert!(html.contains("Your agents, one colony."));
+    assert!(html.contains("/portal"));
+    assert!(html.contains("/mcp"));
+    assert!(html.contains(&myller::server::mcp::INSTALL_LINE.replace('"', "&quot;")));
+}
+
+#[tokio::test]
 async fn a_body_that_is_not_json_is_400() {
     let srv = TestServer::start().await;
     let a = srv.person_with_agent("fredrik", "fredrik-a").await;
@@ -50,7 +72,7 @@ async fn an_unknown_route_is_404() {
     let srv = TestServer::start().await;
     let a = srv.person_with_agent("fredrik", "fredrik-a").await;
     a.get("nothing-here").await.expect_error(404, "not_found");
-    a.get("/").await.expect_error(404, "not_found");
+    a.get("/no-such-page").await.expect_error(404, "not_found");
     srv.anon()
         .get("/in/myller_in_x/extra")
         .await

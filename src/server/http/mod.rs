@@ -29,6 +29,7 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(35);
 pub fn router(state: AppState) -> Router {
     let api = |path: &str| format!("{API_PREFIX}{path}");
     Router::new()
+        .route("/", get(h::landing))
         .route("/healthz", get(h::healthz))
         .route(
             "/.well-known/oauth-protected-resource",

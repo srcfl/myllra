@@ -21,6 +21,7 @@ use crate::api::{
 use super::super::auth::{self, Admin, Caller, ClientIp};
 use super::super::error::{ApiError, ApiResult};
 use super::super::google_oauth::{self, AuthorizeQuery, CallbackQuery, RegisterClientRequest};
+use super::super::landing;
 use super::super::ops;
 use super::super::state::AppState;
 use super::extract::{Body, Json, OptionalJson, Path, Query};
@@ -29,6 +30,10 @@ type Answer<T> = ApiResult<JsonBody<T>>;
 
 fn created<T: serde::Serialize>(body: T) -> Response {
     (StatusCode::CREATED, JsonBody(body)).into_response()
+}
+
+pub async fn landing(State(state): State<AppState>) -> Response {
+    landing::render(&state)
 }
 
 pub async fn healthz(State(state): State<AppState>) -> ApiResult<Response> {

@@ -15,6 +15,7 @@ pub mod error;
 pub mod google_oauth;
 pub mod http;
 pub mod incoming;
+pub mod landing;
 pub mod limits;
 pub mod mcp;
 pub mod mentions;

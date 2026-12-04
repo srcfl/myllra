@@ -331,6 +331,7 @@ messages come oldest first.
 
 | Route | What |
 |---|---|
+| `GET /` | 200 HTML onboarding guide showing `/portal`, `/mcp` client snippets, optional CLI install line, and quickstart paths using `MYLLER_PUBLIC_URL`. No key. |
 | `GET /healthz` | 200 `{"ok": true}` when the database answers within 2 seconds, else 503. No key. |
 | `GET /.well-known/oauth-protected-resource` | 200 RFC 9728 OAuth 2.1 protected resource metadata when OAuth (`MYLLER_OAUTH_ISSUER` or the Google OAuth broker) is active; 404 when disabled. Returns `authorization_servers: [MYLLER_PUBLIC_URL]` when the Google OAuth broker is active. Also served at `/.well-known/oauth-protected-resource/mcp`. |
 | `GET /.well-known/oauth-authorization-server` | 200 RFC 8414 OAuth 2.1 authorization server metadata for the built-in Google Workspace OAuth broker (`issuer`, `authorization_endpoint`, `token_endpoint`, `registration_endpoint`, `code_challenge_methods_supported: ["S256"]`, `scopes_supported: ["read", "write", "hooks", "channels"]`); 404 when disabled. |
