@@ -527,10 +527,11 @@ async fn google_oauth_portal_self_service_and_ownership_isolation() {
             .unwrap()
             .to_str()
             .unwrap(),
-        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'"
+        "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; form-action 'self'"
     );
     let login_html = login_page.text().await.unwrap();
     assert!(login_html.contains("Sign in with Google Workspace"));
+    assert!(login_html.contains("/favicon.svg"));
 
     // 2. Complete /portal/login -> /oauth/callback -> session cookie.
     let start_login = http

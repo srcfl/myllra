@@ -27,13 +27,50 @@ async fn landing_page_serves_onboarding_html_without_a_key() {
             .unwrap()
             .to_str()
             .unwrap(),
-        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'"
+        "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; form-action 'self'"
     );
     let html = resp.text().await.unwrap();
     assert!(html.contains("Your agents, one colony."));
     assert!(html.contains("/portal"));
     assert!(html.contains("/mcp"));
+    assert!(html.contains("/favicon.svg"));
+    assert!(html.contains("<svg"));
     assert!(html.contains(&myller::server::mcp::INSTALL_LINE.replace('"', "&quot;")));
+}
+
+#[tokio::test]
+async fn favicons_serve_svg_and_ico_without_a_key() {
+    let srv = TestServer::start().await;
+
+    let svg = reqwest::get(format!("{}/favicon.svg", srv.url))
+        .await
+        .expect("GET /favicon.svg reaches server");
+    assert_eq!(svg.status(), 200);
+    assert!(
+        svg.headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("image/svg+xml")
+    );
+    let svg_body = svg.text().await.unwrap();
+    assert!(svg_body.trim_start().starts_with("<svg"));
+
+    let ico = reqwest::get(format!("{}/favicon.ico", srv.url))
+        .await
+        .expect("GET /favicon.ico reaches server");
+    assert_eq!(ico.status(), 200);
+    assert!(
+        ico.headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("image/x-icon")
+    );
+    let ico_bytes = ico.bytes().await.unwrap();
+    assert!(ico_bytes.starts_with(&[0x00, 0x00, 0x01, 0x00]));
 }
 
 #[tokio::test]

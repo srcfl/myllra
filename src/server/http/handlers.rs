@@ -36,6 +36,14 @@ pub async fn landing(State(state): State<AppState>) -> Response {
     landing::render(&state)
 }
 
+pub async fn favicon_svg() -> Response {
+    landing::favicon_svg()
+}
+
+pub async fn favicon_ico() -> Response {
+    landing::favicon_ico()
+}
+
 pub async fn healthz(State(state): State<AppState>) -> ApiResult<Response> {
     ops::health(&state).await?;
     Ok(JsonBody(serde_json::json!({ "ok": true })).into_response())

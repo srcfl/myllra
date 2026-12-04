@@ -30,6 +30,8 @@ pub fn router(state: AppState) -> Router {
     let api = |path: &str| format!("{API_PREFIX}{path}");
     Router::new()
         .route("/", get(h::landing))
+        .route("/favicon.svg", get(h::favicon_svg))
+        .route("/favicon.ico", get(h::favicon_ico))
         .route("/healthz", get(h::healthz))
         .route(
             "/.well-known/oauth-protected-resource",

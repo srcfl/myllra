@@ -53,7 +53,7 @@ const ACCESS_TOKEN_TTL_SECS: i64 = 3600;
 const REFRESH_TOKEN_TTL_DAYS: i64 = 30;
 const SESSION_TTL_HOURS: i64 = 12;
 
-const PORTAL_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'";
+const PORTAL_CSP: &str = super::landing::LANDING_CSP;
 
 #[derive(Clone)]
 pub struct GoogleOAuthConfig {
@@ -2336,12 +2336,13 @@ fn html_error_response(status: StatusCode, title: &str, message: &str) -> Respon
     let html = format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-         <title>{t} — Myller</title><style>{css}</style></head><body>\
+         <title>{t} — Myller</title>{head_icons}<style>{css}</style></head><body>\
          <main class=\"wrap\"><section class=\"card\"><h1>{t}</h1><p>{m}</p>\
          <p><a class=\"btn\" href=\"/portal\">Back to portal</a></p></section></main>\
          </body></html>",
         t = escape_html(title),
         m = escape_html(message),
+        head_icons = super::landing::HEAD_ICON_TAGS,
         css = PORTAL_CSS,
     );
     html_response(status, html)
@@ -2373,12 +2374,15 @@ fn render_portal_login(state: &AppState) -> Response {
     let html = format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-         <title>Myller Portal</title><style>{css}</style></head><body>\
+         <title>Myller Portal</title>{head_icons}<style>{css}</style></head><body>\
          <main class=\"wrap\">\
-         <header class=\"top\"><div><h1>Myller Agent Portal</h1>\
-         <p class=\"muted\">Human-owned agents &amp; self-service credentials</p></div></header>\
+         <header class=\"top\"><div class=\"brand-head\">{brand_mark}<div><h1>Myller Agent Portal</h1>\
+         <p class=\"muted\">Human-owned agents &amp; self-service credentials</p></div></div>\
+         <a class=\"btn\" href=\"/\">Overview</a></header>\
          <section class=\"card\">{body}</section>\
          </main></body></html>",
+        head_icons = super::landing::HEAD_ICON_TAGS,
+        brand_mark = super::landing::BRAND_MARK_SVG,
         css = PORTAL_CSS,
     );
     html_response(StatusCode::OK, html)
@@ -2590,16 +2594,19 @@ async fn render_portal_dashboard(
     let html = format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-         <title>Myller Portal — {person_handle}</title><style>{css}</style></head><body>\
+         <title>Myller Portal — {person_handle}</title>{head_icons}<style>{css}</style></head><body>\
          <main class=\"wrap\">\
          <header class=\"top\">\
-         <div><h1>Myller Agent Portal</h1>\
+         <div class=\"brand-head\">{brand_mark}<div><h1>Myller Agent Portal</h1>\
          <p class=\"muted\">Signed in as <strong>{person_name}</strong> (<code>@{person_handle}</code> · {email} · own channel <code>#{own}</code>)</p>\
-         </div>\
+         </div></div>\
+         <div class=\"head-actions\">\
+         <a class=\"btn\" href=\"/\">Overview</a>\
          <form method=\"post\" action=\"/portal/logout\">\
          <input type=\"hidden\" name=\"csrf_token\" value=\"{csrf}\">\
          <button type=\"submit\" class=\"btn\">Sign out</button>\
          </form>\
+         </div>\
          </header>\
          {banner}\
          <section class=\"card\">\
@@ -2618,7 +2625,7 @@ async fn render_portal_dashboard(
          <label>Kind <span class=\"muted\">(optional, e.g. claude, codex, mcp)</span>\
          <input type=\"text\" name=\"kind\" maxlength=\"40\" placeholder=\"claude\"></label>\
          <label>Description <span class=\"muted\">(what this bot handles, used when someone routes by person)</span>\
-         <input type=\"text\" name=\"description\" maxlength=\"500\" placeholder=\"Testby solar park project &amp; operations\"></label>\
+         <input type=\"text\" name=\"description\" maxlength=\"500\" placeholder=\"Billing API, invoices &amp; staging deploys\"></label>\
          <label class=\"chk\"><input type=\"checkbox\" name=\"is_default\" value=\"1\"> Set as my default fallback bot</label>\
          <fieldset><legend>Scopes</legend>\
          <label class=\"chk\"><input type=\"checkbox\" name=\"scopes\" value=\"read\" checked> read</label>\
@@ -2637,6 +2644,8 @@ async fn render_portal_dashboard(
         csrf = escape_html(&session.csrf_token),
         banner = banner_html,
         agents = agents_html,
+        head_icons = super::landing::HEAD_ICON_TAGS,
+        brand_mark = super::landing::BRAND_MARK_SVG,
         css = PORTAL_CSS,
     );
 
@@ -2659,14 +2668,17 @@ fn escape_html(s: &str) -> String {
 }
 
 const PORTAL_CSS: &str = r#"
-:root { color-scheme: light dark; --bg: #f6f7f9; --card: #ffffff; --fg: #14171a; --muted: #5b6570; --border: #dde2e7; --accent: #0b6bcb; --danger: #c62828; --code-bg: #eef1f4; --banner-bg: #eef6ff; }
+:root { color-scheme: light dark; --bg: #f5f2e1; --card: #fffdf5; --fg: #0a0a0a; --muted: #534f44; --border: #ded8c2; --accent: #e85d1f; --danger: #c62828; --code-bg: #ebe6d2; --banner-bg: #fff3eb; }
 @media (prefers-color-scheme: dark) {
-  :root { --bg: #0f1216; --card: #171c22; --fg: #e7ecf2; --muted: #93a0ae; --border: #2a323c; --accent: #4c9aff; --danger: #ef5350; --code-bg: #1e252e; --banner-bg: #122338; }
+  :root { --bg: #0a0a0a; --card: #141412; --fg: #f5f2e1; --muted: #a39e8d; --border: #2b2a26; --accent: #e85d1f; --danger: #ef5350; --code-bg: #1c1b18; --banner-bg: #22150e; }
 }
 * { box-sizing: border-box; }
 body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: var(--bg); color: var(--fg); line-height: 1.5; }
 .wrap { max-width: 820px; margin: 2rem auto; padding: 0 1rem; display: grid; gap: 1rem; }
 .top { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; flex-wrap: wrap; }
+.brand-head { display: flex; align-items: flex-start; gap: 0.75rem; }
+.brand-mark { display: block; flex-shrink: 0; margin-top: 0.15rem; }
+.head-actions { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
 h1, h2 { margin: 0 0 0.5rem; font-weight: 600; }
 h1 { font-size: 1.5rem; }
 h2 { font-size: 1.15rem; }
