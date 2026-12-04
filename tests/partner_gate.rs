@@ -73,7 +73,8 @@ async fn partner_agent_for_person(
     agent: &str,
     join_channel: bool,
 ) -> Api {
-    let expires_at = (Utc::now() + chrono::Duration::days(30)).to_rfc3339();
+    let agent_expires_at = (Utc::now() + chrono::Duration::days(30)).to_rfc3339();
+    let key_expires_at = (Utc::now() + chrono::Duration::days(14)).to_rfc3339();
     let created = srv
         .admin()
         .post(
@@ -82,7 +83,7 @@ async fn partner_agent_for_person(
                 "handle": agent,
                 "owner": person,
                 "kind": "partner-test",
-                "expires_at": expires_at,
+                "expires_at": agent_expires_at,
             }),
         )
         .await
@@ -94,7 +95,10 @@ async fn partner_agent_for_person(
 
     let key = srv
         .admin()
-        .post(&format!("admin/agents/{agent}/keys"), json!({}))
+        .post(
+            &format!("admin/agents/{agent}/keys"),
+            json!({ "expires_at": key_expires_at }),
+        )
         .await
         .expect(201)
         .json::<KeyResponse>();
@@ -1291,6 +1295,72 @@ async fn s3_partner_agent_requires_expires_at_minimal_scopes_and_stamps_partner_
         .get("me")
         .await
         .expect_error(401, code::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn s3_partner_agent_keys_require_explicit_expires_at() {
+    let srv = TestServer::start().await;
+    srv.person_with_agent("fredrik", "fredrik-a").await;
+    create_partner(&srv, "acme", "Acme Energy", Some("fredrik"), None).await;
+    srv.admin()
+        .post(
+            "admin/persons",
+            json!({ "handle": "acme-ops", "name": "Acme Ops", "partner_org": "acme" }),
+        )
+        .await
+        .expect(201);
+
+    let agent_exp = Utc::now() + chrono::Duration::days(7);
+    srv.admin()
+        .post(
+            "admin/agents",
+            json!({
+                "handle": "acme-bot",
+                "owner": "acme-ops",
+                "expires_at": agent_exp.to_rfc3339(),
+            }),
+        )
+        .await
+        .expect(201);
+
+    // Omitting expires_at no longer inherits the agent's expiry.
+    srv.admin()
+        .post("admin/agents/acme-bot/keys", json!({}))
+        .await
+        .expect_error(400, code::INVALID);
+    srv.admin()
+        .post("admin/agents/acme-bot/keys", json!({ "label": "spare" }))
+        .await
+        .expect_error(400, code::INVALID);
+
+    // Key expiry past the agent's expires_at is still refused.
+    let too_late = (agent_exp + chrono::Duration::days(1)).to_rfc3339();
+    srv.admin()
+        .post(
+            "admin/agents/acme-bot/keys",
+            json!({ "expires_at": too_late }),
+        )
+        .await
+        .expect_error(400, code::INVALID);
+
+    // An explicit future expires_at within the agent's bound is accepted.
+    let key_exp = (Utc::now() + chrono::Duration::days(2)).to_rfc3339();
+    let key = srv
+        .admin()
+        .post(
+            "admin/agents/acme-bot/keys",
+            json!({ "expires_at": key_exp, "label": "laptop" }),
+        )
+        .await
+        .expect(201)
+        .json::<KeyResponse>();
+    assert_eq!(key.key.label, "laptop");
+    assert!(key.key.expires_at.is_some());
+    let stored = key.key.expires_at.expect("expires_at");
+    let requested = chrono::DateTime::parse_from_rfc3339(&key_exp)
+        .expect("rfc3339")
+        .with_timezone(&Utc);
+    assert!((stored - requested).num_seconds().abs() < 2);
 }
 
 #[tokio::test]

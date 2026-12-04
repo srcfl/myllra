@@ -371,11 +371,26 @@ pub async fn create_key(
 
     let mut tx = state.db.begin().await?;
     let agent_id = owned_agent_id(&mut tx, handle, caller.owner_id).await?;
-    let agent_expires_at: Option<DateTime<Utc>> =
-        sqlx::query_scalar("select expires_at from agents where id = $1")
-            .bind(agent_id)
-            .fetch_one(&mut *tx)
-            .await?;
+    let (agent_expires_at, owner_partner_org_id): (Option<DateTime<Utc>>, Option<i64>) =
+        sqlx::query_as(
+            "select a.expires_at, p.partner_org_id
+               from agents a
+               join persons p on p.id = a.owner_id
+              where a.id = $1",
+        )
+        .bind(agent_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if owner_partner_org_id.is_some() {
+        if agent_expires_at.is_none() {
+            return Err(ApiError::invalid("Partner agent has no expires_at."));
+        }
+        if req.expires_at.is_none() {
+            return Err(ApiError::invalid(
+                "Partner agent keys must have an explicit expires_at in the future; it is not inherited from the agent.",
+            ));
+        }
+    }
     if let Some(agent_exp) = agent_expires_at {
         if agent_exp <= Utc::now() {
             return Err(ApiError::invalid(

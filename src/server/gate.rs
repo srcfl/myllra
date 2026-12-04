@@ -43,6 +43,10 @@ impl std::fmt::Debug for SensitiveFinding {
 }
 
 /// Validates and normalizes a [`PartnerAllowlist`] before storing it.
+///
+/// Layer 1 matches topic, object and field *names* only. `allowed_topics` and `allowed_objects`
+/// may use a single trailing `*` prefix wildcard; `allowed_fields` is exact names. Regular
+/// expressions and per-field value constraints are intentionally out of scope.
 pub fn validate_allowlist(raw: PartnerAllowlist) -> ApiResult<PartnerAllowlist> {
     let normalize = |entries: Vec<String>,
                      name: &str,

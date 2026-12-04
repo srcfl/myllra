@@ -413,8 +413,10 @@ macOS binaries are signed with Apple Developer ID + notarized when signing secre
   and `Myller-Signature-512` (HMAC-SHA-512). Secrets in memory are `zeroize`d on drop.
 - **Partner channels & outbound gatekeeper (`partner:<org>`):** Shared cross-organisation channels
   are `restricted = true` by default with independent per-org kill switches, mandatory `expires_at`
-  and minimal (`read`, `write`) scopes for partner agents, isolated `who`/mentions/routing, a
-  deterministic Layer 1 outbound gate (per-partner allowlist + secret/PII scan, default-deny to an
+  and minimal (`read`, `write`) scopes for partner agents, explicit `expires_at` on every new
+  partner agent key (never inherited from the agent), isolated `who`/mentions/routing, a
+  deterministic Layer 1 outbound gate (strict name allowlist — no regex or per-field value rules —
+  plus secret/PII scan, default-deny to an
   owner approval queue with strict no-self-approval + Layer 2 `GateClassifier` stub with no LLM in
   the server), inbound `untrusted_external` tagging with `webhooks.allow_untrusted_external = false`
   by default, and append-only `audit_log` tracking.

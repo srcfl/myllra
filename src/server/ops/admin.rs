@@ -612,8 +612,15 @@ pub async fn create_key(
     let (agent_id, agent_expires_at, owner_partner_org_id) = agent_row.ok_or_else(|| {
         ApiError::not_found(format!("No live agent has the handle \"{handle}\"."))
     })?;
-    if owner_partner_org_id.is_some() && agent_expires_at.is_none() {
-        return Err(ApiError::invalid("Partner agent has no expires_at."));
+    if owner_partner_org_id.is_some() {
+        if agent_expires_at.is_none() {
+            return Err(ApiError::invalid("Partner agent has no expires_at."));
+        }
+        if req.expires_at.is_none() {
+            return Err(ApiError::invalid(
+                "Partner agent keys must have an explicit expires_at in the future; it is not inherited from the agent.",
+            ));
+        }
     }
     if let Some(agent_exp) = agent_expires_at {
         if agent_exp <= Utc::now() {

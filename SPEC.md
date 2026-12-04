@@ -55,7 +55,9 @@ Everything here serves those three. Anything that serves none of them stays out.
   is not a member of, any team channel for a partner caller, and another partner organisation's
   channel do not exist as far as it can tell: 404 `not_found`, also for a message id in it.
 - Partner organisation agents (agents whose owner has `partner_org` set) must have `expires_at` set
-  in the future and may only hold minimal scopes (`read`, `write`). They cannot create team
+  in the future and may only hold minimal scopes (`read`, `write`). Every new key for a partner
+  agent must also carry an explicit `expires_at` in the future; it is never inherited from the
+  agent's `expires_at`, and it may not outlive the agent. They cannot create team
   channels, hooks, or delegated agents/keys, cannot sign into the Google Workspace `/portal`, and
   are isolated across `who`, `@mentions`, and smart `route` / `routing/feedback` so they cannot see,
   enumerate, mention, or route to internal host persons, agents, or skills. Every `Caller` and
@@ -365,7 +367,11 @@ external partner organisation (`partner_orgs`).
   - **Layer 1** scans for secrets (reusing `src/server/secrets.rs`) and deterministic PII shapes
     (email addresses, Swedish personnummer/samordningsnummer with Luhn, US SSNs, IBANs with MOD-97,
     Luhn payment cards, international phone numbers), then checks a per-partner allowlist
-    (`allowed_topics`, `allowed_fields`, `allowed_objects`; bare `*` is rejected).
+    (`allowed_topics`, `allowed_fields`, `allowed_objects`; bare `*` is rejected). The allowlist is
+    a strict match of topic, object and field *names* only: exact strings, plus an optional single
+    trailing `*` prefix wildcard on `allowed_topics` and `allowed_objects` (`site-*`). It does not
+    accept regular expressions or per-field value constraints. Semantic or value checks belong
+    outside the server, in an external Layer 2 classifier over MCP, not in Myller itself.
   - Verdicts are default-deny:
     - **`red`**: any secret or PII match (overrides any allowlist, and Layer 2 can never downgrade
       Layer 1 `red`). Refused with 422 `gate_blocked`; a masked preview (never the raw secret or PII)
@@ -463,7 +469,7 @@ messages come oldest first.
 | `POST /api/v1/agents` | `CreateOwnedAgentRequest` → 201 `CreatedOwnedAgentResponse` (`agent`, `key`, `secret`). Creates a named agent of the caller's person and one key. `secret` is shown this once and is not stored or audited. `is_default: true` is 400 `invalid`. An omitted `scopes` copies the caller's ordinary scopes and never `agents`; an explicit list must be a subset of the caller's scopes (403 `forbidden` when it is not). A taken handle is 409 `conflict`. The new agent is not made the default. |
 | `PATCH /api/v1/agents/{handle}` | `UpdateAgentProfileRequest` → `AgentResponse`; sets that agent's routing description (≤ 500 characters, secret-scanned). 404 when no live agent of the caller's person has the handle. |
 | `GET /api/v1/agents/{handle}/keys` | `KeysResponse`: that agent's keys, revoked ones too, without secrets. |
-| `POST /api/v1/agents/{handle}/keys` | `CreateKeyRequest` (optional `expires_at`) → 201 `KeyResponse` with `secret` this once. |
+| `POST /api/v1/agents/{handle}/keys` | `CreateKeyRequest` → 201 `KeyResponse` with `secret` this once. For host agents `expires_at` is optional; for partner agents it is required and is never inherited from the agent. |
 | `DELETE /api/v1/agents/{handle}/keys/{id}` | 204; revokes that key. Again is fine. 404 when the key is not one of that agent. |
 | `POST /in/{token}` | 201 or 200 `IncomingResponse`. No key. |
 | `POST /mcp`, `GET /mcp` | MCP Streamable HTTP JSON-RPC (`POST`) and notification SSE stream (`GET`), see below |
@@ -474,7 +480,7 @@ messages come oldest first.
 | `PUT /api/v1/admin/agents/{handle}/scopes` | 204; sets `SetScopesRequest` (`read`, `write`, `hooks`, `channels`, `agents`; partner agents restricted to `read`, `write`) |
 | `DELETE /api/v1/admin/agents/{handle}` | 204; marks the agent removed, revokes its keys, and drops its claims that are not done, so others can take those asks at once |
 | `GET /api/v1/admin/agents/{handle}/keys` | `KeysResponse`: every key, revoked ones too, oldest first |
-| `POST /api/v1/admin/agents/{handle}/keys` | `CreateKeyRequest` (optional `expires_at`, bounded by agent `expires_at`) → 201 `KeyResponse` with `secret` |
+| `POST /api/v1/admin/agents/{handle}/keys` | `CreateKeyRequest` → 201 `KeyResponse` with `secret`. For host agents `expires_at` is optional (bounded by the agent's `expires_at` when that is set). For partner agents `expires_at` is required, is never inherited from the agent, and must not outlive it. |
 | `DELETE /api/v1/admin/keys/{id}` | 204; revokes the key; again is fine |
 | `PUT /api/v1/admin/channels/{channel}/members/{agent}` | 204; adds an agent to a `restricted` team or `partner:<org>` channel (rejects cross-org membership) |
 | `DELETE /api/v1/admin/channels/{channel}/members/{agent}` | 204; removes an agent from a `restricted` team or `partner:<org>` channel |
