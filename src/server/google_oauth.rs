@@ -1639,6 +1639,39 @@ async fn provision_person_and_agent(
             .fetch_optional(&mut *tx)
             .await?;
 
+    let existing = match existing {
+        Some(p) => Some(p),
+        None if !broker.cfg.allowed_domains.is_empty() => {
+            let base = base_handle_from_email(&identity.email);
+            let unclaimed: Option<PersonRow> = sqlx::query_as(
+                "select id, handle, removed_at from persons
+                  where handle = $1 and email is null and removed_at is null",
+            )
+            .bind(&base)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if let Some(ref p) = unclaimed {
+                sqlx::query("update persons set email = $1 where id = $2")
+                    .bind(identity.email.trim())
+                    .bind(p.id)
+                    .execute(&mut *tx)
+                    .await?;
+                write_audit(
+                    &mut tx,
+                    "person.claim_email",
+                    &p.handle,
+                    json!({
+                        "email": identity.email.trim(),
+                        "source": "google_oauth",
+                    }),
+                )
+                .await?;
+            }
+            unclaimed
+        }
+        None => None,
+    };
+
     let (person_id, person_handle) = match existing {
         Some(p) => {
             if p.removed_at.is_some() {

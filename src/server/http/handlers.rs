@@ -11,11 +11,12 @@ use crate::api::{
     AckRequest, AckResponse, AgentResponse, AuditResponse, ChannelResponse, ChannelsResponse,
     ClaimRequest, ClaimResponse, CreateAgentRequest, CreateChannelRequest, CreateHookRequest,
     CreateKeyRequest, CreatePersonRequest, CreateWebhookRequest, DoneRequest, HookResponse,
-    HooksResponse, KeyResponse, KeysResponse, Me, MessageResponse, MessagesResponse, OpenQuery,
-    PersonResponse, PostRequest, ReadQuery, RouteQuery, RouteResponse, RoutingFeedbackQuery,
-    RoutingFeedbackResponse, SetDefaultAgentRequest, SetScopesRequest, SetSkillRequest,
-    SkillsResponse, StreamQuery, UpdateAgentProfileRequest, UpdateChannelRequest, WaitQuery,
-    WaitResponse, WebhookResponse, WebhooksResponse, Who, WhoQuery,
+    HooksResponse, KeyResponse, KeysResponse, Me, MergePersonRequest, MergePersonResponse,
+    MessageResponse, MessagesResponse, OpenQuery, PersonResponse, PostRequest, ReadQuery,
+    RouteQuery, RouteResponse, RoutingFeedbackQuery, RoutingFeedbackResponse,
+    SetDefaultAgentRequest, SetScopesRequest, SetSkillRequest, SkillsResponse, StreamQuery,
+    UpdateAgentProfileRequest, UpdateChannelRequest, WaitQuery, WaitResponse, WebhookResponse,
+    WebhooksResponse, Who, WhoQuery,
 };
 
 use super::super::auth::{self, Admin, Caller, ClientIp};
@@ -509,6 +510,17 @@ pub async fn admin_set_default_agent(
 ) -> Answer<PersonResponse> {
     Ok(JsonBody(
         ops::admin::set_default_agent(&state, admin, &handle, req).await?,
+    ))
+}
+
+pub async fn admin_merge_person(
+    State(state): State<AppState>,
+    admin: Admin,
+    Path(handle): Path<String>,
+    Json(req): Json<MergePersonRequest>,
+) -> Answer<MergePersonResponse> {
+    Ok(JsonBody(
+        ops::admin::merge_person(&state, admin, &handle, req).await?,
     ))
 }
 

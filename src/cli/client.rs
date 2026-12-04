@@ -18,11 +18,11 @@ use crate::api::{
     ClaimRequest, ClaimResponse, ClaimState, CreateAgentRequest, CreateChannelRequest,
     CreateHookRequest, CreateKeyRequest, CreatePersonRequest, CreateWebhookRequest, DoneRequest,
     DoneResponse, ErrorBody, ErrorDetail, HookResponse, HooksResponse, KeyResponse, KeysResponse,
-    Me, MessageResponse, MessagesResponse, OpenQuery, PersonResponse, PostRequest, PostResponse,
-    ReadQuery, RouteQuery, RouteResponse, RoutingFeedbackQuery, RoutingFeedbackResponse,
-    SESSION_HEADER, SetDefaultAgentRequest, SetSkillRequest, SkillsResponse,
-    UpdateAgentProfileRequest, UpdateChannelRequest, WaitQuery, WaitResponse, WebhookResponse,
-    WebhooksResponse, Who, WhoQuery, Why,
+    Me, MergePersonRequest, MergePersonResponse, MessageResponse, MessagesResponse, OpenQuery,
+    PersonResponse, PostRequest, PostResponse, ReadQuery, RouteQuery, RouteResponse,
+    RoutingFeedbackQuery, RoutingFeedbackResponse, SESSION_HEADER, SetDefaultAgentRequest,
+    SetSkillRequest, SkillsResponse, UpdateAgentProfileRequest, UpdateChannelRequest, WaitQuery,
+    WaitResponse, WebhookResponse, WebhooksResponse, Who, WhoQuery, Why,
 };
 use crate::cli::render;
 
@@ -561,6 +561,16 @@ impl Client {
                 .json(request),
         )
         .await
+    }
+
+    /// `POST /api/v1/admin/persons/{handle}/merge`
+    pub async fn admin_merge_person(
+        &self,
+        from: &str,
+        request: &MergePersonRequest,
+    ) -> Result<Reply<MergePersonResponse>, Error> {
+        self.post_json(&["admin", "persons", from, "merge"], request)
+            .await
     }
 
     /// `POST /api/v1/admin/agents`

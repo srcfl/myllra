@@ -763,3 +763,217 @@ async fn portal_without_google_oauth_shows_setup_instructions() {
         .await
         .expect(404);
 }
+
+#[tokio::test]
+async fn google_oauth_claims_preprovisioned_person_without_email() {
+    let google = MockGoogle::start().await;
+    let srv = TestServer::start_with_config(|cfg| {
+        cfg.google_client_id = Some("google-claim-1".into());
+        cfg.google_client_secret = Some("google-claim-secret".into());
+        cfg.google_allowed_domains = vec!["sourceful.energy".into()];
+        cfg.google_auto_provision = true;
+        cfg.google_issuer_url = google.issuer.clone();
+        cfg.google_auth_url = google.auth_url.clone();
+        cfg.google_token_url = google.token_url.clone();
+        cfg.google_jwks_url = google.jwks_url.clone();
+    })
+    .await;
+
+    // Pre-provision alice with no email and a custom agent.
+    srv.person_with_agent("alice", "alice-claude").await;
+
+    let http = no_redirect_client();
+    let start_login = http
+        .get(format!("{}/portal/login", srv.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(start_login.status(), StatusCode::FOUND);
+    let google_loc = start_login
+        .headers()
+        .get(header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    let flow_state = extract_query_param(google_loc, "state").unwrap();
+    let nonce = extract_query_param(google_loc, "nonce").unwrap();
+
+    let now = chrono::Utc::now().timestamp();
+    google.register_code(
+        "g-code-alice",
+        google.sign_id_token(json!({
+            "iss": google.issuer,
+            "aud": "google-claim-1",
+            "nonce": nonce,
+            "iat": now,
+            "exp": now + 300,
+            "email": "alice@sourceful.energy",
+            "email_verified": true,
+            "name": "Alice Pre",
+        })),
+    );
+    let cb = http
+        .get(format!("{}/oauth/callback", srv.url))
+        .query(&[("code", "g-code-alice"), ("state", &flow_state)])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cb.status(), StatusCode::FOUND);
+    let cookie_pair = cb
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+
+    // Dashboard should belong to alice, NOT alice-2, and list alice-claude.
+    let dash = http
+        .get(format!("{}/portal", srv.url))
+        .header(header::COOKIE, &cookie_pair)
+        .send()
+        .await
+        .unwrap();
+    let dash_html = dash.text().await.unwrap();
+    assert!(dash_html.contains("own-alice"));
+    assert!(dash_html.contains("alice-claude"));
+    assert!(!dash_html.contains("alice-2"));
+
+    let persons: myller::api::Who = srv.admin().get("admin/persons").await.expect(200).json();
+    assert_eq!(persons.persons.len(), 1);
+    assert_eq!(persons.persons[0].handle, "alice");
+}
+
+#[tokio::test]
+async fn admin_merge_person_moves_agents_email_sessions_and_sets_default() {
+    let google = MockGoogle::start().await;
+    let srv = TestServer::start_with_config(|cfg| {
+        cfg.google_client_id = Some("google-merge-1".into());
+        cfg.google_client_secret = Some("google-merge-secret".into());
+        cfg.google_allowed_domains = vec!["sourceful.energy".into()];
+        cfg.google_auto_provision = true;
+        cfg.google_issuer_url = google.issuer.clone();
+        cfg.google_auth_url = google.auth_url.clone();
+        cfg.google_token_url = google.token_url.clone();
+        cfg.google_jwks_url = google.jwks_url.clone();
+    })
+    .await;
+
+    // 1. Pre-provisioned person with no email + one agent.
+    let dst = srv.person_with_agent("dana", "dana-claude").await;
+
+    // 2. Duplicate created via Google login (with email, web session, and second agent).
+    srv.admin()
+        .post(
+            "admin/persons",
+            json!({
+                "handle": "dana-2",
+                "name": "Dana Two",
+                "email": "dana.other@sourceful.energy"
+            }),
+        )
+        .await
+        .expect(201);
+    srv.create_agent("dana-navet", "dana-2").await;
+    let navet_key = srv
+        .admin()
+        .post("admin/agents/dana-navet/keys", json!({ "label": "navet" }))
+        .await
+        .expect(201)
+        .json::<myller::api::KeyResponse>()
+        .secret
+        .unwrap();
+
+    // Log in via Google as dana.other@sourceful.energy -> lands on dana-2 session.
+    let http = no_redirect_client();
+    let start_login = http
+        .get(format!("{}/portal/login", srv.url))
+        .send()
+        .await
+        .unwrap();
+    let google_loc = start_login
+        .headers()
+        .get(header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    let flow_state = extract_query_param(google_loc, "state").unwrap();
+    let nonce = extract_query_param(google_loc, "nonce").unwrap();
+    let now = chrono::Utc::now().timestamp();
+    google.register_code(
+        "g-code-dana2",
+        google.sign_id_token(json!({
+            "iss": google.issuer,
+            "aud": "google-merge-1",
+            "nonce": nonce,
+            "iat": now,
+            "exp": now + 300,
+            "email": "dana.other@sourceful.energy",
+            "email_verified": true,
+            "name": "Dana Two",
+        })),
+    );
+    let cb = http
+        .get(format!("{}/oauth/callback", srv.url))
+        .query(&[("code", "g-code-dana2"), ("state", &flow_state)])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cb.status(), StatusCode::FOUND);
+    let cookie_pair = cb
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+
+    // 3. Merge dana-2 into dana and promote dana-navet as default fallback bot.
+    let merged: myller::api::MergePersonResponse = srv
+        .admin()
+        .post(
+            "admin/persons/dana-2/merge",
+            json!({ "into": "dana", "default_agent": "dana-navet" }),
+        )
+        .await
+        .expect(200)
+        .json();
+    assert_eq!(merged.merged_from, "dana-2");
+    assert_eq!(merged.person.handle, "dana");
+    assert_eq!(merged.person.default_agent.as_deref(), Some("dana-navet"));
+    assert_eq!(merged.moved_agents, vec!["dana-navet".to_string()]);
+    assert!(merged.email_transferred);
+
+    // 4. Existing API key on dana-navet still works and resolves "own" to own-dana!
+    let navet = srv.agent(&navet_key);
+    let me: myller::api::Me = navet.get("me").await.expect(200).json();
+    assert_eq!(me.owner.handle, "dana");
+    assert_eq!(me.own_channel, "own-dana");
+
+    // Smart route to dana without intent hits dana-navet default fallback.
+    let routed: myller::api::RouteResponse = dst.get("route?to=dana").await.expect(200).json();
+    assert_eq!(routed.target_agent.as_deref(), Some("dana-navet"));
+
+    // 5. Existing web session now opens dana's /portal and shows both agents.
+    let dash = http
+        .get(format!("{}/portal", srv.url))
+        .header(header::COOKIE, &cookie_pair)
+        .send()
+        .await
+        .unwrap();
+    let dash_html = dash.text().await.unwrap();
+    assert!(dash_html.contains("own-dana"));
+    assert!(dash_html.contains("dana-claude"));
+    assert!(dash_html.contains("dana-navet"));
+
+    // 6. Only one live person remains.
+    let who: myller::api::Who = srv.admin().get("admin/persons").await.expect(200).json();
+    assert_eq!(who.persons.len(), 1);
+    assert_eq!(who.persons[0].handle, "dana");
+}

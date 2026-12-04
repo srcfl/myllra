@@ -1,7 +1,8 @@
 //! `myller admin`: people, agents, keys and redaction, with the admin token.
 
 use crate::api::{
-    CreateAgentRequest, CreateKeyRequest, CreatePersonRequest, SetDefaultAgentRequest,
+    CreateAgentRequest, CreateKeyRequest, CreatePersonRequest, MergePersonRequest,
+    SetDefaultAgentRequest,
 };
 use crate::cli::client::Client;
 use crate::cli::config::{self, Env};
@@ -56,6 +57,30 @@ pub(crate) async fn run(global: &Global, env: Env<'_>, command: AdminCommand) ->
                     "default agent for {} is now {}\n",
                     render::clean_line(&r.person.handle),
                     render::clean_line(r.person.default_agent.as_deref().unwrap_or("-"))
+                )
+            })
+        }
+        AdminCommand::Person(PersonCommand::Merge {
+            from,
+            into,
+            default_agent,
+        }) => {
+            let reply = client
+                .admin_merge_person(
+                    &from,
+                    &MergePersonRequest {
+                        into,
+                        default_agent: non_empty(default_agent),
+                    },
+                )
+                .await;
+            show_reply(global, reply, |r| {
+                format!(
+                    "merged {} into {} (moved {} agent(s), default: {})\n",
+                    render::clean_line(&r.merged_from),
+                    render::clean_line(&r.person.handle),
+                    r.moved_agents.len(),
+                    render::clean_line(r.person.default_agent.as_deref().unwrap_or("-")),
                 )
             })
         }

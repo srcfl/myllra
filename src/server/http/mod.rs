@@ -120,6 +120,10 @@ pub fn router(state: AppState) -> Router {
             &api("/admin/persons/{handle}/default-agent"),
             put(h::admin_set_default_agent),
         )
+        .route(
+            &api("/admin/persons/{handle}/merge"),
+            post(h::admin_merge_person),
+        )
         .route(&api("/admin/agents"), post(h::admin_create_agent))
         .route(
             &api("/admin/agents/{handle}"),

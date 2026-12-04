@@ -9,8 +9,8 @@ use sqlx::PgConnection;
 
 use crate::api::{
     AgentInfo, AgentResponse, AuditEntry, AuditResponse, CreateAgentRequest, CreateKeyRequest,
-    CreatePersonRequest, KeyInfo, KeyResponse, KeysResponse, PersonInfo, PersonResponse,
-    SetDefaultAgentRequest, SetScopesRequest, Who,
+    CreatePersonRequest, KeyInfo, KeyResponse, KeysResponse, MergePersonRequest,
+    MergePersonResponse, PersonInfo, PersonResponse, SetDefaultAgentRequest, SetScopesRequest, Who,
 };
 
 use super::super::auth::{self, Admin};
@@ -298,6 +298,174 @@ pub async fn set_default_agent(
     tx.commit().await?;
     Ok(PersonResponse {
         person: people::person_by_id(state, person_id).await?,
+    })
+}
+
+/// `POST /api/v1/admin/persons/{handle}/merge`: merges `from_handle` into `req.into`.
+pub async fn merge_person(
+    state: &AppState,
+    _: Admin,
+    from_handle: &str,
+    req: MergePersonRequest,
+) -> ApiResult<MergePersonResponse> {
+    rules::no_nul(from_handle, "The person handle")?;
+    rules::no_nul(&req.into, "into")?;
+    if let Some(ref agent) = req.default_agent {
+        rules::no_nul(agent, "default_agent")?;
+    }
+    if from_handle == req.into {
+        return Err(ApiError::invalid(
+            "A person cannot be merged into themselves.",
+        ));
+    }
+
+    let mut tx = state.db.begin().await?;
+    sqlx::query("select pg_advisory_xact_lock($1)")
+        .bind(HANDLES_LOCK)
+        .execute(&mut *tx)
+        .await?;
+
+    let from_row: Option<(i64, Option<String>, Option<i64>)> = sqlx::query_as(
+        "select id, email, default_agent_id from persons where handle = $1 and removed_at is null",
+    )
+    .bind(from_handle)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (from_id, from_email, from_default_agent_id) = from_row.ok_or_else(|| {
+        ApiError::not_found(format!("No live person has the handle \"{from_handle}\"."))
+    })?;
+
+    let into_row: Option<(i64, Option<String>, Option<i64>)> = sqlx::query_as(
+        "select id, email, default_agent_id from persons where handle = $1 and removed_at is null",
+    )
+    .bind(&req.into)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (into_id, into_email, into_default_agent_id) = into_row.ok_or_else(|| {
+        ApiError::not_found(format!("No live person has the handle \"{}\".", req.into))
+    })?;
+
+    let moved_agents: Vec<String> =
+        sqlx::query_scalar("select handle from agents where owner_id = $1 order by id")
+            .bind(from_id)
+            .fetch_all(&mut *tx)
+            .await?;
+
+    sqlx::query("update agents set owner_id = $1 where owner_id = $2")
+        .bind(into_id)
+        .bind(from_id)
+        .execute(&mut *tx)
+        .await?;
+
+    sqlx::query(
+        "delete from follows
+          where channel_id in (select id from channels where owner_id = $1 and kind = 'own')",
+    )
+    .bind(from_id)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query("update web_sessions set person_id = $1 where person_id = $2")
+        .bind(into_id)
+        .bind(from_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("update oauth_codes set person_id = $1 where person_id = $2")
+        .bind(into_id)
+        .bind(from_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("update oauth_tokens set person_id = $1 where person_id = $2")
+        .bind(into_id)
+        .bind(from_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("update routing_events set target_person_id = $1 where target_person_id = $2")
+        .bind(into_id)
+        .bind(from_id)
+        .execute(&mut *tx)
+        .await?;
+
+    let mut email_transferred = false;
+    if let Some(ref email) = from_email {
+        sqlx::query("update persons set email = null where id = $1")
+            .bind(from_id)
+            .execute(&mut *tx)
+            .await?;
+        if into_email.is_none() {
+            sqlx::query("update persons set email = $1 where id = $2")
+                .bind(email)
+                .bind(into_id)
+                .execute(&mut *tx)
+                .await?;
+            email_transferred = true;
+        }
+    }
+
+    if let Some(ref agent_handle) = req.default_agent {
+        let chosen_id: Option<i64> = sqlx::query_scalar(
+            "select id from agents where handle = $1 and owner_id = $2 and removed_at is null",
+        )
+        .bind(agent_handle)
+        .bind(into_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let chosen_id = chosen_id.ok_or_else(|| {
+            ApiError::invalid(format!(
+                "No live agent named \"{agent_handle}\" belongs to \"{}\" after merge.",
+                req.into
+            ))
+        })?;
+        sqlx::query("update persons set default_agent_id = $1 where id = $2")
+            .bind(chosen_id)
+            .bind(into_id)
+            .execute(&mut *tx)
+            .await?;
+    } else if into_default_agent_id.is_none()
+        && let Some(from_def) = from_default_agent_id
+    {
+        let live: Option<i64> = sqlx::query_scalar(
+            "select id from agents where id = $1 and owner_id = $2 and removed_at is null",
+        )
+        .bind(from_def)
+        .bind(into_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(def_id) = live {
+            sqlx::query("update persons set default_agent_id = $1 where id = $2")
+                .bind(def_id)
+                .bind(into_id)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+
+    sqlx::query(
+        "update persons set removed_at = now(), default_agent_id = null, email = null where id = $1",
+    )
+    .bind(from_id)
+    .execute(&mut *tx)
+    .await?;
+
+    write_audit(
+        &mut tx,
+        "person.merge",
+        &req.into,
+        json!({
+            "from": from_handle,
+            "moved_agents": moved_agents,
+            "email_transferred": email_transferred,
+            "default_agent": req.default_agent,
+        }),
+    )
+    .await?;
+
+    tx.commit().await?;
+    Ok(MergePersonResponse {
+        merged_from: from_handle.to_owned(),
+        person: people::person_by_id(state, into_id).await?,
+        moved_agents,
+        email_transferred,
     })
 }
 

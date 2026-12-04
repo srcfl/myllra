@@ -754,6 +754,22 @@ pub struct SetDefaultAgentRequest {
     pub agent: String,
 }
 
+/// `POST /api/v1/admin/persons/{handle}/merge`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MergePersonRequest {
+    pub into: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_agent: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MergePersonResponse {
+    pub merged_from: String,
+    pub person: PersonInfo,
+    pub moved_agents: Vec<String>,
+    pub email_transferred: bool,
+}
+
 // ---- webhooks -------------------------------------------------------------------------------
 
 /// `POST /api/v1/webhooks`. The webhook gets the messages of the session that makes it.

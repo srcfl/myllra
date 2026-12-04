@@ -368,6 +368,13 @@ pub(crate) enum PersonCommand {
     List,
     /// Set a person's default fallback bot
     DefaultAgent { person: String, agent: String },
+    /// Merge a duplicate person into another person
+    Merge {
+        from: String,
+        into: String,
+        #[arg(long)]
+        default_agent: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
