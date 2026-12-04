@@ -160,6 +160,7 @@ impl OAuthValidator {
                 "myller:write".into(),
                 "myller:hooks".into(),
                 "myller:channels".into(),
+                "myller:agents".into(),
             ],
             bearer_methods_supported: vec!["header".into()],
         }
@@ -666,8 +667,8 @@ fn audience_matches(aud: &Value, cfg: &OAuthConfig) -> bool {
 }
 
 /// Parses OAuth `scope` strings. If any `myller:*` scope is present, maps them to internal
-/// scopes (`read`, `write`, `hooks`, `channels`). If none are present (standard OIDC `openid
-/// email profile`), returns `None` so the agent's own configured DB scopes apply.
+/// scopes (`read`, `write`, `hooks`, `channels`, `agents`). If none are present (standard OIDC
+/// `openid email profile`), returns `None` so the agent's own configured DB scopes apply.
 fn parse_oauth_scopes(raw: &str) -> Option<Vec<String>> {
     let mut mapped = Vec::new();
     let mut saw_myller_scope = false;
@@ -677,6 +678,7 @@ fn parse_oauth_scopes(raw: &str) -> Option<Vec<String>> {
             "myller:write" => Some("write"),
             "myller:hooks" => Some("hooks"),
             "myller:channels" => Some("channels"),
+            "myller:agents" => Some("agents"),
             _ => None,
         };
         if let Some(scope) = internal {

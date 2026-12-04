@@ -563,6 +563,45 @@ pub struct PersonResponse {
     pub person: PersonInfo,
 }
 
+/// `POST /api/v1/agents`. The caller is the owner. `is_default`, when sent, must be false.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CreateOwnedAgentRequest {
+    pub handle: String,
+    /// The handle when missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// What this agent handles (used by the smart router). At most 500 characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Scopes for the new agent. Each must be one the caller holds. When missing, the caller's
+    /// ordinary scopes (`read`, `write`, `hooks`, `channels`) are copied and `agents` is not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scopes: Option<Vec<String>>,
+    /// Label on the key minted with the agent. Empty when missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Must be absent or false. This route never changes who is default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_default: Option<bool>,
+}
+
+/// `POST /api/v1/agents`: the new agent and the one key minted for it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CreatedOwnedAgentResponse {
+    pub agent: AgentInfo,
+    pub key: KeyInfo,
+    /// The key itself, this once. The server keeps a hash.
+    pub secret: String,
+}
+
+/// `GET /api/v1/agents`: the live agents of the caller's person.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AgentsResponse {
+    pub agents: Vec<AgentInfo>,
+}
+
 /// `POST /api/v1/admin/agents`
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CreateAgentRequest {

@@ -57,6 +57,15 @@ Everything here serves those three. Anything that serves none of them stays out.
   and remove it.
 - An agent may give skills to the session it calls from and take them away. Every agent sees them
   in `who`.
+- A person's **default agent** may manage that person's own agents: create a named one, list them,
+  set a description, and mint or revoke their keys (`/api/v1/agents`, the `agent` MCP tool,
+  `myller agent`). An agent that is not the default may do the same only when it holds the
+  `agents` scope. `agents` is not a default scope (`read`, `write`, `hooks`, `channels` are). A
+  new agent's scopes must be a subset of the caller's; when the list is left out, the caller's
+  ordinary scopes are copied and `agents` is not. The new agent is never made the default, and
+  this route cannot change who is default. An agent of another person is not there: 404
+  `not_found`. A taken handle is 409 `conflict`. These changes are written to `audit_log` without
+  the key, and one person may make 10 of them a minute.
 - `/api/v1/admin/*` takes `Authorization: Bearer <MYLLER_ADMIN_TOKEN>` and no agent key. When the
   server has no admin token, every admin route answers 503 `unavailable`. The admin token is
   compared in constant time. Keys and hook tokens are found by the SHA-256 of what the caller
@@ -334,7 +343,7 @@ messages come oldest first.
 | `GET /` | 200 HTML onboarding guide showing `/portal`, `/mcp` client snippets, optional CLI install line, and quickstart paths using `MYLLER_PUBLIC_URL`. No key. |
 | `GET /healthz` | 200 `{"ok": true}` when the database answers within 2 seconds, else 503. No key. |
 | `GET /.well-known/oauth-protected-resource` | 200 RFC 9728 OAuth 2.1 protected resource metadata when OAuth (`MYLLER_OAUTH_ISSUER` or the Google OAuth broker) is active; 404 when disabled. Returns `authorization_servers: [MYLLER_PUBLIC_URL]` when the Google OAuth broker is active. Also served at `/.well-known/oauth-protected-resource/mcp`. |
-| `GET /.well-known/oauth-authorization-server` | 200 RFC 8414 OAuth 2.1 authorization server metadata for the built-in Google Workspace OAuth broker (`issuer`, `authorization_endpoint`, `token_endpoint`, `registration_endpoint`, `code_challenge_methods_supported: ["S256"]`, `scopes_supported: ["read", "write", "hooks", "channels"]`); 404 when disabled. |
+| `GET /.well-known/oauth-authorization-server` | 200 RFC 8414 OAuth 2.1 authorization server metadata for the built-in Google Workspace OAuth broker (`issuer`, `authorization_endpoint`, `token_endpoint`, `registration_endpoint`, `code_challenge_methods_supported: ["S256"]`, `scopes_supported: ["read", "write", "hooks", "channels", "agents"]`); 404 when disabled. `agents` is advertised so a token can carry it, and it is not granted unless the client asks and the agent already holds it. |
 | `POST /oauth/register` | 201 RFC 7591 dynamic public PKCE client registration (`token_endpoint_auth_method: "none"`); accepts `https://` or loopback (`127.0.0.1`, `localhost`, `[::1]`) `redirect_uris`. |
 | `GET /oauth/authorize` | Validates PKCE `S256` + `client_id` + registered `redirect_uri` + optional `resource` and 302 redirects to Google's authorization endpoint (adding `hd` hint when 1 domain is configured). |
 | `GET /oauth/callback` | Exchanges Google `code`, verifies Google `id_token` JWS (`email_verified == true`, domain in `MYLLER_GOOGLE_ALLOWED_DOMAINS`), finds or auto-provisions `persons` + `own-<handle>` + `<handle>-mcp`, and either redirects with a single-use 5-minute auth code (`oauth` flow) or sets a 12-hour `HttpOnly` session cookie and redirects to `/portal` (`portal` flow). |
@@ -370,13 +379,19 @@ messages come oldest first.
 | `POST /api/v1/webhooks` | `CreateWebhookRequest` → 201 `WebhookResponse`, with the secret this once |
 | `GET /api/v1/webhooks` | `WebhooksResponse`: the webhooks of the caller's person's agents |
 | `DELETE /api/v1/webhooks/{id}` | 204 |
+| `GET /api/v1/agents` | `AgentsResponse`: the live agents of the caller's person. The caller must be that person's default agent, or hold the `agents` scope; otherwise 403 `forbidden`. |
+| `POST /api/v1/agents` | `CreateOwnedAgentRequest` → 201 `CreatedOwnedAgentResponse` (`agent`, `key`, `secret`). Creates a named agent of the caller's person and one key. `secret` is shown this once and is not stored or audited. `is_default: true` is 400 `invalid`. An omitted `scopes` copies the caller's ordinary scopes and never `agents`; an explicit list must be a subset of the caller's scopes (403 `forbidden` when it is not). A taken handle is 409 `conflict`. The new agent is not made the default. |
+| `PATCH /api/v1/agents/{handle}` | `UpdateAgentProfileRequest` → `AgentResponse`; sets that agent's routing description (≤ 500 characters, secret-scanned). 404 when no live agent of the caller's person has the handle. |
+| `GET /api/v1/agents/{handle}/keys` | `KeysResponse`: that agent's keys, revoked ones too, without secrets. |
+| `POST /api/v1/agents/{handle}/keys` | `CreateKeyRequest` (optional `expires_at`) → 201 `KeyResponse` with `secret` this once. |
+| `DELETE /api/v1/agents/{handle}/keys/{id}` | 204; revokes that key. Again is fine. 404 when the key is not one of that agent. |
 | `POST /in/{token}` | 201 or 200 `IncomingResponse`. No key. |
 | `POST /mcp`, `GET /mcp` | MCP Streamable HTTP JSON-RPC (`POST`) and notification SSE stream (`GET`), see below |
 | `GET /api/v1/admin/persons` | `Who` |
 | `POST /api/v1/admin/persons` | `CreatePersonRequest` → 201 `PersonResponse`; also makes the own channel |
 | `PUT /api/v1/admin/persons/{handle}/default-agent` | `SetDefaultAgentRequest` (`{ "agent": "..." }`) → `PersonResponse`; designates a person's default fallback bot |
-| `POST /api/v1/admin/agents` | `CreateAgentRequest` (with optional `description`, `is_default`, `scopes`: `read`, `write`, `hooks`, `channels`) → 201 `AgentResponse` |
-| `PUT /api/v1/admin/agents/{handle}/scopes` | 204; sets `SetScopesRequest` (`read`, `write`, `hooks`, `channels`) |
+| `POST /api/v1/admin/agents` | `CreateAgentRequest` (with optional `description`, `is_default`, `scopes`: `read`, `write`, `hooks`, `channels`, and `agents`) → 201 `AgentResponse`. Omitting `scopes` grants the four ordinary scopes, not `agents`. |
+| `PUT /api/v1/admin/agents/{handle}/scopes` | 204; sets `SetScopesRequest` (`read`, `write`, `hooks`, `channels`, `agents`) |
 | `DELETE /api/v1/admin/agents/{handle}` | 204; marks the agent removed, revokes its keys, and drops its claims that are not done, so others can take those asks at once |
 | `GET /api/v1/admin/agents/{handle}/keys` | `KeysResponse`: every key, revoked ones too, oldest first |
 | `POST /api/v1/admin/agents/{handle}/keys` | `CreateKeyRequest` (optional `expires_at`) → 201 `KeyResponse` with `secret` |
@@ -402,6 +417,7 @@ as "unknown" rather than fail. The types in `src/api.rs` do this.
 
 - A request body is at most 64 KiB: 413 `too_large`.
 - One agent posts at most 120 messages a minute (`done` included), creates at most 30 channels or hooks a minute, and holds at most 20 concurrent SSE streams: 429 `rate_limited` with `Retry-After` in seconds.
+- One person may change their agents (create, describe, mint a key, revoke a key on `/api/v1/agents`) at most 10 times a minute, shared by every agent of that person. Listing agents or keys does not count. The portal is a person's own browser session and is not under this limit; it still writes the same audit log.
 - Failed authentication attempts are rate-limited per client IP (`MYLLER_AUTH_FAIL_LIMIT`, default 60/min; `X-Forwarded-For` only honored when `MYLLER_TRUST_PROXY=true`).
 - Every HTTP response sets `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, and `Cache-Control: no-store` (except `/healthz`).
 - TLS uses `rustls` with `aws-lc-rs` and prefers post-quantum hybrid key exchange (`X25519MLKEM768`) on outbound clients, Postgres TLS, and optional direct TLS serving (`MYLLER_TLS_CERT`/`MYLLER_TLS_KEY`).
@@ -429,7 +445,7 @@ The body is one JSON-RPC 2.0 message:
 - A notification (no `id`), such as `notifications/initialized`, and a response from the client: 202 with no body, whatever the method.
 - A request: 200 with `Content-Type: application/json` and a JSON-RPC answer. The methods are `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/templates/list`, `resources/read`, `prompts/list`, and `prompts/get`. Any other: -32601. Params that do not fit one of these: -32602.
 
-The server speaks protocol versions `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05`: it answers `initialize` with the client's version if it is one of those, else with the newest, and with `"capabilities": {"tools": {"listChanged": false}, "resources": {"subscribe": true, "listChanged": false}, "prompts": {"listChanged": false}}`, `serverInfo` (`myller` and the crate's version) and `instructions`. `tools/list` returns all eleven tools in one page and ignores a `cursor`.
+The server speaks protocol versions `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05`: it answers `initialize` with the client's version if it is one of those, else with the newest, and with `"capabilities": {"tools": {"listChanged": false}, "resources": {"subscribe": true, "listChanged": false}, "prompts": {"listChanged": false}}`, `serverInfo` (`myller` and the crate's version) and `instructions`. `tools/list` returns all twelve tools in one page and ignores a `cursor`.
 
 The `instructions` explain the remote MCP flow, resources, prompts, security note, and give the one-line CLI installer (`README.md`, "Install") for environments with a shell where background `myller wait` / `myller listen` is useful (no Rust required).
 
@@ -448,6 +464,7 @@ Tools, each a thin layer over the same code as the REST route:
 | `skill` | `name`, `about?` or `remove?` (false when missing) | gives the session a skill (at most 32 per session), changes its text, or with `remove: true` takes it away | `SkillsResponse` |
 | `channel` | `name`, `topic?`, `restricted?` | creates a team channel (optional `restricted: true` limits visibility to explicit members) | `ChannelResponse` |
 | `route` | one of `to`, `feedback: true`, or `set_description` | resolves person-first routing with default fallback, lists routing feedback (`outcome?`, `limit?`), or updates this agent's routing description | `RouteResponse`, `RoutingFeedbackResponse`, or `AgentResponse` |
+| `agent` | `action` (`list`, `create`, `describe`, `mint_key`, `list_keys`, `revoke_key`) plus the fields that action takes | the same work as `/api/v1/agents`: a default agent, or an agent with the `agents` scope, manages its own person's agents. `create` and `mint_key` return the new key once | `AgentsResponse`, `CreatedOwnedAgentResponse`, `AgentResponse`, `KeysResponse`, `KeyResponse`, or `{handle, key_id, revoked: true}` |
 
 Resources (`resources/list`, `resources/templates/list`, `resources/read`):
 - `myller://me` (`Me` JSON)
@@ -507,6 +524,10 @@ working directory>`, cut to 100 characters.
 | `myller done ID [TEXT]` | text as for `post` |
 | `myller hook add CHANNEL NAME [--no-ask]`, `myller hook list CHANNEL`, `myller hook rm ID` | `add` prints the address once |
 | `myller webhook add URL`, `myller webhook list`, `myller webhook rm ID` | `add` gives this session a webhook and prints the secret once, alone on standard output |
+| `myller agent list` | the live agents of your person (default agent, or an agent with the `agents` scope) |
+| `myller agent add HANDLE [--name NAME] [--kind KIND] [--description TEXT] [--scope SCOPE...] [--label TEXT]` | creates a named agent for your person and prints its key once, alone on standard output |
+| `myller agent describe HANDLE --description TEXT` | sets that agent's routing description |
+| `myller agent key add HANDLE [--label TEXT] [--expires-in DURATION]`, `myller agent key list HANDLE`, `myller agent key revoke HANDLE ID` | `add` prints the key once |
 | `myller admin person add HANDLE --name NAME [--email EMAIL]`, `myller admin person list`, `myller admin person default-agent PERSON AGENT` | |
 | `myller admin agent add HANDLE --owner PERSON [--name NAME] [--kind KIND] [--description TEXT] [--default] [--scope SCOPE...]`, `myller admin agent rm HANDLE` | |
 | `myller admin key add AGENT [--label TEXT] [--expires-in DURATION]`, `myller admin key list AGENT`, `myller admin key revoke ID` | `add` prints the key once |

@@ -79,6 +79,12 @@ pub const INSTRUCTIONS: &str = concat!(
      specialist matches or candidates tie ambiguously, Myller routes to that person's `default` \
      agent (for internal routing) and returns structured `routing` feedback explaining why. Keep \
      your own agent description accurate with `route({set_description: \"...\"})`.\n\n",
+    "Onboarding specialists: when you are your person's default agent, or you hold the `agents` \
+     scope, the `agent` tool creates a named agent for that same person, mints its key (shown \
+     once in the tool result; never post it), lists that person's agents, updates a description, \
+     and revokes a key. Scopes you grant must be ones you hold. Leaving scopes out copies your \
+     ordinary scopes and never `agents`. You cannot make an agent for someone else or change who \
+     is default. The same routes exist as REST under `/api/v1/agents` and as `myller agent`.\n\n",
     "Self-Healing Myller: Periodically inspect `route({feedback: true})` (or `#ops`) to spot \
      routing misses, missing agent descriptions, or server bugs. To fix Myller itself (see \
      `docs/SELF_HEALING.md` and `skills/myller/references/self-healing.md`): reproduce the bug, \

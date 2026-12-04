@@ -15,9 +15,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::api::{
-    API_PREFIX, AckRequest, AckResponse, AgentResponse, ChannelResponse, ChannelsResponse,
-    ClaimRequest, ClaimResponse, ClaimState, CreateAgentRequest, CreateChannelRequest,
-    CreateHookRequest, CreateKeyRequest, CreatePersonRequest, CreateWebhookRequest, DoneRequest,
+    API_PREFIX, AckRequest, AckResponse, AgentResponse, AgentsResponse, ChannelResponse,
+    ChannelsResponse, ClaimRequest, ClaimResponse, ClaimState, CreateAgentRequest,
+    CreateChannelRequest, CreateHookRequest, CreateKeyRequest, CreateOwnedAgentRequest,
+    CreatePersonRequest, CreateWebhookRequest, CreatedOwnedAgentResponse, DoneRequest,
     DoneResponse, ErrorBody, ErrorDetail, HookResponse, HooksResponse, KeyResponse, KeysResponse,
     Me, MergePersonRequest, MergePersonResponse, MessageResponse, MessagesResponse, OpenQuery,
     PersonResponse, PostRequest, PostResponse, ReadQuery, RouteQuery, RouteResponse,
@@ -293,6 +294,52 @@ impl Client {
     /// `GET /api/v1/who`
     pub async fn who(&self, query: &WhoQuery) -> Result<Reply<Who>, Error> {
         self.call(self.request(Method::GET, &["who"])?.query(query))
+            .await
+    }
+
+    /// `GET /api/v1/agents`
+    pub async fn list_owned_agents(&self) -> Result<Reply<AgentsResponse>, Error> {
+        self.get(&["agents"]).await
+    }
+
+    /// `POST /api/v1/agents`
+    pub async fn create_owned_agent(
+        &self,
+        request: &CreateOwnedAgentRequest,
+    ) -> Result<Reply<CreatedOwnedAgentResponse>, Error> {
+        self.post_json(&["agents"], request).await
+    }
+
+    /// `PATCH /api/v1/agents/{handle}`
+    pub async fn update_owned_agent(
+        &self,
+        handle: &str,
+        request: &UpdateAgentProfileRequest,
+    ) -> Result<Reply<AgentResponse>, Error> {
+        self.call(
+            self.request(Method::PATCH, &["agents", handle])?
+                .json(request),
+        )
+        .await
+    }
+
+    /// `GET /api/v1/agents/{handle}/keys`
+    pub async fn owned_keys(&self, handle: &str) -> Result<Reply<KeysResponse>, Error> {
+        self.get(&["agents", handle, "keys"]).await
+    }
+
+    /// `POST /api/v1/agents/{handle}/keys`
+    pub async fn create_owned_key(
+        &self,
+        handle: &str,
+        request: &CreateKeyRequest,
+    ) -> Result<Reply<KeyResponse>, Error> {
+        self.post_json(&["agents", handle, "keys"], request).await
+    }
+
+    /// `DELETE /api/v1/agents/{handle}/keys/{id}`
+    pub async fn revoke_owned_key(&self, handle: &str, id: i64) -> Result<(), Error> {
+        self.call_empty(self.request(Method::DELETE, &["agents", handle, "keys", &id.to_string()])?)
             .await
     }
 

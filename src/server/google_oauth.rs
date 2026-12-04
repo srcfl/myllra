@@ -22,7 +22,7 @@ use sqlx::{PgConnection, PgPool};
 use subtle::ConstantTimeEq;
 use tokio::sync::Mutex;
 
-use super::auth::{self, DEFAULT_SCOPES};
+use super::auth;
 use super::error::{ApiError, ApiResult, is_unique_violation};
 use super::mentions::is_handle;
 use super::oauth::{
@@ -396,7 +396,7 @@ impl GoogleOAuthBroker {
             grant_types_supported: vec!["authorization_code".into(), "refresh_token".into()],
             code_challenge_methods_supported: vec!["S256".into()],
             token_endpoint_auth_methods_supported: vec!["none".into()],
-            scopes_supported: DEFAULT_SCOPES.iter().map(|s| (*s).to_owned()).collect(),
+            scopes_supported: auth::known_scopes(),
         }
     }
 
@@ -404,7 +404,7 @@ impl GoogleOAuthBroker {
         ProtectedResourceMetadata {
             resource: format!("{}/mcp", self.cfg.public_url),
             authorization_servers: vec![self.cfg.public_url.clone()],
-            scopes_supported: DEFAULT_SCOPES.iter().map(|s| (*s).to_owned()).collect(),
+            scopes_supported: auth::known_scopes(),
             bearer_methods_supported: vec!["header".into()],
         }
     }
@@ -2108,6 +2108,7 @@ fn parse_requested_scopes(raw: Option<&str>) -> Result<Vec<String>, OAuthError> 
             "write" | "myller:write" => "write",
             "hooks" | "myller:hooks" => "hooks",
             "channels" | "myller:channels" => "channels",
+            "agents" | "myller:agents" => "agents",
             other => {
                 return Err(OAuthError::bad_request(
                     "invalid_scope",
@@ -2665,6 +2666,8 @@ async fn render_portal_dashboard(
          <label class=\"chk\"><input type=\"checkbox\" name=\"scopes\" value=\"write\" checked> write</label>\
          <label class=\"chk\"><input type=\"checkbox\" name=\"scopes\" value=\"hooks\" checked> hooks</label>\
          <label class=\"chk\"><input type=\"checkbox\" name=\"scopes\" value=\"channels\" checked> channels</label>\
+         <label class=\"chk\"><input type=\"checkbox\" name=\"scopes\" value=\"agents\"> agents \
+         <span class=\"muted\">(may onboard further agents; off unless you check it)</span></label>\
          </fieldset>\
          <div><button type=\"submit\" class=\"btn primary\">Create agent &amp; mint key</button></div>\
          </form>\

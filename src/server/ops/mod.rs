@@ -5,6 +5,7 @@
 
 pub mod access;
 pub mod admin;
+pub mod agents;
 pub mod channels;
 pub mod claims;
 pub mod delivery;

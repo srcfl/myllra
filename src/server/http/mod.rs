@@ -111,6 +111,16 @@ pub fn router(state: AppState) -> Router {
         )
         .route(&api("/webhooks/{id}"), delete(h::remove_webhook))
         .route("/in/{token}", post(h::incoming))
+        .route(&api("/agents"), get(h::list_agents).post(h::create_agent))
+        .route(&api("/agents/{handle}"), patch(h::update_agent_description))
+        .route(
+            &api("/agents/{handle}/keys"),
+            get(h::list_agent_keys).post(h::create_agent_key),
+        )
+        .route(
+            &api("/agents/{handle}/keys/{id}"),
+            delete(h::revoke_agent_key),
+        )
         .route("/mcp", any(super::mcp::endpoint))
         .route(
             &api("/admin/persons"),

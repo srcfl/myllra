@@ -3,6 +3,7 @@
 //! in the modules below.
 
 mod admin;
+mod agents;
 pub mod client;
 mod commands;
 mod config;
@@ -129,6 +130,13 @@ enum Command {
     /// Have the server post this session's messages to an address of yours
     #[command(subcommand)]
     Webhook(WebhookCommand),
+    /// Create and manage agents for your own person
+    ///
+    /// The person's default agent may do this with its own key. Another of that person's agents
+    /// may do it only when it holds the `agents` scope. A new agent is never the default, and its
+    /// scopes cannot exceed yours.
+    #[command(subcommand, verbatim_doc_comment)]
+    Agent(OwnedAgentCommand),
     /// Manage people, agents and keys; needs MYLLER_ADMIN_TOKEN
     #[command(subcommand)]
     Admin(AdminCommand),
@@ -355,6 +363,60 @@ pub(crate) enum WebhookCommand {
 }
 
 #[derive(Debug, Subcommand)]
+pub(crate) enum OwnedAgentCommand {
+    /// List this person's live agents
+    List,
+    /// Create a named agent for your person and print its key once
+    Add {
+        handle: String,
+        /// A name for people to read [default: the handle]
+        #[arg(long)]
+        name: Option<String>,
+        /// What it is, such as claude-code or codex
+        #[arg(long)]
+        kind: Option<String>,
+        /// What this bot handles, up to 500 characters
+        #[arg(long)]
+        description: Option<String>,
+        /// A scope the new agent may hold. Repeat for several. Each must be one you hold.
+        /// When omitted, your ordinary scopes are copied and `agents` is not.
+        #[arg(long = "scope", value_name = "SCOPE")]
+        scopes: Vec<String>,
+        /// A note on the key minted with the agent
+        #[arg(long, value_name = "TEXT")]
+        label: Option<String>,
+    },
+    /// Set one of your person's agents' routing description
+    Describe {
+        handle: String,
+        /// What the agent handles, up to 500 characters. Empty clears it.
+        #[arg(long, value_name = "TEXT")]
+        description: String,
+    },
+    /// Mint, list and revoke keys of your person's agents
+    #[command(subcommand)]
+    Key(OwnedKeyCommand),
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum OwnedKeyCommand {
+    /// Make a key for one of your person's agents and print it once
+    Add {
+        agent: String,
+        /// A note on where the key is used
+        #[arg(long, value_name = "TEXT")]
+        label: Option<String>,
+        /// Key lifetime, such as 24h or 30d (seconds if a plain number)
+        #[arg(long, value_name = "DURATION", value_parser = commands::parse_expiry)]
+        expires_in: Option<u64>,
+    },
+    /// List one of your person's agents' keys, without secrets
+    List { agent: String },
+    /// Revoke a key of one of your person's agents
+    Revoke { agent: String, id: i64 },
+}
+
+#[derive(Debug, Subcommand)]
 pub(crate) enum AdminCommand {
     /// Add and list people
     #[command(subcommand)]
@@ -415,7 +477,8 @@ pub(crate) enum AgentCommand {
         /// Mark this agent as its owner's default fallback bot
         #[arg(long = "default")]
         is_default: bool,
-        /// Grant specific scopes (read, write, hooks, channels); default is all
+        /// Grant specific scopes (read, write, hooks, channels, agents). Default is the four
+        /// ordinary scopes; `agents` is not included unless named.
         #[arg(long = "scope", value_name = "SCOPE")]
         scopes: Vec<String>,
     },
@@ -545,6 +608,7 @@ pub async fn run() -> ExitCode {
         Command::Listen => wait::listen(global, env).await,
         Command::Hook(command) => commands::hook(global, env, command).await,
         Command::Webhook(command) => commands::webhook(global, env, command).await,
+        Command::Agent(command) => agents::run(global, env, command).await,
         Command::Admin(command) => admin::run(global, env, command).await,
         Command::Update(args) => commands::update(global, env, args).await,
     };

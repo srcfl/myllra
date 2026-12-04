@@ -300,7 +300,7 @@ async fn notifications_and_responses_get_202_and_no_body() {
 }
 
 #[tokio::test]
-async fn tools_list_shows_the_eleven_tools_with_strict_schemas() {
+async fn tools_list_shows_the_twelve_tools_with_strict_schemas() {
     let srv = TestServer::start().await;
     srv.create_person("fredrik").await;
     let fa = agent(&srv, "fredrik-a", "fredrik").await;
@@ -311,7 +311,7 @@ async fn tools_list_shows_the_eleven_tools_with_strict_schemas() {
         names,
         [
             "who", "post", "read", "wait", "claim", "release", "done", "follow", "channel",
-            "skill", "route"
+            "skill", "route", "agent"
         ]
     );
     for tool in tools {

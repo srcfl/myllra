@@ -20,16 +20,27 @@ use super::{rules, tokens};
 
 pub const DEFAULT_SCOPES: [&str; 4] = ["read", "write", "hooks", "channels"];
 
+/// Every scope an agent may hold. `agents` is not a default: a new agent gets it only when the
+/// creator already holds it and names it. The person's default agent may manage agents without it.
+pub const KNOWN_SCOPES: [&str; 5] = ["read", "write", "hooks", "channels", "agents"];
+
+/// Lets an agent that is not the default manage its person's agents.
+pub const AGENTS_SCOPE: &str = "agents";
+
 pub fn default_scopes() -> Vec<String> {
     DEFAULT_SCOPES.iter().map(|s| (*s).to_owned()).collect()
 }
 
+pub fn known_scopes() -> Vec<String> {
+    KNOWN_SCOPES.iter().map(|s| (*s).to_owned()).collect()
+}
+
 pub fn validate_scopes(scopes: &[String]) -> ApiResult<()> {
     for scope in scopes {
-        if !DEFAULT_SCOPES.contains(&scope.as_str()) {
+        if !KNOWN_SCOPES.contains(&scope.as_str()) {
             return Err(ApiError::invalid(format!(
                 "Unknown scope {scope:?}; allowed scopes are {}.",
-                DEFAULT_SCOPES.join(", ")
+                KNOWN_SCOPES.join(", ")
             )));
         }
     }
