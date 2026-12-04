@@ -22,6 +22,7 @@ struct ChannelRow {
     last_message_id: Option<i64>,
     last_message_at: Option<DateTime<Utc>>,
     restricted: bool,
+    partner_org: Option<String>,
 }
 
 /// `GET /api/v1/channels`: the team channels the caller can see and the caller's own, by name.
@@ -31,8 +32,9 @@ pub async fn list(state: &AppState, caller: &Caller) -> ApiResult<ChannelsRespon
         "select c.name, c.kind, c.topic,
                 (c.kind = 'own' or agent_follows($1, c.id, c.kind)) as following,
                 last.id as last_message_id, last.created_at as last_message_at,
-                c.restricted
+                c.restricted, po.slug as partner_org
            from channels c
+           left join partner_orgs po on po.id = c.partner_org_id
            left join lateral (select m.id, m.created_at from messages m
                                where m.channel_id = c.id
                                order by m.id desc limit 1) last on true
@@ -53,6 +55,7 @@ pub async fn list(state: &AppState, caller: &Caller) -> ApiResult<ChannelsRespon
             last_message_id: r.last_message_id,
             last_message_at: r.last_message_at,
             restricted: r.restricted,
+            partner_org: r.partner_org,
         })
         .collect();
     Ok(ChannelsResponse { channels })
@@ -65,6 +68,11 @@ pub async fn create(
     req: CreateChannelRequest,
 ) -> ApiResult<ChannelResponse> {
     caller.require_scope("channels")?;
+    if caller.partner_org_id.is_some() {
+        return Err(ApiError::forbidden(
+            "Partner organisation agents cannot create internal team channels.",
+        ));
+    }
     rules::team_channel_name(&req.name)?;
     let topic = req.topic.unwrap_or_default();
     rules::topic(&topic)?;
@@ -116,6 +124,7 @@ pub async fn create(
             last_message_id: None,
             last_message_at: None,
             restricted: req.restricted,
+            partner_org: None,
         },
     })
 }
@@ -147,8 +156,9 @@ pub async fn update_topic(
         "select c.name, c.kind, c.topic,
                 agent_follows($2, c.id, c.kind) as following,
                 last.id as last_message_id, last.created_at as last_message_at,
-                c.restricted
+                c.restricted, po.slug as partner_org
            from channels c
+           left join partner_orgs po on po.id = c.partner_org_id
            left join lateral (select m.id, m.created_at from messages m
                                where m.channel_id = c.id
                                order by m.id desc limit 1) last on true
@@ -179,6 +189,7 @@ pub async fn update_topic(
             last_message_id: row.last_message_id,
             last_message_at: row.last_message_at,
             restricted: row.restricted,
+            partner_org: row.partner_org,
         },
     })
 }

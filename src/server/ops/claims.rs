@@ -10,6 +10,7 @@ use super::super::rules;
 use super::super::state::AppState;
 use super::access;
 use super::messages::refuse_secrets;
+use super::partners;
 use super::render::{self, MESSAGE_SELECT, MessageRow};
 use super::write::{self, NewAuthor, NewMessage};
 
@@ -122,7 +123,18 @@ pub async fn done(
         return Err(ApiError::not_an_ask());
     }
     rules::text(&req.text)?;
-    refuse_secrets(&req.text)?;
+    let partner_check =
+        partners::check_partner_done_reply(state, caller, msg.channel_id, &req.text).await?;
+    let untrusted_external = match &partner_check {
+        Some((_, _, inbound)) => *inbound,
+        None => {
+            refuse_secrets(&req.text)?;
+            false
+        }
+    };
+    if untrusted_external {
+        refuse_secrets(&req.text)?;
+    }
     state
         .agent_posts
         .hit(caller.agent_id)
@@ -172,6 +184,7 @@ pub async fn done(
         mentions,
         client_id: None,
         dedup_key: None,
+        untrusted_external,
     };
     let outcome_id = write::insert(&mut tx, &new).await?.ok_or_else(|| {
         tracing::error!(id, "the outcome insert wrote nothing");
@@ -193,6 +206,27 @@ pub async fn done(
     .bind(outcome_id)
     .execute(&mut *tx)
     .await?;
+    if let Some((partner_org, channel_name, inbound)) = partner_check {
+        let action = if inbound {
+            "partner.inbound_message"
+        } else {
+            "gate.auto_released"
+        };
+        sqlx::query("insert into audit_log (action, target, detail) values ($1, $2, $3)")
+            .bind(action)
+            .bind(&channel_name)
+            .bind(serde_json::json!({
+                "message_id": outcome_id,
+                "partner_org": partner_org,
+                "channel": channel_name,
+                "author_agent": caller.handle,
+                "author_owner": caller.owner_handle,
+                "via": "done",
+                "untrusted_external": inbound,
+            }))
+            .execute(&mut *tx)
+            .await?;
+    }
     tx.commit().await?;
 
     let message = render::message_by_id(&state.db, outcome_id).await?;

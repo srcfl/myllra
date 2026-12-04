@@ -333,6 +333,8 @@ impl Job {
                 agent_id: hook.agent_id,
                 owner_id: hook.owner_id,
                 session: &hook.session,
+                // Safe default: partner-channel messages never trigger autonomous webhook runs.
+                include_partner: false,
             };
             let cursor = delivery::cursor_of(&self.state.db, hook.agent_id, &hook.session).await?;
             let found = delivery::look(&self.state.db, &reader, cursor, BATCH).await?;

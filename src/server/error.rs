@@ -102,6 +102,29 @@ impl ApiError {
         )
     }
 
+    pub fn gate_blocked(reasons: &[String]) -> Self {
+        let summary = if reasons.is_empty() {
+            "policy violation".to_owned()
+        } else {
+            reasons.join(", ")
+        };
+        Self::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            code::GATE_BLOCKED,
+            format!(
+                "The partner outbound gate blocked this message ({summary}); the event has been logged."
+            ),
+        )
+    }
+
+    pub fn gate_review_required(message: impl Into<String>) -> Self {
+        Self::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            code::GATE_REVIEW_REQUIRED,
+            message,
+        )
+    }
+
     pub fn rate_limited(retry_after: u64) -> Self {
         let mut err = Self::new(
             StatusCode::TOO_MANY_REQUESTS,

@@ -12,6 +12,7 @@
 
 pub mod auth;
 pub mod error;
+pub mod gate;
 pub mod google_oauth;
 pub mod http;
 pub mod incoming;

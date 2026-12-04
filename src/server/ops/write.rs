@@ -35,6 +35,8 @@ pub struct NewMessage {
     pub mentions: Mentions,
     pub client_id: Option<String>,
     pub dedup_key: Option<String>,
+    /// True when this message arrived inbound from a partner organisation's agent.
+    pub untrusted_external: bool,
 }
 
 #[derive(sqlx::FromRow)]
@@ -107,8 +109,9 @@ pub async fn insert(conn: &mut PgConnection, msg: &NewMessage) -> ApiResult<Opti
     let id: Option<i64> = sqlx::query_scalar(
         "insert into messages
              (channel_id, agent_id, hook_id, session, text, reply_to, ask,
-              mention_agents, mention_persons, mention_skills, client_id, dedup_key)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+              mention_agents, mention_persons, mention_skills, client_id, dedup_key,
+              untrusted_external)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
          on conflict (agent_id, client_id) where client_id is not null do nothing
          returning id",
     )
@@ -124,6 +127,7 @@ pub async fn insert(conn: &mut PgConnection, msg: &NewMessage) -> ApiResult<Opti
     .bind(&msg.mentions.skills)
     .bind(&msg.client_id)
     .bind(&msg.dedup_key)
+    .bind(msg.untrusted_external)
     .fetch_optional(&mut *conn)
     .await?;
     Ok(id)

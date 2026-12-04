@@ -50,7 +50,9 @@ impl Hit {
 }
 
 /// The messages above `$1` and at most `$5` that this caller should get, with the reasons.
-/// `$2` agent, `$3` person, `$4` session, `$6` how many to fetch.
+/// `$2` agent, `$3` person, `$4` session, `$6` how many to fetch, `$7` whether to include
+/// `partner` channels (false for outgoing webhooks so external partner messages never trigger
+/// autonomous webhook runs).
 const SCAN: &str = "
 select m.id,
        (ch.kind = 'own') as own,
@@ -62,6 +64,7 @@ select m.id,
   from messages m
   join channels ch on ch.id = m.channel_id
  where m.id > $1 and m.id <= $5
+   and ($7 or ch.kind <> 'partner')
    and agent_can_see_channel($2, $3, ch.id, ch.kind, ch.owner_id, ch.restricted)
    and (m.agent_id is distinct from $2 or m.session <> $4)
    and (ch.kind = 'own'
@@ -81,6 +84,8 @@ pub struct Reader<'a> {
     pub agent_id: i64,
     pub owner_id: i64,
     pub session: &'a str,
+    /// False for outgoing webhooks so partner-channel messages do not trigger autonomous runs.
+    pub include_partner: bool,
 }
 
 impl<'a> Reader<'a> {
@@ -89,6 +94,7 @@ impl<'a> Reader<'a> {
             agent_id: caller.agent_id,
             owner_id: caller.owner_id,
             session: &caller.session,
+            include_partner: true,
         }
     }
 }
@@ -122,6 +128,7 @@ pub async fn look(db: &PgPool, reader: &Reader<'_>, cursor: i64, limit: u32) -> 
         .bind(reader.session)
         .bind(top)
         .bind(i64::from(limit) + 1)
+        .bind(reader.include_partner)
         .fetch_all(db)
         .await?;
     let more = hits.len() > limit as usize;

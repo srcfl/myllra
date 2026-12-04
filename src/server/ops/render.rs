@@ -16,6 +16,7 @@ select m.id, ch.name as channel,
        a.handle as agent_handle, a.name as agent_name, ap.handle as agent_owner, m.session,
        h.name as hook_name, hp.handle as hook_owner,
        m.text, m.reply_to, m.ask, m.created_at, (m.redacted_at is not null) as redacted,
+       m.untrusted_external,
        array(select x.handle from agents x where x.id = any(m.mention_agents)
              union all
              select y.handle from persons y where y.id = any(m.mention_persons)
@@ -67,6 +68,7 @@ pub struct MessageRow {
     ask: bool,
     created_at: DateTime<Utc>,
     redacted: bool,
+    untrusted_external: bool,
     mention_handles: Vec<String>,
     claim_message_id: Option<i64>,
     claim_agent: Option<String>,
@@ -122,6 +124,9 @@ impl MessageRow {
             redacted: self.redacted,
             claim,
             why: Vec::new(),
+            untrusted_external: self.untrusted_external,
+            gate_status: None,
+            gate_id: None,
         }
     }
 }

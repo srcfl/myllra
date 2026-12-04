@@ -11,6 +11,7 @@ pub mod claims;
 pub mod delivery;
 pub mod hooks;
 pub mod messages;
+pub mod partners;
 pub mod people;
 pub mod render;
 pub mod routing;

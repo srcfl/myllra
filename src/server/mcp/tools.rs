@@ -1,4 +1,4 @@
-//! The twelve tools: what a model reads about each (name, description, input schema, hints), how
+//! The thirteen tools: what a model reads about each (name, description, input schema, hints), how
 //! its arguments become a typed call, and which `ops` functions the call runs.
 //!
 //! The descriptions are the product here. A model that has never heard of Myller picks a tool and
@@ -12,9 +12,10 @@ use chrono::{DateTime, Utc};
 
 use crate::api::{
     ChannelInfo, ChannelKind, ChannelResponse, ClaimRequest, CreateChannelRequest,
-    CreateKeyRequest, CreateOwnedAgentRequest, DoneRequest, MAX_CLAIM_SECONDS, MAX_WAIT_SECONDS,
-    MIN_CLAIM_SECONDS, Me, OWN_ALIAS, OpenQuery, PersonInfo, PostRequest, ReadQuery, RouteQuery,
-    RoutingFeedbackQuery, SetSkillRequest, UpdateAgentProfileRequest, WaitQuery, WhoQuery,
+    CreateKeyRequest, CreateOwnedAgentRequest, DoneRequest, GateMaskRequest, GateQueueQuery,
+    GateReleaseRequest, GateStopRequest, MAX_CLAIM_SECONDS, MAX_WAIT_SECONDS, MIN_CLAIM_SECONDS,
+    Me, OWN_ALIAS, OpenQuery, PersonInfo, PostRequest, ReadQuery, RouteQuery, RoutingFeedbackQuery,
+    SetSkillRequest, UpdateAgentProfileRequest, WaitQuery, WhoQuery,
 };
 
 use super::super::auth::Caller;
@@ -51,7 +52,7 @@ impl Tool {
 const MAX_CLAIM_MINUTES: u32 = MAX_CLAIM_SECONDS / 60;
 const MIN_CLAIM_MINUTES: u32 = MIN_CLAIM_SECONDS / 60;
 
-pub static TOOLS: [Tool; 12] = [
+pub static TOOLS: [Tool; 13] = [
     Tool {
         name: "who",
         title: "Who & Channels",
@@ -594,6 +595,73 @@ pub static TOOLS: [Tool; 12] = [
             })
         },
     },
+    Tool {
+        name: "gate",
+        title: "Partner Outbound Gate",
+        description: "Reviews and decides pending outbound messages in your partner channels \
+            (`partner:<org>`). Outbound host messages that do not match the partner's deterministic \
+            allowlist land in the owner's approval queue with status `pending` and stay invisible \
+            to the partner until decided. `list` shows items you own (pending by default; filter \
+            by `partner`, `status`, or `limit`). `release` sends a pending message verbatim to the \
+            partner channel. `mask` sends a masked version (using `text` if given, else the \
+            suggested mask or automatic secret/PII masking). `stop` permanently blocks a pending \
+            message so it never reaches the partner. Every decision is written to the append-only \
+            audit log.",
+        usage: "Send {\"action\": \"list\"}, {\"action\": \"release\", \"gate_id\": 5}, \
+            {\"action\": \"mask\", \"gate_id\": 5, \"text\": \"sanitized summary\"}, or \
+            {\"action\": \"stop\", \"gate_id\": 5, \"note\": \"internal only\"}.",
+        input_schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["list", "release", "mask", "stop"],
+                        "description": "What to do: list, release, mask, or stop.",
+                    },
+                    "gate_id": {
+                        "type": "integer",
+                        "description": "Id of the pending gate queue item to release, mask, or stop.",
+                    },
+                    "partner": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Optional partner org slug (e.g. `acme`) or channel name (`partner:acme`) filter for list.",
+                    },
+                    "status": {
+                        "type": "string",
+                        "enum": ["pending", "all", "released", "masked", "stopped", "blocked"],
+                        "description": "Optional status filter for list (default: pending).",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_READ_LIMIT,
+                        "description": "How many queue items to return for list, 1 to 200; 50 when left out.",
+                    },
+                    "text": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Optional replacement masked text for `mask`; when omitted, uses suggested or automatic masking.",
+                    },
+                    "note": {
+                        "type": "string",
+                        "description": "Optional audit note (up to 500 characters) for release, mask, or stop.",
+                    },
+                },
+                "required": ["action"],
+                "additionalProperties": false,
+            })
+        },
+        annotations: || {
+            json!({
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false,
+            })
+        },
+    },
 ];
 
 fn channel_property() -> Value {
@@ -692,6 +760,21 @@ pub enum Call {
     RevokeOwnedKey {
         handle: String,
         id: i64,
+    },
+    GateList {
+        query: GateQueueQuery,
+    },
+    GateRelease {
+        gate_id: i64,
+        req: GateReleaseRequest,
+    },
+    GateMask {
+        gate_id: i64,
+        req: GateMaskRequest,
+    },
+    GateStop {
+        gate_id: i64,
+        req: GateStopRequest,
     },
 }
 
@@ -809,6 +892,18 @@ struct AgentArgs {
     expires_at: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GateArgs {
+    action: String,
+    gate_id: Option<i64>,
+    partner: Option<String>,
+    status: Option<String>,
+    limit: Option<u32>,
+    text: Option<String>,
+    note: Option<String>,
+}
+
 /// Turns a tool's name and arguments (a JSON object) into a call, or says what is wrong.
 pub fn parse(name: &str, args: Value) -> Result<Call, ParseError> {
     let tool = find(name).ok_or(ParseError::UnknownTool)?;
@@ -913,6 +1008,7 @@ pub fn parse(name: &str, args: Value) -> Result<Call, ParseError> {
         }
         "route" => route_call(fields(tool, args)?).map_err(bad),
         "agent" => agent_call(fields(tool, args)?).map_err(bad),
+        "gate" => gate_call(fields(tool, args)?).map_err(bad),
         _ => Err(ParseError::UnknownTool),
     }
 }
@@ -1179,6 +1275,98 @@ fn agent_call(a: AgentArgs) -> Result<Call, String> {
     }
 }
 
+fn gate_call(a: GateArgs) -> Result<Call, String> {
+    let extra = |action: &str, bad: &[(&str, bool)]| -> Result<(), String> {
+        if let Some((field, _)) = bad.iter().find(|(_, set)| *set) {
+            return Err(format!("{field} does not go with action \"{action}\"."));
+        }
+        Ok(())
+    };
+    match a.action.as_str() {
+        "list" => {
+            extra(
+                "list",
+                &[
+                    ("gate_id", a.gate_id.is_some()),
+                    ("text", a.text.is_some()),
+                    ("note", a.note.is_some()),
+                ],
+            )?;
+            if let Some(limit) = a.limit
+                && (limit == 0 || limit > MAX_READ_LIMIT)
+            {
+                return Err(format!("limit must be 1 to {MAX_READ_LIMIT}."));
+            }
+            Ok(Call::GateList {
+                query: GateQueueQuery {
+                    partner: a.partner,
+                    status: a.status,
+                    limit: a.limit,
+                },
+            })
+        }
+        "release" => {
+            let gate_id = a
+                .gate_id
+                .ok_or_else(|| "release needs a gate_id.".to_owned())?;
+            extra(
+                "release",
+                &[
+                    ("partner", a.partner.is_some()),
+                    ("status", a.status.is_some()),
+                    ("limit", a.limit.is_some()),
+                    ("text", a.text.is_some()),
+                ],
+            )?;
+            Ok(Call::GateRelease {
+                gate_id,
+                req: GateReleaseRequest { note: a.note },
+            })
+        }
+        "mask" => {
+            let gate_id = a
+                .gate_id
+                .ok_or_else(|| "mask needs a gate_id.".to_owned())?;
+            extra(
+                "mask",
+                &[
+                    ("partner", a.partner.is_some()),
+                    ("status", a.status.is_some()),
+                    ("limit", a.limit.is_some()),
+                ],
+            )?;
+            Ok(Call::GateMask {
+                gate_id,
+                req: GateMaskRequest {
+                    text: a.text,
+                    note: a.note,
+                },
+            })
+        }
+        "stop" => {
+            let gate_id = a
+                .gate_id
+                .ok_or_else(|| "stop needs a gate_id.".to_owned())?;
+            extra(
+                "stop",
+                &[
+                    ("partner", a.partner.is_some()),
+                    ("status", a.status.is_some()),
+                    ("limit", a.limit.is_some()),
+                    ("text", a.text.is_some()),
+                ],
+            )?;
+            Ok(Call::GateStop {
+                gate_id,
+                req: GateStopRequest { note: a.note },
+            })
+        }
+        other => Err(format!(
+            "action must be list, release, mask or stop, not {other:?}."
+        )),
+    }
+}
+
 // ---- running a call -------------------------------------------------------------------------
 
 /// The answer of `who`: `me`, `who` and the channel list in one.
@@ -1209,7 +1397,7 @@ async fn run(state: &AppState, caller: &Caller, call: Call) -> ApiResult<Value> 
         Call::Who { query } => {
             let (me, who, listed) = tokio::try_join!(
                 ops::people::me(state, caller),
-                ops::people::who(state, query),
+                ops::people::who_scoped(state, caller.partner_org_id, query),
                 ops::channels::list(state, caller),
             )?;
             success(&WhoAnswer {
@@ -1289,6 +1477,18 @@ async fn run(state: &AppState, caller: &Caller, call: Call) -> ApiResult<Value> 
                 key_id: id,
                 revoked: true,
             })
+        }
+        Call::GateList { query } => {
+            success(&ops::partners::list_queue(state, caller, query).await?)
+        }
+        Call::GateRelease { gate_id, req } => {
+            success(&ops::partners::release_item(state, caller, gate_id, req).await?)
+        }
+        Call::GateMask { gate_id, req } => {
+            success(&ops::partners::mask_item(state, caller, gate_id, req).await?)
+        }
+        Call::GateStop { gate_id, req } => {
+            success(&ops::partners::stop_item(state, caller, gate_id, req).await?)
         }
     })
 }
@@ -1379,6 +1579,12 @@ mod tests {
                 }),
                 json!({ "action": "revoke_key", "handle": "johan-codex", "key_id": 12 }),
             ],
+            "gate" => vec![
+                json!({ "action": "list", "partner": "acme", "status": "pending", "limit": 20 }),
+                json!({ "action": "release", "gate_id": 7, "note": "approved" }),
+                json!({ "action": "mask", "gate_id": 7, "text": "sanitized", "note": "masked detail" }),
+                json!({ "action": "stop", "gate_id": 7, "note": "internal only" }),
+            ],
             other => panic!("no examples for {other}"),
         }
     }
@@ -1391,13 +1597,13 @@ mod tests {
     }
 
     #[test]
-    fn there_are_the_twelve_tools_of_spec_md() {
+    fn there_are_the_thirteen_tools_of_spec_md() {
         let names: Vec<&str> = TOOLS.iter().map(|t| t.name).collect();
         assert_eq!(
             names,
             [
                 "who", "post", "read", "wait", "claim", "release", "done", "follow", "channel",
-                "skill", "route", "agent"
+                "skill", "route", "agent", "gate"
             ]
         );
     }

@@ -79,12 +79,29 @@ pub async fn create_person(
     }
     let mut tx = state.db.begin().await?;
     claim_handle(&mut tx, &req.handle).await?;
+    let partner_org_id = match req.partner_org.as_deref() {
+        Some(slug) => {
+            rules::no_nul(slug, "partner_org")?;
+            let id: Option<i64> =
+                sqlx::query_scalar("select id from partner_orgs where slug = $1")
+                    .bind(slug)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            Some(id.ok_or_else(|| {
+                ApiError::invalid(format!(
+                    "No partner organisation has the slug \"{slug}\"; create the partner first."
+                ))
+            })?)
+        }
+        None => None,
+    };
     let inserted: Result<i64, sqlx::Error> = sqlx::query_scalar(
-        "insert into persons (handle, name, email) values ($1, $2, $3) returning id",
+        "insert into persons (handle, name, email, partner_org_id) values ($1, $2, $3, $4) returning id",
     )
     .bind(&req.handle)
     .bind(&req.name)
     .bind(&req.email)
+    .bind(partner_org_id)
     .fetch_one(&mut *tx)
     .await;
     let person_id = match inserted {
@@ -105,7 +122,7 @@ pub async fn create_person(
         &mut tx,
         "person.create",
         &req.handle,
-        json!({ "name": req.name }),
+        json!({ "name": req.name, "partner_org": req.partner_org }),
     )
     .await?;
     tx.commit().await?;
@@ -114,6 +131,7 @@ pub async fn create_person(
             handle: req.handle,
             name: req.name,
             default_agent: None,
+            partner_org: req.partner_org,
             agents: Vec::new(),
         },
     })
@@ -656,13 +674,15 @@ pub async fn set_channel_member(
 ) -> ApiResult<()> {
     rules::no_nul(channel, "The channel name")?;
     rules::no_nul(agent, "The agent handle")?;
-    let channel_id: Option<i64> =
-        sqlx::query_scalar("select id from channels where name = $1 and kind = 'team'")
-            .bind(channel)
-            .fetch_optional(&state.db)
-            .await?;
-    let channel_id = channel_id
-        .ok_or_else(|| ApiError::not_found(format!("No team channel named \"{channel}\".")))?;
+    let channel_id: Option<i64> = sqlx::query_scalar(
+        "select id from channels where name = $1 and kind in ('team', 'partner')",
+    )
+    .bind(channel)
+    .fetch_optional(&state.db)
+    .await?;
+    let channel_id = channel_id.ok_or_else(|| {
+        ApiError::not_found(format!("No team or partner channel named \"{channel}\"."))
+    })?;
     let agent_id: Option<i64> =
         sqlx::query_scalar("select id from agents where handle = $1 and removed_at is null")
             .bind(agent)

@@ -585,6 +585,9 @@ pub fn message(id: i64, text: &str) -> Message {
         redacted: false,
         claim: None,
         why: vec![],
+        untrusted_external: false,
+        gate_status: None,
+        gate_id: None,
     }
 }
 

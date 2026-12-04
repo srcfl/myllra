@@ -159,6 +159,9 @@ pub fn head(m: &Message) -> String {
         time(&m.created_at)
     );
     let mut tail = Vec::new();
+    if m.untrusted_external {
+        tail.push("[untrusted_external]".to_owned());
+    }
     if let Some(id) = m.reply_to {
         tail.push(format!("reply to {id}"));
     }
@@ -396,6 +399,7 @@ pub fn channels(list: &[ChannelInfo]) -> String {
         let kind = match ch.kind {
             ChannelKind::Team => "team",
             ChannelKind::Own => "own",
+            ChannelKind::Partner => "partner",
             ChannelKind::Unknown => "other",
         };
         let mut line = format!("#{} {kind}", clean_line(&ch.name));
@@ -531,6 +535,9 @@ pub(crate) mod tests {
             redacted: false,
             claim: None,
             why: vec![],
+            untrusted_external: false,
+            gate_status: None,
+            gate_id: None,
         }
     }
 
@@ -685,6 +692,7 @@ pub(crate) mod tests {
                 handle: "fredrik".into(),
                 name: "Fredrik".into(),
                 default_agent: None,
+                partner_org: None,
                 agents: vec![AgentInfo {
                     handle: "fredrik-claude".into(),
                     name: "fredrik-claude".into(),
@@ -714,6 +722,7 @@ pub(crate) mod tests {
                 handle: "tobias".into(),
                 name: "Tobias".into(),
                 default_agent: None,
+                partner_org: None,
                 agents: vec![],
             },
         ];
@@ -734,6 +743,7 @@ pub(crate) mod tests {
                 last_message_id: Some(413),
                 last_message_at: Some(at(10, 6)),
                 restricted: false,
+                partner_org: None,
             },
             ChannelInfo {
                 name: "own-fredrik".into(),
@@ -743,6 +753,7 @@ pub(crate) mod tests {
                 last_message_id: None,
                 last_message_at: None,
                 restricted: false,
+                partner_org: None,
             },
         ];
         assert_eq!(

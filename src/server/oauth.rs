@@ -698,6 +698,8 @@ struct PersonLookup {
     name: String,
     own_channel_id: i64,
     own_channel: String,
+    partner_org_id: Option<i64>,
+    partner_org: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -718,8 +720,10 @@ async fn resolve_caller(
 ) -> ApiResult<Caller> {
     rules::no_nul(email, "email")?;
     let person: Option<PersonLookup> = sqlx::query_as(
-        "select p.id, p.handle, p.name, c.id as own_channel_id, c.name as own_channel
+        "select p.id, p.handle, p.name, c.id as own_channel_id, c.name as own_channel,
+                p.partner_org_id, po.slug as partner_org
            from persons p
+           left join partner_orgs po on po.id = p.partner_org_id
            join channels c on c.owner_id = p.id and c.kind = 'own'
           where lower(p.email) = lower($1) and p.removed_at is null",
     )
@@ -775,6 +779,8 @@ async fn resolve_caller(
         key_id: 0,
         session: session.to_owned(),
         scopes,
+        partner_org_id: person.partner_org_id,
+        partner_org: person.partner_org,
     })
 }
 

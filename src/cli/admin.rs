@@ -34,6 +34,7 @@ pub(crate) async fn run(global: &Global, env: Env<'_>, command: AdminCommand) ->
                 handle,
                 name,
                 email: non_empty(email),
+                partner_org: None,
             };
             let reply = client.admin_create_person(&request).await;
             show_reply(global, reply, |r| {

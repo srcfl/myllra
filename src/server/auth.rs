@@ -64,6 +64,9 @@ pub struct Caller {
     pub key_id: i64,
     pub session: String,
     pub scopes: Vec<String>,
+    /// `None` for the host org; `Some(...)` when this agent's owner belongs to a partner org.
+    pub partner_org_id: Option<i64>,
+    pub partner_org: Option<String>,
 }
 
 impl Caller {
@@ -92,6 +95,8 @@ struct OAuthTokenCallerRow {
     own_channel: String,
     agent_scopes: Vec<String>,
     token_scopes: serde_json::Value,
+    partner_org_id: Option<i64>,
+    partner_org: Option<String>,
 }
 
 /// Extracts the caller's IP address for auth-failure rate limiting. Only honors
@@ -171,6 +176,8 @@ struct CallerRow {
     own_channel_id: i64,
     own_channel: String,
     scopes: Vec<String>,
+    partner_org_id: Option<i64>,
+    partner_org: Option<String>,
 }
 
 /// Authenticates using a static `myller_sk_` agent key, a brokered `myller_oa_` OAuth access
@@ -210,10 +217,12 @@ pub async fn caller_for_oauth_access(
         "select a.id as agent_id, a.handle, a.name, a.kind,
                 p.id as owner_id, p.handle as owner_handle, p.name as owner_name,
                 c.id as own_channel_id, c.name as own_channel,
-                a.scopes as agent_scopes, t.scopes as token_scopes
+                a.scopes as agent_scopes, t.scopes as token_scopes,
+                p.partner_org_id, po.slug as partner_org
            from oauth_tokens t
            join agents a on a.id = t.agent_id
            join persons p on p.id = t.person_id
+           left join partner_orgs po on po.id = p.partner_org_id
            join channels c on c.owner_id = p.id and c.kind = 'own'
           where t.access_hash = $1
             and t.revoked_at is null
@@ -248,6 +257,8 @@ pub async fn caller_for_oauth_access(
         key_id: 0,
         session: session.to_owned(),
         scopes,
+        partner_org_id: row.partner_org_id,
+        partner_org: row.partner_org,
     })
 }
 
@@ -268,10 +279,12 @@ pub async fn caller_for_key(
     let row: Option<CallerRow> = sqlx::query_as(
         "select k.id as key_id, a.id as agent_id, a.handle, a.name, a.kind,
                 p.id as owner_id, p.handle as owner_handle, p.name as owner_name,
-                c.id as own_channel_id, c.name as own_channel, a.scopes
+                c.id as own_channel_id, c.name as own_channel, a.scopes,
+                p.partner_org_id, po.slug as partner_org
            from agent_keys k
            join agents a on a.id = k.agent_id
            join persons p on p.id = a.owner_id
+           left join partner_orgs po on po.id = p.partner_org_id
            join channels c on c.owner_id = p.id and c.kind = 'own'
           where k.hash = $1
             and k.revoked_at is null
@@ -301,6 +314,8 @@ pub async fn caller_for_key(
         key_id: row.key_id,
         session: session.to_owned(),
         scopes: row.scopes,
+        partner_org_id: row.partner_org_id,
+        partner_org: row.partner_org,
     })
 }
 
