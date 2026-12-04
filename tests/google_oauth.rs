@@ -977,3 +977,182 @@ async fn admin_merge_person_moves_agents_email_sessions_and_sets_default() {
     assert_eq!(who.persons.len(), 1);
     assert_eq!(who.persons[0].handle, "dana");
 }
+
+#[tokio::test]
+async fn google_oauth_cli_callback_supports_headless_remote_pkce_and_escapes_html() {
+    let google = MockGoogle::start().await;
+    let srv = TestServer::start_with_config(|cfg| {
+        cfg.google_client_id = Some("google-cli-cb-1".into());
+        cfg.google_client_secret = Some("google-cli-cb-secret".into());
+        cfg.google_allowed_domains = vec!["sourceful.energy".into()];
+        cfg.google_auto_provision = true;
+        cfg.google_issuer_url = google.issuer.clone();
+        cfg.google_auth_url = google.auth_url.clone();
+        cfg.google_token_url = google.token_url.clone();
+        cfg.google_jwks_url = google.jwks_url.clone();
+    })
+    .await;
+
+    let auth_meta = srv
+        .anon()
+        .get("/.well-known/oauth-authorization-server")
+        .await
+        .expect(200)
+        .body;
+    let expected_cli_cb = format!("{PUBLIC_URL}/oauth/cli-callback");
+    assert_eq!(auth_meta["cli_callback_endpoint"], json!(expected_cli_cb));
+
+    // Direct /oauth/cli-callback validation and HTML escaping.
+    let http = no_redirect_client();
+    let missing = http
+        .get(format!("{}/oauth/cli-callback", srv.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::BAD_REQUEST);
+
+    let err_cb = http
+        .get(format!("{}/oauth/cli-callback", srv.url))
+        .query(&[
+            ("error", "access_denied"),
+            ("error_description", "<script>alert(1)</script>"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(err_cb.status(), StatusCode::BAD_REQUEST);
+    let err_html = err_cb.text().await.unwrap();
+    assert!(!err_html.contains("<script>alert(1)</script>"));
+    assert!(err_html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+
+    let bad_chars = http
+        .get(format!("{}/oauth/cli-callback", srv.url))
+        .query(&[("code", "abc\ndef"), ("state", "s1")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_chars.status(), StatusCode::BAD_REQUEST);
+
+    let xss_code = http
+        .get(format!("{}/oauth/cli-callback", srv.url))
+        .query(&[("code", "c<script>"), ("state", "s>\"'")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(xss_code.status(), StatusCode::OK);
+    assert_eq!(
+        xss_code
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+    let xss_html = xss_code.text().await.unwrap();
+    assert!(!xss_html.contains("c<script>"));
+    assert!(xss_html.contains("c&lt;script&gt;#s&gt;&quot;&#39;"));
+
+    // End-to-end headless PKCE using cli_callback_endpoint as redirect_uri.
+    let reg = srv
+        .anon()
+        .post(
+            "/oauth/register",
+            json!({ "client_name": "myller-cli", "redirect_uris": [&expected_cli_cb] }),
+        )
+        .await
+        .expect(201)
+        .body;
+    let client_id = reg["client_id"].as_str().unwrap().to_owned();
+
+    let verifier = "remote-verifier-".to_string() + &"r".repeat(32);
+    let challenge = pkce_challenge(&verifier);
+    let client_state = "remote-state-123";
+    let auth_resp = http
+        .get(format!("{}/oauth/authorize", srv.url))
+        .query(&[
+            ("response_type", "code"),
+            ("client_id", client_id.as_str()),
+            ("redirect_uri", expected_cli_cb.as_str()),
+            ("code_challenge", challenge.as_str()),
+            ("code_challenge_method", "S256"),
+            ("state", client_state),
+            ("scope", "read write"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(auth_resp.status(), StatusCode::FOUND);
+    let google_loc = auth_resp
+        .headers()
+        .get(header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    let flow_state = extract_query_param(google_loc, "state").unwrap();
+    let nonce = extract_query_param(google_loc, "nonce").unwrap();
+
+    let now = chrono::Utc::now().timestamp();
+    google.register_code(
+        "g-code-remote-cli",
+        google.sign_id_token(json!({
+            "iss": google.issuer,
+            "aud": "google-cli-cb-1",
+            "nonce": nonce,
+            "iat": now,
+            "exp": now + 300,
+            "email": "eve@sourceful.energy",
+            "email_verified": true,
+            "name": "Eve Remote",
+        })),
+    );
+
+    let cb = http
+        .get(format!("{}/oauth/callback", srv.url))
+        .query(&[("code", "g-code-remote-cli"), ("state", &flow_state)])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cb.status(), StatusCode::FOUND);
+    let client_redir = cb
+        .headers()
+        .get(header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(client_redir.starts_with(&expected_cli_cb));
+    assert_eq!(
+        extract_query_param(client_redir, "state").as_deref(),
+        Some(client_state)
+    );
+    let myller_code = extract_query_param(client_redir, "code").unwrap();
+
+    let copy_page = http
+        .get(format!("{}/oauth/cli-callback", srv.url))
+        .query(&[("code", myller_code.as_str()), ("state", client_state)])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(copy_page.status(), StatusCode::OK);
+    let copy_html = copy_page.text().await.unwrap();
+    assert!(copy_html.contains(&format!("{myller_code}#{client_state}")));
+
+    let tok_resp = http
+        .post(format!("{}/oauth/token", srv.url))
+        .form(&[
+            ("grant_type", "authorization_code"),
+            ("code", myller_code.as_str()),
+            ("client_id", client_id.as_str()),
+            ("redirect_uri", expected_cli_cb.as_str()),
+            ("code_verifier", verifier.as_str()),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(tok_resp.status(), StatusCode::OK);
+    let tok_json: Value = tok_resp.json().await.unwrap();
+    assert!(
+        tok_json["access_token"]
+            .as_str()
+            .unwrap()
+            .starts_with("myller_oa_")
+    );
+}

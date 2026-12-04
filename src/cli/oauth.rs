@@ -1,7 +1,8 @@
 //! Browser OAuth 2.1 PKCE login (`myller login --oauth`) using RFC 8414 metadata discovery,
-//! RFC 7591 dynamic client registration, and an ephemeral loopback callback listener.
+//! RFC 7591 dynamic client registration, and either a local loopback callback listener or a
+//! hosted remote/SSH copy-code callback.
 
-use std::io::ErrorKind;
+use std::io::{ErrorKind, IsTerminal, Write};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -14,7 +15,7 @@ use reqwest::header::USER_AGENT;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::Instant;
 use zeroize::Zeroizing;
@@ -35,7 +36,17 @@ struct AuthServerMetadata {
     #[serde(default)]
     registration_endpoint: Option<String>,
     #[serde(default)]
+    cli_callback_endpoint: Option<String>,
+    #[serde(default)]
     code_challenge_methods_supported: Vec<String>,
+}
+
+/// How `myller login --oauth` collects the authorization code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LoginMode {
+    Auto,
+    Local,
+    Remote,
 }
 
 #[derive(Debug, Serialize)]
@@ -69,7 +80,7 @@ pub(crate) struct OAuthTokens {
 }
 
 /// Runs the browser OAuth 2.1 PKCE flow against `server_url` and returns the issued tokens.
-pub(crate) async fn login(server_url: &str, no_browser: bool) -> Result<OAuthTokens> {
+pub(crate) async fn login(server_url: &str, mode: LoginMode) -> Result<OAuthTokens> {
     crate::crypto::init_pqc_tls();
     let base = parse_base_url(server_url)?;
     let http = reqwest::Client::builder()
@@ -91,40 +102,77 @@ pub(crate) async fn login(server_url: &str, no_browser: bool) -> Result<OAuthTok
         return Err(Fail("OAuth server does not support PKCE S256".into()));
     }
 
-    let listener = TcpListener::bind("127.0.0.1:0").await.map_err(|err| {
-        Fail(format!(
-            "could not bind local OAuth callback listener: {err}"
-        ))
-    })?;
-    let port = listener
-        .local_addr()
-        .map_err(|err| Fail(format!("could not read local OAuth callback port: {err}")))?
-        .port();
-    let redirect_uri = format!("http://127.0.0.1:{port}/callback");
-
-    let client_id = register_client(&http, registration_endpoint, &redirect_uri).await?;
+    let is_tty = std::io::stdin().is_terminal();
+    let remote = choose_login_mode(mode, is_tty, is_ssh_session()).await?;
 
     let code_verifier = random_base64url(48)?;
     let code_challenge = s256_challenge(&code_verifier);
     let state = random_base64url(24)?;
-
     let resource = base.as_str().trim_end_matches('/');
-    let auth_url = build_authorize_url(
-        &meta.authorization_endpoint,
-        &client_id,
-        &redirect_uri,
-        &code_challenge,
-        &state,
-        resource,
-    )?;
 
-    note("Open this URL in your browser to sign in:");
-    note(auth_url.as_str());
-    if !no_browser {
+    let (redirect_uri, client_id, code) = if remote {
+        if let Some(cli_callback) = meta.cli_callback_endpoint.as_deref() {
+            parse_endpoint_url(cli_callback, "cli_callback_endpoint")?;
+            let redirect_uri = cli_callback.to_owned();
+            let client_id = register_client(&http, registration_endpoint, &redirect_uri).await?;
+            let auth_url = build_authorize_url(
+                &meta.authorization_endpoint,
+                &client_id,
+                &redirect_uri,
+                &code_challenge,
+                &state,
+                resource,
+            )?;
+
+            note("Open this URL in your browser (on any device) to sign in:");
+            note(auth_url.as_str());
+            note(
+                "After approving, copy the one-time code (or full redirect URL) and paste it here, then press Enter:",
+            );
+            let code = read_pasted_code(&state, CALLBACK_TIMEOUT).await?;
+            (redirect_uri, client_id, code)
+        } else {
+            let (listener, redirect_uri) = bind_loopback_listener().await?;
+            let client_id = register_client(&http, registration_endpoint, &redirect_uri).await?;
+            let auth_url = build_authorize_url(
+                &meta.authorization_endpoint,
+                &client_id,
+                &redirect_uri,
+                &code_challenge,
+                &state,
+                resource,
+            )?;
+
+            note("Open this URL in your browser to sign in:");
+            note(auth_url.as_str());
+            if is_tty {
+                note(
+                    "If your browser is on another machine, paste the failed callback URL here and press Enter:",
+                );
+            }
+            let code =
+                wait_for_local_or_pasted(&listener, &state, CALLBACK_TIMEOUT, is_tty).await?;
+            (redirect_uri, client_id, code)
+        }
+    } else {
+        let (listener, redirect_uri) = bind_loopback_listener().await?;
+        let client_id = register_client(&http, registration_endpoint, &redirect_uri).await?;
+        let auth_url = build_authorize_url(
+            &meta.authorization_endpoint,
+            &client_id,
+            &redirect_uri,
+            &code_challenge,
+            &state,
+            resource,
+        )?;
+
+        note("Open this URL in your browser to sign in:");
+        note(auth_url.as_str());
         open_browser(auth_url.as_str());
-    }
+        let code = wait_for_local_or_pasted(&listener, &state, CALLBACK_TIMEOUT, is_tty).await?;
+        (redirect_uri, client_id, code)
+    };
 
-    let code = wait_for_callback(&listener, &state, CALLBACK_TIMEOUT).await?;
     exchange_code(
         &http,
         &meta.token_endpoint,
@@ -134,6 +182,76 @@ pub(crate) async fn login(server_url: &str, no_browser: bool) -> Result<OAuthTok
         &code_verifier,
     )
     .await
+}
+
+async fn bind_loopback_listener() -> Result<(TcpListener, String)> {
+    let listener = TcpListener::bind("127.0.0.1:0").await.map_err(|err| {
+        Fail(format!(
+            "could not bind local OAuth callback listener: {err}"
+        ))
+    })?;
+    let port = listener
+        .local_addr()
+        .map_err(|err| Fail(format!("could not read local OAuth callback port: {err}")))?
+        .port();
+    Ok((listener, format!("http://127.0.0.1:{port}/callback")))
+}
+
+fn is_ssh_session() -> bool {
+    ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
+        .into_iter()
+        .any(|var| std::env::var_os(var).is_some_and(|v| !v.is_empty()))
+}
+
+fn parse_mode_choice(input: &str, default_remote: bool) -> Option<bool> {
+    match input.trim().to_ascii_lowercase().as_str() {
+        "" => Some(default_remote),
+        "1" | "local" | "l" => Some(false),
+        "2" | "remote" | "r" | "ssh" => Some(true),
+        _ => None,
+    }
+}
+
+async fn choose_login_mode(mode: LoginMode, is_tty: bool, is_ssh: bool) -> Result<bool> {
+    match mode {
+        LoginMode::Remote => return Ok(true),
+        LoginMode::Local => return Ok(false),
+        LoginMode::Auto if !is_tty => return Ok(is_ssh),
+        LoginMode::Auto => {}
+    }
+
+    let local_tag = if !is_ssh { " [default]" } else { "" };
+    let remote_tag = if is_ssh { " [default]" } else { "" };
+    let default_num = if is_ssh { "2" } else { "1" };
+
+    note("How would you like to sign in?");
+    note(&format!(
+        "  1) Local browser (automatic callback on 127.0.0.1){local_tag}"
+    ));
+    note(&format!(
+        "  2) Remote / SSH (open link on another device and paste code back here){remote_tag}"
+    ));
+
+    let mut reader = BufReader::new(tokio::io::stdin());
+    loop {
+        {
+            let mut stderr = std::io::stderr().lock();
+            let _ = write!(stderr, "Choose [1/2] (Enter for {default_num}): ");
+            let _ = stderr.flush();
+        }
+        let mut line = String::new();
+        let n = reader
+            .read_line(&mut line)
+            .await
+            .map_err(|err| Fail(format!("could not read login mode choice: {err}")))?;
+        if n == 0 {
+            return Err(Fail("OAuth sign-in cancelled".into()));
+        }
+        if let Some(remote) = parse_mode_choice(&line, is_ssh) {
+            return Ok(remote);
+        }
+        note("Please enter 1 or 2.");
+    }
 }
 
 fn parse_base_url(raw: &str) -> Result<Url> {
@@ -342,6 +460,136 @@ fn open_browser(url: &str) {
         .spawn();
 }
 
+enum CallbackQueryError {
+    OAuth(String),
+    StateMismatch,
+    MissingCode,
+}
+
+impl CallbackQueryError {
+    fn html_detail(&self) -> &str {
+        match self {
+            Self::OAuth(detail) => detail,
+            Self::StateMismatch => "OAuth state mismatch. Please retry from your terminal.",
+            Self::MissingCode => "Missing authorization code in callback.",
+        }
+    }
+
+    fn into_fail(self) -> Fail {
+        match self {
+            Self::OAuth(detail) => Fail(format!(
+                "OAuth sign-in failed: {}",
+                render::clean_line(&detail)
+            )),
+            Self::StateMismatch => Fail("OAuth state mismatch; please retry login".into()),
+            Self::MissingCode => {
+                Fail("OAuth callback did not include an authorization code".into())
+            }
+        }
+    }
+}
+
+fn extract_callback_params(
+    parsed: &Url,
+    expected_state: &str,
+) -> std::result::Result<String, CallbackQueryError> {
+    let mut code = None;
+    let mut state = None;
+    let mut error = None;
+    let mut error_description = None;
+    for (k, v) in parsed.query_pairs() {
+        match k.as_ref() {
+            "code" => code = Some(v.into_owned()),
+            "state" => state = Some(v.into_owned()),
+            "error" => error = Some(v.into_owned()),
+            "error_description" => error_description = Some(v.into_owned()),
+            _ => {}
+        }
+    }
+
+    if let Some(err) = error {
+        let detail = error_description.filter(|d| !d.is_empty()).unwrap_or(err);
+        return Err(CallbackQueryError::OAuth(detail));
+    }
+
+    let state_ok = state
+        .as_deref()
+        .is_some_and(|s| bool::from(s.as_bytes().ct_eq(expected_state.as_bytes())));
+    if !state_ok {
+        return Err(CallbackQueryError::StateMismatch);
+    }
+
+    code.filter(|c| !c.is_empty())
+        .ok_or(CallbackQueryError::MissingCode)
+}
+
+fn parse_pasted_callback(raw: &str, expected_state: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(Fail("empty sign-in code".into()));
+    }
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        let url = Url::parse(trimmed).map_err(|_| Fail("invalid callback URL pasted".into()))?;
+        return extract_callback_params(&url, expected_state)
+            .map_err(CallbackQueryError::into_fail);
+    }
+    if let Some((code, state)) = trimmed.split_once('#') {
+        let code = code.trim();
+        let state = state.trim();
+        if code.is_empty() || code.chars().any(char::is_whitespace) {
+            return Err(Fail("invalid sign-in code format".into()));
+        }
+        if !bool::from(state.as_bytes().ct_eq(expected_state.as_bytes())) {
+            return Err(Fail("OAuth state mismatch; please retry login".into()));
+        }
+        return Ok(code.to_owned());
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_whitespace() || matches!(c, '?' | '&' | '/'))
+    {
+        return Err(Fail(
+            "invalid sign-in code; paste the code or full callback URL".into(),
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+async fn read_pasted_code(expected_state: &str, timeout: Duration) -> Result<String> {
+    let deadline = Instant::now() + timeout;
+    let mut reader = BufReader::new(tokio::io::stdin());
+    loop {
+        let mut line = String::new();
+        let Ok(read_res) = tokio::time::timeout_at(deadline, reader.read_line(&mut line)).await
+        else {
+            return Err(Fail("timed out waiting for pasted OAuth code".into()));
+        };
+        let n = read_res.map_err(|err| Fail(format!("could not read pasted OAuth code: {err}")))?;
+        if n == 0 {
+            return Err(Fail("stdin closed before an OAuth code was pasted".into()));
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        return parse_pasted_callback(&line, expected_state);
+    }
+}
+
+async fn wait_for_local_or_pasted(
+    listener: &TcpListener,
+    expected_state: &str,
+    timeout: Duration,
+    is_tty: bool,
+) -> Result<String> {
+    if !is_tty {
+        return wait_for_callback(listener, expected_state, timeout).await;
+    }
+    tokio::select! {
+        res = wait_for_callback(listener, expected_state, timeout) => res,
+        res = read_pasted_code(expected_state, timeout) => res,
+    }
+}
+
 async fn wait_for_callback(
     listener: &TcpListener,
     expected_state: &str,
@@ -399,69 +647,18 @@ async fn wait_for_callback(
             continue;
         }
 
-        let mut code = None;
-        let mut state = None;
-        let mut error = None;
-        let mut error_description = None;
-        for (k, v) in parsed.query_pairs() {
-            match k.as_ref() {
-                "code" => code = Some(v.into_owned()),
-                "state" => state = Some(v.into_owned()),
-                "error" => error = Some(v.into_owned()),
-                "error_description" => error_description = Some(v.into_owned()),
-                _ => {}
+        let code = match extract_callback_params(&parsed, expected_state) {
+            Ok(code) => code,
+            Err(err) => {
+                let _ = write_http_response(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    &html_page("Myller sign-in failed", err.html_detail()),
+                )
+                .await;
+                return Err(err.into_fail());
             }
-        }
-
-        if let Some(err) = error {
-            let detail = error_description
-                .as_deref()
-                .filter(|d| !d.is_empty())
-                .unwrap_or(&err);
-            let _ = write_http_response(
-                &mut stream,
-                400,
-                "Bad Request",
-                &html_page("Myller sign-in failed", detail),
-            )
-            .await;
-            return Err(Fail(format!(
-                "OAuth sign-in failed: {}",
-                render::clean_line(detail)
-            )));
-        }
-
-        let state_ok = state
-            .as_deref()
-            .is_some_and(|s| bool::from(s.as_bytes().ct_eq(expected_state.as_bytes())));
-        if !state_ok {
-            let _ = write_http_response(
-                &mut stream,
-                400,
-                "Bad Request",
-                &html_page(
-                    "Myller sign-in failed",
-                    "OAuth state mismatch. Please retry from your terminal.",
-                ),
-            )
-            .await;
-            return Err(Fail("OAuth state mismatch; please retry login".into()));
-        }
-
-        let Some(code) = code.filter(|c| !c.is_empty()) else {
-            let _ = write_http_response(
-                &mut stream,
-                400,
-                "Bad Request",
-                &html_page(
-                    "Myller sign-in failed",
-                    "Missing authorization code in callback.",
-                ),
-            )
-            .await;
-            return Err(Fail(
-                "OAuth callback did not include an authorization code".into(),
-            ));
         };
 
         let _ = write_http_response(
@@ -662,5 +859,61 @@ mod tests {
             .unwrap_err();
         assert!(err.0.contains("User cancelled"), "{}", err.0);
         client.await.unwrap();
+    }
+
+    #[test]
+    fn parse_mode_choice_handles_defaults_and_aliases() {
+        assert_eq!(parse_mode_choice("", false), Some(false));
+        assert_eq!(parse_mode_choice("", true), Some(true));
+        assert_eq!(parse_mode_choice("1", true), Some(false));
+        assert_eq!(parse_mode_choice("LOCAL", true), Some(false));
+        assert_eq!(parse_mode_choice("l", true), Some(false));
+        assert_eq!(parse_mode_choice("2", false), Some(true));
+        assert_eq!(parse_mode_choice("remote", false), Some(true));
+        assert_eq!(parse_mode_choice("SSH", false), Some(true));
+        assert_eq!(parse_mode_choice("r", false), Some(true));
+        assert_eq!(parse_mode_choice("3", false), None);
+        assert_eq!(parse_mode_choice("foo", true), None);
+    }
+
+    #[test]
+    fn parse_pasted_callback_handles_code_state_url_and_bare_code() {
+        assert_eq!(
+            parse_pasted_callback("my-code#expected-state\n", "expected-state").unwrap(),
+            "my-code"
+        );
+        let err = parse_pasted_callback("my-code#wrong-state", "expected-state").unwrap_err();
+        assert!(err.0.contains("state mismatch"), "{}", err.0);
+
+        assert_eq!(
+            parse_pasted_callback(
+                "https://myller.example.com/oauth/cli-callback?code=cb-1&state=expected-state",
+                "expected-state"
+            )
+            .unwrap(),
+            "cb-1"
+        );
+        assert_eq!(
+            parse_pasted_callback(
+                "http://127.0.0.1:54321/callback?code=cb-2&state=expected-state",
+                "expected-state"
+            )
+            .unwrap(),
+            "cb-2"
+        );
+        let err = parse_pasted_callback(
+            "http://127.0.0.1:54321/callback?error=access_denied&error_description=User%20cancelled",
+            "expected-state",
+        )
+        .unwrap_err();
+        assert!(err.0.contains("User cancelled"), "{}", err.0);
+
+        assert_eq!(
+            parse_pasted_callback("bare-code-123", "expected-state").unwrap(),
+            "bare-code-123"
+        );
+        assert!(parse_pasted_callback("   ", "expected-state").is_err());
+        assert!(parse_pasted_callback("bad code with spaces", "expected-state").is_err());
+        assert!(parse_pasted_callback("bad?query=1", "expected-state").is_err());
     }
 }

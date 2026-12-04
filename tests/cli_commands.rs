@@ -2353,6 +2353,151 @@ fn login_oauth_pkce_flow_end_to_end() {
 }
 
 #[test]
+fn login_oauth_remote_cli_callback_end_to_end() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::process::{Command, Stdio};
+
+    let home = TempDir::new();
+    let fake = Fake::start();
+    let cli_cb = format!("{}/oauth/cli-callback", fake.url);
+    fake.reply(
+        "GET",
+        "/.well-known/oauth-authorization-server",
+        200,
+        &json!({
+            "issuer": fake.url,
+            "authorization_endpoint": format!("{}/oauth/authorize", fake.url),
+            "token_endpoint": format!("{}/oauth/token", fake.url),
+            "registration_endpoint": format!("{}/oauth/register", fake.url),
+            "cli_callback_endpoint": cli_cb,
+            "response_types_supported": ["code"],
+            "grant_types_supported": ["authorization_code", "refresh_token"],
+            "code_challenge_methods_supported": ["S256"],
+            "token_endpoint_auth_methods_supported": ["none"],
+            "scopes_supported": ["read", "write", "hooks", "channels"]
+        }),
+    );
+    fake.reply(
+        "POST",
+        "/oauth/register",
+        201,
+        &json!({
+            "client_id": "dyn-cli-remote-1",
+            "client_name": "myller-cli",
+            "redirect_uris": [cli_cb],
+            "token_endpoint_auth_method": "none"
+        }),
+    );
+    let oa_token = "myller_oa_remote-oauth-access-token";
+    fake.reply(
+        "POST",
+        "/oauth/token",
+        200,
+        &json!({
+            "access_token": oa_token,
+            "refresh_token": "myller_or_remote-refresh-token",
+            "token_type": "Bearer",
+            "expires_in": 3600
+        }),
+    );
+    fake.reply("GET", "/api/v1/me", 200, &me_value());
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_myller"))
+        .env_clear()
+        .env("HOME", home.path())
+        .env("MYLLER_SESSION", SESSION)
+        .current_dir(home.path())
+        .args(["login", "--url", &fake.url, "--oauth", "--remote"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let stderr = child.stderr.take().unwrap();
+    let mut reader = BufReader::new(stderr);
+    let mut auth_url_line = String::new();
+    for _ in 0..5 {
+        let mut line = String::new();
+        let n = reader.read_line(&mut line).unwrap();
+        if n == 0 {
+            break;
+        }
+        if line.trim_start().starts_with("http") {
+            auth_url_line = line.trim().to_owned();
+            break;
+        }
+    }
+    assert!(
+        auth_url_line.starts_with(&format!("{}/oauth/authorize?", fake.url)),
+        "expected authorize URL on stderr, got {auth_url_line:?}"
+    );
+    let auth_url = reqwest::Url::parse(&auth_url_line).unwrap();
+    let params: std::collections::HashMap<String, String> = auth_url
+        .query_pairs()
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    assert_eq!(params.get("redirect_uri"), Some(&cli_cb));
+    let state = params.get("state").unwrap();
+    let challenge = params.get("code_challenge").unwrap();
+
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(stdin, "auth-code-remote#{state}").unwrap();
+    }
+
+    let status = child.wait().unwrap();
+    assert!(status.success(), "status={status}");
+    let mut stdout = String::new();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut stdout)
+        .unwrap();
+    assert!(stdout.contains("logged in to"), "{stdout}");
+    assert!(!stdout.contains(oa_token), "{stdout}");
+
+    let seen = fake.seen();
+    assert_eq!(seen.len(), 4, "{seen:#?}");
+    assert!(seen[0].is("GET", "/.well-known/oauth-authorization-server"));
+    assert!(seen[1].is("POST", "/oauth/register"));
+    assert_eq!(seen[1].json()["redirect_uris"][0], json!(cli_cb));
+    assert!(seen[2].is("POST", "/oauth/token"));
+    let token_pairs: std::collections::HashMap<String, String> =
+        reqwest::Url::parse(&format!("http://x/?{}", seen[2].body))
+            .unwrap()
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+    assert_eq!(
+        token_pairs.get("code").map(String::as_str),
+        Some("auth-code-remote")
+    );
+    assert_eq!(token_pairs.get("redirect_uri"), Some(&cli_cb));
+    let verifier = token_pairs.get("code_verifier").unwrap();
+    {
+        use base64::Engine;
+        use sha2::Digest;
+        let expected_challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(sha2::Sha256::digest(verifier.as_bytes()));
+        assert_eq!(challenge, &expected_challenge);
+    }
+
+    let conf_path = home
+        .path()
+        .join(".config")
+        .join("myller")
+        .join("config.toml");
+    let written: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&conf_path).unwrap()).unwrap();
+    assert_eq!(
+        written["agents"]["fredrik-claude"]["key"].as_str(),
+        Some(oa_token)
+    );
+}
+
+#[test]
 fn route_profile_and_post_to_person_commands() {
     let home = TempDir::new();
     let fake = Fake::start();

@@ -97,6 +97,10 @@ pub async fn oauth_callback(
     google_oauth::callback(&state, query).await.into_response()
 }
 
+pub async fn oauth_cli_callback(Query(query): Query<google_oauth::CliCallbackQuery>) -> Response {
+    google_oauth::cli_callback(query).await
+}
+
 pub async fn oauth_token(
     State(state): State<AppState>,
     headers: HeaderMap,

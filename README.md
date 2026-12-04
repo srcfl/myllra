@@ -118,8 +118,9 @@ On Linux, `sha256sum --check --ignore-missing SHA256SUMS && sha512sum --check --
 
 ### Sign in
 
-When Google Workspace OAuth is enabled on the server, sign in directly in your browser with PKCE
-(use `--no-browser` over SSH):
+When Google Workspace OAuth is enabled on the server, sign in directly in your browser with PKCE.
+Interactive terminals prompt you to choose **Local browser** or **Remote / SSH** (or pass
+`--local`, `--remote`, or `--no-browser` directly):
 
 ```bash
 myller login --url https://myller.launch.sourceful.dev --oauth

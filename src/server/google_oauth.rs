@@ -107,6 +107,8 @@ pub struct AuthorizationServerMetadata {
     pub authorization_endpoint: String,
     pub token_endpoint: String,
     pub registration_endpoint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_callback_endpoint: Option<String>,
     pub response_types_supported: Vec<String>,
     pub grant_types_supported: Vec<String>,
     pub code_challenge_methods_supported: Vec<String>,
@@ -393,6 +395,7 @@ impl GoogleOAuthBroker {
             authorization_endpoint: format!("{}/oauth/authorize", self.cfg.public_url),
             token_endpoint: format!("{}/oauth/token", self.cfg.public_url),
             registration_endpoint: format!("{}/oauth/register", self.cfg.public_url),
+            cli_callback_endpoint: Some(format!("{}/oauth/cli-callback", self.cfg.public_url)),
             response_types_supported: vec!["code".into()],
             grant_types_supported: vec!["authorization_code".into(), "refresh_token".into()],
             code_challenge_methods_supported: vec!["S256".into()],
@@ -544,9 +547,10 @@ pub async fn register_client(
     state: &AppState,
     req: RegisterClientRequest,
 ) -> Result<Response, OAuthError> {
-    if state.google_oauth.is_none() {
+    let Some(broker) = state.google_oauth.as_ref() else {
         return Err(ApiError::not_found("Google OAuth broker is not enabled.").into());
-    }
+    };
+    let cli_callback = broker.authorization_server_metadata().cli_callback_endpoint;
     let client_name = match req.client_name {
         Some(name) => {
             let trimmed = name.trim();
@@ -599,7 +603,9 @@ pub async fn register_client(
         ));
     }
     for uri in &req.redirect_uris {
-        validate_redirect_uri(uri)?;
+        if cli_callback.as_deref() != Some(uri.as_str()) {
+            validate_redirect_uri(uri)?;
+        }
     }
 
     let suffix = tokens::random_label(18).map_err(|_| OAuthError::server_error("RNG failed."))?;
@@ -2695,6 +2701,110 @@ async fn render_portal_dashboard(
     );
 
     Ok(html_response(StatusCode::OK, html))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CliCallbackQuery {
+    #[serde(default)]
+    pub code: Option<String>,
+    #[serde(default)]
+    pub state: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub error_description: Option<String>,
+}
+
+/// Hosted copy-code callback (`GET /oauth/cli-callback`) for headless/SSH `myller login --oauth`
+/// flows where the user's browser runs on a different machine than the CLI.
+pub async fn cli_callback(query: CliCallbackQuery) -> Response {
+    if let Some(err) = query
+        .error
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let detail = query
+            .error_description
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|d| format!("{err}: {d}"))
+            .unwrap_or_else(|| err.to_owned());
+        let html = format!(
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+             <title>Myller CLI sign-in failed</title>{head_icons}<style>{css}</style></head>\
+             <body><div class=\"wrap\"><div class=\"card\"><h1>Sign-in failed</h1>\
+             <p class=\"warn\">{msg}</p>\
+             <p class=\"muted\">Return to your terminal and try <code>myller login --oauth</code> again.</p>\
+             </div></div></body></html>",
+            head_icons = super::landing::HEAD_ICON_TAGS,
+            css = PORTAL_CSS,
+            msg = escape_html(&detail),
+        );
+        return html_response(StatusCode::BAD_REQUEST, html);
+    }
+
+    let Some(code) = query
+        .code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        let html = format!(
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+             <title>Missing authorization code</title>{head_icons}<style>{css}</style></head>\
+             <body><div class=\"wrap\"><div class=\"card\"><h1>Missing authorization code</h1>\
+             <p class=\"warn\">No <code>code</code> query parameter was present in this callback.</p>\
+             </div></div></body></html>",
+            head_icons = super::landing::HEAD_ICON_TAGS,
+            css = PORTAL_CSS,
+        );
+        return html_response(StatusCode::BAD_REQUEST, html);
+    };
+
+    if code.len() > 512 || code.chars().any(char::is_control) {
+        let html = format!(
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+             <title>Invalid authorization code</title>{head_icons}<style>{css}</style></head>\
+             <body><div class=\"wrap\"><div class=\"card\"><h1>Invalid authorization code</h1>\
+             <p class=\"warn\">The authorization code contains invalid characters or is too long.</p>\
+             </div></div></body></html>",
+            head_icons = super::landing::HEAD_ICON_TAGS,
+            css = PORTAL_CSS,
+        );
+        return html_response(StatusCode::BAD_REQUEST, html);
+    }
+
+    let state = query
+        .state
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 512 && !s.chars().any(char::is_control));
+    let token_str = match state {
+        Some(s) => format!("{code}#{s}"),
+        None => code.to_owned(),
+    };
+    let escaped = escape_html(&token_str);
+    let html = format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+         <title>Myller CLI sign-in approved</title>{head_icons}<style>{css}\
+         .copy-box{{width:100%;padding:.75rem;border-radius:8px;border:1px solid var(--border);\
+         background:var(--code-bg);color:var(--fg);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;\
+         font-size:.95rem;resize:none;user-select:all;}}\
+         </style></head>\
+         <body><div class=\"wrap\">\
+         <div class=\"brand-head\">{brand_mark}<div><h1>Sign-in approved</h1>\
+         <p class=\"muted\">Copy this one-time code and paste it into your terminal:</p></div></div>\
+         <div class=\"card\">\
+         <textarea class=\"copy-box\" rows=\"2\" readonly aria-label=\"One-time sign-in code\">{escaped}</textarea>\
+         <p class=\"muted\" style=\"margin-top:.75rem\">You can close this tab after pasting the code into <code>myller login</code>.</p>\
+         </div></div></body></html>",
+        head_icons = super::landing::HEAD_ICON_TAGS,
+        brand_mark = super::landing::BRAND_MARK_SVG,
+        css = PORTAL_CSS,
+    );
+    html_response(StatusCode::OK, html)
 }
 
 fn escape_html(s: &str) -> String {

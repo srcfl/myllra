@@ -168,9 +168,12 @@ pub(crate) struct LoginArgs {
     /// Sign in via browser OAuth 2.1 PKCE (Google Workspace) instead of an API key
     #[arg(long, conflicts_with = "key")]
     oauth: bool,
-    /// Do not try to open a browser window automatically; print the URL only
-    #[arg(long, requires = "oauth")]
+    /// Use remote/SSH copy-code OAuth login instead of opening a local browser
+    #[arg(long, alias = "remote", requires = "oauth")]
     no_browser: bool,
+    /// Use local browser OAuth callback on 127.0.0.1 without prompting
+    #[arg(long, requires = "oauth", conflicts_with = "no_browser")]
+    local: bool,
 }
 
 #[derive(Debug, Subcommand)]

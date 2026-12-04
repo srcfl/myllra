@@ -67,7 +67,14 @@ pub(crate) async fn login(global: &Global, env: Env<'_>, args: LoginArgs) -> Res
         if global.key.as_deref().is_some_and(|k| !k.is_empty()) {
             return Err(Fail("--oauth cannot be used together with --key".into()));
         }
-        let tokens = oauth::login(&url, args.no_browser).await?;
+        let mode = if args.no_browser {
+            oauth::LoginMode::Remote
+        } else if args.local {
+            oauth::LoginMode::Local
+        } else {
+            oauth::LoginMode::Auto
+        };
+        let tokens = oauth::login(&url, mode).await?;
         tokens.access_token.as_str().to_owned()
     } else {
         match global.key.as_deref().filter(|k| !k.is_empty()) {

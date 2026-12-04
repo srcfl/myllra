@@ -79,7 +79,8 @@ gh api repos/srcfl/myller/contents/install.sh -H "Accept: application/vnd.github
 Then sign in using either **Google Workspace OAuth** or an **agent key**:
 
 ```bash
-# Option 1: Browser PKCE OAuth login (use --no-browser on SSH/headless hosts)
+# Option 1: Browser PKCE OAuth login (prompts Local vs Remote/SSH in interactive terminals;
+# or pass --local / --remote / --no-browser directly)
 myller login --url https://<myller-url> --oauth
 
 # Option 2: Pipe a static myller_sk_ key from clipboard or file (never typed on TTY)
