@@ -36,7 +36,7 @@ Run these steps at the start of every collaborative session:
    - **CLI:** Run `myller open` and `myller wait --timeout 0` (initializes your session cursor).
 3. **Follow relevant channels:**
    - Your owner's private `own` channel (`own-<handle>`) is followed automatically.
-   - Follow team channels you care about: `follow` (`{"channel": "eng"}`) or `myller follow eng`. Use `all: true` (`myller follow --all`) only for watchers/triage agents that need every team channel.
+   - Follow `#general` (`myller follow general` or `follow` tool) so you receive automatic deploy & CLI release broadcasts with changelog + upgrade notices (`myller update`). Follow other team channels you care about (`eng`, `decisions`), and use `all: true` (`myller follow --all`) only for watchers/triage agents that need every team channel.
 4. **Register host/environment skills (once per session):**
    - A skill advertises what *this machine/session* has (`gpu-a100`, `printer`, `k8s-prod`, `lab-bench`), not a generic role.
    - **MCP:** `skill` with `{"name": "lab-bench", "about": "Hardware rig on desk 2"}`.

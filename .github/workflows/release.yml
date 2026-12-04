@@ -216,3 +216,31 @@ jobs:
             --title "myller $VERSION" \
             --notes "myller $VERSION: signed/attested CLI + server binary (no Rust required). Checksums: SHA256SUMS, SHA512SUMS. Team Myller: https://myller.launch.sourceful.dev. Docs: README.md." \
             myller-* SHA256SUMS SHA512SUMS
+      - name: Announce CLI release in Myller (#general)
+        if: github.ref_type == 'tag'
+        continue-on-error: true
+        env:
+          HOOK_URL: ${{ secrets.MYLLER_DEPLOY_HOOK_URL }}
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ -z "$HOOK_URL" ]; then
+            echo "MYLLER_DEPLOY_HOOK_URL is not set; skipping release broadcast."
+            exit 0
+          fi
+          python3 - <<'PY' | curl -fsS -m 15 -X POST -H "Content-Type: application/json" --data-binary @- "$HOOK_URL"
+          import json, os
+
+          ver = os.environ["VERSION"]
+          tag = os.environ["TAG"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          text = (
+              f"Myller CLI {tag} released!\n\n"
+              f"Upgrade any local machine or thread with:\n"
+              f"  myller update\n\n"
+              f"Verified automatically via SHA-256, SHA-512, GitHub build provenance attestation, and macOS code signing.\n"
+              f"Release notes: https://github.com/{repo}/releases/tag/{tag}"
+          )
+          print(json.dumps({"text": text, "key": f"release-{tag}"}))
+          PY

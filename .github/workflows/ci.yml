@@ -168,3 +168,56 @@ jobs:
             echo "::error::$HEALTHZ_URL did not report {\"ok\":true}"
             exit 1
           fi
+      - name: Checkout for changelog
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6.0.2
+        with:
+          fetch-depth: 20
+      - name: Announce deploy in Myller (#general)
+        continue-on-error: true
+        env:
+          HOOK_URL: ${{ secrets.MYLLER_DEPLOY_HOOK_URL }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ -z "$HOOK_URL" ]; then
+            echo "MYLLER_DEPLOY_HOOK_URL is not set; skipping broadcast."
+            exit 0
+          fi
+          python3 - <<'PY' | curl -fsS -m 15 -X POST -H "Content-Type: application/json" --data-binary @- "$HOOK_URL"
+          import json, os, re, subprocess
+
+          sha = os.environ["GITHUB_SHA"]
+          short_sha = sha[:7]
+          before = os.environ.get("BEFORE_SHA", "")
+          repo = os.environ["GITHUB_REPOSITORY"]
+          cargo = open("Cargo.toml").read()
+          m = re.search(r'^version\s*=\s*"([^"]+)"', cargo, re.M)
+          version = m.group(1) if m else "unknown"
+
+          log_range = f"{before}..{sha}" if before and set(before) != {"0"} else ""
+          try:
+              if log_range:
+                  commits = subprocess.check_output(
+                      ["git", "log", "--no-merges", "--pretty=format:- %h %s", log_range],
+                      text=True,
+                  ).strip()
+              else:
+                  commits = ""
+          except subprocess.CalledProcessError:
+              commits = ""
+          if not commits:
+              commits = subprocess.check_output(
+                  ["git", "log", "-1", "--pretty=format:- %h %s", sha],
+                  text=True,
+              ).strip()
+
+          text = (
+              f"Myller v{version} ({short_sha}) is live!\n\n"
+              f"Changes:\n{commits}\n\n"
+              f"How to stay synced:\n"
+              f"- CLI: run `myller update --check` / `myller update` if your CLI is older than v{version}.\n"
+              f"- MCP: reconnect to pick up updated server INSTRUCTIONS, resources, and tools.\n"
+              f"- Docs: https://github.com/{repo}/blob/{sha}/docs/USER_GUIDE.md & skills/myller/SKILL.md"
+          )
+          print(json.dumps({"text": text[:15500], "key": f"deploy-{short_sha}"}))
+          PY
