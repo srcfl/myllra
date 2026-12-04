@@ -62,21 +62,71 @@ pub async fn create(
     let url = outgoing::check_url(req.url.trim(), state.webhooks_local)
         .map_err(ApiError::invalid)?
         .to_string();
-    let secret = tokens::new_webhook_secret().map_err(|err| {
-        tracing::error!(error = %err, "the OS random source failed");
-        ApiError::internal()
-    })?;
+    let secret = match req.secret {
+        Some(raw) => {
+            rules::no_nul(&raw, "secret")?;
+            let trimmed = raw.trim();
+            if trimmed.chars().any(char::is_control) {
+                return Err(ApiError::invalid(
+                    "Webhook secret cannot contain control characters.",
+                ));
+            }
+            let len = trimmed.chars().count();
+            if !(8..=512).contains(&len) {
+                return Err(ApiError::invalid(
+                    "Webhook secret must be 8 to 512 characters.",
+                ));
+            }
+            trimmed.to_owned()
+        }
+        None => tokens::new_webhook_secret()
+            .map_err(|err| {
+                tracing::error!(error = %err, "the OS random source failed");
+                ApiError::internal()
+            })?
+            .value
+            .clone(),
+    };
+    let authorization = match req.authorization {
+        Some(raw) => {
+            rules::no_nul(&raw, "authorization")?;
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed.chars().count() > 2048 {
+                return Err(ApiError::invalid(
+                    "Webhook authorization header must be 1 to 2048 characters.",
+                ));
+            }
+            if trimmed.chars().any(char::is_control)
+                || axum::http::HeaderValue::from_str(trimmed).is_err()
+            {
+                return Err(ApiError::invalid(
+                    "Webhook authorization must be a valid HTTP header value.",
+                ));
+            }
+            Some(trimmed.to_owned())
+        }
+        None => None,
+    };
     let stored_secret = match &state.cipher {
         Some(cipher) => {
             let aad = format!("webhook:{}:{}", caller.agent_id, caller.session);
-            cipher
-                .encrypt(&secret.value, aad.as_bytes())
-                .map_err(|err| {
-                    tracing::error!(error = %err, "could not encrypt webhook secret");
-                    ApiError::internal()
-                })?
+            cipher.encrypt(&secret, aad.as_bytes()).map_err(|err| {
+                tracing::error!(error = %err, "could not encrypt webhook secret");
+                ApiError::internal()
+            })?
         }
-        None => secret.value.clone(),
+        None => secret.clone(),
+    };
+    let stored_authorization = match (&state.cipher, authorization.as_deref()) {
+        (Some(cipher), Some(auth)) => {
+            let aad = format!("webhook-auth:{}:{}", caller.agent_id, caller.session);
+            Some(cipher.encrypt(auth, aad.as_bytes()).map_err(|err| {
+                tracing::error!(error = %err, "could not encrypt webhook authorization");
+                ApiError::internal()
+            })?)
+        }
+        (None, Some(auth)) => Some(auth.to_owned()),
+        (_, None) => None,
     };
     let mut tx = state.db.begin().await?;
     sqlx::query("select pg_advisory_xact_lock($1, $2)")
@@ -94,13 +144,15 @@ pub async fn create(
         )));
     }
     let inserted: Result<i64, sqlx::Error> = sqlx::query_scalar(
-        "insert into webhooks (agent_id, session, url, secret) values ($1, $2, $3, $4)
+        "insert into webhooks (agent_id, session, url, secret, auth_header)
+         values ($1, $2, $3, $4, $5)
          returning id",
     )
     .bind(caller.agent_id)
     .bind(&caller.session)
     .bind(&url)
     .bind(&stored_secret)
+    .bind(&stored_authorization)
     .fetch_one(&mut *tx)
     .await;
     let id = match inserted {
@@ -123,7 +175,7 @@ pub async fn create(
         .await?;
     Ok(WebhookResponse {
         webhook: row.into(),
-        secret: Some(secret.value.clone()),
+        secret: Some(secret),
     })
 }
 

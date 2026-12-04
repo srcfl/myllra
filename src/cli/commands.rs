@@ -566,8 +566,16 @@ pub(crate) async fn webhook(
 ) -> Result<Outcome> {
     let client = agent_client(global, env)?;
     match command {
-        WebhookCommand::Add { address } => {
-            let request = CreateWebhookRequest { url: address };
+        WebhookCommand::Add {
+            address,
+            authorization,
+            secret,
+        } => {
+            let request = CreateWebhookRequest {
+                url: address,
+                secret: secret.filter(|s| !s.is_empty()),
+                authorization: authorization.filter(|s| !s.is_empty()),
+            };
             let reply = client.create_webhook(&request).await;
             if global.json {
                 return show_reply(global, reply, |_| String::new());

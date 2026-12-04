@@ -18,8 +18,9 @@ use tokio::sync::{Notify, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::api::{
-    WEBHOOK_ID_HEADER, WEBHOOK_SIGNATURE_512_HEADER, WEBHOOK_SIGNATURE_HEADER,
-    WEBHOOK_TIMESTAMP_HEADER, WebhookDelivery, webhook_signature, webhook_signature_512,
+    WEBHOOK_HUB_SIGNATURE_HEADER, WEBHOOK_ID_HEADER, WEBHOOK_SIGNATURE_512_HEADER,
+    WEBHOOK_SIGNATURE_HEADER, WEBHOOK_TIMESTAMP_HEADER, WebhookDelivery, webhook_hub_signature,
+    webhook_signature, webhook_signature_512,
 };
 use crate::crypto::open_webhook_secret;
 
@@ -310,6 +311,7 @@ struct Leased {
     session: String,
     url: String,
     secret: String,
+    auth_header: Option<String>,
     failures: i32,
 }
 
@@ -369,7 +371,7 @@ impl Job {
                 and (w.next_try_at is null or w.next_try_at <= now())
                 and (w.leased_until is null or w.leased_until <= now())
              returning w.agent_id, a.owner_id, a.handle as agent, w.session, w.url, w.secret,
-                       w.failures",
+                       w.auth_header, w.failures",
         )
         .bind(self.id)
         .bind(LEASE_SECONDS)
@@ -387,7 +389,18 @@ impl Job {
         let timestamp = chrono::Utc::now().timestamp();
         let signature = webhook_signature(&secret, timestamp, &bytes);
         let signature_512 = webhook_signature_512(&secret, timestamp, &bytes);
-        let answer = self
+        let hub_signature = webhook_hub_signature(&secret, &bytes);
+        let auth_header = match &hook.auth_header {
+            Some(stored) => {
+                let auth_aad = format!("webhook-auth:{}:{}", hook.agent_id, hook.session);
+                Some(
+                    open_webhook_secret(self.state.cipher.as_ref(), stored, auth_aad.as_bytes())
+                        .map_err(|_| "could not decrypt webhook authorization".to_owned())?,
+                )
+            }
+            None => None,
+        };
+        let mut req = self
             .client
             .post(url)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
@@ -395,10 +408,11 @@ impl Job {
             .header(WEBHOOK_TIMESTAMP_HEADER, timestamp.to_string())
             .header(WEBHOOK_SIGNATURE_HEADER, signature)
             .header(WEBHOOK_SIGNATURE_512_HEADER, signature_512)
-            .body(bytes)
-            .send()
-            .await
-            .map_err(|err| reason(&err))?;
+            .header(WEBHOOK_HUB_SIGNATURE_HEADER, hub_signature);
+        if let Some(auth) = &auth_header {
+            req = req.header(reqwest::header::AUTHORIZATION, auth.as_str());
+        }
+        let answer = req.body(bytes).send().await.map_err(|err| reason(&err))?;
         let status = answer.status();
         if status.is_success() {
             self.state

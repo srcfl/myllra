@@ -29,6 +29,9 @@ pub const WEBHOOK_SIGNATURE_HEADER: &str = "myller-signature";
 /// `sha512=` and the hex HMAC-SHA512 of a webhook post (CNSA 2.0 post-quantum integrity);
 /// see [`webhook_signature_512`].
 pub const WEBHOOK_SIGNATURE_512_HEADER: &str = "myller-signature-512";
+/// GitHub / Grok Bot compatible `sha256=` hex HMAC-SHA256 of the raw body;
+/// see [`webhook_hub_signature`].
+pub const WEBHOOK_HUB_SIGNATURE_HEADER: &str = "x-hub-signature-256";
 /// The channel name that stands for the caller's own channel.
 pub const OWN_ALIAS: &str = "own";
 
@@ -776,6 +779,10 @@ pub struct MergePersonResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CreateWebhookRequest {
     pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorization: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -831,6 +838,18 @@ pub fn webhook_signature(secret: &str, timestamp: i64, body: &[u8]) -> String {
         .expect("HMAC takes a key of any length");
     mac.update(timestamp.to_string().as_bytes());
     mac.update(b".");
+    mac.update(body);
+    let digest = mac.finalize().into_bytes();
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    format!("sha256={hex}")
+}
+
+/// GitHub / Grok Bot compatible `X-Hub-Signature-256`: `sha256=` and the lowercase hex
+/// HMAC-SHA256 of the raw JSON body keyed with the webhook's secret.
+pub fn webhook_hub_signature(secret: &str, body: &[u8]) -> String {
+    use hmac::{Hmac, Mac};
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes())
+        .expect("HMAC takes a key of any length");
     mac.update(body);
     let digest = mac.finalize().into_bytes();
     let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();

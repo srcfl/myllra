@@ -13,9 +13,9 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
 use common::{Api, TestServer};
 use myller::api::{
-    WEBHOOK_ID_HEADER, WEBHOOK_SIGNATURE_512_HEADER, WEBHOOK_SIGNATURE_HEADER,
-    WEBHOOK_TIMESTAMP_HEADER, WebhookDelivery, WebhookResponse, WebhooksResponse, Why,
-    webhook_signature, webhook_signature_512,
+    WEBHOOK_HUB_SIGNATURE_HEADER, WEBHOOK_ID_HEADER, WEBHOOK_SIGNATURE_512_HEADER,
+    WEBHOOK_SIGNATURE_HEADER, WEBHOOK_TIMESTAMP_HEADER, WebhookDelivery, WebhookResponse,
+    WebhooksResponse, Why, webhook_hub_signature, webhook_signature, webhook_signature_512,
 };
 use serde_json::json;
 use tokio::sync::Notify;
@@ -387,4 +387,70 @@ async fn sha512_signature_encrypted_secret_and_idle_no_spin() {
     .await
     .unwrap();
     assert!(leased.is_none(), "idle webhook still holds a lease");
+}
+
+#[tokio::test]
+async fn custom_secret_hub_signature_and_encrypted_authorization_header() {
+    let srv = TestServer::start_with_config(|cfg| {
+        cfg.encryption_key = Some("test-encryption-key-with-plenty-of-entropy-1234".to_owned());
+    })
+    .await;
+    let (fa, fb, _ta) = cast(&srv).await;
+    let rx = Receiver::start().await;
+
+    // Control characters in Authorization are refused cleanly.
+    fa.session("bad")
+        .post(
+            "webhooks",
+            json!({ "url": &rx.url, "authorization": "Bearer bad\r\nX-Injected: 1" }),
+        )
+        .await
+        .expect_error(400, "invalid");
+
+    let custom_secret = "my-custom-grok-secret-42";
+    let custom_auth = "Bearer grok-routine-test-token";
+    let made: WebhookResponse = fa
+        .session("grok")
+        .post(
+            "webhooks",
+            json!({
+                "url": &rx.url,
+                "secret": custom_secret,
+                "authorization": custom_auth,
+            }),
+        )
+        .await
+        .expect(201)
+        .json();
+    let webhook_id = made.webhook.id;
+    assert_eq!(made.secret.as_deref(), Some(custom_secret));
+
+    // Both secret and authorization must be encrypted at rest in Postgres.
+    let (stored_secret, stored_auth): (String, Option<String>) =
+        sqlx::query_as("select secret, auth_header from webhooks where id = $1")
+            .bind(webhook_id)
+            .fetch_one(&srv.pool)
+            .await
+            .unwrap();
+    assert!(stored_secret.starts_with("enc:v1:"));
+    assert_ne!(stored_secret, custom_secret);
+    let stored_auth = stored_auth.expect("encrypted authorization column set");
+    assert!(stored_auth.starts_with("enc:v1:"));
+    assert_ne!(stored_auth, custom_auth);
+
+    // Listing webhooks never leaks secret or authorization.
+    let listing_raw = fa.get("webhooks").await.expect(200).body;
+    let listing_str = listing_raw.to_string();
+    assert!(!listing_str.contains(custom_secret));
+    assert!(!listing_str.contains(custom_auth));
+
+    fb.say("own", "wake up grok routine").await;
+    let got = rx.nth(1, SOON).await;
+    assert_eq!(got.header("authorization"), custom_auth);
+    assert_eq!(
+        got.header(WEBHOOK_HUB_SIGNATURE_HEADER),
+        webhook_hub_signature(custom_secret, &got.body)
+    );
+    assert!(got.signed_with(custom_secret));
+    assert!(got.signed_with_512(custom_secret));
 }
