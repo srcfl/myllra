@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 pub const API_PREFIX: &str = "/api/v1";
 /// Request header that names the caller's session. Missing or empty means [`DEFAULT_SESSION`].
 pub const SESSION_HEADER: &str = "myller-session";
-/// Optional request header that selects an owned agent when authenticating via OAuth 2.1.
+/// Optional request header that names the agent the caller means to be. With an agent key or a
+/// token from the built-in broker the server refuses a key that belongs to another agent; with an
+/// external OAuth 2.1 token it picks among the person's agents.
 pub const AGENT_HEADER: &str = "myller-agent";
 /// The session of a caller that names none.
 pub const DEFAULT_SESSION: &str = "default";
@@ -468,6 +470,9 @@ pub struct SetSkillRequest {
 /// The skills of the caller's session, as they stand after a change.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SkillsResponse {
+    /// The agent whose session it is. Empty from a server that does not say.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub agent: String,
     pub session: String,
     pub skills: Vec<Skill>,
 }

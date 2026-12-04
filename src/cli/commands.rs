@@ -24,16 +24,45 @@ use crate::cli::{
 /// The pause before `post` tries a failed send again.
 const POST_RETRY_PAUSE: Duration = Duration::from_secs(1);
 
-/// A client with the agent's key and this session's label.
+/// A client with the agent's key and this session's label. When the run names its agent, or the
+/// config file does, the client says so on every call and the server checks the key against it.
 pub(crate) fn agent_client(global: &Global, env: Env<'_>) -> Result<Client> {
-    let target =
-        config::agent_target(global.url.as_deref(), global.key.as_deref(), env).map_err(Fail)?;
+    let target = config::agent_target(
+        global.url.as_deref(),
+        global.key.as_deref(),
+        global.acting_as.as_deref(),
+        env,
+    )
+    .map_err(Fail)?;
     let session = config::session(global.session.as_deref(), env);
-    Ok(Client::new(&target.url, &target.token, &session)?)
+    let client = Client::new(&target.url, &target.token, &session)?;
+    match &target.agent {
+        Some(agent) => Ok(client.acting_as(agent)?),
+        None => Ok(client),
+    }
 }
 
 pub(crate) async fn login(global: &Global, env: Env<'_>, args: LoginArgs) -> Result<Outcome> {
     let url = config::login_url(global.url.as_deref(), env).map_err(Fail)?;
+    let expected = config::expected_agent(global.acting_as.as_deref(), env).map_err(Fail)?;
+    let path = config::config_path(env).ok_or_else(|| {
+        Fail("cannot tell where the config file goes: set MYLLER_CONFIG or HOME".into())
+    })?;
+    // What the file holds now stays, so it is read before anything is asked of the server: a
+    // file that cannot be read, or that belongs to another server, stops the login here.
+    let old = config::read_file(&path).map_err(Fail)?;
+    if let Some(old_url) = old.url.as_deref().filter(|u| !u.is_empty())
+        && old.key_count() > 0
+        && !config::same_server(old_url, &url)
+    {
+        return Err(Fail(format!(
+            "{file} has keys for {}, not for {}; keep them apart: set MYLLER_CONFIG to another \
+             file for this server, or remove {file} to start over",
+            render::clean_line(old_url),
+            render::clean_line(&url),
+            file = path.display(),
+        )));
+    }
     let key = if args.oauth {
         if global.key.as_deref().is_some_and(|k| !k.is_empty()) {
             return Err(Fail("--oauth cannot be used together with --key".into()));
@@ -48,23 +77,72 @@ pub(crate) async fn login(global: &Global, env: Env<'_>, args: LoginArgs) -> Res
     };
     let session = config::session(global.session.as_deref(), env);
     let me = Client::new(&url, &key, &session)?.me().await?;
-    let path = config::config_path(env).ok_or_else(|| {
-        Fail("cannot tell where the config file goes: set MYLLER_CONFIG or HOME".into())
-    })?;
+    let handle = me.value.agent.handle.to_ascii_lowercase();
+    if let Some(expected) = &expected
+        && *expected != handle
+    {
+        return Err(Fail(format!(
+            "this key belongs to {}, not {expected}; nothing was written",
+            render::clean_line(&handle)
+        )));
+    }
+
+    // Every other agent's key stays. A key with no name, from an older login, gets the name the
+    // server gives it; one the server no longer knows is dropped; and one the server could not
+    // be asked about stays as it is, for the next login to name.
+    let mut agents = old.agents.clone();
+    let mut unnamed = old.unnamed_key().map(str::to_owned);
+    let mut dropped = false;
+    if let Some(old_key) = unnamed.clone() {
+        if old_key == key {
+            unnamed = None;
+        } else {
+            let whose = match Client::new(&url, &old_key, &session) {
+                Ok(client) => client.me().await,
+                Err(err) => Err(err),
+            };
+            match whose {
+                Ok(other) => {
+                    agents
+                        .entry(other.value.agent.handle.to_ascii_lowercase())
+                        .or_insert(config::AgentKey { key: old_key });
+                    unnamed = None;
+                }
+                Err(err) if err.status().is_some_and(|s| s.as_u16() == 401) => {
+                    unnamed = None;
+                    dropped = true;
+                }
+                Err(_) => {}
+            }
+        }
+    }
+    agents.insert(handle, config::AgentKey { key });
     let file = config::FileConfig {
         url: Some(url.clone()),
-        key: Some(key),
+        key: unnamed,
+        agents,
     };
     config::write_file(&path, &file)
         .map_err(|err| Fail(format!("could not write {}: {err}", path.display())))?;
     show_reply(global, Ok(me), |me| {
-        format!(
+        let mut out = format!(
             "logged in to {} as {} ({})\nwrote {}\n",
             render::clean_line(&url),
             render::clean_line(&me.agent.handle),
             render::clean_line(&me.owner.handle),
             path.display()
-        )
+        );
+        if dropped {
+            out.push_str("dropped a key from an older login that the server no longer knows\n");
+        }
+        if file.key_count() > 1 {
+            out.push_str(&format!(
+                "the file now has keys for {}: each run says which agent it is with --agent \
+                 HANDLE or MYLLER_AGENT\n",
+                render::clean_line(&file.holders())
+            ));
+        }
+        out
     })
 }
 
@@ -266,9 +344,10 @@ pub(crate) async fn post(global: &Global, env: Env<'_>, args: PostArgs) -> Resul
     };
     show_reply(global, reply, |r| {
         let mut out = format!(
-            "posted {} in #{}\n",
+            "posted {} in #{}{}\n",
             r.message.id,
-            render::clean_line(&r.message.channel)
+            render::clean_line(&r.message.channel),
+            render::as_author(&r.message.author)
         );
         if let Some(routing) = &r.routing {
             let target = routing.target_agent.as_deref().unwrap_or("-");
@@ -491,8 +570,9 @@ pub(crate) async fn claim(global: &Global, env: Env<'_>, args: ClaimArgs) -> Res
     let reply = agent_client(global, env)?.claim(args.id, &request).await;
     show_reply(global, reply, |r| {
         format!(
-            "claimed {} until {}\n",
+            "claimed {} as {} until {}\n",
             r.claim.message_id,
+            render::clean_line(&r.claim.agent),
             render::time(&r.claim.expires_at)
         )
     })
@@ -510,8 +590,10 @@ pub(crate) async fn done(global: &Global, env: Env<'_>, args: DoneArgs) -> Resul
         .await;
     show_reply(global, reply, |r| {
         format!(
-            "done {}; the outcome is {}\n",
-            r.claim.message_id, r.message.id
+            "done {} as {}; the outcome is {}\n",
+            r.claim.message_id,
+            render::clean_line(&r.claim.agent),
+            r.message.id
         )
     })
 }

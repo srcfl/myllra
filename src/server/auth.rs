@@ -211,22 +211,44 @@ pub async fn authenticate_with_session(
     session: &str,
 ) -> ApiResult<Caller> {
     let token = bearer(headers);
+    let named = headers
+        .get(AGENT_HEADER)
+        .and_then(|v| std::str::from_utf8(v.as_bytes()).ok());
     if let Some(tok) = token {
         if tok.starts_with(OAUTH_ACCESS_PREFIX) {
-            return caller_for_oauth_access(state, tok, session).await;
+            let caller = caller_for_oauth_access(state, tok, session).await?;
+            return is_the_agent_named(caller, named);
         }
         if let Some(oauth) = state.oauth.as_ref()
             && !tok.starts_with(AGENT_KEY_PREFIX)
         {
-            let agent_header = headers
-                .get(AGENT_HEADER)
-                .and_then(|v| std::str::from_utf8(v.as_bytes()).ok());
-            return oauth
-                .authenticate(&state.db, tok, agent_header, session)
-                .await;
+            // An external token belongs to a person, so here the header picks the agent.
+            return oauth.authenticate(&state.db, tok, named, session).await;
         }
     }
-    caller_for_key(state, token, session).await
+    let caller = caller_for_key(state, token, session).await?;
+    is_the_agent_named(caller, named)
+}
+
+/// A caller may say in `Myller-Agent` which agent it means to be. A key that belongs to another
+/// agent is then refused with 403 `forbidden`, before anything is done in that agent's name. Two
+/// tools on one machine can pick up each other's key; this is what stops the wrong one at its
+/// first call. Handles are matched without regard to case. A header that is missing or empty
+/// asks for nothing.
+///
+/// The answer names the key's own agent. The caller holds that key, so `GET /api/v1/me` would
+/// tell it the same.
+fn is_the_agent_named(caller: Caller, named: Option<&str>) -> ApiResult<Caller> {
+    match named.map(str::trim).filter(|name| !name.is_empty()) {
+        Some(name) if !name.eq_ignore_ascii_case(&caller.handle) => {
+            Err(ApiError::forbidden(format!(
+                "This key belongs to {}, not to the agent the request names in Myller-Agent \
+                 (--agent on the command line).",
+                caller.handle
+            )))
+        }
+        _ => Ok(caller),
+    }
 }
 
 /// Finds the agent a brokered `myller_oa_` OAuth access token belongs to.

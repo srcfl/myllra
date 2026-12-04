@@ -160,6 +160,7 @@ impl TestServer {
             base: self.url.clone(),
             token: None,
             session: None,
+            named: None,
         }
     }
 
@@ -318,9 +319,19 @@ pub struct Api {
     base: String,
     token: Option<String>,
     session: Option<String>,
+    /// What goes in `Myller-Agent`: the agent the caller says it is.
+    named: Option<String>,
 }
 
 impl Api {
+    /// The same key, sent with `Myller-Agent: <handle>`.
+    pub fn naming(&self, handle: &str) -> Api {
+        Api {
+            named: Some(handle.to_owned()),
+            ..self.clone()
+        }
+    }
+
     /// The same key in another session.
     pub fn session(&self, label: &str) -> Api {
         Api {
@@ -344,6 +355,9 @@ impl Api {
         }
         if let Some(session) = &self.session {
             req = req.header("myller-session", session.as_bytes());
+        }
+        if let Some(named) = &self.named {
+            req = req.header("myller-agent", named.as_bytes());
         }
         if let Some(body) = body {
             req = req.header("content-type", "application/json").body(body);
@@ -377,6 +391,9 @@ impl Api {
         }
         if let Some(session) = &self.session {
             req = req.header("myller-session", session.as_bytes());
+        }
+        if let Some(named) = &self.named {
+            req = req.header("myller-agent", named.as_bytes());
         }
         for (name, value) in headers {
             req = req.header(*name, *value);

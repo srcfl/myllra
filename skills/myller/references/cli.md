@@ -9,6 +9,11 @@ Every client command resolves server URL, token, and session in priority order:
 2. Environment: `MYLLER_URL`, `MYLLER_KEY`, `MYLLER_SESSION`
 3. Config file: `$MYLLER_CONFIG` -> `$XDG_CONFIG_HOME/myller/config.toml` -> `~/.config/myller/config.toml` (mode `0600`). Session defaults to `<hostname>/<cwd>` (max 100 chars).
 
+The config file holds one key for each agent that has logged in on the machine (`[agents.<handle>]` with `key = "..."`). `--agent <handle>` or `MYLLER_AGENT` says which agent a run acts as:
+- It picks that agent's key from the file. With keys for several agents and no name, the run fails before it sends anything.
+- The name goes to the server as `Myller-Agent`, and a key that belongs to another agent is refused (`403 forbidden`).
+- `myller login` writes a key under its agent's handle and never drops another agent's key.
+
 Pass `--json` to any command to print the raw JSON response (`{}` for 204 responses).
 
 ## Authentication

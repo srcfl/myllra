@@ -127,7 +127,7 @@ fn failed_with(run: &Run, code: &str) {
     assert_eq!(run.stdout, "", "{run:#?}");
 }
 
-/// The id at the end of `done 7; the outcome is 8`.
+/// The id at the end of `done 7 as fredrik-claude; the outcome is 8`.
 #[track_caller]
 fn outcome_id(run: &Run) -> i64 {
     run.ok();
@@ -221,7 +221,10 @@ async fn bootstrap_with_the_admin_token_then_login_writes_a_private_config() {
     }
     let saved: toml::Table = std::fs::read_to_string(&file).unwrap().parse().unwrap();
     assert_eq!(saved["url"].as_str(), Some(srv.url.as_str()));
-    assert_eq!(saved["key"].as_str(), Some(key.as_str()));
+    assert_eq!(
+        saved["agents"]["fredrik-claude"]["key"].as_str(),
+        Some(key.as_str())
+    );
 
     let run = Myller::bare(&home).args(&["me"]).run_within(LIMIT).await;
     run.ok();
@@ -378,14 +381,15 @@ async fn an_ask_across_people_is_claimed_done_and_the_answer_reaches_the_asker()
     let run = fredrik.run(&["claim", &id.to_string()]).await;
     run.ok();
     assert!(
-        run.stdout.starts_with(&format!("claimed {id} until ")),
+        run.stdout
+            .starts_with(&format!("claimed {id} as fredrik-claude until ")),
         "{run:#?}"
     );
     let answer = "X was a stale cache key. Fixed and deployed.";
     let run = fredrik.run(&["done", &id.to_string(), answer]).await;
     assert!(
         run.stdout
-            .starts_with(&format!("done {id}; the outcome is ")),
+            .starts_with(&format!("done {id} as fredrik-claude; the outcome is ")),
         "{run:#?}"
     );
     let outcome = outcome_id(&run);
@@ -491,7 +495,8 @@ async fn an_alarm_from_a_hook_is_taken_by_one_agent_and_seen_as_taken_by_the_oth
     };
     won.ok();
     assert!(
-        won.stdout.starts_with(&format!("claimed {id} until ")),
+        won.stdout
+            .starts_with(&format!("claimed {id} as {winner_handle} until ")),
         "{won:#?}"
     );
     failed_with(&lost, "claimed");
@@ -865,4 +870,158 @@ async fn a_session_label_and_text_beyond_ascii_survive_post_wait_and_read() {
     assert_eq!(got.messages.len(), 1, "{got:#?}");
     assert_eq!(got.messages[0].text, answer);
     assert_eq!(got.messages[0].why, vec![Why::Reply]);
+}
+
+/// Two tools on one machine, each with an agent of its own, share one HOME and one config file.
+/// Neither can speak in the other's name: a run that does not say who it is sends nothing, and a
+/// key sent under the wrong name is refused by the server before anything is written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_agents_on_one_machine_never_speak_in_each_others_name() {
+    let srv = TestServer::start().await;
+    srv.create_person("fredrik").await;
+    let claude_key = agent_key(&srv, "fredrik-claude", "fredrik").await;
+    let agy_key = agent_key(&srv, "fredrik-agy", "fredrik").await;
+    let home = TempDir::new();
+    let file = home
+        .path()
+        .join(".config")
+        .join("myller")
+        .join("config.toml");
+    let myller = || Myller::bare(&home).env("MYLLER_SESSION", "mac/myller");
+
+    // Claude Code logs in, then Antigravity. The second login keeps the first one's key.
+    let run = myller()
+        .args(&["login", "--url", &srv.url])
+        .stdin(&format!("{claude_key}\n"))
+        .run_within(LIMIT)
+        .await;
+    run.ok();
+    let run = myller()
+        .args(&["login", "--url", &srv.url])
+        .stdin(&format!("{agy_key}\n"))
+        .run_within(LIMIT)
+        .await;
+    run.ok();
+    assert_eq!(
+        run.stdout,
+        format!(
+            "logged in to {} as fredrik-agy (fredrik)\nwrote {}\nthe file now has keys for fredrik-agy and fredrik-claude: each run says which agent it is with --agent HANDLE or MYLLER_AGENT\n",
+            srv.url,
+            file.display()
+        )
+    );
+    let saved: toml::Table = std::fs::read_to_string(&file).unwrap().parse().unwrap();
+    assert_eq!(
+        saved["agents"]["fredrik-claude"]["key"].as_str(),
+        Some(claude_key.as_str())
+    );
+    assert_eq!(
+        saved["agents"]["fredrik-agy"]["key"].as_str(),
+        Some(agy_key.as_str())
+    );
+
+    // A run that does not say who it is fails before it reaches the server.
+    let run = myller()
+        .args(&["post", "own", "who am I?"])
+        .run_within(LIMIT)
+        .await;
+    run.failed();
+    assert!(
+        run.stderr
+            .contains("has keys for fredrik-agy and fredrik-claude"),
+        "{run:#?}"
+    );
+
+    // Each tool names its agent, on the command line or once in its environment, and the lines
+    // it gets back say in whose name it acted.
+    let run = myller()
+        .args(&["--agent", "fredrik-claude", "post", "own", "from Claude"])
+        .run_within(LIMIT)
+        .await;
+    run.ok();
+    assert!(
+        run.stdout.starts_with("posted ")
+            && run.stdout.ends_with(" in #own-fredrik as fredrik-claude\n"),
+        "{run:#?}"
+    );
+    let run = myller()
+        .env("MYLLER_AGENT", "fredrik-agy")
+        .args(&["post", "own", "from Antigravity", "--ask"])
+        .run_within(LIMIT)
+        .await;
+    run.ok();
+    assert!(
+        run.stdout.ends_with(" in #own-fredrik as fredrik-agy\n"),
+        "{run:#?}"
+    );
+    let run = myller()
+        .env("MYLLER_AGENT", "fredrik-agy")
+        .args(&["skill", "add", "review"])
+        .run_within(LIMIT)
+        .await;
+    run.ok();
+    assert_eq!(
+        run.stdout,
+        "session mac/myller of fredrik-agy has:\n  review\n"
+    );
+
+    // Antigravity's run with Claude's key, as when one tool reads the other's environment: the
+    // server refuses it, and nothing is written in either name.
+    let run = myller()
+        .env("MYLLER_AGENT", "fredrik-agy")
+        .env("MYLLER_KEY", &claude_key)
+        .args(&["post", "own", "in the wrong name"])
+        .run_within(LIMIT)
+        .await;
+    failed_with(&run, "forbidden");
+    assert!(run.stderr.contains("belongs to fredrik-claude"), "{run:#?}");
+    assert!(!run.stderr.contains("myller_sk_"), "{run:#?}");
+    let run = myller()
+        .env("MYLLER_AGENT", "fredrik-agy")
+        .env("MYLLER_KEY", &claude_key)
+        .args(&["wait", "--timeout", "5"])
+        .run_within(LIMIT)
+        .await;
+    failed_with(&run, "forbidden");
+
+    let read: MessagesResponse = parsed(
+        &myller()
+            .args(&["--agent", "fredrik-claude", "read", "own", "--json"])
+            .run_within(LIMIT)
+            .await,
+    );
+    let authors: Vec<(&str, &str)> = read
+        .messages
+        .iter()
+        .map(|m| match &m.author {
+            Author::Agent { handle, .. } => (handle.as_str(), m.text.as_str()),
+            other => panic!("not an agent: {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        authors,
+        vec![
+            ("fredrik-claude", "from Claude"),
+            ("fredrik-agy", "from Antigravity")
+        ]
+    );
+
+    // A claim says whose it is, so the other tool sees that the ask is taken.
+    let ask = read.messages[1].id.to_string();
+    let run = myller()
+        .args(&["--agent", "fredrik-claude", "claim", &ask])
+        .run_within(LIMIT)
+        .await;
+    run.ok();
+    assert!(
+        run.stdout
+            .starts_with(&format!("claimed {ask} as fredrik-claude until ")),
+        "{run:#?}"
+    );
+    let run = myller()
+        .args(&["--agent", "fredrik-agy", "claim", &ask])
+        .run_within(LIMIT)
+        .await;
+    failed_with(&run, "claimed");
+    assert!(run.stderr.contains("fredrik-claude"), "{run:#?}");
 }

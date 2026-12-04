@@ -181,6 +181,7 @@ fn skill_add_and_rm_change_this_session() {
     let home = TempDir::new();
     let fake = Fake::start();
     let answer = SkillsResponse {
+        agent: "fredrik-claude".into(),
         session: SESSION.into(),
         skills: vec![printer()],
     };
@@ -191,7 +192,7 @@ fn skill_add_and_rm_change_this_session() {
     run.ok();
     assert_eq!(
         run.stdout,
-        "session test-host/cli has:\n  printer (HP LaserJet, floor 2)\n"
+        "session test-host/cli of fredrik-claude has:\n  printer (HP LaserJet, floor 2)\n"
     );
     let seen = single(&fake, "PUT", "/api/v1/me/skills/printer");
     let body: serde_json::Value = serde_json::from_str(&seen.body).unwrap();
@@ -208,7 +209,9 @@ fn skill_add_and_rm_change_this_session() {
     assert_eq!(body, json!({ "about": "" }));
 
     let fake = Fake::start();
+    // An older server does not say whose session it is.
     let none = SkillsResponse {
+        agent: String::new(),
         session: SESSION.into(),
         skills: vec![],
     };
@@ -553,7 +556,7 @@ fn post_sends_text_ask_reply_and_a_client_id() {
     run.ok();
     assert_eq!(
         run.stdout,
-        "posted 420 in #alarms\n@bob reached no one: no agent or person has that handle, and no session seen in the last day has that skill\n"
+        "posted 420 in #alarms as tobias-claude\n@bob reached no one: no agent or person has that handle, and no session seen in the last day has that skill\n"
     );
     let seen = single(&fake, "POST", "/api/v1/channels/alarms/messages");
     let body = seen.json();
@@ -579,7 +582,7 @@ fn post_reads_standard_input_without_text_or_with_a_dash() {
             .stdin("line one\n  line two\n\n")
             .run();
         run.ok();
-        assert_eq!(run.stdout, "posted 421 in #alarms\n");
+        assert_eq!(run.stdout, "posted 421 in #alarms as tobias-claude\n");
         let seen = single(&fake, "POST", "/api/v1/channels/alarms/messages");
         let body = seen.json();
         assert_eq!(body["text"], "line one\n  line two");
@@ -609,7 +612,7 @@ fn post_retries_once_with_the_same_client_id() {
         .args(&["post", "alarms", "hi"])
         .run();
     run.ok();
-    assert_eq!(run.stdout, "posted 422 in #alarms\n");
+    assert_eq!(run.stdout, "posted 422 in #alarms as tobias-claude\n");
     let seen = fake.seen();
     assert_eq!(seen.len(), 2, "{seen:#?}");
     assert_eq!(client_id(&seen[0]), client_id(&seen[1]));
@@ -672,7 +675,10 @@ fn claim_with_and_without_a_ttl() {
         .args(&["claim", "412", "--ttl", "2h"])
         .run();
     run.ok();
-    assert_eq!(run.stdout, "claimed 412 until 2026-12-03 10:35Z\n");
+    assert_eq!(
+        run.stdout,
+        "claimed 412 as tobias-claude until 2026-12-03 10:35Z\n"
+    );
     let seen = single(&fake, "POST", "/api/v1/messages/412/claim");
     assert_eq!(seen.json(), json!({"ttl_seconds": 7200}));
 
@@ -771,7 +777,10 @@ fn done_posts_the_outcome() {
         .stdin("Cleared the WAL.\n")
         .run();
     run.ok();
-    assert_eq!(run.stdout, "done 412; the outcome is 415\n");
+    assert_eq!(
+        run.stdout,
+        "done 412 as tobias-claude; the outcome is 415\n"
+    );
     let seen = single(&fake, "POST", "/api/v1/messages/412/done");
     assert_eq!(seen.json(), json!({"text": "Cleared the WAL."}));
 }
@@ -1163,7 +1172,11 @@ fn login_checks_the_key_then_writes_a_private_file() {
         .join("config.toml");
     let written: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(written["url"].as_str(), Some(fake.url.as_str()));
-    assert_eq!(written["key"].as_str(), Some(KEY));
+    assert_eq!(
+        written["agents"]["fredrik-claude"]["key"].as_str(),
+        Some(KEY)
+    );
+    assert!(written.get("key").is_none(), "{written:#?}");
     #[cfg(unix)]
     {
         assert_eq!(mode(&path), 0o600);
@@ -1211,6 +1224,516 @@ fn login_with_a_bad_key_writes_nothing() {
     run.failed();
     assert!(!run.stderr.contains("myller_sk_wrong"), "{run:#?}");
     assert!(!home.path().join(".config").exists());
+}
+
+// ---- one key for each agent -------------------------------------------------------------------
+
+const AGY_KEY: &str = "myller_sk_test-key-for-antigravity";
+
+fn me_as(handle: &str) -> Me {
+    let mut me = me_value();
+    me.agent = agent(handle, "fredrik");
+    me
+}
+
+fn config_file(home: &TempDir) -> std::path::PathBuf {
+    home.path()
+        .join(".config")
+        .join("myller")
+        .join("config.toml")
+}
+
+fn write_config(home: &TempDir, text: &str) {
+    let path = config_file(home);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+fn read_config(home: &TempDir) -> toml::Value {
+    toml::from_str(&std::fs::read_to_string(config_file(home)).unwrap()).unwrap()
+}
+
+fn login(home: &TempDir, fake: &Fake, key: &str) -> Myller {
+    Myller::bare(home)
+        .env("MYLLER_SESSION", SESSION)
+        .args(&["login", "--url", &fake.url, "--key", key])
+}
+
+#[test]
+fn the_agent_a_command_is_about_is_never_the_agent_that_acts() {
+    let home = TempDir::new();
+    let fake = Fake::start();
+    write_config(
+        &home,
+        &format!(
+            "url = {:?}\n\n[agents.fredrik-claude]\nkey = {KEY:?}\n\n[agents.fredrik-agy]\nkey = {AGY_KEY:?}\n",
+            fake.url
+        ),
+    );
+    let bare = || Myller::bare(&home).env("MYLLER_SESSION", SESSION);
+    let keys = KeysResponse { keys: Vec::new() };
+
+    // `agent key list HANDLE` names the agent whose keys are wanted. It says nothing of who asks:
+    // with two keys in the file the run still has to say that, and sends nothing until it does.
+    let run = bare().args(&["agent", "key", "list", "fredrik-agy"]).run();
+    run.failed();
+    assert!(
+        run.stderr
+            .contains("say which agent you are with --agent HANDLE or MYLLER_AGENT"),
+        "{run:#?}"
+    );
+    assert!(fake.seen().is_empty(), "{:#?}", fake.seen());
+
+    // Said with the flag, it acts as that agent, with that agent's key, about the other one.
+    fake.reply("GET", "/api/v1/agents/fredrik-agy/keys", 200, &keys);
+    bare()
+        .args(&[
+            "--agent",
+            "fredrik-claude",
+            "agent",
+            "key",
+            "list",
+            "fredrik-agy",
+        ])
+        .run()
+        .ok();
+    let seen = single(&fake, "GET", "/api/v1/agents/fredrik-agy/keys");
+    assert_eq!(
+        seen.header("authorization"),
+        Some(format!("Bearer {KEY}").as_str())
+    );
+    assert_eq!(seen.header("myller-agent"), Some("fredrik-claude"));
+
+    // The flag may stand after the command too, and the environment says the same thing.
+    let fake = Fake::start();
+    write_config(
+        &home,
+        &format!(
+            "url = {:?}\n\n[agents.fredrik-claude]\nkey = {KEY:?}\n\n[agents.fredrik-agy]\nkey = {AGY_KEY:?}\n",
+            fake.url
+        ),
+    );
+    fake.reply("GET", "/api/v1/agents/fredrik-agy/keys", 200, &keys);
+    bare()
+        .args(&[
+            "agent",
+            "key",
+            "list",
+            "fredrik-agy",
+            "--agent",
+            "fredrik-claude",
+        ])
+        .run()
+        .ok();
+    let seen = single(&fake, "GET", "/api/v1/agents/fredrik-agy/keys");
+    assert_eq!(seen.header("myller-agent"), Some("fredrik-claude"));
+
+    let fake = Fake::start();
+    write_config(
+        &home,
+        &format!(
+            "url = {:?}\n\n[agents.fredrik-claude]\nkey = {KEY:?}\n\n[agents.fredrik-agy]\nkey = {AGY_KEY:?}\n",
+            fake.url
+        ),
+    );
+    fake.reply_empty("DELETE", "/api/v1/agents/fredrik-agy/keys/12", 204);
+    bare()
+        .env("MYLLER_AGENT", "fredrik-claude")
+        .args(&["agent", "key", "revoke", "fredrik-agy", "12"])
+        .run()
+        .ok();
+    let seen = single(&fake, "DELETE", "/api/v1/agents/fredrik-agy/keys/12");
+    assert_eq!(
+        seen.header("authorization"),
+        Some(format!("Bearer {KEY}").as_str())
+    );
+    assert_eq!(seen.header("myller-agent"), Some("fredrik-claude"));
+}
+
+#[test]
+fn a_key_from_the_environment_does_not_take_its_name_from_the_command() {
+    // `Myller::new` gives the key in MYLLER_KEY. The agent the command is about must not go out
+    // as the agent the key claims to be.
+    let home = TempDir::new();
+    let fake = Fake::start();
+    fake.reply(
+        "GET",
+        "/api/v1/agents/johan-codex/keys",
+        200,
+        &KeysResponse { keys: Vec::new() },
+    );
+    Myller::new(&fake, &home)
+        .args(&["agent", "key", "list", "johan-codex"])
+        .run()
+        .ok();
+    let seen = single(&fake, "GET", "/api/v1/agents/johan-codex/keys");
+    assert_eq!(seen.header("myller-agent"), None);
+}
+
+#[test]
+fn a_second_agent_logs_in_beside_the_first_and_each_run_says_which_it_is() {
+    let home = TempDir::new();
+    let fake = Fake::start();
+    fake.reply("GET", "/api/v1/me", 200, &me_value());
+    let run = login(&home, &fake, KEY).run();
+    run.ok();
+    assert!(!run.stdout.contains("now has keys"), "{run:#?}");
+
+    // The same machine, another tool, another agent: the first key stays.
+    fake.reply("GET", "/api/v1/me", 200, &me_as("fredrik-agy"));
+    let run = login(&home, &fake, AGY_KEY).run();
+    run.ok();
+    assert!(
+        run.stdout.contains("logged in to") && run.stdout.contains("as fredrik-agy (fredrik)"),
+        "{run:#?}"
+    );
+    assert!(
+        run.stdout.contains(
+            "the file now has keys for fredrik-agy and fredrik-claude: each run says which agent it is with --agent HANDLE or MYLLER_AGENT"
+        ),
+        "{run:#?}"
+    );
+    assert!(
+        !run.stdout.contains(KEY) && !run.stdout.contains(AGY_KEY),
+        "{run:#?}"
+    );
+    let written = read_config(&home);
+    assert_eq!(
+        written["agents"]["fredrik-claude"]["key"].as_str(),
+        Some(KEY)
+    );
+    assert_eq!(
+        written["agents"]["fredrik-agy"]["key"].as_str(),
+        Some(AGY_KEY)
+    );
+    assert!(written.get("key").is_none(), "{written:#?}");
+    #[cfg(unix)]
+    assert_eq!(mode(&config_file(&home)), 0o600);
+
+    // A run that does not say who it is sends nothing: it cannot speak in the wrong name.
+    let bare = || Myller::bare(&home).env("MYLLER_SESSION", SESSION);
+    let before = fake.seen().len();
+    let run = bare().args(&["post", "general", "hello"]).run();
+    run.failed();
+    assert!(
+        run.stderr
+            .contains("has keys for fredrik-agy and fredrik-claude")
+            && run.stderr.contains("--agent HANDLE")
+            && run.stderr.contains("MYLLER_AGENT"),
+        "{run:#?}"
+    );
+    assert!(!run.stderr.contains("myller_sk_"), "{run:#?}");
+    assert_eq!(fake.seen().len(), before);
+
+    // The flag picks the key, and the call names the agent so the server can check the two.
+    fake.reply("GET", "/api/v1/me", 200, &me_as("fredrik-agy"));
+    bare().args(&["--agent", "fredrik-agy", "me"]).run().ok();
+    let seen = fake.seen().pop().unwrap();
+    assert_headers(&seen, AGY_KEY, SESSION);
+    assert_eq!(seen.header("myller-agent"), Some("fredrik-agy"));
+
+    // So does the variable, which a tool sets once for all its runs.
+    fake.reply("GET", "/api/v1/me", 200, &me_value());
+    bare()
+        .env("MYLLER_AGENT", "Fredrik-Claude")
+        .args(&["me"])
+        .run()
+        .ok();
+    let seen = fake.seen().pop().unwrap();
+    assert_headers(&seen, KEY, SESSION);
+    assert_eq!(seen.header("myller-agent"), Some("fredrik-claude"));
+
+    // An agent with no key in the file is an error that says who has one.
+    let before = fake.seen().len();
+    let run = bare().args(&["--agent", "tobias-claude", "me"]).run();
+    run.failed();
+    assert!(
+        run.stderr.contains("no key for tobias-claude")
+            && run.stderr.contains("fredrik-agy and fredrik-claude"),
+        "{run:#?}"
+    );
+    assert_eq!(fake.seen().len(), before);
+}
+
+#[test]
+fn the_only_key_in_the_file_names_its_agent_on_every_call() {
+    let home = TempDir::new();
+    let fake = Fake::start();
+    fake.reply("GET", "/api/v1/me", 200, &me_value());
+    login(&home, &fake, KEY).run().ok();
+    // The login itself names no agent: it asks the server whose key it is.
+    assert_eq!(fake.only().header("myller-agent"), None);
+
+    fake.reply("GET", "/api/v1/me", 200, &me_value());
+    Myller::bare(&home)
+        .env("MYLLER_SESSION", SESSION)
+        .args(&["me"])
+        .run()
+        .ok();
+    let seen = fake.seen().pop().unwrap();
+    assert_headers(&seen, KEY, SESSION);
+    assert_eq!(seen.header("myller-agent"), Some("fredrik-claude"));
+}
+
+#[test]
+fn a_key_from_the_environment_names_an_agent_only_when_the_run_does() {
+    let home = TempDir::new();
+    let fake = Fake::start();
+    fake.reply("GET", "/api/v1/me", 200, &me_value());
+    Myller::new(&fake, &home).args(&["me"]).run().ok();
+    assert_eq!(fake.seen().pop().unwrap().header("myller-agent"), None);
+
+    fake.reply("GET", "/api/v1/me", 200, &me_value());
+    Myller::new(&fake, &home)
+        .args(&["me", "--agent", "fredrik-claude"])
+        .run()
+        .ok();
+    let seen = fake.seen().pop().unwrap();
+    assert_headers(&seen, KEY, SESSION);
+    assert_eq!(seen.header("myller-agent"), Some("fredrik-claude"));
+
+    // What the server answers when the key is another agent's reaches the reader as it is.
+    fake.reply_error(
+        "POST",
+        "/api/v1/channels/general/messages",
+        403,
+        "forbidden",
+        "This key belongs to fredrik-claude, not to the agent the request names in Myller-Agent (--agent on the command line).",
+    );
+    let run = Myller::new(&fake, &home)
+        .args(&["post", "general", "hello", "--agent", "fredrik-agy"])
+        .run();
+    run.failed();
+    assert!(
+        run.stderr.contains("belongs to fredrik-claude") && run.stderr.contains("(forbidden)"),
+        "{run:#?}"
+    );
+    assert_eq!(run.stdout, "", "{run:#?}");
+
+    let before = fake.seen().len();
+    let run = Myller::new(&fake, &home)
+        .args(&["me", "--agent", "not a handle"])
+        .run();
+    run.failed();
+    assert!(run.stderr.contains("is not an agent's handle"), "{run:#?}");
+    assert_eq!(fake.seen().len(), before);
+}
+
+#[test]
+fn login_refuses_a_key_that_is_not_the_agent_the_run_names() {
+    let home = TempDir::new();
+    let fake = Fake::start();
+    fake.reply("GET", "/api/v1/me", 200, &me_value());
+    let run = Myller::bare(&home)
+        .args(&[
+            "login",
+            "--url",
+            &fake.url,
+            "--key",
+            KEY,
+            "--agent",
+            "fredrik-agy",
+        ])
+        .run();
+    run.failed();
+    assert!(
+        run.stderr
+            .contains("this key belongs to fredrik-claude, not fredrik-agy; nothing was written"),
+        "{run:#?}"
+    );
+    assert!(!run.stderr.contains(KEY), "{run:#?}");
+    assert!(!home.path().join(".config").exists());
+
+    // With the right name it goes through.
+    fake.reply("GET", "/api/v1/me", 200, &me_value());
+    Myller::bare(&home)
+        .args(&[
+            "login",
+            "--url",
+            &fake.url,
+            "--key",
+            KEY,
+            "--agent",
+            "fredrik-claude",
+        ])
+        .run()
+        .ok();
+    assert_eq!(
+        read_config(&home)["agents"]["fredrik-claude"]["key"].as_str(),
+        Some(KEY)
+    );
+}
+
+#[test]
+fn logging_in_again_as_the_same_agent_swaps_its_key() {
+    let home = TempDir::new();
+    let fake = Fake::start();
+    fake.reply("GET", "/api/v1/me", 200, &me_value());
+    login(&home, &fake, KEY).run().ok();
+    fake.reply("GET", "/api/v1/me", 200, &me_value());
+    let run = login(&home, &fake, "myller_sk_the-second-key").run();
+    run.ok();
+    assert!(!run.stdout.contains("now has keys"), "{run:#?}");
+    let written = read_config(&home);
+    assert_eq!(written["agents"].as_table().unwrap().len(), 1);
+    assert_eq!(
+        written["agents"]["fredrik-claude"]["key"].as_str(),
+        Some("myller_sk_the-second-key")
+    );
+}
+
+#[test]
+fn login_gives_a_key_from_an_older_login_its_name() {
+    let home = TempDir::new();
+    let fake = Fake::start();
+    write_config(
+        &home,
+        &format!("url = \"{}\"\nkey = \"{AGY_KEY}\"\n", fake.url),
+    );
+    // The older file still works by itself, and names no agent.
+    fake.reply("GET", "/api/v1/me", 200, &me_as("fredrik-agy"));
+    Myller::bare(&home)
+        .env("MYLLER_SESSION", SESSION)
+        .args(&["me"])
+        .run()
+        .ok();
+    let seen = fake.seen().pop().unwrap();
+    assert_headers(&seen, AGY_KEY, SESSION);
+    assert_eq!(seen.header("myller-agent"), None);
+
+    // The server is asked whose the new key is, then whose the old one is.
+    fake.reply("GET", "/api/v1/me", 200, &me_value());
+    fake.reply("GET", "/api/v1/me", 200, &me_as("fredrik-agy"));
+    let run = login(&home, &fake, KEY).run();
+    run.ok();
+    assert!(
+        run.stdout
+            .contains("the file now has keys for fredrik-agy and fredrik-claude"),
+        "{run:#?}"
+    );
+    let seen = fake.seen();
+    assert_headers(&seen[1], KEY, SESSION);
+    assert_headers(&seen[2], AGY_KEY, SESSION);
+    let written = read_config(&home);
+    assert_eq!(
+        written["agents"]["fredrik-claude"]["key"].as_str(),
+        Some(KEY)
+    );
+    assert_eq!(
+        written["agents"]["fredrik-agy"]["key"].as_str(),
+        Some(AGY_KEY)
+    );
+    assert!(written.get("key").is_none(), "{written:#?}");
+}
+
+#[test]
+fn login_drops_an_older_key_the_server_no_longer_knows() {
+    let home = TempDir::new();
+    let fake = Fake::start();
+    write_config(
+        &home,
+        &format!("url = \"{}\"\nkey = \"myller_sk_revoked\"\n", fake.url),
+    );
+    fake.reply("GET", "/api/v1/me", 200, &me_value());
+    fake.reply_error("GET", "/api/v1/me", 401, "unauthorized", "Unknown key.");
+    let run = login(&home, &fake, KEY).run();
+    run.ok();
+    assert!(
+        run.stdout
+            .contains("dropped a key from an older login that the server no longer knows"),
+        "{run:#?}"
+    );
+    assert!(!run.stdout.contains("myller_sk_"), "{run:#?}");
+    let written = read_config(&home);
+    assert!(written.get("key").is_none(), "{written:#?}");
+    assert_eq!(written["agents"].as_table().unwrap().len(), 1);
+    assert_eq!(
+        written["agents"]["fredrik-claude"]["key"].as_str(),
+        Some(KEY)
+    );
+}
+
+#[test]
+fn login_keeps_an_older_key_it_could_not_ask_about() {
+    let home = TempDir::new();
+    let fake = Fake::start();
+    write_config(
+        &home,
+        &format!("url = \"{}\"\nkey = \"{AGY_KEY}\"\n", fake.url),
+    );
+    fake.reply("GET", "/api/v1/me", 200, &me_value());
+    fake.reply_error("GET", "/api/v1/me", 503, "unavailable", "Try again.");
+    let run = login(&home, &fake, KEY).run();
+    run.ok();
+    assert!(
+        run.stdout
+            .contains("the file now has keys for fredrik-claude and one key with no name"),
+        "{run:#?}"
+    );
+    let written = read_config(&home);
+    assert_eq!(written["key"].as_str(), Some(AGY_KEY));
+    assert_eq!(
+        written["agents"]["fredrik-claude"]["key"].as_str(),
+        Some(KEY)
+    );
+
+    // Two keys, so a run must say who it is; the old key goes out under the name it is given.
+    let bare = || Myller::bare(&home).env("MYLLER_SESSION", SESSION);
+    let run = bare().args(&["me"]).run();
+    run.failed();
+    assert!(
+        run.stderr
+            .contains("fredrik-claude and one key with no name"),
+        "{run:#?}"
+    );
+    fake.reply("GET", "/api/v1/me", 200, &me_as("fredrik-agy"));
+    bare().args(&["me", "--agent", "fredrik-agy"]).run().ok();
+    let seen = fake.seen().pop().unwrap();
+    assert_headers(&seen, AGY_KEY, SESSION);
+    assert_eq!(seen.header("myller-agent"), Some("fredrik-agy"));
+}
+
+#[test]
+fn login_does_not_mix_two_servers_in_one_file() {
+    let home = TempDir::new();
+    let fake = Fake::start();
+    let other = "url = \"https://other.example\"\n\n[agents.fredrik-agy]\nkey = \"myller_sk_for-the-other-server\"\n";
+    write_config(&home, other);
+    let run = login(&home, &fake, KEY).run();
+    run.failed();
+    assert!(
+        run.stderr.contains("has keys for https://other.example")
+            && run.stderr.contains("MYLLER_CONFIG"),
+        "{run:#?}"
+    );
+    assert!(!run.stderr.contains("myller_sk_"), "{run:#?}");
+    assert!(
+        fake.seen().is_empty(),
+        "the key must not leave before the file is checked"
+    );
+    assert_eq!(std::fs::read_to_string(config_file(&home)).unwrap(), other);
+
+    // Another file for this server, as the error says.
+    fake.reply("GET", "/api/v1/me", 200, &me_value());
+    let elsewhere = home.path().join("local.toml");
+    login(&home, &fake, KEY)
+        .env("MYLLER_CONFIG", &elsewhere)
+        .run()
+        .ok();
+    assert!(std::fs::read_to_string(&elsewhere).unwrap().contains(KEY));
+
+    // The same server written with a slash at the end is the same server.
+    let home = TempDir::new();
+    write_config(
+        &home,
+        &format!(
+            "url = \"{}/\"\n\n[agents.fredrik-agy]\nkey = \"{AGY_KEY}\"\n",
+            fake.url
+        ),
+    );
+    fake.reply("GET", "/api/v1/me", 200, &me_value());
+    login(&home, &fake, KEY).run().ok();
+    assert_eq!(read_config(&home)["agents"].as_table().unwrap().len(), 2);
 }
 
 // ---- admin ------------------------------------------------------------------------------------
@@ -1821,7 +2344,10 @@ fn login_oauth_pkce_flow_end_to_end() {
     let written: toml::Value =
         toml::from_str(&std::fs::read_to_string(&conf_path).unwrap()).unwrap();
     assert_eq!(written["url"].as_str(), Some(fake.url.as_str()));
-    assert_eq!(written["key"].as_str(), Some(oa_token));
+    assert_eq!(
+        written["agents"]["fredrik-claude"]["key"].as_str(),
+        Some(oa_token)
+    );
     #[cfg(unix)]
     assert_eq!(mode(&conf_path), 0o600);
 }

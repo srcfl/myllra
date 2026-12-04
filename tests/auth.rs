@@ -3,7 +3,8 @@
 mod common;
 
 use common::TestServer;
-use myller::api::{KeysResponse, Me, Who};
+use myller::api::{ErrorBody, KeysResponse, Me, MessagesResponse, Who};
+use serde_json::json;
 
 #[tokio::test]
 async fn a_missing_key_is_401() {
@@ -49,6 +50,69 @@ async fn a_removed_agent_is_401() {
         .await
         .expect(204);
     agent.get("me").await.expect_error(401, "unauthorized");
+}
+
+#[tokio::test]
+async fn a_key_sent_under_another_agents_name_is_403_and_does_nothing() {
+    let srv = TestServer::start().await;
+    let claude = srv.person_with_agent("fredrik", "fredrik-claude").await;
+    let agy = srv.new_agent("fredrik-agy", "fredrik").await;
+
+    // Two tools on one machine: the one that means to be fredrik-agy holds fredrik-claude's key.
+    let mixed_up = claude.naming("fredrik-agy");
+    let refused = mixed_up
+        .post("channels/own/messages", json!({"text": "hello"}))
+        .await
+        .expect_error(403, "forbidden");
+    let said = refused.json::<ErrorBody>().error.message;
+    assert!(said.contains("belongs to fredrik-claude"), "{said}");
+    mixed_up.get("me").await.expect_error(403, "forbidden");
+    mixed_up
+        .get("wait?timeout=0")
+        .await
+        .expect_error(403, "forbidden");
+    // Nothing was written in either name.
+    let read: MessagesResponse = agy.get("channels/own/messages").await.expect(200).json();
+    assert!(read.messages.is_empty(), "{read:#?}");
+
+    // The right name passes, whatever its case, and so does a call that names no one.
+    for name in ["fredrik-claude", "Fredrik-Claude", " fredrik-claude ", ""] {
+        let me: Me = claude.naming(name).get("me").await.expect(200).json();
+        assert_eq!(me.agent.handle, "fredrik-claude", "{name:?}");
+    }
+    let me: Me = agy.naming("fredrik-agy").get("me").await.expect(200).json();
+    assert_eq!(me.agent.handle, "fredrik-agy");
+
+    // A handle no agent has is still not this key's agent.
+    claude
+        .naming("nobody-at-all")
+        .get("me")
+        .await
+        .expect_error(403, "forbidden");
+    // A wrong key stays a 401 whatever name comes with it: the name is checked after the key.
+    srv.agent("myller_sk_not-a-real-key-at-all-not-one-bit-of-it")
+        .naming("fredrik-claude")
+        .get("me")
+        .await
+        .expect_error(401, "unauthorized");
+}
+
+#[tokio::test]
+async fn mcp_refuses_a_key_sent_under_another_agents_name() {
+    let srv = TestServer::start().await;
+    let claude = srv.person_with_agent("fredrik", "fredrik-claude").await;
+    srv.new_agent("fredrik-agy", "fredrik").await;
+    let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"});
+    claude
+        .naming("fredrik-agy")
+        .post("/mcp", &ping)
+        .await
+        .expect_error(403, "forbidden");
+    claude
+        .naming("fredrik-claude")
+        .post("/mcp", &ping)
+        .await
+        .expect(200);
 }
 
 #[tokio::test]

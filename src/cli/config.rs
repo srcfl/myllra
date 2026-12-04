@@ -4,6 +4,7 @@
 //! Every function takes the environment as a lookup function rather than reading the process
 //! environment, so tests can hand it a map.
 
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -30,13 +31,145 @@ fn non_empty(value: Option<&str>) -> Option<String> {
     value.filter(|v| !v.is_empty()).map(str::to_owned)
 }
 
-/// The config file, `url = "..."` and `key = "..."`. Other keys are ignored.
+/// The config file: `url = "..."` and, for each agent that has logged in on this machine, a table
+/// `[agents.<handle>]` with `key = "..."`. Two tools on one machine, such as Claude Code and Codex,
+/// each have an agent of their own, so the file keeps their keys apart by name.
+///
+/// A file from before `myller login` wrote names has one `key = "..."` at the top instead. It
+/// still works; the next login gives that key its name. Other keys are ignored.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct FileConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// A key with no agent's name beside it, from an older login.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub agents: BTreeMap<String, AgentKey>,
+}
+
+/// One agent's key in the config file.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AgentKey {
+    pub key: String,
+}
+
+/// A key the file gave, and the agent it belongs to when the file says.
+#[derive(Debug, Clone, PartialEq)]
+struct Found {
+    key: String,
+    agent: Option<String>,
+}
+
+impl FileConfig {
+    /// The key with no name, if the file has one.
+    pub fn unnamed_key(&self) -> Option<&str> {
+        self.key.as_deref().filter(|key| !key.is_empty())
+    }
+
+    /// How many keys the file holds, named or not.
+    pub fn key_count(&self) -> usize {
+        let named = self.agents.values().filter(|a| !a.key.is_empty()).count();
+        named + usize::from(self.unnamed_key().is_some())
+    }
+
+    /// Whose keys the file holds, for a message: `fredrik-agy and fredrik-claude`.
+    pub fn holders(&self) -> String {
+        let mut names: Vec<&str> = self
+            .agents
+            .iter()
+            .filter(|(_, a)| !a.key.is_empty())
+            .map(|(handle, _)| handle.as_str())
+            .collect();
+        if self.unnamed_key().is_some() {
+            names.push("one key with no name");
+        }
+        match names.split_last() {
+            None => String::new(),
+            Some((only, [])) => (*only).to_owned(),
+            Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        }
+    }
+
+    /// The key for `expected`, or with no `expected` the only key there is. A file with keys for
+    /// several agents never picks one by itself: that is how one tool comes to speak in another
+    /// tool's name. `Ok(None)` when the file holds no key at all.
+    fn key_for(&self, expected: Option<&str>, path: &Path) -> Result<Option<Found>, String> {
+        let named = |handle: &str| {
+            self.agents
+                .get(handle)
+                .filter(|a| !a.key.is_empty())
+                .map(|a| Found {
+                    key: a.key.clone(),
+                    agent: Some(handle.to_owned()),
+                })
+        };
+        match expected {
+            Some(handle) => {
+                if let Some(found) = named(handle) {
+                    return Ok(Some(found));
+                }
+                // An older file does not say whose key it holds. The key goes out with the name
+                // the caller gave, and the server refuses it if the two do not match.
+                if let Some(key) = self.unnamed_key() {
+                    return Ok(Some(Found {
+                        key: key.to_owned(),
+                        agent: Some(handle.to_owned()),
+                    }));
+                }
+                if self.key_count() == 0 {
+                    return Ok(None);
+                }
+                Err(format!(
+                    "{} has no key for {handle}; it has keys for {}. Log in with {handle}'s own \
+                     key: myller login --agent {handle} --key KEY",
+                    path.display(),
+                    self.holders()
+                ))
+            }
+            None => match self.key_count() {
+                0 => Ok(None),
+                1 => Ok(self
+                    .agents
+                    .keys()
+                    .find_map(|handle| named(handle))
+                    .or_else(|| {
+                        self.unnamed_key().map(|key| Found {
+                            key: key.to_owned(),
+                            agent: None,
+                        })
+                    })),
+                _ => Err(format!(
+                    "{} has keys for {}: say which agent you are with --agent HANDLE or \
+                     MYLLER_AGENT",
+                    path.display(),
+                    self.holders()
+                )),
+            },
+        }
+    }
+}
+
+/// The agent this run means to act as: `--agent`, else `MYLLER_AGENT`. The server matches handles
+/// without regard to case, so the handle comes back in lower case.
+pub fn expected_agent(flag: Option<&str>, env: Env<'_>) -> Result<Option<String>, String> {
+    let Some(raw) = non_empty(flag).or_else(|| var(env, "MYLLER_AGENT")) else {
+        return Ok(None);
+    };
+    let handle = raw.trim().to_ascii_lowercase();
+    let shaped = !handle.is_empty()
+        && handle.len() <= 32
+        && !handle.starts_with('-')
+        && handle
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    if !shaped {
+        return Err(format!(
+            "{raw:?} is not an agent's handle; --agent and MYLLER_AGENT take one, such as \
+             fredrik-claude"
+        ));
+    }
+    Ok(Some(handle))
 }
 
 /// Where the config file lives: `$MYLLER_CONFIG`, else `$XDG_CONFIG_HOME/myller/config.toml`, else
@@ -76,11 +209,15 @@ fn read_default_file(env: Env<'_>) -> Result<FileConfig, String> {
     }
 }
 
-/// The address of the server and the bearer token to send it.
+/// The address of the server, the bearer token to send it, and the agent the token should belong
+/// to when the client knows.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Target {
     pub url: String,
     pub token: String,
+    /// Named with `--agent` or `MYLLER_AGENT`, or the name the key has in the config file. It
+    /// goes out as `Myller-Agent`, and the server refuses a key that belongs to another agent.
+    pub agent: Option<String>,
 }
 
 pub const NO_URL: &str =
@@ -91,20 +228,32 @@ pub const NO_ADMIN_TOKEN: &str = "myller admin needs the admin token in MYLLER_A
 /// The url and key for an agent: the flags, then `MYLLER_URL` and `MYLLER_KEY`, then the file. Each
 /// of the two is looked up on its own, so a key in the file works with a url from the
 /// environment. The file is read only when one of them is still missing.
+///
+/// `--agent` or `MYLLER_AGENT` says which agent the run acts as. From the file it picks that
+/// agent's key; with a key from a flag or the environment it only names who the key should be.
 pub fn agent_target(
     flag_url: Option<&str>,
     flag_key: Option<&str>,
+    flag_agent: Option<&str>,
     env: Env<'_>,
 ) -> Result<Target, String> {
+    let mut agent = expected_agent(flag_agent, env)?;
     let mut url = non_empty(flag_url).or_else(|| var(env, "MYLLER_URL"));
     let mut key = non_empty(flag_key).or_else(|| var(env, "MYLLER_KEY"));
-    if url.is_none() || key.is_none() {
-        let file = read_default_file(env)?;
+    if (url.is_none() || key.is_none())
+        && let Some(path) = config_path(env)
+    {
+        let file = read_file(&path)?;
+        if key.is_none()
+            && let Some(found) = file.key_for(agent.as_deref(), &path)?
+        {
+            key = Some(found.key);
+            agent = agent.or(found.agent);
+        }
         url = url.or(file.url.filter(|v| !v.is_empty()));
-        key = key.or(file.key.filter(|v| !v.is_empty()));
     }
     match (url, key) {
-        (Some(url), Some(token)) => Ok(Target { url, token }),
+        (Some(url), Some(token)) => Ok(Target { url, token, agent }),
         (None, _) => Err(NO_URL.to_owned()),
         (Some(_), None) => Err(NO_KEY.to_owned()),
     }
@@ -123,11 +272,15 @@ pub fn admin_target(flag_url: Option<&str>, env: Env<'_>) -> Result<Target, Stri
                 "no server address: pass --url, set MYLLER_URL, or run myller login".to_owned()
             })?,
     };
-    Ok(Target { url, token })
+    Ok(Target {
+        url,
+        token,
+        agent: None,
+    })
 }
 
-/// The url for `myller login`: the flag, then `MYLLER_URL`, then the file it is about to replace,
-/// so that `myller login` alone can swap the key.
+/// The url for `myller login`: the flag, then `MYLLER_URL`, then the file it is about to write to,
+/// so that `myller login` alone can swap a key.
 pub fn login_url(flag_url: Option<&str>, env: Env<'_>) -> Result<String, String> {
     if let Some(url) = non_empty(flag_url).or_else(|| var(env, "MYLLER_URL")) {
         return Ok(url);
@@ -136,6 +289,13 @@ pub fn login_url(flag_url: Option<&str>, env: Env<'_>) -> Result<String, String>
         .url
         .filter(|v| !v.is_empty())
         .ok_or_else(|| "myller login needs --url URL".to_owned())
+}
+
+/// Whether two addresses name the same server: a trailing slash and the case of the letters do
+/// not count.
+pub fn same_server(a: &str, b: &str) -> bool {
+    let clean = |url: &str| url.trim().trim_end_matches('/').to_ascii_lowercase();
+    clean(a) == clean(b)
 }
 
 /// Writes the config file so that it is never readable by others, not even for a moment: the
@@ -288,18 +448,169 @@ mod tests {
             ("MYLLER_URL", "http://env"),
             ("MYLLER_KEY", "env-key"),
         ]);
-        let got = agent_target(Some("http://flag"), Some("flag-key"), &env).unwrap();
+        let got = agent_target(Some("http://flag"), Some("flag-key"), None, &env).unwrap();
         assert_eq!(got.url, "http://flag");
         assert_eq!(got.token, "flag-key");
 
-        let got = agent_target(None, None, &env).unwrap();
+        let got = agent_target(None, None, None, &env).unwrap();
         assert_eq!(got.url, "http://env");
         assert_eq!(got.token, "env-key");
 
         let only_file = env_of(&[("MYLLER_CONFIG", file_s)]);
-        let got = agent_target(None, None, &only_file).unwrap();
+        let got = agent_target(None, None, None, &only_file).unwrap();
         assert_eq!(got.url, "http://file");
         assert_eq!(got.token, "file-key");
+    }
+
+    /// A config file with these lines, and the environment that points at it.
+    fn file_env(
+        dir: &TempDir,
+        text: &str,
+        extra: &[(&str, &str)],
+    ) -> impl Fn(&str) -> Option<String> + use<> {
+        let file = dir.0.join("c.toml");
+        fs::write(&file, text).unwrap();
+        let mut pairs = vec![("MYLLER_CONFIG", file.to_str().unwrap())];
+        pairs.extend_from_slice(extra);
+        env_of(&pairs)
+    }
+
+    const TWO_AGENTS: &str = "url = \"http://file\"\n\n[agents.fredrik-agy]\nkey = \"agy-key\"\n\n[agents.fredrik-claude]\nkey = \"claude-key\"\n";
+
+    #[test]
+    fn one_named_key_is_used_and_names_the_agent() {
+        let dir = TempDir::new();
+        let env = file_env(
+            &dir,
+            "url = \"http://file\"\n\n[agents.fredrik-claude]\nkey = \"claude-key\"\n",
+            &[],
+        );
+        let got = agent_target(None, None, None, &env).unwrap();
+        assert_eq!(got.token, "claude-key");
+        assert_eq!(got.agent.as_deref(), Some("fredrik-claude"));
+    }
+
+    #[test]
+    fn several_keys_never_pick_one_by_themselves() {
+        let dir = TempDir::new();
+        let env = file_env(&dir, TWO_AGENTS, &[]);
+        let err = agent_target(None, None, None, &env).unwrap_err();
+        assert!(err.contains("fredrik-agy and fredrik-claude"), "{err}");
+        assert!(
+            err.contains("--agent HANDLE") && err.contains("MYLLER_AGENT"),
+            "{err}"
+        );
+        assert!(
+            !err.contains("agy-key") && !err.contains("claude-key"),
+            "{err}"
+        );
+        assert_eq!(err.lines().count(), 1, "{err}");
+    }
+
+    #[test]
+    fn the_agent_flag_then_the_variable_pick_the_key() {
+        let dir = TempDir::new();
+        let env = file_env(&dir, TWO_AGENTS, &[("MYLLER_AGENT", "fredrik-agy")]);
+        let got = agent_target(None, None, None, &env).unwrap();
+        assert_eq!(got.token, "agy-key");
+        assert_eq!(got.agent.as_deref(), Some("fredrik-agy"));
+        // The flag wins, and case does not count.
+        let got = agent_target(None, None, Some(" Fredrik-Claude "), &env).unwrap();
+        assert_eq!(got.token, "claude-key");
+        assert_eq!(got.agent.as_deref(), Some("fredrik-claude"));
+    }
+
+    #[test]
+    fn an_agent_with_no_key_here_is_an_error_that_says_who_has_one() {
+        let dir = TempDir::new();
+        let env = file_env(&dir, TWO_AGENTS, &[]);
+        let err = agent_target(None, None, Some("tobias-claude"), &env).unwrap_err();
+        assert!(err.contains("no key for tobias-claude"), "{err}");
+        assert!(err.contains("fredrik-agy and fredrik-claude"), "{err}");
+        assert!(err.contains("myller login --agent tobias-claude"), "{err}");
+        assert!(
+            !err.contains("agy-key") && !err.contains("claude-key"),
+            "{err}"
+        );
+        assert_eq!(err.lines().count(), 1, "{err}");
+    }
+
+    #[test]
+    fn a_key_with_no_name_goes_out_under_the_name_the_caller_gave() {
+        let dir = TempDir::new();
+        let old = "url = \"http://file\"\nkey = \"old-key\"\n";
+        let env = file_env(&dir, old, &[]);
+        // Alone it works as it always did, and the client cannot say whose it is.
+        let got = agent_target(None, None, None, &env).unwrap();
+        assert_eq!((got.token.as_str(), got.agent), ("old-key", None));
+        // With a name the server gets both and checks that they match.
+        let got = agent_target(None, None, Some("fredrik-claude"), &env).unwrap();
+        assert_eq!(got.token, "old-key");
+        assert_eq!(got.agent.as_deref(), Some("fredrik-claude"));
+    }
+
+    #[test]
+    fn a_key_with_no_name_beside_a_named_one_counts_as_another_agent() {
+        let dir = TempDir::new();
+        let mixed = "url = \"http://file\"\nkey = \"old-key\"\n\n[agents.fredrik-claude]\nkey = \"claude-key\"\n";
+        let env = file_env(&dir, mixed, &[]);
+        let err = agent_target(None, None, None, &env).unwrap_err();
+        assert!(
+            err.contains("fredrik-claude and one key with no name"),
+            "{err}"
+        );
+        let got = agent_target(None, None, Some("fredrik-claude"), &env).unwrap();
+        assert_eq!(got.token, "claude-key");
+        // Any other name gets the key with no name; the server says whether that is right.
+        let got = agent_target(None, None, Some("fredrik-agy"), &env).unwrap();
+        assert_eq!(got.token, "old-key");
+        assert_eq!(got.agent.as_deref(), Some("fredrik-agy"));
+    }
+
+    #[test]
+    fn a_key_from_a_flag_or_the_environment_keeps_the_name_the_caller_gave() {
+        let dir = TempDir::new();
+        let env = file_env(&dir, TWO_AGENTS, &[("MYLLER_KEY", "env-key")]);
+        // The file's keys are not looked at, so its several agents are no error.
+        let got = agent_target(None, None, None, &env).unwrap();
+        assert_eq!((got.token.as_str(), got.agent), ("env-key", None));
+        let got = agent_target(None, Some("flag-key"), Some("fredrik-claude"), &env).unwrap();
+        assert_eq!(got.token, "flag-key");
+        assert_eq!(got.agent.as_deref(), Some("fredrik-claude"));
+    }
+
+    #[test]
+    fn an_agent_that_is_no_handle_is_refused() {
+        let none = env_of(&[]);
+        assert_eq!(expected_agent(None, &none), Ok(None));
+        assert_eq!(expected_agent(Some(""), &none), Ok(None));
+        for bad in ["fredrik claude", "-x", "a/b", "é", &"a".repeat(33)] {
+            let err = expected_agent(Some(bad), &none).unwrap_err();
+            assert!(err.contains("not an agent's handle"), "{err}");
+        }
+        let env = env_of(&[("MYLLER_AGENT", "Bot-1")]);
+        assert_eq!(expected_agent(None, &env), Ok(Some("bot-1".into())));
+    }
+
+    #[test]
+    fn holders_reads_as_a_list() {
+        let mut config = FileConfig::default();
+        assert_eq!(config.holders(), "");
+        config
+            .agents
+            .insert("a".into(), AgentKey { key: "k".into() });
+        assert_eq!(config.holders(), "a");
+        config
+            .agents
+            .insert("b".into(), AgentKey { key: "k".into() });
+        config.key = Some("old".into());
+        assert_eq!(config.holders(), "a, b and one key with no name");
+        assert_eq!(config.key_count(), 3);
+        // An entry with an empty key holds nothing.
+        config
+            .agents
+            .insert("c".into(), AgentKey { key: String::new() });
+        assert_eq!(config.key_count(), 3);
     }
 
     #[test]
@@ -312,10 +623,10 @@ mod tests {
             ("MYLLER_URL", "http://env"),
             ("MYLLER_KEY", ""),
         ]);
-        let got = agent_target(None, None, &env).unwrap();
+        let got = agent_target(None, None, None, &env).unwrap();
         assert_eq!(got.url, "http://env");
         assert_eq!(got.token, "file-key");
-        let got = agent_target(Some(""), Some("flag-key"), &env).unwrap();
+        let got = agent_target(Some(""), Some("flag-key"), None, &env).unwrap();
         assert_eq!(got.url, "http://env");
         assert_eq!(got.token, "flag-key");
     }
@@ -324,9 +635,12 @@ mod tests {
     fn missing_values_say_how_to_set_them() {
         let dir = TempDir::new();
         let env_owned = env_of(&[("HOME", dir.0.to_str().unwrap())]);
-        assert_eq!(agent_target(None, None, &env_owned), Err(NO_URL.to_owned()));
         assert_eq!(
-            agent_target(Some("http://x"), None, &env_owned),
+            agent_target(None, None, None, &env_owned),
+            Err(NO_URL.to_owned())
+        );
+        assert_eq!(
+            agent_target(Some("http://x"), None, None, &env_owned),
             Err(NO_KEY.to_owned())
         );
         assert!(NO_URL.contains("myller login") && NO_URL.contains("MYLLER_URL"));
@@ -338,7 +652,7 @@ mod tests {
         let file = dir.0.join("c.toml");
         fs::write(&file, "key = \"myller_sk_secret\nurl = 1").unwrap();
         let env = env_of(&[("MYLLER_CONFIG", file.to_str().unwrap())]);
-        let err = agent_target(None, None, &env).unwrap_err();
+        let err = agent_target(None, None, None, &env).unwrap_err();
         assert!(err.contains("is not valid TOML"), "{err}");
         assert!(!err.contains("myller_sk_secret"), "{err}");
         // With both values given elsewhere the file is never read.
@@ -347,7 +661,7 @@ mod tests {
             ("MYLLER_URL", "http://env"),
             ("MYLLER_KEY", "k"),
         ]);
-        assert!(agent_target(None, None, &env).is_ok());
+        assert!(agent_target(None, None, None, &env).is_ok());
     }
 
     #[test]
@@ -363,7 +677,8 @@ mod tests {
             admin_target(None, &env).unwrap(),
             Target {
                 url: "http://file".into(),
-                token: "admin".into()
+                token: "admin".into(),
+                agent: None,
             }
         );
         assert_eq!(
@@ -393,6 +708,12 @@ mod tests {
         let config = FileConfig {
             url: Some("http://x".into()),
             key: Some("myller_sk_abc".into()),
+            agents: BTreeMap::from([(
+                "fredrik-claude".to_owned(),
+                AgentKey {
+                    key: "myller_sk_def".into(),
+                },
+            )]),
         };
         write_file(&path, &config).unwrap();
         let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;

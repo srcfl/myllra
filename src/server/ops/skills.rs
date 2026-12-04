@@ -101,6 +101,7 @@ pub async fn remove(state: &AppState, caller: &Caller, name: &str) -> ApiResult<
 
 async fn listed(state: &AppState, caller: &Caller) -> ApiResult<SkillsResponse> {
     Ok(SkillsResponse {
+        agent: caller.handle.clone(),
         session: caller.session.clone(),
         skills: of_session(&state.db, caller.agent_id, &caller.session).await?,
     })

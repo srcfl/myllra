@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::api::{
-    API_PREFIX, AckRequest, AckResponse, AgentResponse, AgentsResponse, ChannelResponse,
-    ChannelsResponse, ClaimRequest, ClaimResponse, ClaimState, CreateAgentRequest,
+    AGENT_HEADER, API_PREFIX, AckRequest, AckResponse, AgentResponse, AgentsResponse,
+    ChannelResponse, ChannelsResponse, ClaimRequest, ClaimResponse, ClaimState, CreateAgentRequest,
     CreateChannelRequest, CreateHookRequest, CreateKeyRequest, CreateOwnedAgentRequest,
     CreatePersonRequest, CreateWebhookRequest, CreatedOwnedAgentResponse, DoneRequest,
     DoneResponse, ErrorBody, ErrorDetail, HookResponse, HooksResponse, KeyResponse, KeysResponse,
@@ -190,6 +190,8 @@ pub struct Client {
     base: Url,
     auth: HeaderValue,
     session: HeaderValue,
+    /// The agent the token should belong to, sent as `Myller-Agent` when the client knows.
+    agent: Option<HeaderValue>,
 }
 
 impl Client {
@@ -232,7 +234,19 @@ impl Client {
             base,
             auth,
             session,
+            agent: None,
         })
+    }
+
+    /// Names the agent this client means to act as. The server then refuses the token if it
+    /// belongs to another agent, so a tool that picked up another tool's key stops at its first
+    /// call instead of speaking in that agent's name.
+    pub fn acting_as(mut self, agent: &str) -> Result<Self, Error> {
+        let value = HeaderValue::from_str(agent).map_err(|_| {
+            Error::Setup("the agent's handle holds characters that cannot go in a header".into())
+        })?;
+        self.agent = Some(value);
+        Ok(self)
     }
 
     /// The url of a route under `/api/v1`; each segment is percent-encoded on its own, so a `/`
@@ -248,12 +262,20 @@ impl Client {
     }
 
     fn request(&self, method: Method, segments: &[&str]) -> Result<RequestBuilder, Error> {
-        Ok(self
-            .http
-            .request(method, self.url(segments)?)
+        Ok(self.identify(self.http.request(method, self.url(segments)?)))
+    }
+
+    /// The headers that say who is calling: the token, this build, the session and, when the
+    /// client knows it, the agent the token should belong to.
+    fn identify(&self, request: RequestBuilder) -> RequestBuilder {
+        let request = request
             .header(AUTHORIZATION, self.auth.clone())
             .header(USER_AGENT, USER_AGENT_VALUE)
-            .header(SESSION_HEADER, self.session.clone()))
+            .header(SESSION_HEADER, self.session.clone());
+        match &self.agent {
+            Some(agent) => request.header(AGENT_HEADER, agent.clone()),
+            None => request,
+        }
     }
 
     async fn call<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<Reply<T>, Error> {
@@ -487,11 +509,7 @@ impl Client {
         last_event_id: Option<i64>,
     ) -> Result<reqwest::Response, Error> {
         let mut req = self
-            .stream_http
-            .get(self.url(&["stream"])?)
-            .header(AUTHORIZATION, self.auth.clone())
-            .header(USER_AGENT, USER_AGENT_VALUE)
-            .header(SESSION_HEADER, self.session.clone())
+            .identify(self.stream_http.get(self.url(&["stream"])?))
             .header(reqwest::header::ACCEPT, "text/event-stream");
         if let Some(id) = last_event_id {
             req = req.header("last-event-id", id.to_string());

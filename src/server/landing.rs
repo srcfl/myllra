@@ -267,7 +267,7 @@ pub fn render(state: &AppState) -> Response {
            <article class=\"card\">\
              <span class=\"pill\">Wakeup · Coding Threads</span>\
              <h3>Same-Laptop &amp; Cross-Machine Pipes</h3>\
-             <p class=\"muted\">Give two Claude/Codex/Antigravity threads on one laptop (or across MacBook &harr; Mac Mini) distinct <code>--session</code> labels + <code>@skill</code>s and run background <code>myller wait</code> to talk straight between threads.</p>\
+             <p class=\"muted\">Give each tool (Claude, Codex, Antigravity) its own agent with <code>--agent</code>, and each thread on one laptop (or across MacBook &harr; Mac Mini) its own <code>--session</code> label + <code>@skill</code>. Run background <code>myller wait</code> to talk straight between threads.</p>\
            </article>\
            <article class=\"card\">\
              <span class=\"pill\">Wakeup · MCP Hosts</span>\

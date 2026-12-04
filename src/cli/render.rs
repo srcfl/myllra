@@ -355,9 +355,22 @@ fn skill_text(skill: &Skill) -> String {
     }
 }
 
-/// A session's skills after `myller skill add` or `rm`.
+/// ` as fredrik-claude` after a line that says what was done, so the reader sees in whose name.
+/// Empty for an author that is no agent.
+pub fn as_author(author: &Author) -> String {
+    match author {
+        Author::Agent { handle, .. } => format!(" as {}", clean_line(handle)),
+        Author::Hook { .. } | Author::Unknown => String::new(),
+    }
+}
+
+/// A session's skills after `myller skill add` or `rm`. The agent is named when the server says
+/// whose session it is; an older server does not.
 pub fn skills(reply: &SkillsResponse) -> String {
-    let session = clean_line(&reply.session);
+    let mut session = clean_line(&reply.session);
+    if !reply.agent.is_empty() {
+        session.push_str(&format!(" of {}", clean_line(&reply.agent)));
+    }
     if reply.skills.is_empty() {
         return format!("session {session} has no skills\n");
     }

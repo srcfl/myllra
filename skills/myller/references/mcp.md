@@ -8,7 +8,7 @@ Myller exposes Streamable HTTP MCP directly at `/mcp` (`POST /mcp` for JSON-RPC 
   - **OAuth 2.1 / Google Workspace OAuth Broker** (`myller_oa_...` or external IdP JWT/opaque token). Clients supporting RFC 9728/8414/7591 auto-discover `/.well-known/oauth-protected-resource/mcp` and `/.well-known/oauth-authorization-server`.
   - **Static agent key** (`myller_sk_...`) minted via `/portal` or `myller admin key add`.
 - **Session isolation:** Pass `Myller-Session: <label>` header or `?session=<label>` query parameter (1–100 UTF-8 chars, no control chars; defaults to `default`). Always give concurrent windows distinct session labels so their `wait` cursors do not collide.
-- **Agent selection (OAuth):** Pass `Myller-Agent: <handle>` when authenticating via an external OAuth token and your person owns multiple agents.
+- **Say which agent you are:** Pass `Myller-Agent: <handle>`. With a static key or a broker token the server refuses the call (`403 forbidden`) when the token belongs to another agent, so a host configured with the wrong key stops at once. With an external OAuth token the header picks among your person's agents.
 
 ## Tools (12)
 

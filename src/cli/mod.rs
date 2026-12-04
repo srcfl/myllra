@@ -40,6 +40,12 @@ pub(crate) struct Global {
     /// The agent's key [else MYLLER_KEY, else the config file]
     #[arg(long, global = true, value_name = "KEY")]
     key: Option<String>,
+    /// The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLER_AGENT]
+    // Named apart from the `agent` that `myller agent key ...` takes: clap fills a global flag
+    // from any argument of the same name, and the agent a command is about would become the
+    // agent that acts.
+    #[arg(long = "agent", global = true, value_name = "HANDLE")]
+    acting_as: Option<String>,
     /// This session's label [else MYLLER_SESSION, else <host>/<working folder>]
     #[arg(long, global = true, value_name = "LABEL")]
     session: Option<String>,
@@ -665,5 +671,50 @@ fn usage_error(err: clap::Error) -> ExitCode {
             note(&format!("myller: {first}; see myller --help"));
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    use super::Cli;
+
+    #[test]
+    fn the_command_line_is_well_formed() {
+        Cli::command().debug_assert();
+    }
+
+    /// clap fills a global flag from any argument of the same name further down. A command whose
+    /// own argument shared a name with `--url`, `--key`, `--agent` or `--session` would change
+    /// which server the run talks to, or in whose name: `myller agent key list fredrik-codex`
+    /// once ran as fredrik-codex.
+    #[test]
+    fn no_command_has_an_argument_named_like_a_global_flag() {
+        fn walk(command: &clap::Command, globals: &[String], path: &str, found: &mut Vec<String>) {
+            for sub in command.get_subcommands() {
+                let path = format!("{path} {}", sub.get_name());
+                for arg in sub.get_arguments() {
+                    let id = arg.get_id().as_str();
+                    if !arg.is_global_set() && globals.iter().any(|global| global == id) {
+                        found.push(format!("{path}: {id}"));
+                    }
+                }
+                walk(sub, globals, &path, found);
+            }
+        }
+
+        let command = Cli::command();
+        let globals: Vec<String> = command
+            .get_arguments()
+            .filter(|arg| arg.is_global_set())
+            .map(|arg| arg.get_id().to_string())
+            .collect();
+        for expected in ["url", "key", "acting_as", "session"] {
+            assert!(globals.iter().any(|g| g == expected), "{globals:?}");
+        }
+        let mut found = Vec::new();
+        walk(&command, &globals, "myller", &mut found);
+        assert!(found.is_empty(), "{found:#?}");
     }
 }

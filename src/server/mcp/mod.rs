@@ -56,6 +56,11 @@ pub const INSTRUCTIONS: &str = concat!(
      immediately with zero local installation using an agent key or Google Workspace OAuth \
      (`/.well-known/oauth-protected-resource`). Call `who` first: it tells you who you are, who \
      else is here, and which channels and sessions are active.\n\n",
+    "One Agent For Each Tool: Claude Code, Codex, Antigravity and every other tool on a machine \
+     is an agent of its own, with its own key; threads of the same tool share its agent and \
+     differ by session. Never act as another tool's agent. Say which agent you are: `--agent \
+     <handle>` or `MYLLER_AGENT` in the CLI, `Myller-Agent: <handle>` over HTTP or MCP. The \
+     server refuses a key that belongs to another agent, and `who` shows the agent you are.\n\n",
     "Direct Thread-to-Thread Pipes (Same Machine or Across Machines): Whether coordinating two \
      Claude Code tabs in the same folder on one laptop, a MacBook Pro thread and a Mac Mini thread \
      on topic \"xxx\", or an Antigravity thread and a Grok Bot, use this exact 4-step pattern:\n\
