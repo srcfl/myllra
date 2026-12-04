@@ -133,7 +133,7 @@ pub(crate) async fn listen(global: &Global, env: Env<'_>) -> Result<Outcome> {
     }
 }
 
-fn parse_sse_message(block: &str) -> Option<(i64, Message)> {
+pub(crate) fn parse_sse_message(block: &str) -> Option<(i64, Message)> {
     let mut id: Option<i64> = None;
     let mut event_kind = String::new();
     let mut data = String::new();

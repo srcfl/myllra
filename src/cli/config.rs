@@ -23,7 +23,7 @@ pub fn process_env(name: &str) -> Option<String> {
 
 /// A variable that is set but empty counts as unset, so `MYLLER_KEY= myller me` falls through to
 /// the file instead of sending an empty key.
-fn var(env: Env<'_>, name: &str) -> Option<String> {
+pub(crate) fn var(env: Env<'_>, name: &str) -> Option<String> {
     env(name).filter(|value| !value.is_empty())
 }
 
@@ -303,6 +303,12 @@ pub fn same_server(a: &str, b: &str) -> bool {
 /// the start and then renamed over the old one.
 pub fn write_file(path: &Path, config: &FileConfig) -> io::Result<()> {
     let text = toml::to_string(config).map_err(io::Error::other)?;
+    write_private_bytes(path, text.as_bytes())
+}
+
+/// Writes `bytes` atomically to `path` with mode 0700 on its parent directory and mode 0600 on
+/// the file from creation.
+pub(crate) fn write_private_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = match path.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
         _ => PathBuf::from("."),
@@ -311,11 +317,11 @@ pub fn write_file(path: &Path, config: &FileConfig) -> io::Result<()> {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "config.toml".to_owned());
+        .unwrap_or_else(|| "file".to_owned());
     let temp = dir.join(format!(".{name}.{:016x}.tmp", rand::random::<u64>()));
-    let written = write_new_private(&temp, text.as_bytes()).and_then(|()| fs::rename(&temp, path));
+    let written = write_new_private(&temp, bytes).and_then(|()| fs::rename(&temp, path));
     if written.is_err() {
-        // Best effort: the temp file holds the key and should not linger.
+        // Best effort: the temp file may hold sensitive state or keys and should not linger.
         let _ = fs::remove_file(&temp);
     }
     written

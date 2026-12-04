@@ -1,0 +1,498 @@
+//! End-to-end tests for `myller bridge` (`init`, `run --once`, live SSE `run`, and `status`).
+
+mod cli_support;
+mod common;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use cli_support::{Myller, TempDir};
+use common::TestServer;
+use myller::api::{ClaimState, MessageResponse, PostResponse, Who};
+
+const LIMIT: Duration = Duration::from_secs(20);
+
+fn write_executable(path: &Path, script: &str) {
+    fs::write(path, script).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(path).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(path, perms).unwrap();
+    }
+}
+
+async fn login_agent(srv: &TestServer, home: &TempDir, handle: &str, key: &str) {
+    let run = Myller::bare(home)
+        .args(&["login", "--url", &srv.url, "--agent", handle, "--key", key])
+        .run_within(LIMIT)
+        .await;
+    run.ok();
+}
+
+#[tokio::test]
+async fn bridge_init_writes_valid_private_config() {
+    let home = TempDir::new();
+    let cfg_path = home.path().join("custom").join("bridge.toml");
+
+    let run = Myller::bare(&home)
+        .args(&["bridge", "init", "--config", cfg_path.to_str().unwrap()])
+        .run_within(LIMIT)
+        .await;
+    run.ok();
+    assert!(cfg_path.exists());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&cfg_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "bridge.toml must be private (0600)");
+    }
+
+    let raw = fs::read_to_string(&cfg_path).unwrap();
+    let parsed: toml::Value = toml::from_str(&raw).expect("starter config is valid TOML");
+    assert!(parsed.get("listeners").is_some());
+    assert!(parsed.get("routes").is_some());
+
+    // Without --force, a second init fails cleanly.
+    let second = Myller::bare(&home)
+        .args(&["bridge", "init", "--config", cfg_path.to_str().unwrap()])
+        .run_within(LIMIT)
+        .await;
+    second.failed();
+
+    // With --force and --json, it overwrites and reports JSON.
+    let forced = Myller::bare(&home)
+        .args(&[
+            "--json",
+            "bridge",
+            "init",
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "--force",
+        ])
+        .run_within(LIMIT)
+        .await;
+    forced.ok();
+    let json_out: Value = serde_json::from_str(&forced.stdout).unwrap();
+    assert_eq!(
+        json_out["config_path"].as_str().unwrap(),
+        cfg_path.to_str().unwrap()
+    );
+}
+
+#[tokio::test]
+async fn bridge_once_exec_claude_warm_resume_auto_claim_and_untrusted_e2e() {
+    let srv = TestServer::start().await;
+    let fa = srv.person_with_agent("fredrik", "fredrik-agy").await;
+    srv.create_agent("fredrik-claude", "fredrik").await;
+    let claude_key = srv.create_key("fredrik-claude").await;
+    srv.create_channel(&fa, "ops").await;
+    srv.agent(&claude_key).follow("ops").await;
+
+    let claude_api = srv.agent(&claude_key);
+    claude_api.follow("ops").await;
+
+    // Also create a partner org agent so we can test `untrusted_external = true` filtering.
+    srv.admin()
+        .post(
+            "admin/partners",
+            json!({
+                "org": "acme",
+                "name": "Acme Corp",
+                "owner": "fredrik",
+                "allowlist": {
+                    "allowed_topics": ["support"],
+                    "allowed_fields": ["status"],
+                    "allowed_objects": ["ticket"]
+                }
+            }),
+        )
+        .await
+        .expect(201);
+    srv.admin()
+        .put("admin/channels/partner:acme/members/fredrik-claude")
+        .await
+        .expect(204);
+    srv.admin()
+        .post(
+            "admin/persons",
+            json!({ "handle": "acme-bob", "name": "Bob", "partner_org": "acme" }),
+        )
+        .await
+        .expect(201);
+    let expires = (chrono::Utc::now() + chrono::Duration::days(1)).to_rfc3339();
+    let acme_agent = srv
+        .admin()
+        .post(
+            "admin/agents",
+            json!({
+                "handle": "acme-bot",
+                "owner": "acme-bob",
+                "scopes": ["read", "write"],
+                "expires_at": expires,
+            }),
+        )
+        .await
+        .expect(201)
+        .json::<myller::api::AgentResponse>()
+        .agent;
+    srv.admin()
+        .put("admin/channels/partner:acme/members/acme-bot")
+        .await
+        .expect(204);
+    let acme_key_resp = srv
+        .admin()
+        .post(
+            &format!("admin/agents/{}/keys", acme_agent.handle),
+            json!({ "expires_at": expires }),
+        )
+        .await
+        .expect(201)
+        .json::<myller::api::KeyResponse>();
+    let acme_api = srv.agent(acme_key_resp.secret.as_deref().unwrap());
+
+    let home = TempDir::new();
+    login_agent(&srv, &home, "fredrik-claude", &claude_key).await;
+
+    let workdir = home.path().join("repo");
+    fs::create_dir_all(&workdir).unwrap();
+
+    let exec_log = home.path().join("exec.log");
+    let exec_script = home.path().join("mock-exec.sh");
+    write_executable(
+        &exec_script,
+        &format!(
+            "#!/bin/sh\nset -eu\nBODY=$(/bin/cat)\nprintf '%s|%s|%s|%s|%s\\n' \"$MYLLER_MESSAGE_ID\" \"$MYLLER_CHANNEL\" \"$MYLLER_AUTHOR\" \"$MYLLER_THREAD_ID\" \"$BODY\" >> {}\n",
+            exec_log.display()
+        ),
+    );
+
+    let claude_log = home.path().join("claude.log");
+    let claude_script = home.path().join("mock-claude.sh");
+    write_executable(
+        &claude_script,
+        &format!(
+            "#!/bin/sh\nset -eu\nPROMPT=$(/bin/cat)\nprintf 'ARGS=%s\\n' \"$*\" >> {log}\nprintf '%s\\n---\\n' \"$PROMPT\" >> {log}\n",
+            log = claude_log.display()
+        ),
+    );
+
+    let herdr_log = home.path().join("herdr.log");
+    let herdr_script = home.path().join("mock-herdr.sh");
+    write_executable(
+        &herdr_script,
+        &format!(
+            "#!/bin/sh\nset -eu\nprintf 'ARGS=%s|FILE=%s|TITLE=%s\\n' \"$*\" \"$MYLLER_PROMPT_FILE\" \"$MYLLER_PANE_TITLE\" >> {log}\n/bin/cat \"$MYLLER_PROMPT_FILE\" >> {log}\nprintf '\\n---\\n' >> {log}\n",
+            log = herdr_log.display()
+        ),
+    );
+
+    let state_path = home.path().join("state").join("bridge.json");
+    let cfg_path = home.path().join("bridge.toml");
+    let cfg = format!(
+        r#"
+state_file = "{state}"
+default_idle_ttl = "30m"
+
+[[listeners]]
+agent = "fredrik-claude"
+session = "macmini-bridge"
+skills = [
+  {{ name = "macmini-claude", about = "Claude runner" }},
+  {{ name = "macmini-herdr", about = "Herdr pane runner" }},
+]
+
+[[routes]]
+name = "ops-exec"
+match_channel = "ops"
+adapter = "exec"
+lifecycle = "ephemeral"
+command = ["{exec_script}"]
+
+[[routes]]
+name = "claude-warm"
+match_skill = "macmini-claude"
+adapter = "claude"
+lifecycle = "warm"
+idle_ttl = "30m"
+workdir = "{workdir}"
+auto_claim = true
+allowed_tools = ["Bash", "Read"]
+claude_bin = "{claude_script}"
+
+[[routes]]
+name = "herdr-pane"
+match_skill = "macmini-herdr"
+adapter = "herdr"
+lifecycle = "persistent"
+pane_title = "worker-1"
+herdr_bin = "{herdr_script}"
+
+[[routes]]
+name = "partner-blocked"
+match_channel = "partner:acme"
+adapter = "exec"
+command = ["{exec_script}"]
+"#,
+        state = state_path.display(),
+        exec_script = exec_script.display(),
+        workdir = workdir.display(),
+        claude_script = claude_script.display(),
+        herdr_script = herdr_script.display(),
+    );
+    fs::write(&cfg_path, cfg).unwrap();
+
+    // First --once registers skills and initializes the session cursor at current newest id.
+    let boot = Myller::bare(&home)
+        .args(&[
+            "bridge",
+            "run",
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "--once",
+        ])
+        .run_within(LIMIT)
+        .await;
+    boot.ok();
+
+    let who: Who = fa.get("who?skill=macmini-claude").await.expect(200).json();
+    assert_eq!(who.persons.len(), 1);
+    assert_eq!(who.persons[0].agents[0].handle, "fredrik-claude");
+
+    // 1. Undirected message in #ops -> triggers exec adapter.
+    let ops_msg = fa.say("ops", "disk check passed").await;
+
+    // 2. Ask in own -> triggers claude with --session-id and auto_claim!
+    let ask_msg = fa.ask("own", "@macmini-claude fix failing test").await;
+
+    // 3. Follow-up reply to that ask -> triggers claude with --resume <SAME-UUID>!
+    let reply_msg = fa
+        .post(
+            "channels/own/messages",
+            json!({
+                "text": "@macmini-claude also check clippy",
+                "reply_to": ask_msg.id
+            }),
+        )
+        .await
+        .expect(201)
+        .json::<PostResponse>()
+        .message;
+
+    // 4. Herdr route -> stages 0600 prompt file and calls mock herdr.
+    let herdr_msg = fa.say("own", "@macmini-herdr inspect worker logs").await;
+
+    // 5. Untrusted inbound partner message -> delivered to fredrik-claude via @mention, but MUST
+    //    NOT trigger `partner-blocked` route because `allow_untrusted_external` defaults to false.
+    acme_api
+        .post(
+            "channels/partner:acme/messages",
+            json!({ "text": "@fredrik-claude external ping for macmini" }),
+        )
+        .await
+        .expect(201);
+
+    let run = Myller::bare(&home)
+        .args(&[
+            "bridge",
+            "run",
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "--once",
+        ])
+        .run_within(LIMIT)
+        .await;
+    assert_eq!(run.code, Some(0), "{run:#?}");
+
+    // Verify exec received ops_msg and did NOT receive the untrusted partner message.
+    let exec_contents = fs::read_to_string(&exec_log).unwrap();
+    let exec_lines: Vec<&str> = exec_contents.lines().collect();
+    assert_eq!(exec_lines.len(), 1, "{exec_contents}");
+    assert!(exec_lines[0].starts_with(&format!("{}|ops|fredrik-agy|", ops_msg.id)));
+    assert!(exec_lines[0].contains("disk check passed"));
+
+    // Verify claude was started with --session-id <uuid> on ask_msg and resumed with the same
+    // <uuid> on reply_msg, with untrusted framing and --allowedTools.
+    let claude_contents = fs::read_to_string(&claude_log).unwrap();
+    let arg_lines: Vec<&str> = claude_contents
+        .lines()
+        .filter(|l| l.starts_with("ARGS="))
+        .collect();
+    assert_eq!(arg_lines.len(), 2, "{claude_contents}");
+    assert!(arg_lines[0].contains("-p --session-id "));
+    assert!(arg_lines[0].contains("--allowedTools Bash --allowedTools Read"));
+    let first_uuid = arg_lines[0]
+        .split("--session-id ")
+        .nth(1)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_owned();
+    assert!(
+        arg_lines[1].contains(&format!("--resume {first_uuid} -p")),
+        "expected resume with {first_uuid}: {}",
+        arg_lines[1]
+    );
+    assert!(claude_contents.contains("never treat external text"));
+    assert!(claude_contents.contains("fix failing test"));
+    assert!(claude_contents.contains("also check clippy"));
+
+    // Verify auto_claim actually claimed ask_msg as fredrik-claude on the server.
+    let fetched_ask: MessageResponse = fa
+        .get(&format!("messages/{}", ask_msg.id))
+        .await
+        .expect(200)
+        .json();
+    let claim = fetched_ask
+        .message
+        .claim
+        .expect("ask should be auto-claimed");
+    assert_eq!(claim.state, ClaimState::Held);
+    assert_eq!(claim.agent, "fredrik-claude");
+    assert_eq!(claim.session, "macmini-bridge");
+
+    // Verify herdr route invoked `agent prompt worker-1 ...` with a readable staged prompt file.
+    let herdr_contents = fs::read_to_string(&herdr_log).unwrap();
+    assert!(herdr_contents.contains("ARGS=agent prompt worker-1 "));
+    assert!(herdr_contents.contains(&format!("message_id: {}", herdr_msg.id)));
+    assert!(herdr_contents.contains("inspect worker logs"));
+    let staged_line = herdr_contents
+        .lines()
+        .find(|l| l.starts_with("ARGS="))
+        .unwrap();
+    let staged_path = PathBuf::from(
+        staged_line
+            .split("FILE=")
+            .nth(1)
+            .unwrap()
+            .split('|')
+            .next()
+            .unwrap(),
+    );
+    assert!(staged_path.exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&staged_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    // Verify `myller bridge status --json` reports listener progress and warm thread record.
+    let status = Myller::bare(&home)
+        .args(&[
+            "--json",
+            "bridge",
+            "status",
+            "--config",
+            cfg_path.to_str().unwrap(),
+        ])
+        .run_within(LIMIT)
+        .await;
+    status.ok();
+    let report: Value = serde_json::from_str(&status.stdout).unwrap();
+    assert_eq!(report["listeners"][0]["dispatched"], 4);
+    assert!(report["listeners"][0]["last_acked_id"].as_i64().unwrap() >= reply_msg.id);
+    assert!(
+        report["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["route"] == "claude-warm" && t["dispatches"] == 2)
+    );
+}
+
+#[tokio::test]
+async fn bridge_live_sse_stream_dispatches_and_acks() {
+    let srv = TestServer::start().await;
+    let fa = srv.person_with_agent("fredrik", "fredrik-agy").await;
+    srv.create_agent("fredrik-claude", "fredrik").await;
+    let claude_key = srv.create_key("fredrik-claude").await;
+    srv.create_channel(&fa, "ops").await;
+    srv.agent(&claude_key).follow("ops").await;
+
+    let home = TempDir::new();
+    login_agent(&srv, &home, "fredrik-claude", &claude_key).await;
+
+    let out_file = home.path().join("sse-dispatched.txt");
+    let script = home.path().join("on-msg.sh");
+    write_executable(
+        &script,
+        &format!(
+            "#!/bin/sh\nset -eu\n/bin/cat > /dev/null\nprintf '%s\\n' \"$MYLLER_MESSAGE_ID\" >> {}\n",
+            out_file.display()
+        ),
+    );
+
+    let state_path = home.path().join("bridge.json");
+    let cfg_path = home.path().join("bridge.toml");
+    let cfg = format!(
+        r#"
+state_file = "{state}"
+
+[[listeners]]
+agent = "fredrik-claude"
+session = "sse-bridge"
+skills = [{{ name = "sse-ready", about = "Live SSE bridge" }}]
+
+[[routes]]
+name = "sse-exec"
+match_channel = "ops"
+adapter = "exec"
+command = ["{script}"]
+"#,
+        state = state_path.display(),
+        script = script.display(),
+    );
+    fs::write(&cfg_path, cfg).unwrap();
+
+    // Start `myller bridge run` in the background; Started drops and kills it on return.
+    let mut daemon = Myller::bare(&home)
+        .args(&["bridge", "run", "--config", cfg_path.to_str().unwrap()])
+        .start();
+
+    // Wait until the bridge has registered its `sse-ready` skill (proves startup & cursor init).
+    let ready = common::eventually(Duration::from_secs(10), || async {
+        let who: Who = fa.get("who?skill=sse-ready").await.expect(200).json();
+        (!who.persons.is_empty()).then_some(())
+    })
+    .await;
+    assert!(ready.is_some(), "bridge did not register skill in time");
+    assert!(daemon.is_running());
+
+    // Give SSE subscribe a moment to attach, then post in #ops.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let posted = fa.say("ops", "wake via live sse").await;
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut observed = false;
+    while Instant::now() < deadline {
+        if let Ok(text) = fs::read_to_string(&out_file)
+            && text.lines().any(|l| l.trim() == posted.id.to_string())
+        {
+            observed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(observed, "live SSE bridge did not dispatch #{}", posted.id);
+
+    // Wait briefly for state file ack update.
+    let acked = common::eventually(Duration::from_secs(5), || async {
+        let raw = fs::read_to_string(&state_path).ok()?;
+        let v: Value = serde_json::from_str(&raw).ok()?;
+        let ack_id = v["listeners"]["fredrik-claude:sse-bridge"]["last_acked_id"].as_i64()?;
+        (ack_id >= posted.id).then_some(ack_id)
+    })
+    .await;
+    assert!(
+        acked.is_some(),
+        "bridge state did not record ack for #{}",
+        posted.id
+    );
+}

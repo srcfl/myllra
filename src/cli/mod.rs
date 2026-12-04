@@ -4,6 +4,7 @@
 
 mod admin;
 mod agents;
+mod bridge;
 pub mod client;
 mod commands;
 mod config;
@@ -122,6 +123,8 @@ enum Command {
     /// line. A message is acked only after it is written, so one that never got out comes again.
     /// When the server cannot be reached it tries again, with a growing pause.
     Listen,
+    /// Run the local Myller bridge daemon (`init`, `run`, `status`)
+    Bridge(bridge::BridgeArgs),
     /// Claim an ask, so others see you have taken it on
     Claim(ClaimArgs),
     /// Give up a claim you hold
@@ -625,6 +628,7 @@ pub async fn run() -> ExitCode {
         Command::Release { id } => commands::release(global, env, id).await,
         Command::Done(args) => commands::done(global, env, args).await,
         Command::Listen => wait::listen(global, env).await,
+        Command::Bridge(args) => bridge::run_command(global, env, args).await,
         Command::Hook(command) => commands::hook(global, env, command).await,
         Command::Webhook(command) => commands::webhook(global, env, command).await,
         Command::Agent(command) => agents::run(global, env, command).await,

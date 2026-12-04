@@ -1,0 +1,450 @@
+//! Bridge configuration (`~/.config/myller/bridge.toml`): loading, tilde expansion,
+//! validation, and starter template generation.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::cli::config::{self, Env};
+
+const DEFAULT_IDLE_TTL_SECS: u64 = 30 * 60;
+const DEFAULT_MAX_CONCURRENT: usize = 1;
+const MAX_CONCURRENT_LIMIT: usize = 32;
+const DEFAULT_MAX_DISPATCHES_PER_MIN: u32 = 20;
+const MAX_DISPATCHES_PER_MIN_LIMIT: u32 = 600;
+const DEFAULT_TIMEOUT_SECS: u64 = 300;
+const MIN_TIMEOUT_SECS: u64 = 5;
+const MAX_TIMEOUT_SECS: u64 = 3600;
+
+/// Top-level `bridge.toml` configuration.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BridgeConfig {
+    /// Optional server URL override (otherwise resolved per `myller` CLI config / `MYLLER_URL`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Where bridge cursor & thread state is stored (default: `~/.local/state/myller/bridge.json`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_file: Option<String>,
+    /// Default idle TTL for `warm` threads, e.g. `"30m"` (default: `30m`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_idle_ttl: Option<String>,
+    /// One SSE listener per `(agent, session)` identity.
+    #[serde(default)]
+    pub listeners: Vec<ListenerConfig>,
+    /// Routing rules mapping incoming messages to local adapters.
+    #[serde(default)]
+    pub routes: Vec<RouteConfig>,
+}
+
+/// One SSE listener identity (`(agent, session)`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ListenerConfig {
+    pub agent: String,
+    pub session: String,
+    #[serde(default)]
+    pub skills: Vec<SkillEntry>,
+}
+
+/// Skill advertised by a bridge listener session (`PUT /api/v1/me/skills/{name}`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SkillEntry {
+    pub name: String,
+    #[serde(default)]
+    pub about: String,
+}
+
+/// How a matched route launches or wakes a local worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdapterKind {
+    Exec,
+    Claude,
+    Herdr,
+}
+
+/// How a route retains thread context across messages.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Lifecycle {
+    #[default]
+    Ephemeral,
+    Warm,
+    Persistent,
+}
+
+/// One message-to-adapter route.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RouteConfig {
+    pub name: String,
+    #[serde(default)]
+    pub match_listener: Option<String>,
+    #[serde(default)]
+    pub match_agent: Option<String>,
+    #[serde(default)]
+    pub match_skill: Option<String>,
+    #[serde(default)]
+    pub match_channel: Option<String>,
+    #[serde(default)]
+    pub only_asks: bool,
+    /// Security boundary: external partner messages are blocked unless explicitly opted in.
+    #[serde(default)]
+    pub allow_untrusted_external: bool,
+    pub adapter: AdapterKind,
+    #[serde(default)]
+    pub lifecycle: Lifecycle,
+    #[serde(default)]
+    pub idle_ttl: Option<String>,
+    #[serde(default)]
+    pub workdir: Option<String>,
+    #[serde(default)]
+    pub auto_claim: bool,
+    #[serde(default)]
+    pub max_concurrent: Option<usize>,
+    #[serde(default)]
+    pub max_dispatches_per_minute: Option<u32>,
+    #[serde(default)]
+    pub timeout_seconds: Option<u64>,
+    #[serde(default)]
+    pub command: Vec<String>,
+    #[serde(default)]
+    pub claude_bin: Option<String>,
+    #[serde(default)]
+    pub allowed_tools: Vec<String>,
+    #[serde(default)]
+    pub extra_args: Vec<String>,
+    #[serde(default)]
+    pub herdr_bin: Option<String>,
+    #[serde(default)]
+    pub pane_title: Option<String>,
+    #[serde(default)]
+    pub spawn_cmd: Option<String>,
+}
+
+impl BridgeConfig {
+    /// Default idle TTL in seconds across all `warm` routes.
+    pub fn default_idle_ttl_secs(&self) -> Result<u64, String> {
+        match self.default_idle_ttl.as_deref() {
+            Some(raw) => parse_duration_secs(raw),
+            None => Ok(DEFAULT_IDLE_TTL_SECS),
+        }
+    }
+
+    /// Resolved path to the bridge state JSON file.
+    pub fn state_path(&self, env: Env<'_>) -> Result<PathBuf, String> {
+        if let Some(raw) = self.state_file.as_deref() {
+            return Ok(expand_tilde(raw, config::var(env, "HOME").as_deref()));
+        }
+        if let Some(dir) = config::var(env, "XDG_STATE_HOME") {
+            return Ok(PathBuf::from(dir).join("myller").join("bridge.json"));
+        }
+        let home = config::var(env, "HOME").ok_or_else(|| {
+            "cannot tell where bridge state goes: set state_file, XDG_STATE_HOME, or HOME"
+                .to_owned()
+        })?;
+        Ok(PathBuf::from(home)
+            .join(".local")
+            .join("state")
+            .join("myller")
+            .join("bridge.json"))
+    }
+
+    /// Validates all listeners, routes, durations, and bounds before starting.
+    pub fn validate(&self) -> Result<(), String> {
+        self.default_idle_ttl_secs()?;
+        if self.listeners.is_empty() {
+            return Err("bridge config needs at least one [[listeners]] entry".into());
+        }
+        if self.routes.is_empty() {
+            return Err("bridge config needs at least one [[routes]] entry".into());
+        }
+        let mut seen_listeners = BTreeSet::new();
+        for listener in &self.listeners {
+            let agent = listener.agent.trim();
+            let session = listener.session.trim();
+            if agent.is_empty() || session.is_empty() {
+                return Err("every [[listeners]] entry needs non-empty agent and session".into());
+            }
+            let key = format!(
+                "{}:{}",
+                agent.to_ascii_lowercase(),
+                session.to_ascii_lowercase()
+            );
+            if !seen_listeners.insert(key) {
+                return Err(format!(
+                    "duplicate listener for agent {agent:?} and session {session:?}"
+                ));
+            }
+            for skill in &listener.skills {
+                if skill.name.trim().is_empty() {
+                    return Err(format!(
+                        "listener {agent}/{session} has a skill with an empty name"
+                    ));
+                }
+            }
+        }
+        let mut seen_routes = BTreeSet::new();
+        for route in &self.routes {
+            let name = route.name.trim();
+            if name.is_empty() {
+                return Err("every [[routes]] entry needs a non-empty name".into());
+            }
+            if !seen_routes.insert(name.to_owned()) {
+                return Err(format!("duplicate route name {name:?}"));
+            }
+            if let Some(ttl) = route.idle_ttl.as_deref() {
+                parse_duration_secs(ttl)
+                    .map_err(|err| format!("route {name:?} idle_ttl: {err}"))?;
+            }
+            let mc = route.max_concurrent();
+            if !(1..=MAX_CONCURRENT_LIMIT).contains(&mc) {
+                return Err(format!(
+                    "route {name:?} max_concurrent must be 1..={MAX_CONCURRENT_LIMIT} (got {mc})"
+                ));
+            }
+            let rpm = route.max_dispatches_per_minute();
+            if !(1..=MAX_DISPATCHES_PER_MIN_LIMIT).contains(&rpm) {
+                return Err(format!(
+                    "route {name:?} max_dispatches_per_minute must be 1..={MAX_DISPATCHES_PER_MIN_LIMIT} (got {rpm})"
+                ));
+            }
+            let timeout = route.timeout_seconds();
+            if !(MIN_TIMEOUT_SECS..=MAX_TIMEOUT_SECS).contains(&timeout) {
+                return Err(format!(
+                    "route {name:?} timeout_seconds must be {MIN_TIMEOUT_SECS}..={MAX_TIMEOUT_SECS} (got {timeout})"
+                ));
+            }
+            if route.adapter == AdapterKind::Exec && route.command.is_empty() {
+                return Err(format!(
+                    "route {name:?} uses adapter = \"exec\" and needs a non-empty command array"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl RouteConfig {
+    pub fn idle_ttl_secs(&self, default_secs: u64) -> Result<u64, String> {
+        match self.idle_ttl.as_deref() {
+            Some(raw) => parse_duration_secs(raw),
+            None => Ok(default_secs),
+        }
+    }
+
+    pub fn max_concurrent(&self) -> usize {
+        self.max_concurrent.unwrap_or(DEFAULT_MAX_CONCURRENT)
+    }
+
+    pub fn max_dispatches_per_minute(&self) -> u32 {
+        self.max_dispatches_per_minute
+            .unwrap_or(DEFAULT_MAX_DISPATCHES_PER_MIN)
+    }
+
+    pub fn timeout_seconds(&self) -> u64 {
+        self.timeout_seconds.unwrap_or(DEFAULT_TIMEOUT_SECS)
+    }
+
+    pub fn resolved_workdir(&self, home: Option<&str>) -> Option<PathBuf> {
+        self.workdir.as_deref().map(|raw| expand_tilde(raw, home))
+    }
+}
+
+/// Resolves the bridge config file path: `--config`, else `MYLLER_BRIDGE_CONFIG`, else
+/// `$XDG_CONFIG_HOME/myller/bridge.toml`, else `~/.config/myller/bridge.toml`.
+pub fn bridge_config_path(flag: Option<&Path>, env: Env<'_>) -> Result<PathBuf, String> {
+    if let Some(path) = flag {
+        return Ok(path.to_path_buf());
+    }
+    if let Some(path) = config::var(env, "MYLLER_BRIDGE_CONFIG") {
+        return Ok(PathBuf::from(path));
+    }
+    if let Some(dir) = config::var(env, "XDG_CONFIG_HOME") {
+        return Ok(PathBuf::from(dir).join("myller").join("bridge.toml"));
+    }
+    let home = config::var(env, "HOME").ok_or_else(|| {
+        "cannot tell where bridge.toml goes: pass --config or set MYLLER_BRIDGE_CONFIG or HOME"
+            .to_owned()
+    })?;
+    Ok(PathBuf::from(home)
+        .join(".config")
+        .join("myller")
+        .join("bridge.toml"))
+}
+
+/// Loads and validates `bridge.toml` from `path`.
+pub fn load_config(path: &Path) -> Result<BridgeConfig, String> {
+    let text = fs::read_to_string(path).map_err(|err| {
+        format!(
+            "could not read {}: {err} (run `myller bridge init` to create a starter config)",
+            path.display()
+        )
+    })?;
+    let cfg: BridgeConfig = toml::from_str(&text)
+        .map_err(|err| format!("{} is not valid TOML: {}", path.display(), err.message()))?;
+    cfg.validate()?;
+    Ok(cfg)
+}
+
+/// Parses durations like `"45s"`, `"30m"`, `"2h"`, `"1d"` (or plain seconds) into seconds.
+pub fn parse_duration_secs(raw: &str) -> Result<u64, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("duration cannot be empty".into());
+    }
+    let (digits, mult) = if let Some(n) = trimmed.strip_suffix('s') {
+        (n, 1_u64)
+    } else if let Some(n) = trimmed.strip_suffix('m') {
+        (n, 60_u64)
+    } else if let Some(n) = trimmed.strip_suffix('h') {
+        (n, 3600_u64)
+    } else if let Some(n) = trimmed.strip_suffix('d') {
+        (n, 86_400_u64)
+    } else {
+        (trimmed, 1_u64)
+    };
+    let n: u64 = digits
+        .trim()
+        .parse()
+        .map_err(|_| format!("invalid duration {raw:?}; use e.g. 30s, 30m, 2h, 1d"))?;
+    let secs = n
+        .checked_mul(mult)
+        .ok_or_else(|| format!("duration {raw:?} is too large"))?;
+    if secs == 0 {
+        return Err("duration must be at least 1s".into());
+    }
+    Ok(secs)
+}
+
+/// Expands a leading `~/` (or bare `~`) using `home` when available.
+pub fn expand_tilde(raw: &str, home: Option<&str>) -> PathBuf {
+    let trimmed = raw.trim();
+    if let Some(home) = home {
+        if trimmed == "~" {
+            return PathBuf::from(home);
+        }
+        if let Some(rest) = trimmed.strip_prefix("~/") {
+            return PathBuf::from(home).join(rest);
+        }
+    }
+    PathBuf::from(trimmed)
+}
+
+/// Starter `bridge.toml` written by `myller bridge init`.
+pub fn starter_toml() -> &'static str {
+    r#"# Myller local bridge daemon configuration (`myller bridge run`)
+# Keeps a persistent SSE connection outside any coding harness and dispatches
+# incoming messages to local threads on demand. See docs/LOCAL_BRIDGE_RFC.md.
+
+default_idle_ttl = "30m"
+
+[[listeners]]
+agent = "fredrik-claude"
+session = "macmini-bridge"
+skills = [
+  { name = "macmini-claude", about = "Headless Claude Code runner on Mac Mini" },
+]
+
+# Warm Claude Code thread: hibernates with 0 CPU/RAM when idle and wakes with --resume
+[[routes]]
+name = "claude-warm"
+match_skill = "macmini-claude"
+adapter = "claude"
+lifecycle = "warm"
+idle_ttl = "45m"
+workdir = "~/repositories/myller"
+auto_claim = true
+max_concurrent = 1
+max_dispatches_per_minute = 12
+allowed_tools = ["Bash", "Read", "Edit"]
+
+# Example: send tasks to a Herdr agent pane
+# [[routes]]
+# name = "herdr-worker"
+# match_skill = "macmini-herdr"
+# adapter = "herdr"
+# lifecycle = "persistent"
+# pane_title = "myller-worker"
+# workdir = "~/repositories/myller"
+
+# Example: generic script receiving Message JSON on stdin
+# [[routes]]
+# name = "exec-logger"
+# match_channel = "ops"
+# adapter = "exec"
+# lifecycle = "ephemeral"
+# command = ["/usr/local/bin/handle-ops-event"]
+"#
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+
+    #[test]
+    fn starter_template_parses_and_validates() {
+        let cfg: BridgeConfig = toml::from_str(starter_toml()).expect("valid starter TOML");
+        cfg.validate().expect("starter config validates");
+        assert_eq!(cfg.listeners.len(), 1);
+        assert_eq!(cfg.routes.len(), 1);
+        assert_eq!(cfg.routes[0].adapter, AdapterKind::Claude);
+        assert_eq!(cfg.routes[0].lifecycle, Lifecycle::Warm);
+    }
+
+    #[test]
+    fn config_path_precedence_and_tilde_expansion() {
+        let vars = HashMap::from([
+            ("HOME", "/Users/fredde"),
+            ("XDG_CONFIG_HOME", "/tmp/xdg"),
+            ("MYLLER_BRIDGE_CONFIG", "/tmp/explicit-bridge.toml"),
+        ]);
+        let env = |k: &str| vars.get(k).map(|v| (*v).to_owned());
+
+        assert_eq!(
+            bridge_config_path(Some(Path::new("/tmp/flag.toml")), &env).unwrap(),
+            PathBuf::from("/tmp/flag.toml")
+        );
+        assert_eq!(
+            bridge_config_path(None, &env).unwrap(),
+            PathBuf::from("/tmp/explicit-bridge.toml")
+        );
+        let no_override = |k: &str| {
+            if k == "MYLLER_BRIDGE_CONFIG" {
+                None
+            } else {
+                vars.get(k).map(|v| (*v).to_owned())
+            }
+        };
+        assert_eq!(
+            bridge_config_path(None, &no_override).unwrap(),
+            PathBuf::from("/tmp/xdg/myller/bridge.toml")
+        );
+
+        assert_eq!(
+            expand_tilde("~/repositories/myller", Some("/Users/fredde")),
+            PathBuf::from("/Users/fredde/repositories/myller")
+        );
+        assert_eq!(
+            expand_tilde("~", Some("/Users/fredde")),
+            PathBuf::from("/Users/fredde")
+        );
+    }
+
+    #[test]
+    fn duration_parsing_and_validation_errors() {
+        assert_eq!(parse_duration_secs("45s").unwrap(), 45);
+        assert_eq!(parse_duration_secs("30m").unwrap(), 1800);
+        assert_eq!(parse_duration_secs("2h").unwrap(), 7200);
+        assert_eq!(parse_duration_secs("1d").unwrap(), 86_400);
+        assert!(parse_duration_secs("0s").is_err());
+        assert!(parse_duration_secs("abc").is_err());
+
+        let mut cfg: BridgeConfig = toml::from_str(starter_toml()).unwrap();
+        cfg.routes[0].adapter = AdapterKind::Exec;
+        cfg.routes[0].command.clear();
+        assert!(cfg.validate().is_err());
+    }
+}
