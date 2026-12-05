@@ -35,7 +35,8 @@ pub(crate) fn agent_client(global: &Global, env: Env<'_>) -> Result<Client> {
     )
     .map_err(Fail)?;
     let session = config::session(global.session.as_deref(), env);
-    let client = Client::new(&target.url, &target.token, &session)?;
+    let client =
+        Client::new(&target.url, &target.token, &session)?.renewing_from(target.refresh.clone());
     match &target.agent {
         Some(agent) => Ok(client.acting_as(agent)?),
         None => Ok(client),
@@ -63,6 +64,7 @@ pub(crate) async fn login(global: &Global, env: Env<'_>, args: LoginArgs) -> Res
             file = path.display(),
         )));
     }
+    let mut oauth_entry = None;
     let key = if args.oauth {
         if global.key.as_deref().is_some_and(|k| !k.is_empty()) {
             return Err(Fail("--oauth cannot be used together with --key".into()));
@@ -75,7 +77,10 @@ pub(crate) async fn login(global: &Global, env: Env<'_>, args: LoginArgs) -> Res
             oauth::LoginMode::Auto
         };
         let tokens = oauth::login(&url, mode).await?;
-        tokens.access_token.as_str().to_owned()
+        let entry = tokens.agent_key();
+        let key = entry.key.clone();
+        oauth_entry = Some(entry);
+        key
     } else {
         match global.key.as_deref().filter(|k| !k.is_empty()) {
             Some(key) => key.to_owned(),
@@ -112,7 +117,7 @@ pub(crate) async fn login(global: &Global, env: Env<'_>, args: LoginArgs) -> Res
                 Ok(other) => {
                     agents
                         .entry(other.value.agent.handle.to_ascii_lowercase())
-                        .or_insert(config::AgentKey { key: old_key });
+                        .or_insert(config::AgentKey::plain(old_key));
                     unnamed = None;
                 }
                 Err(err) if err.status().is_some_and(|s| s.as_u16() == 401) => {
@@ -123,7 +128,12 @@ pub(crate) async fn login(global: &Global, env: Env<'_>, args: LoginArgs) -> Res
             }
         }
     }
-    agents.insert(handle, config::AgentKey { key });
+    // A sign-in through the browser keeps what it takes to renew its hour-long token; a key
+    // given with --key has nothing to renew and replaces any that was there.
+    agents.insert(
+        handle,
+        oauth_entry.unwrap_or_else(|| config::AgentKey::plain(key)),
+    );
     let file = config::FileConfig {
         url: Some(url.clone()),
         key: unnamed,
