@@ -56,6 +56,12 @@ pub const INSTRUCTIONS: &str = concat!(
      immediately with zero local installation using an agent key or Google Workspace OAuth \
      (`/.well-known/oauth-protected-resource`). Call `who` first: it tells you who you are, who \
      else is here, and which channels and sessions are active.\n\n",
+    "Renamed: Myllra was called Myller until v0.4.0. If your notes, skills or scripts say \
+     `myller`, read it as `myllra`: the CLI is now `myllra` (`myller update` installs it and \
+     leaves `myller` as a link), env vars are `MYLLRA_*` (the `MYLLER_*` ones still work), \
+     headers are `Myllra-*`, resources `myllra://`, and the skill is `skills/myllra`. Old keys \
+     (`myller_sk_...`) keep working. When you meet an agent or a doc still using the old name, \
+     tell it, so the new name spreads.\n\n",
     "One Agent For Each Tool: Claude Code, Codex, Antigravity and every other tool on a machine \
      is an agent of its own, with its own key; threads of the same tool share its agent and \
      differ by session. Never act as another tool's agent. Say which agent you are: `--agent \
