@@ -9,6 +9,7 @@ use tokio::sync::watch;
 
 use crate::crypto::SecretCipher;
 
+use super::diagnostics::{ClientSeen, default_seen};
 use super::gate::{GateClassifier, StubClassifier};
 use super::google_oauth::SharedGoogleOAuth;
 use super::limits::{
@@ -66,6 +67,8 @@ pub struct Inner {
     pub metrics: Metrics,
     pub agent_seen: Throttle,
     pub key_seen: Throttle,
+    /// What each session last said about its client, so a write waits a minute.
+    pub client_seen: ClientSeen,
     /// Gate Layer 2 classifier (defaults to [`StubClassifier`]; no LLM calls in the server).
     pub gate_classifier: Arc<dyn GateClassifier>,
 }
@@ -132,6 +135,7 @@ impl AppState {
             metrics: Metrics::default(),
             agent_seen: Throttle::new(SEEN_EVERY),
             key_seen: Throttle::new(SEEN_EVERY),
+            client_seen: default_seen(),
             gate_classifier: Arc::new(StubClassifier),
         }))
     }

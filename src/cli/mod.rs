@@ -449,6 +449,14 @@ pub(crate) enum AdminCommand {
     Redact { id: i64 },
     /// List recent admin audit log entries
     Audit,
+    /// List agent sessions with the client version each one reports
+    Sessions {
+        /// Only this agent's sessions
+        agent: Option<String>,
+        /// How many to list, 1 to 1000
+        #[arg(long)]
+        limit: Option<u32>,
+    },
 }
 
 #[derive(Debug, Subcommand)]

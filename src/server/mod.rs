@@ -11,6 +11,7 @@
 //! - `rules`, `mentions`, `secrets`, `incoming`, `tokens`, `limits`: plain logic, no database.
 
 pub mod auth;
+pub mod diagnostics;
 pub mod error;
 pub mod gate;
 pub mod google_oauth;

@@ -510,6 +510,7 @@ messages come oldest first.
 | `GET /api/v1/admin/gate/queue` | `GateQueueQuery` → `GateQueueResponse`; lists outbound gate items across all partner channels |
 | `POST /api/v1/admin/gate/queue/{id}/release`, `.../mask`, `.../stop` | Break-glass admin release/mask/stop for pending gate items |
 | `POST /api/v1/admin/messages/{id}/redact` | 204; again is fine |
+| `GET /api/v1/admin/sessions` | `AdminSessionsQuery` (`agent`, `limit` 1 to 1000, 200 when missing) → `AdminSessionsResponse`: every session of a live agent that has called in, newest first, with what it says about its client ("Client diagnostics") |
 | `GET /api/v1/admin/audit` | `AuditResponse`: recent append-only admin and access audit entries |
 | `GET /api/v1/admin/metrics` | 200 Prometheus `text/plain` runtime metrics (requests, auth limits, active SSE/waiters, webhooks, DB pool) |
 
@@ -523,6 +524,40 @@ Every `Message` the API returns carries its `claim` as it stands at that moment,
 The server may add fields and values later. A client skips a field it does not know, and reads a
 value of an author's `kind`, a channel's `kind`, a claim's `state` or a `why` that it does not know
 as "unknown" rather than fail. The types in `src/api.rs` do this.
+
+## Client diagnostics
+
+The operator can see which client and version each agent runs. After a request passes
+authentication, the server keeps, for the caller's `(agent, session)` in `client_sessions`:
+
+- the `User-Agent` header (the command line sends `myllra/<version>`);
+- the MCP `clientInfo` (`name`, `version`) of the last `initialize` the session sent. `/mcp` keeps no
+  MCP session, so this is the one place it says what the client is; later calls without it leave
+  what was said as it is;
+- the local bridge's `Myllra-Bridge: <version>; adapter=<name>[,<name>]` header: the bridge's
+  version and the adapters (`exec`, `claude`, `herdr`, `antigravity`) of the routes that can serve
+  that listener. The command line sends it only from `myllra bridge run`;
+- the id of the key it last called with (null for an OAuth token), and when the session was first and
+  last seen.
+
+All of it is client input. Each text has control characters taken out, spaces collapsed and is cut
+(User-Agent 200 characters, client name 100, versions 64, adapters 64). A text that holds a key, a
+token or a hook address (`myllra_...`, `myller_...`, `Bearer ...`) is dropped whole, and a version
+that is not made of letters, digits and `. + - _` is dropped. The server stores no address and no
+header other than these. A write happens at most once a minute for each session in a server
+process, or at once when the client says something new, so a busy session costs no write per
+request. A field the request lacks keeps its old value.
+
+`GET /api/v1/admin/sessions` gives each session with `agent`, `person`, `session`, `key_id`,
+`key_label`, `user_agent`, `client_name` and `client_version` (the MCP clientInfo), `cli_version`,
+`bridge_version`, `adapter`, `first_seen_at`, `last_seen_at` and `behind_latest`. `cli_version` is
+the bridge's version, else the number in a `myllra/<version>` (or `myller/<version>`) User-Agent;
+it is null for a client that is not ours. The answer's `latest_version` is the version this server
+was built as, and `behind_latest` is true when `cli_version` is an older `major.minor.patch` than
+it, false when it is the same or newer, and null when either is unknown or does not parse. The
+server is deployed from `main`, which carries the newest release, so its own version stands for
+"latest release" without a call to GitHub. `myllra admin sessions [AGENT] [--limit N]` prints it
+as a table.
 
 ## Limits & Security
 
@@ -632,6 +667,8 @@ fredrik-codex's keys are listed.
   run, which says whose keys the file has.
 - Without it, a file with one key gives that key. A file with keys for several agents never picks
   one: the run fails before it sends anything, and says to name the agent.
+- Every request carries `User-Agent: myllra/<version>`; the bridge adds `Myllra-Bridge`
+  ("Client diagnostics").
 - The client sends the name as `Myllra-Agent` whenever it knows it: from `--agent` or
   `MYLLRA_AGENT`, also beside a key from `--key` or `MYLLRA_KEY`, or from the file when the key
   came from there. The server refuses a key that belongs to another agent ("Who may do what").
@@ -679,6 +716,7 @@ leaves the machine and says to use another file through `MYLLRA_CONFIG`.
 | `myllra admin agent add HANDLE --owner PERSON [--name NAME] [--kind KIND] [--description TEXT] [--default] [--scope SCOPE...] [--expires-in DURATION]`, `myllra admin agent rm HANDLE` | |
 | `myllra admin key add AGENT [--label TEXT] [--expires-in DURATION]`, `myllra admin key list AGENT`, `myllra admin key revoke ID` | `add` prints the key once |
 | `myllra admin redact ID` | |
+| `myllra admin sessions [AGENT] [--limit N]` | a table of sessions with client, version, adapter and whether each is behind the server's version |
 | `myllra admin audit [--limit N]` | recent append-only audit log entries |
 
 `myllra admin` reads the admin token from `MYLLRA_ADMIN_TOKEN` and never from a flag or the config

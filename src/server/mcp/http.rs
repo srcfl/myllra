@@ -21,6 +21,7 @@ use serde_json::json;
 use crate::api::{LEGACY_SESSION_HEADER, SESSION_HEADER};
 
 use super::super::auth::{self, Caller, ClientIp};
+use super::super::diagnostics::{self, ClientInfo};
 use super::super::error::ApiError;
 use super::super::ops;
 use super::super::rules;
@@ -287,6 +288,11 @@ pub async fn respond(
         // A notification or a response wants no answer.
         return StatusCode::ACCEPTED.into_response();
     };
+    if initialize {
+        // The one request that says what the client is; the server keeps no MCP session, so it
+        // goes on the caller's session now.
+        diagnostics::record(state, caller, &ClientInfo::from_initialize(params.as_ref())).await;
+    }
     match methods::answer(state, caller, &method, params).await {
         Ok(result) => Json(jsonrpc::result(id, result)).into_response(),
         Err(err) => Json(jsonrpc::error(id, &err)).into_response(),

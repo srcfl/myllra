@@ -1,8 +1,8 @@
 //! `myllra admin`: people, agents, keys and redaction, with the admin token.
 
 use crate::api::{
-    CreateAgentRequest, CreateKeyRequest, CreatePersonRequest, MergePersonRequest,
-    SetDefaultAgentRequest,
+    AdminSessionsQuery, CreateAgentRequest, CreateKeyRequest, CreatePersonRequest,
+    MergePersonRequest, SetDefaultAgentRequest,
 };
 use crate::cli::client::Client;
 use crate::cli::config::{self, Env};
@@ -172,6 +172,12 @@ pub(crate) async fn run(global: &Global, env: Env<'_>, command: AdminCommand) ->
         AdminCommand::Redact { id } => {
             client.admin_redact(id).await?;
             show_done(global, format!("redacted {id}\n"))
+        }
+        AdminCommand::Sessions { agent, limit } => {
+            let reply = client
+                .admin_sessions(&AdminSessionsQuery { agent, limit })
+                .await;
+            show_reply(global, reply, render::admin_sessions)
         }
         AdminCommand::Audit => {
             let reply = client.admin_audit().await;

@@ -8,18 +8,19 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 
 use crate::api::{
-    AckRequest, AckResponse, AgentResponse, AgentsResponse, AuditResponse, ChannelResponse,
-    ChannelsResponse, ClaimRequest, ClaimResponse, CreateAgentRequest, CreateChannelRequest,
-    CreateHookRequest, CreateKeyRequest, CreateOwnedAgentRequest, CreatePartnerRequest,
-    CreatePersonRequest, CreateWebhookRequest, CreatedOwnedAgentResponse, DoneRequest,
-    GateActionResponse, GateItemResponse, GateMaskRequest, GateQueueQuery, GateQueueResponse,
-    GateReleaseRequest, GateStatus, GateStopRequest, HookResponse, HooksResponse, KeyResponse,
-    KeysResponse, Me, MergePersonRequest, MergePersonResponse, MessageResponse, MessagesResponse,
-    OpenQuery, PartnerAllowlist, PartnerResponse, PartnersResponse, PersonResponse, PostRequest,
-    ReadQuery, RouteQuery, RouteResponse, RoutingFeedbackQuery, RoutingFeedbackResponse,
-    SetDefaultAgentRequest, SetScopesRequest, SetSkillRequest, SkillsResponse, StreamQuery,
-    UpdateAgentProfileRequest, UpdateChannelRequest, UpdatePartnerSideRequest, WaitQuery,
-    WaitResponse, WebhookResponse, WebhooksResponse, Who, WhoQuery,
+    AckRequest, AckResponse, AdminSessionsQuery, AdminSessionsResponse, AgentResponse,
+    AgentsResponse, AuditResponse, ChannelResponse, ChannelsResponse, ClaimRequest, ClaimResponse,
+    CreateAgentRequest, CreateChannelRequest, CreateHookRequest, CreateKeyRequest,
+    CreateOwnedAgentRequest, CreatePartnerRequest, CreatePersonRequest, CreateWebhookRequest,
+    CreatedOwnedAgentResponse, DoneRequest, GateActionResponse, GateItemResponse, GateMaskRequest,
+    GateQueueQuery, GateQueueResponse, GateReleaseRequest, GateStatus, GateStopRequest,
+    HookResponse, HooksResponse, KeyResponse, KeysResponse, Me, MergePersonRequest,
+    MergePersonResponse, MessageResponse, MessagesResponse, OpenQuery, PartnerAllowlist,
+    PartnerResponse, PartnersResponse, PersonResponse, PostRequest, ReadQuery, RouteQuery,
+    RouteResponse, RoutingFeedbackQuery, RoutingFeedbackResponse, SetDefaultAgentRequest,
+    SetScopesRequest, SetSkillRequest, SkillsResponse, StreamQuery, UpdateAgentProfileRequest,
+    UpdateChannelRequest, UpdatePartnerSideRequest, WaitQuery, WaitResponse, WebhookResponse,
+    WebhooksResponse, Who, WhoQuery,
 };
 
 use super::super::auth::{self, Admin, Caller, ClientIp};
@@ -828,6 +829,14 @@ pub async fn admin_stop_gate_item(
     Ok(JsonBody(
         ops::partners::admin_stop_item(&state, admin, id, req).await?,
     ))
+}
+
+pub async fn admin_sessions(
+    State(state): State<AppState>,
+    admin: Admin,
+    Query(query): Query<AdminSessionsQuery>,
+) -> Answer<AdminSessionsResponse> {
+    Ok(JsonBody(ops::admin::sessions(&state, admin, query).await?))
 }
 
 pub async fn admin_audit(State(state): State<AppState>, admin: Admin) -> Answer<AuditResponse> {

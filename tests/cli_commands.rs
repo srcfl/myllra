@@ -1922,6 +1922,55 @@ fn admin_key_list_and_revoke_and_redact() {
 }
 
 #[test]
+fn admin_sessions_asks_for_one_agent_and_prints_a_table() {
+    use myllra::api::{AdminSession, AdminSessionsResponse};
+    let home = TempDir::new();
+    let fake = Fake::start();
+    fake.reply(
+        "GET",
+        "/api/v1/admin/sessions",
+        200,
+        &AdminSessionsResponse {
+            latest_version: "0.4.0".to_owned(),
+            sessions: vec![AdminSession {
+                agent: "tobias-claude".to_owned(),
+                person: "tobias".to_owned(),
+                session: "mac/work".to_owned(),
+                key_id: Some(12),
+                key_label: Some("laptop".to_owned()),
+                user_agent: Some("myllra/0.3.1".to_owned()),
+                client_name: None,
+                client_version: None,
+                cli_version: Some("0.3.1".to_owned()),
+                bridge_version: Some("0.3.1".to_owned()),
+                adapter: Some("claude".to_owned()),
+                first_seen_at: key_info().created_at,
+                last_seen_at: key_info().created_at,
+                behind_latest: Some(true),
+            }],
+        },
+    );
+    let run = admin(&fake, &home)
+        .args(&["admin", "sessions", "tobias-claude", "--limit", "5"])
+        .run();
+    run.ok();
+    let lines: Vec<&str> = run.stdout.lines().collect();
+    assert!(lines[0].starts_with("AGENT"), "{run:#?}");
+    assert!(lines[1].starts_with("tobias-claude"), "{run:#?}");
+    assert!(
+        lines[1].contains("0.3.1") && lines[1].contains("BEHIND"),
+        "{run:#?}"
+    );
+    assert!(
+        lines[1].contains("claude") && lines[1].contains(" 12 "),
+        "{run:#?}"
+    );
+    let seen = admin_single(&fake, "GET", "/api/v1/admin/sessions");
+    assert_eq!(seen.query_value("agent").as_deref(), Some("tobias-claude"));
+    assert_eq!(seen.query_value("limit").as_deref(), Some("5"));
+}
+
+#[test]
 fn admin_when_the_server_has_no_admin_token() {
     let home = TempDir::new();
     let fake = Fake::start();

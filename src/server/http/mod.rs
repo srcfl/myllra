@@ -186,6 +186,7 @@ pub fn router(state: AppState) -> Router {
             &api("/admin/gate/queue/{id}/stop"),
             post(h::admin_stop_gate_item),
         )
+        .route(&api("/admin/sessions"), get(h::admin_sessions))
         .route(&api("/admin/audit"), get(h::admin_audit))
         .route(&api("/admin/metrics"), get(h::admin_metrics))
         .fallback(no_route)

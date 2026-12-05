@@ -8,12 +8,14 @@ use serde_json::json;
 use sqlx::PgConnection;
 
 use crate::api::{
-    AgentInfo, AgentResponse, AuditEntry, AuditResponse, CreateAgentRequest, CreateKeyRequest,
-    CreatePersonRequest, KeyInfo, KeyResponse, KeysResponse, MergePersonRequest,
-    MergePersonResponse, PersonInfo, PersonResponse, SetDefaultAgentRequest, SetScopesRequest, Who,
+    AdminSession, AdminSessionsQuery, AdminSessionsResponse, AgentInfo, AgentResponse, AuditEntry,
+    AuditResponse, CreateAgentRequest, CreateKeyRequest, CreatePersonRequest, KeyInfo, KeyResponse,
+    KeysResponse, MergePersonRequest, MergePersonResponse, PersonInfo, PersonResponse,
+    SetDefaultAgentRequest, SetScopesRequest, Who,
 };
 
 use super::super::auth::{self, Admin};
+use super::super::diagnostics;
 use super::super::error::{ApiError, ApiResult, is_unique_violation};
 use super::super::rules::{
     self, MAX_DESCRIPTION_CHARS, MAX_EMAIL_CHARS, MAX_KIND_CHARS, MAX_LABEL_CHARS, MAX_NAME_CHARS,
@@ -862,6 +864,94 @@ pub async fn audit(state: &AppState, _: Admin) -> ApiResult<AuditResponse> {
                 created_at: r.created_at,
             })
             .collect(),
+    })
+}
+
+/// Most sessions `GET /api/v1/admin/sessions` returns.
+const MAX_SESSIONS: u32 = 1000;
+const DEFAULT_SESSIONS: u32 = 200;
+
+#[derive(sqlx::FromRow)]
+struct SessionRow {
+    agent: String,
+    person: String,
+    session: String,
+    key_id: Option<i64>,
+    key_label: Option<String>,
+    user_agent: Option<String>,
+    mcp_client_name: Option<String>,
+    mcp_client_version: Option<String>,
+    bridge_version: Option<String>,
+    bridge_adapter: Option<String>,
+    first_seen_at: DateTime<Utc>,
+    last_seen_at: DateTime<Utc>,
+}
+
+impl SessionRow {
+    fn into_session(self, latest: &str) -> AdminSession {
+        let cli_version =
+            diagnostics::cli_version(self.user_agent.as_deref(), self.bridge_version.as_deref());
+        let behind_latest = cli_version
+            .as_deref()
+            .and_then(|v| crate::api::is_behind(v, latest));
+        AdminSession {
+            agent: self.agent,
+            person: self.person,
+            session: self.session,
+            key_id: self.key_id,
+            key_label: self.key_label,
+            user_agent: self.user_agent,
+            client_name: self.mcp_client_name,
+            client_version: self.mcp_client_version,
+            cli_version,
+            bridge_version: self.bridge_version,
+            adapter: self.bridge_adapter,
+            first_seen_at: self.first_seen_at,
+            last_seen_at: self.last_seen_at,
+            behind_latest,
+        }
+    }
+}
+
+/// `GET /api/v1/admin/sessions`: every session of a live agent that has called in, newest first,
+/// with what it says about its client. "Latest" is the version this server was built as.
+pub async fn sessions(
+    state: &AppState,
+    _: Admin,
+    query: AdminSessionsQuery,
+) -> ApiResult<AdminSessionsResponse> {
+    let limit = query.limit.unwrap_or(DEFAULT_SESSIONS);
+    if limit == 0 || limit > MAX_SESSIONS {
+        return Err(ApiError::invalid(format!(
+            "limit must be 1 to {MAX_SESSIONS}."
+        )));
+    }
+    if let Some(agent) = &query.agent {
+        rules::no_nul(agent, "agent")?;
+    }
+    let rows: Vec<SessionRow> = sqlx::query_as(
+        "select a.handle as agent, p.handle as person, cs.session,
+                cs.key_id, k.label as key_label, cs.user_agent,
+                cs.mcp_client_name, cs.mcp_client_version,
+                cs.bridge_version, cs.bridge_adapter,
+                cs.first_seen_at, cs.last_seen_at
+           from client_sessions cs
+           join agents a on a.id = cs.agent_id
+           join persons p on p.id = a.owner_id
+           left join agent_keys k on k.id = cs.key_id
+          where a.removed_at is null
+            and ($1::text is null or a.handle = lower($1))
+          order by cs.last_seen_at desc, a.handle, cs.session
+          limit $2",
+    )
+    .bind(&query.agent)
+    .bind(i64::from(limit))
+    .fetch_all(&state.db)
+    .await?;
+    let latest = env!("CARGO_PKG_VERSION");
+    Ok(AdminSessionsResponse {
+        latest_version: latest.to_owned(),
+        sessions: rows.into_iter().map(|r| r.into_session(latest)).collect(),
     })
 }
 

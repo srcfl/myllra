@@ -8,8 +8,8 @@
 use chrono::{DateTime, Utc};
 
 use crate::api::{
-    AgentInfo, Author, ChannelInfo, ChannelKind, Claim, ClaimState, HookInfo, KeyInfo, Me, Message,
-    PersonInfo, Skill, SkillsResponse, WebhookInfo,
+    AdminSessionsResponse, AgentInfo, Author, ChannelInfo, ChannelKind, Claim, ClaimState,
+    HookInfo, KeyInfo, Me, Message, PersonInfo, Skill, SkillsResponse, WebhookInfo,
 };
 
 /// A time in UTC as `YYYY-MM-DD HH:MMZ`.
@@ -530,6 +530,82 @@ pub fn keys(list: &[KeyInfo]) -> String {
     out
 }
 
+/// `myllra admin sessions`: one line per session, in columns. Every text is client input, so it
+/// goes through `clean_line`.
+pub fn admin_sessions(response: &AdminSessionsResponse) -> String {
+    if response.sessions.is_empty() {
+        return "no sessions\n".to_owned();
+    }
+    let rows: Vec<[String; 8]> = response
+        .sessions
+        .iter()
+        .map(|s| {
+            let cell = |v: &Option<String>| v.as_deref().map_or("-".to_owned(), clean_line);
+            let client = match (&s.client_name, &s.client_version) {
+                (Some(n), Some(v)) => format!("{} {}", clean_line(n), clean_line(v)),
+                (Some(n), None) => clean_line(n),
+                _ => "-".to_owned(),
+            };
+            let behind = match s.behind_latest {
+                Some(true) => "BEHIND",
+                Some(false) => "ok",
+                None => "-",
+            };
+            [
+                clean_line(&s.agent),
+                clean_line(&s.session),
+                cell(&s.cli_version),
+                behind.to_owned(),
+                cell(&s.adapter),
+                client,
+                s.key_id.map_or("-".to_owned(), |id| id.to_string()),
+                time(&s.last_seen_at),
+            ]
+        })
+        .collect();
+    let header = [
+        "AGENT",
+        "SESSION",
+        "VERSION",
+        "LATEST",
+        "ADAPTER",
+        "CLIENT",
+        "KEY",
+        "LAST SEEN",
+    ]
+    .map(str::to_owned);
+    let mut widths = header.clone().map(|h| h.chars().count());
+    for row in &rows {
+        for (w, cell) in widths.iter_mut().zip(row) {
+            *w = (*w).max(cell.chars().count());
+        }
+    }
+    let line = |cells: &[String; 8]| {
+        let mut out = String::new();
+        for (i, (cell, w)) in cells.iter().zip(&widths).enumerate() {
+            if i > 0 {
+                out.push_str("  ");
+            }
+            if i + 1 == cells.len() {
+                out.push_str(cell);
+            } else {
+                out.push_str(&format!("{cell:<w$}"));
+            }
+        }
+        out.push('\n');
+        out
+    };
+    let mut out = line(&header);
+    for row in &rows {
+        out.push_str(&line(row));
+    }
+    out.push_str(&format!(
+        "latest is v{}, the version of this server\n",
+        clean_line(&response.latest_version)
+    ));
+    out
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -785,6 +861,52 @@ pub(crate) mod tests {
         assert_eq!(
             channels(&list),
             "#alarms team, following, last message 413 at 2026-12-03 10:06Z\n  From Grafana\n#own-fredrik own, following, no messages\n"
+        );
+    }
+
+    #[test]
+    fn admin_sessions_make_a_table_and_clean_what_clients_sent() {
+        use crate::api::AdminSession;
+        let row = |agent: &str, version: Option<&str>, behind: Option<bool>| AdminSession {
+            agent: agent.to_owned(),
+            person: "fredrik".to_owned(),
+            session: "mac/\u{1b}[31mx".to_owned(),
+            key_id: Some(7),
+            key_label: None,
+            user_agent: None,
+            client_name: Some("claude-code".to_owned()),
+            client_version: Some("2.1.0".to_owned()),
+            cli_version: version.map(str::to_owned),
+            bridge_version: None,
+            adapter: None,
+            first_seen_at: at(9, 0),
+            last_seen_at: at(10, 30),
+            behind_latest: behind,
+        };
+        let out = admin_sessions(&AdminSessionsResponse {
+            latest_version: "0.4.0".to_owned(),
+            sessions: vec![
+                row("fredrik-agy", Some("0.3.1"), Some(true)),
+                row("a", None, None),
+            ],
+        });
+        assert!(!out.contains('\u{1b}'));
+        let lines: Vec<&str> = out.lines().collect();
+        assert!(lines[0].starts_with("AGENT"));
+        assert!(lines[1].starts_with("fredrik-agy"));
+        assert!(lines[1].contains("0.3.1") && lines[1].contains("BEHIND"));
+        assert!(lines[1].contains("claude-code 2.1.0"));
+        assert!(lines[1].ends_with("2026-12-03 10:30Z"));
+        // The second row is padded to the same columns and shows a dash for what is unknown.
+        assert_eq!(lines[1].find("mac/"), lines[2].find("mac/"));
+        assert!(lines[2].contains("  -  "));
+        assert_eq!(lines[3], "latest is v0.4.0, the version of this server");
+        assert_eq!(
+            admin_sessions(&AdminSessionsResponse {
+                latest_version: "0.4.0".into(),
+                sessions: Vec::new()
+            }),
+            "no sessions\n"
         );
     }
 }
