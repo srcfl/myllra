@@ -5,7 +5,8 @@
 //! print the server's own bytes.
 
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use reqwest::header::{AUTHORIZATION, HeaderValue, USER_AGENT};
@@ -27,6 +28,7 @@ use crate::api::{
     UpdateChannelRequest, WaitQuery, WaitResponse, WebhookResponse, WebhooksResponse, Who,
     WhoQuery, Why,
 };
+use crate::cli::config::RefreshSource;
 use crate::cli::render;
 
 /// `myllra/<version>`, sent as `User-Agent` on every request.
@@ -188,7 +190,15 @@ pub struct Client {
     http: reqwest::Client,
     stream_http: reqwest::Client,
     base: Url,
-    auth: HeaderValue,
+    /// `Bearer <token>`. Shared by the clones of a client, so a token one of them renews is the
+    /// one they all send next.
+    auth: Arc<RwLock<HeaderValue>>,
+    /// Where the token came from when it can be renewed (`myllra login --oauth`).
+    refresh: Option<Arc<RefreshSource>>,
+    /// When the token stops working, seconds since 1970; 0 when not known.
+    expires_at: Arc<AtomicI64>,
+    /// One renewal at a time within this process; the file lock covers other processes.
+    renewing: Arc<tokio::sync::Mutex<()>>,
     session: HeaderValue,
     /// The agent the token should belong to, sent as `Myllra-Agent` when the client knows.
     agent: Option<HeaderValue>,
@@ -212,10 +222,7 @@ impl Client {
             })?;
         base.set_query(None);
         base.set_fragment(None);
-        let mut auth = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| {
-            Error::Setup("the key holds characters that cannot go in a header".into())
-        })?;
-        auth.set_sensitive(true);
+        let auth = bearer_value(token)?;
         // As raw UTF-8: `from_str` takes ASCII only, and a label may hold any letter. The server
         // reads the header's bytes as UTF-8.
         let session = HeaderValue::from_bytes(session.as_bytes()).map_err(|_| {
@@ -234,11 +241,111 @@ impl Client {
             http,
             stream_http,
             base,
-            auth,
+            auth: Arc::new(RwLock::new(auth)),
+            refresh: None,
+            expires_at: Arc::new(AtomicI64::new(0)),
+            renewing: Arc::new(tokio::sync::Mutex::new(())),
             session,
             agent: None,
             bridge: None,
         })
+    }
+
+    /// Lets this client renew its token when the server says it has run out (401), by the
+    /// refresh token kept beside it in the config file. `None` leaves the client as it was.
+    pub fn renewing_from(mut self, source: Option<RefreshSource>) -> Self {
+        let expires_at = source
+            .as_ref()
+            .and_then(|s| s.expires_at)
+            .unwrap_or_default();
+        self.expires_at = Arc::new(AtomicI64::new(expires_at));
+        self.refresh = source.map(Arc::new);
+        self
+    }
+
+    fn current_auth(&self) -> HeaderValue {
+        match self.auth.read() {
+            Ok(auth) => auth.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
+    /// Renews the token after `failed` was refused. `Ok(true)` when there is a new token to try,
+    /// `Ok(false)` when this client has no way to renew.
+    async fn renew(&self, failed: &HeaderValue) -> Result<bool, Error> {
+        let Some(source) = self.refresh.as_deref() else {
+            return Ok(false);
+        };
+        let _one_at_a_time = self.renewing.lock().await;
+        if self.current_auth() != *failed {
+            // Another call on this client renewed it while this one waited.
+            return Ok(true);
+        }
+        let used = failed
+            .to_str()
+            .ok()
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .unwrap_or_default()
+            .to_owned();
+        let renewed = crate::cli::oauth::refresh_stored(source, &used)
+            .await
+            .map_err(|crate::cli::Fail(message)| Error::Setup(message))?;
+        let value = bearer_value(&renewed.key)?;
+        self.expires_at
+            .store(renewed.expires_at.unwrap_or_default(), Ordering::Relaxed);
+        match self.auth.write() {
+            Ok(mut auth) => *auth = value,
+            Err(poisoned) => *poisoned.into_inner() = value,
+        }
+        Ok(true)
+    }
+
+    /// `request` with the token this client holds now, in place of the one it was built with.
+    fn with_current_auth(&self, request: RequestBuilder) -> Result<RequestBuilder, Error> {
+        let (http, built) = request.build_split();
+        let mut built = built.map_err(Error::Network)?;
+        built
+            .headers_mut()
+            .insert(AUTHORIZATION, self.current_auth());
+        Ok(RequestBuilder::from_parts(http, built))
+    }
+
+    /// Renews the token before it runs out, when the file said when that is. A failure is left
+    /// for the request to find: the token may still be good, and if it is not, the 401 renews
+    /// again and reports why.
+    async fn renew_if_due(&self) {
+        let expires_at = self.expires_at.load(Ordering::Relaxed);
+        if self.refresh.is_none()
+            || expires_at == 0
+            || crate::cli::config::unix_now().saturating_add(RENEW_BEFORE_SECS) < expires_at
+        {
+            return;
+        }
+        let _ = self.renew(&self.current_auth()).await;
+    }
+
+    /// Sends `request`; when the server refuses the token and this client can renew it, renews
+    /// it and sends the request once more with the new one.
+    async fn send_renewing(&self, request: RequestBuilder) -> Result<(StatusCode, String), Error> {
+        if self.refresh.is_none() {
+            return send(request).await;
+        }
+        self.renew_if_due().await;
+        let request = self.with_current_auth(request)?;
+        let used = self.current_auth();
+        let again = request.try_clone();
+        match send(request).await {
+            Err(err) if err.status() == Some(StatusCode::UNAUTHORIZED) => {
+                let Some(again) = again else {
+                    return Err(err);
+                };
+                if !self.renew(&used).await? {
+                    return Err(err);
+                }
+                send(self.with_current_auth(again)?).await
+            }
+            other => other,
+        }
     }
 
     /// Marks this client as the local bridge, with the adapters its routes use, such as
@@ -284,7 +391,7 @@ impl Client {
     /// client knows it, the agent the token should belong to.
     fn identify(&self, request: RequestBuilder) -> RequestBuilder {
         let request = request
-            .header(AUTHORIZATION, self.auth.clone())
+            .header(AUTHORIZATION, self.current_auth())
             .header(USER_AGENT, USER_AGENT_VALUE)
             .header(SESSION_HEADER, self.session.clone());
         let request = match &self.bridge {
@@ -298,7 +405,7 @@ impl Client {
     }
 
     async fn call<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<Reply<T>, Error> {
-        let (status, body) = send(request).await?;
+        let (status, body) = self.send_renewing(request).await?;
         let value = parse(&body).map_err(|(problem, is_json)| Error::Answer {
             status,
             problem,
@@ -309,7 +416,7 @@ impl Client {
 
     /// For routes that answer 204. A body, if any, is ignored.
     async fn call_empty(&self, request: RequestBuilder) -> Result<(), Error> {
-        send(request).await.map(|_| ())
+        self.send_renewing(request).await.map(|_| ())
     }
 
     async fn get<T: DeserializeOwned>(&self, segments: &[&str]) -> Result<Reply<T>, Error> {
@@ -527,6 +634,21 @@ impl Client {
         &self,
         last_event_id: Option<i64>,
     ) -> Result<reqwest::Response, Error> {
+        self.renew_if_due().await;
+        let used = self.current_auth();
+        match self.open_stream(last_event_id).await {
+            Err(err) if err.status() == Some(StatusCode::UNAUTHORIZED) => {
+                if self.renew(&used).await? {
+                    self.open_stream(last_event_id).await
+                } else {
+                    Err(err)
+                }
+            }
+            other => other,
+        }
+    }
+
+    async fn open_stream(&self, last_event_id: Option<i64>) -> Result<reqwest::Response, Error> {
         let mut req = self
             .identify(self.stream_http.get(self.url(&["stream"])?))
             .header(reqwest::header::ACCEPT, "text/event-stream");
@@ -741,6 +863,17 @@ pub(crate) fn is_newer_version(candidate: &str, local: &str) -> bool {
         (parse_semver(candidate), parse_semver(local)),
         (Some(c), Some(l)) if c > l
     )
+}
+
+/// How long before its expiry the command line renews a token.
+const RENEW_BEFORE_SECS: i64 = 60;
+
+/// `Bearer <token>` as a header value that is never printed.
+fn bearer_value(token: &str) -> Result<HeaderValue, Error> {
+    let mut auth = HeaderValue::from_str(&format!("Bearer {token}"))
+        .map_err(|_| Error::Setup("the key holds characters that cannot go in a header".into()))?;
+    auth.set_sensitive(true);
+    Ok(auth)
 }
 
 /// Sends the request and returns the status and body of a success, or the error.

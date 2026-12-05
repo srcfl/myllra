@@ -185,6 +185,7 @@ fn build_listener_client(
     )
     .map_err(Fail)?;
     let client = Client::new(&target.url, &target.token, &listener.session)?
+        .renewing_from(target.refresh.clone())
         .bridging(&listener_adapters(config, listener));
     match target.agent.as_deref() {
         Some(agent) => Ok(client.acting_as(agent)?),

@@ -21,6 +21,7 @@ use tokio::time::Instant;
 use zeroize::Zeroizing;
 
 use crate::cli::client::USER_AGENT_VALUE;
+use crate::cli::config::{self, RefreshSource};
 use crate::cli::{Fail, Result, note, render};
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -67,16 +68,38 @@ struct RegisterClientResponse {
 struct TokenResponse {
     access_token: String,
     #[serde(default)]
-    #[allow(dead_code)]
     refresh_token: Option<String>,
+    /// Seconds the access token lives.
+    #[serde(default)]
+    expires_in: Option<i64>,
 }
 
-/// Result of a completed OAuth 2.1 PKCE login exchange.
+/// Result of a completed OAuth 2.1 PKCE login exchange or refresh.
 #[derive(Debug)]
 pub(crate) struct OAuthTokens {
     pub access_token: Zeroizing<String>,
-    #[allow(dead_code)]
     pub refresh_token: Option<Zeroizing<String>>,
+    /// The client this login registered; a refresh must name the same one.
+    pub client_id: String,
+    /// Where a refresh goes.
+    pub token_endpoint: String,
+    /// When the access token stops working, in seconds since 1970, when the server said.
+    pub expires_at: Option<i64>,
+}
+
+impl OAuthTokens {
+    /// The config file's entry for these tokens: the access token as the key, and what it takes
+    /// to renew it when the server gave a refresh token.
+    pub(crate) fn agent_key(&self) -> crate::cli::config::AgentKey {
+        let mut entry = crate::cli::config::AgentKey::plain(self.access_token.as_str().to_owned());
+        if let Some(refresh) = &self.refresh_token {
+            entry.refresh_token = Some(refresh.as_str().to_owned());
+            entry.client_id = Some(self.client_id.clone());
+            entry.token_endpoint = Some(self.token_endpoint.clone());
+        }
+        entry.expires_at = self.expires_at;
+        entry
+    }
 }
 
 /// Runs the browser OAuth 2.1 PKCE flow against `server_url` and returns the issued tokens.
@@ -173,15 +196,42 @@ pub(crate) async fn login(server_url: &str, mode: LoginMode) -> Result<OAuthToke
         (redirect_uri, client_id, code)
     };
 
-    exchange_code(
-        &http,
-        &meta.token_endpoint,
-        &code,
-        &redirect_uri,
-        &client_id,
-        &code_verifier,
-    )
-    .await
+    let params = [
+        ("grant_type", "authorization_code"),
+        ("code", code.as_str()),
+        ("redirect_uri", redirect_uri.as_str()),
+        ("client_id", client_id.as_str()),
+        ("code_verifier", code_verifier.as_str()),
+    ];
+    token_request(&http, &meta.token_endpoint, &client_id, &params, "exchange")
+        .await
+        .map_err(Fail::from)
+}
+
+/// Trades `refresh_token` for a new access token and a new refresh token (the server rotates
+/// them: the old refresh token stops working, and using it again revokes the whole sign-in).
+pub(crate) async fn refresh(
+    token_endpoint: &str,
+    client_id: &str,
+    refresh_token: &str,
+) -> std::result::Result<OAuthTokens, TokenFailure> {
+    crate::crypto::init_pqc_tls();
+    let http = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(HTTP_TIMEOUT)
+        .build()
+        .map_err(|err| Fail(format!("could not set up HTTP client: {err}")))?;
+    let params = [
+        ("grant_type", "refresh_token"),
+        ("refresh_token", refresh_token),
+        ("client_id", client_id),
+    ];
+    let mut tokens = token_request(&http, token_endpoint, client_id, &params, "refresh").await?;
+    // A server that does not rotate keeps the old refresh token valid.
+    if tokens.refresh_token.is_none() {
+        tokens.refresh_token = Some(Zeroizing::new(refresh_token.to_owned()));
+    }
+    Ok(tokens)
 }
 
 async fn bind_loopback_listener() -> Result<(TcpListener, String)> {
@@ -373,47 +423,186 @@ fn build_authorize_url(
     Ok(url)
 }
 
-async fn exchange_code(
+/// A key `refresh_stored` leaves in the config file, and when it stops working.
+#[derive(Debug)]
+pub(crate) struct Renewed {
+    pub key: String,
+    pub expires_at: Option<i64>,
+}
+
+/// Renews the key that `used` was read from, in the config file `source` names, and returns the
+/// key to send now.
+///
+/// It holds a lock on `<config>.lock` from reading the file to writing it. The server rotates
+/// refresh tokens and takes a second use of one as theft, revoking the whole sign-in; the lock
+/// keeps two commands that run at once (a `wait` in the background and a `post`) from both
+/// spending the same one. Whoever comes second finds a new key in the file and uses that.
+pub(crate) async fn refresh_stored(source: &RefreshSource, used: &str) -> Result<Renewed> {
+    let lock_path = lock_path_for(&source.config_path);
+    let lock = tokio::task::spawn_blocking(move || -> std::io::Result<std::fs::File> {
+        let file = open_private(&lock_path)?;
+        file.lock()?;
+        Ok(file)
+    })
+    .await
+    .map_err(|err| Fail(format!("could not lock the config file: {err}")))?
+    .map_err(|err| Fail(format!("could not lock the config file: {err}")))?;
+
+    let mut file = config::read_file(&source.config_path).map_err(Fail)?;
+    let sign_in_again = || {
+        format!(
+            "sign in again: myllra login --agent {} --oauth",
+            render::clean_line(&source.agent)
+        )
+    };
+    let Some(entry) = file.agents.get(&source.agent).cloned() else {
+        return Err(Fail(format!(
+            "{} no longer holds a key for {}; {}",
+            source.config_path.display(),
+            render::clean_line(&source.agent),
+            sign_in_again()
+        )));
+    };
+    if !entry.key.is_empty() && entry.key != used {
+        // Another command renewed it while this one waited for the lock.
+        return Ok(Renewed {
+            key: entry.key,
+            expires_at: entry.expires_at,
+        });
+    }
+    let (Some(refresh_token), Some(client_id), Some(token_endpoint)) = (
+        entry.refresh_token.as_deref(),
+        entry.client_id.as_deref(),
+        entry.token_endpoint.as_deref(),
+    ) else {
+        return Err(Fail(format!(
+            "the sign-in has run out; {}",
+            sign_in_again()
+        )));
+    };
+    let tokens = refresh(token_endpoint, client_id, refresh_token)
+        .await
+        .map_err(|failure| {
+            if failure.refused {
+                Fail(format!(
+                    "the sign-in has expired or been revoked ({}); {}",
+                    failure.message,
+                    sign_in_again()
+                ))
+            } else {
+                // The refresh token is still in the file and may well work next time.
+                Fail(format!(
+                    "could not renew the sign-in ({}); try again in a moment",
+                    failure.message
+                ))
+            }
+        })?;
+    let renewed = tokens.agent_key();
+    let result = Renewed {
+        key: renewed.key.clone(),
+        expires_at: renewed.expires_at,
+    };
+    file.agents.insert(source.agent.clone(), renewed);
+    config::write_file(&source.config_path, &file).map_err(|err| {
+        Fail(format!(
+            "renewed the sign-in but could not write {}: {err}",
+            source.config_path.display()
+        ))
+    })?;
+    drop(lock);
+    Ok(result)
+}
+
+/// `config.toml` -> `config.toml.lock`, beside it.
+fn lock_path_for(config_path: &std::path::Path) -> std::path::PathBuf {
+    let mut name = config_path
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_else(|| "config.toml".into());
+    name.push(".lock");
+    config_path.with_file_name(name)
+}
+
+/// Opens (or makes, mode 0600, in a folder of mode 0700) the lock file.
+fn open_private(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
+/// Why a call to the token endpoint failed. `refused` is the server saying no to the grant
+/// itself (HTTP 400 or 401: the refresh token is unknown, used, revoked or expired), as opposed
+/// to a network problem or a server error, where the same refresh token may well still work.
+#[derive(Debug)]
+pub(crate) struct TokenFailure {
+    pub message: String,
+    pub refused: bool,
+}
+
+impl From<Fail> for TokenFailure {
+    fn from(Fail(message): Fail) -> Self {
+        TokenFailure {
+            message,
+            refused: false,
+        }
+    }
+}
+
+impl From<TokenFailure> for Fail {
+    fn from(failure: TokenFailure) -> Self {
+        Fail(failure.message)
+    }
+}
+
+async fn token_request(
     http: &reqwest::Client,
     token_endpoint: &str,
-    code: &str,
-    redirect_uri: &str,
     client_id: &str,
-    code_verifier: &str,
-) -> Result<OAuthTokens> {
+    params: &[(&str, &str)],
+    what: &str,
+) -> std::result::Result<OAuthTokens, TokenFailure> {
     let token_url = parse_endpoint_url(token_endpoint, "token_endpoint")?;
-    let params = [
-        ("grant_type", "authorization_code"),
-        ("code", code),
-        ("redirect_uri", redirect_uri),
-        ("client_id", client_id),
-        ("code_verifier", code_verifier),
-    ];
     let resp = http
         .post(token_url)
         .header(USER_AGENT, USER_AGENT_VALUE)
-        .form(&params)
+        .form(params)
         .send()
         .await
-        .map_err(|err| Fail(format!("OAuth token exchange failed: {err}")))?;
+        .map_err(|err| Fail(format!("OAuth token {what} failed: {err}")))?;
     if !resp.status().is_success() {
-        return Err(Fail(format!(
-            "OAuth token exchange failed with HTTP {}",
-            resp.status().as_u16()
-        )));
+        let status = resp.status().as_u16();
+        return Err(TokenFailure {
+            message: format!("OAuth token {what} failed with HTTP {status}"),
+            refused: matches!(status, 400 | 401),
+        });
     }
     let parsed = resp
         .json::<TokenResponse>()
         .await
         .map_err(|err| Fail(format!("invalid OAuth token response: {err}")))?;
     if parsed.access_token.trim().is_empty() {
-        return Err(Fail(
-            "OAuth token endpoint returned an empty access_token".into(),
-        ));
+        return Err(Fail("OAuth token endpoint returned an empty access_token".into()).into());
     }
     Ok(OAuthTokens {
         access_token: Zeroizing::new(parsed.access_token),
-        refresh_token: parsed.refresh_token.map(Zeroizing::new),
+        refresh_token: parsed
+            .refresh_token
+            .filter(|t| !t.trim().is_empty())
+            .map(Zeroizing::new),
+        client_id: client_id.to_owned(),
+        token_endpoint: token_endpoint.to_owned(),
+        expires_at: parsed
+            .expires_in
+            .filter(|secs| *secs > 0)
+            .map(|secs| config::unix_now().saturating_add(secs)),
     })
 }
 

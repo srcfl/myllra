@@ -50,9 +50,50 @@ pub struct FileConfig {
 }
 
 /// One agent's key in the config file.
+///
+/// After `myllra login --oauth` the key is a broker access token, which the server lets live an
+/// hour. The three optional fields are what the command line needs to get a new one by itself
+/// (RFC 6749 refresh grant), so a sign-in lasts as long as its refresh token (30 days, renewed on
+/// each use) instead of an hour. A key from `--key` has none of them.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AgentKey {
     pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_endpoint: Option<String>,
+    /// When the access token stops working, in seconds since 1970. The command line renews it a
+    /// little before, so a request is not sent with a token that is about to be refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+}
+
+impl AgentKey {
+    /// A key with nothing to renew it by.
+    pub fn plain(key: String) -> Self {
+        AgentKey {
+            key,
+            ..AgentKey::default()
+        }
+    }
+
+    /// Whether the command line can renew this key by itself.
+    pub fn can_refresh(&self) -> bool {
+        [&self.refresh_token, &self.client_id, &self.token_endpoint]
+            .iter()
+            .all(|field| field.as_deref().is_some_and(|v| !v.is_empty()))
+    }
+}
+
+/// Where a key that can be renewed lives: the config file and the agent's table in it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RefreshSource {
+    pub config_path: PathBuf,
+    pub agent: String,
+    /// When the token the file held at the start stops working, if the file says.
+    pub expires_at: Option<i64>,
 }
 
 /// A key the file gave, and the agent it belongs to when the file says.
@@ -60,6 +101,9 @@ pub struct AgentKey {
 struct Found {
     key: String,
     agent: Option<String>,
+    /// The file holds what it takes to renew the key.
+    refreshable: bool,
+    expires_at: Option<i64>,
 }
 
 impl FileConfig {
@@ -103,6 +147,8 @@ impl FileConfig {
                 .map(|a| Found {
                     key: a.key.clone(),
                     agent: Some(handle.to_owned()),
+                    refreshable: a.can_refresh(),
+                    expires_at: a.expires_at,
                 })
         };
         match expected {
@@ -116,6 +162,8 @@ impl FileConfig {
                     return Ok(Some(Found {
                         key: key.to_owned(),
                         agent: Some(handle.to_owned()),
+                        refreshable: false,
+                        expires_at: None,
                     }));
                 }
                 if self.key_count() == 0 {
@@ -138,6 +186,8 @@ impl FileConfig {
                         self.unnamed_key().map(|key| Found {
                             key: key.to_owned(),
                             agent: None,
+                            refreshable: false,
+                            expires_at: None,
                         })
                     })),
                 _ => Err(format!(
@@ -243,6 +293,8 @@ pub struct Target {
     /// Named with `--agent` or `MYLLRA_AGENT`, or the name the key has in the config file. It
     /// goes out as `Myllra-Agent`, and the server refuses a key that belongs to another agent.
     pub agent: Option<String>,
+    /// Set when the token came from the config file with what it takes to renew it.
+    pub refresh: Option<RefreshSource>,
 }
 
 pub const NO_URL: &str =
@@ -265,6 +317,7 @@ pub fn agent_target(
     let mut agent = expected_agent(flag_agent, env)?;
     let mut url = non_empty(flag_url).or_else(|| var(env, "MYLLRA_URL"));
     let mut key = non_empty(flag_key).or_else(|| var(env, "MYLLRA_KEY"));
+    let mut refresh = None;
     if (url.is_none() || key.is_none())
         && let Some(path) = config_path(env)
     {
@@ -273,12 +326,26 @@ pub fn agent_target(
             && let Some(found) = file.key_for(agent.as_deref(), &path)?
         {
             key = Some(found.key);
+            if found.refreshable
+                && let Some(handle) = found.agent.clone()
+            {
+                refresh = Some(RefreshSource {
+                    config_path: path.clone(),
+                    agent: handle,
+                    expires_at: found.expires_at,
+                });
+            }
             agent = agent.or(found.agent);
         }
         url = url.or(file.url.filter(|v| !v.is_empty()));
     }
     match (url, key) {
-        (Some(url), Some(token)) => Ok(Target { url, token, agent }),
+        (Some(url), Some(token)) => Ok(Target {
+            url,
+            token,
+            agent,
+            refresh,
+        }),
         (None, _) => Err(NO_URL.to_owned()),
         (Some(_), None) => Err(NO_KEY.to_owned()),
     }
@@ -301,6 +368,7 @@ pub fn admin_target(flag_url: Option<&str>, env: Env<'_>) -> Result<Target, Stri
         url,
         token,
         agent: None,
+        refresh: None,
     })
 }
 
@@ -329,6 +397,13 @@ pub fn same_server(a: &str, b: &str) -> bool {
 pub fn write_file(path: &Path, config: &FileConfig) -> io::Result<()> {
     let text = toml::to_string(config).map_err(io::Error::other)?;
     write_private_bytes(path, text.as_bytes())
+}
+
+/// Seconds since 1970.
+pub fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 /// Writes `bytes` atomically to `path` with mode 0700 on its parent directory and mode 0600 on
@@ -650,18 +725,18 @@ mod tests {
         assert_eq!(config.holders(), "");
         config
             .agents
-            .insert("a".into(), AgentKey { key: "k".into() });
+            .insert("a".into(), AgentKey::plain("k".into()));
         assert_eq!(config.holders(), "a");
         config
             .agents
-            .insert("b".into(), AgentKey { key: "k".into() });
+            .insert("b".into(), AgentKey::plain("k".into()));
         config.key = Some("old".into());
         assert_eq!(config.holders(), "a, b and one key with no name");
         assert_eq!(config.key_count(), 3);
         // An entry with an empty key holds nothing.
         config
             .agents
-            .insert("c".into(), AgentKey { key: String::new() });
+            .insert("c".into(), AgentKey::plain(String::new()));
         assert_eq!(config.key_count(), 3);
     }
 
@@ -731,12 +806,57 @@ mod tests {
                 url: "http://file".into(),
                 token: "admin".into(),
                 agent: None,
+                refresh: None,
             }
         );
         assert_eq!(
             admin_target(Some("http://flag"), &env).unwrap().url,
             "http://flag"
         );
+    }
+
+    #[test]
+    fn a_key_from_a_browser_sign_in_can_be_renewed_and_a_plain_one_cannot() {
+        let dir = TempDir::new();
+        let file = dir.0.join("c.toml");
+        fs::write(
+            &file,
+            "url = \"http://file\"\n\
+             [agents.fredrik-cli]\n\
+             key = \"myllra_oa_x\"\n\
+             refresh_token = \"myllra_or_y\"\n\
+             client_id = \"c1\"\n\
+             token_endpoint = \"http://file/oauth/token\"\n\
+             [agents.fredrik-claude]\n\
+             key = \"myllra_sk_z\"\n",
+        )
+        .unwrap();
+        let f = file.to_str().unwrap();
+        let env = env_of(&[("MYLLRA_CONFIG", f)]);
+        let oauth = agent_target(None, None, Some("fredrik-cli"), &env).unwrap();
+        assert_eq!(oauth.token, "myllra_oa_x");
+        assert_eq!(
+            oauth.refresh,
+            Some(RefreshSource {
+                config_path: file.clone(),
+                agent: "fredrik-cli".into(),
+                expires_at: None,
+            })
+        );
+        let plain = agent_target(None, None, Some("fredrik-claude"), &env).unwrap();
+        assert_eq!(plain.refresh, None);
+        // A key from the environment is never renewed behind the caller's back.
+        let env = env_of(&[("MYLLRA_CONFIG", f), ("MYLLRA_KEY", "myllra_oa_env")]);
+        let from_env = agent_target(None, None, Some("fredrik-cli"), &env).unwrap();
+        assert_eq!(from_env.refresh, None);
+        // Fields that are not written stay out of the file.
+        let text = toml::to_string(&FileConfig {
+            url: None,
+            key: None,
+            agents: BTreeMap::from([("a".to_owned(), AgentKey::plain("k".into()))]),
+        })
+        .unwrap();
+        assert!(!text.contains("refresh_token"), "{text}");
     }
 
     #[test]
@@ -762,9 +882,7 @@ mod tests {
             key: Some("myllra_sk_abc".into()),
             agents: BTreeMap::from([(
                 "fredrik-claude".to_owned(),
-                AgentKey {
-                    key: "myllra_sk_def".into(),
-                },
+                AgentKey::plain("myllra_sk_def".into()),
             )]),
         };
         write_file(&path, &config).unwrap();
