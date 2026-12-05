@@ -469,7 +469,8 @@ macOS binaries are signed with Apple Developer ID + notarized when signing secre
   (`MYLLRA_OAUTH_ISSUER`) alongside expiring `myllra_sk_` keys (`--expires-in`), per-agent scopes
   (`read`, `write`, `hooks`, `channels`), `restricted` private channels (`--restricted` + admin
   membership), secret-leak scanner, HTTP security headers, IP auth rate limiting, and an append-only
-  `audit_log` (`myllra admin audit`).
+  `audit_log` (`myllra admin audit`). `myllra admin sessions` lists each session's client, version
+  and adapter, and whether it is behind the server's version (SPEC.md, "Client diagnostics").
 
 ## MCP
 

@@ -1,6 +1,6 @@
 //! SSE listener loop, `--once` batch drain, route matching, rate limiting, and dispatch.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -17,7 +17,7 @@ use crate::cli::wait::parse_sse_message;
 use crate::cli::{Fail, Global, Outcome, Result, note, render};
 
 use super::adapters;
-use super::config::{BridgeConfig, Lifecycle, ListenerConfig, RouteConfig};
+use super::config::{AdapterKind, BridgeConfig, Lifecycle, ListenerConfig, RouteConfig};
 use super::state::{self, BridgeState};
 
 const FIRST_PAUSE: Duration = Duration::from_secs(1);
@@ -184,11 +184,33 @@ fn build_listener_client(
         env,
     )
     .map_err(Fail)?;
-    let client = Client::new(&target.url, &target.token, &listener.session)?;
+    let client = Client::new(&target.url, &target.token, &listener.session)?
+        .bridging(&listener_adapters(config, listener));
     match target.agent.as_deref() {
         Some(agent) => Ok(client.acting_as(agent)?),
         None => Ok(client.acting_as(&listener.agent)?),
     }
+}
+
+/// The adapters the routes that can serve `listener` use, once each and in a fixed order, for the
+/// `Myllra-Bridge` header.
+fn listener_adapters(config: &BridgeConfig, listener: &ListenerConfig) -> Vec<&'static str> {
+    let mut names = BTreeSet::new();
+    for route in &config.routes {
+        let serves = route
+            .match_listener
+            .as_deref()
+            .is_none_or(|l| l.eq_ignore_ascii_case(&listener.session));
+        if serves {
+            names.insert(match route.adapter {
+                AdapterKind::Exec => "exec",
+                AdapterKind::Claude => "claude",
+                AdapterKind::Herdr => "herdr",
+                AdapterKind::Antigravity => "antigravity",
+            });
+        }
+    }
+    names.into_iter().collect()
 }
 
 async fn register_skills(listener: &ListenerConfig, client: &Client) -> Result<()> {
@@ -705,5 +727,36 @@ mod tests {
         assert!(guard.try_reserve_rate(&route.name).is_ok());
         assert!(guard.try_reserve_rate(&route.name).is_ok());
         assert!(guard.try_reserve_rate(&route.name).is_err());
+    }
+
+    #[test]
+    fn the_bridge_header_names_the_adapters_that_serve_the_listener() {
+        let listener = sample_listener();
+        let mut claude = sample_route();
+        let mut agy = sample_route();
+        agy.adapter = AdapterKind::Antigravity;
+        let mut other = sample_route();
+        other.adapter = AdapterKind::Herdr;
+        other.match_listener = Some("another-session".to_owned());
+        let mut twice = sample_route();
+        twice.match_listener = Some("MacMini-Bridge".to_owned());
+        claude.match_listener = None;
+        let config = BridgeConfig {
+            url: None,
+            state_file: None,
+            default_idle_ttl: None,
+            listeners: vec![listener.clone()],
+            routes: vec![agy, claude, other, twice],
+        };
+        // Claude once, agy once, and not the route of another session; sorted.
+        assert_eq!(
+            listener_adapters(&config, &listener),
+            vec!["antigravity", "claude"]
+        );
+        let none = BridgeConfig {
+            routes: Vec::new(),
+            ..config
+        };
+        assert!(listener_adapters(&none, &listener).is_empty());
     }
 }

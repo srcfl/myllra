@@ -17,6 +17,7 @@ use crate::api::{
 pub const OAUTH_ACCESS_PREFIX: &str = "myllra_oa_";
 
 use super::PeerAddr;
+use super::diagnostics::{self, ClientInfo};
 use super::error::{ApiError, ApiResult};
 use super::state::AppState;
 use super::{rules, tokens};
@@ -207,12 +208,19 @@ struct CallerRow {
 }
 
 /// Authenticates using a static `myllra_sk_` agent key, a brokered `myllra_oa_` OAuth access
-/// token, or (if configured) an external OAuth 2.1 bearer token, binding `session`.
+/// token, or (if configured) an external OAuth 2.1 bearer token, binding `session`. A caller that
+/// passes also leaves what its headers say about its client (see `diagnostics`).
 pub async fn authenticate_with_session(
     state: &AppState,
     headers: &HeaderMap,
     session: &str,
 ) -> ApiResult<Caller> {
+    let caller = identify(state, headers, session).await?;
+    diagnostics::record(state, &caller, &ClientInfo::from_headers(headers)).await;
+    Ok(caller)
+}
+
+async fn identify(state: &AppState, headers: &HeaderMap, session: &str) -> ApiResult<Caller> {
     let token = bearer(headers);
     let named = headers
         .get(AGENT_HEADER)

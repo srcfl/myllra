@@ -14,6 +14,10 @@ pub const SESSION_HEADER: &str = "myllra-session";
 /// token from the built-in broker the server refuses a key that belongs to another agent; with an
 /// external OAuth 2.1 token it picks among the person's agents.
 pub const AGENT_HEADER: &str = "myllra-agent";
+/// Optional request header from the local bridge: `<version>; adapter=<name>[,<name>]`, such as
+/// `0.4.0; adapter=claude,antigravity`. The server keeps it beside the `User-Agent` for
+/// `GET /api/v1/admin/sessions`.
+pub const BRIDGE_HEADER: &str = "myllra-bridge";
 /// The session of a caller that names none.
 pub const DEFAULT_SESSION: &str = "default";
 /// An agent's key starts with this.
@@ -786,6 +790,74 @@ pub struct AuditEntry {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AuditResponse {
     pub entries: Vec<AuditEntry>,
+}
+
+// ---- client diagnostics ---------------------------------------------------------------------
+
+/// `major.minor.patch` of a version such as `0.4.0` or `v0.4.0-rc1`. A pre-release or build suffix
+/// is ignored. Anything else, including `0.4` and `0.4.0.1`, is `None`.
+pub fn version_triple(raw: &str) -> Option<(u64, u64, u64)> {
+    let trimmed = raw.trim();
+    let trimmed = trimmed.strip_prefix('v').unwrap_or(trimmed);
+    let mut parts = trimmed.split(['-', '+']).next()?.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next()?.parse().ok()?;
+    parts.next().is_none().then_some((major, minor, patch))
+}
+
+/// Whether `client` is an older version than `latest`. `None` when either does not parse.
+pub fn is_behind(client: &str, latest: &str) -> Option<bool> {
+    Some(version_triple(client)? < version_triple(latest)?)
+}
+
+/// One session of one agent, with what it says about its client. Nothing here is a secret or an
+/// address. Every text is client input: cut, with control characters taken out.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AdminSession {
+    pub agent: String,
+    /// The handle of the person the agent belongs to.
+    pub person: String,
+    pub session: String,
+    /// The key the session last called with, and its label; null for an OAuth token.
+    pub key_id: Option<i64>,
+    pub key_label: Option<String>,
+    pub user_agent: Option<String>,
+    /// The MCP `clientInfo` from the last `initialize` the session sent.
+    pub client_name: Option<String>,
+    pub client_version: Option<String>,
+    /// The version of the `myllra` command line or bridge: the bridge header, else the number in
+    /// a `myllra/<version>` User-Agent. Null for a client that is not ours.
+    pub cli_version: Option<String>,
+    /// The bridge's own version and the adapters its routes use (`claude`, `antigravity`, `herdr`,
+    /// `exec`), from the `Myllra-Bridge` header; null when the session is not a bridge.
+    pub bridge_version: Option<String>,
+    pub adapter: Option<String>,
+    pub first_seen_at: DateTime<Utc>,
+    pub last_seen_at: DateTime<Utc>,
+    /// True when `cli_version` is older than the server's version; null when it is unknown.
+    pub behind_latest: Option<bool>,
+}
+
+/// `GET /api/v1/admin/sessions`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AdminSessionsResponse {
+    /// What `behind_latest` compares with: the version of this server, which is built from the
+    /// newest release.
+    pub latest_version: String,
+    /// Newest first.
+    pub sessions: Vec<AdminSession>,
+}
+
+/// Query of `GET /api/v1/admin/sessions`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct AdminSessionsQuery {
+    /// Only this agent's sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// 1 to 1000; 200 when missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
 }
 
 // ---- smart routing & agent profiles ---------------------------------------------------------

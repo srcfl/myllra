@@ -16,12 +16,12 @@ use serde_json::Value;
 
 use crate::api::{
     AGENT_HEADER, API_PREFIX, AckRequest, AckResponse, AgentResponse, AgentsResponse,
-    ChannelResponse, ChannelsResponse, ClaimRequest, ClaimResponse, ClaimState, CreateAgentRequest,
-    CreateChannelRequest, CreateHookRequest, CreateKeyRequest, CreateOwnedAgentRequest,
-    CreatePersonRequest, CreateWebhookRequest, CreatedOwnedAgentResponse, DoneRequest,
-    DoneResponse, ErrorBody, ErrorDetail, HookResponse, HooksResponse, KeyResponse, KeysResponse,
-    Me, MergePersonRequest, MergePersonResponse, MessageResponse, MessagesResponse, OpenQuery,
-    PersonResponse, PostRequest, PostResponse, ReadQuery, RouteQuery, RouteResponse,
+    BRIDGE_HEADER, ChannelResponse, ChannelsResponse, ClaimRequest, ClaimResponse, ClaimState,
+    CreateAgentRequest, CreateChannelRequest, CreateHookRequest, CreateKeyRequest,
+    CreateOwnedAgentRequest, CreatePersonRequest, CreateWebhookRequest, CreatedOwnedAgentResponse,
+    DoneRequest, DoneResponse, ErrorBody, ErrorDetail, HookResponse, HooksResponse, KeyResponse,
+    KeysResponse, Me, MergePersonRequest, MergePersonResponse, MessageResponse, MessagesResponse,
+    OpenQuery, PersonResponse, PostRequest, PostResponse, ReadQuery, RouteQuery, RouteResponse,
     RoutingFeedbackQuery, RoutingFeedbackResponse, SERVER_VERSION_HEADER, SESSION_HEADER,
     SetDefaultAgentRequest, SetSkillRequest, SkillsResponse, UpdateAgentProfileRequest,
     UpdateChannelRequest, WaitQuery, WaitResponse, WebhookResponse, WebhooksResponse, Who,
@@ -192,6 +192,8 @@ pub struct Client {
     session: HeaderValue,
     /// The agent the token should belong to, sent as `Myllra-Agent` when the client knows.
     agent: Option<HeaderValue>,
+    /// Sent as `Myllra-Bridge` by the local bridge, so the server can tell it from a plain CLI.
+    bridge: Option<HeaderValue>,
 }
 
 impl Client {
@@ -235,7 +237,20 @@ impl Client {
             auth,
             session,
             agent: None,
+            bridge: None,
         })
+    }
+
+    /// Marks this client as the local bridge, with the adapters its routes use, such as
+    /// `["claude", "antigravity"]`. Sent as `Myllra-Bridge: <version>; adapter=<names>`.
+    pub fn bridging(mut self, adapters: &[&str]) -> Self {
+        let mut value = env!("CARGO_PKG_VERSION").to_owned();
+        if !adapters.is_empty() {
+            value.push_str("; adapter=");
+            value.push_str(&adapters.join(","));
+        }
+        self.bridge = HeaderValue::from_str(&value).ok();
+        self
     }
 
     /// Names the agent this client means to act as. The server then refuses the token if it
@@ -272,6 +287,10 @@ impl Client {
             .header(AUTHORIZATION, self.auth.clone())
             .header(USER_AGENT, USER_AGENT_VALUE)
             .header(SESSION_HEADER, self.session.clone());
+        let request = match &self.bridge {
+            Some(bridge) => request.header(BRIDGE_HEADER, bridge.clone()),
+            None => request,
+        };
         match &self.agent {
             Some(agent) => request.header(AGENT_HEADER, agent.clone()),
             None => request,
@@ -681,6 +700,18 @@ impl Client {
             Method::POST,
             &["admin", "messages", &id.to_string(), "redact"],
         )?)
+        .await
+    }
+
+    /// `GET /api/v1/admin/sessions`
+    pub async fn admin_sessions(
+        &self,
+        query: &crate::api::AdminSessionsQuery,
+    ) -> Result<Reply<crate::api::AdminSessionsResponse>, Error> {
+        self.call(
+            self.request(Method::GET, &["admin", "sessions"])?
+                .query(query),
+        )
         .await
     }
 
