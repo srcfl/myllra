@@ -174,7 +174,7 @@ Update 2026-12-05: **the broker now runs on Mira** (the former Beelink, `mira.ta
 
 | Piece | Where | How |
 |---|---|---|
-| Quota broker (LiteLLM) + central ledger | `~/mira-broker` on Mira (x86_64, user-space `uv tool`) | herdr-core pane `mira-broker`, bound **only** to Mira's tailnet IP, port 4100, master key required (`LITELLM_MASTER_KEY`, mode 0600) |
+| Quota broker (LiteLLM) + central ledger | Runs as the dedicated local user `mira` on host Mira (x86_64): Fredrik's `mira-litellm.service` (systemd --user, linger) plus the `~/mira-broker` overlay (runner tiers + ledger) | systemd user service, bound **only** to Mira's tailnet IP, port 4100, master key required (`LITELLM_MASTER_KEY`, mode 0600) |
 | Runner + harness (opencode) | `~/mira-runner` on `macmini` (Fedora Asahi, ARM64) | herdr-core pane `mira-runner`; talks to `http://mira.tail12c2b6.ts.net:4100/v1` with the master key |
 
 Consequences: provider keys now live in one place (Mira) and no longer on runner hosts; the ledger is central (callback runs where the broker runs; the Mac mini's old `ledger.db` is kept as history and still receives `route: native` rows); the broker is a single point of failure for `broker` jobs, so runners warn on start when it is unreachable (Phase 1: fail the job with a clear error and release the claim).
