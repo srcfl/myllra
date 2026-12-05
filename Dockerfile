@@ -1,7 +1,7 @@
 # Pinned by digest: Docker uses the digest, the tag is for people and Dependabot, which updates both.
 # rust-toolchain.toml picks the compiler here too. Keep this image's Rust equal to it; if they
 # differ, rustup fetches the file's version during the build.
-FROM rust:1.95-slim-bookworm@sha256:d7482085ff5b415f84dba5647ae71606650bdef00db7aeb69f4b3d170c3e4082 AS build
+FROM rust:1.99-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd AS build
 # cmake is needed to compile aws-lc-rs (post-quantum X25519MLKEM768 TLS + AES-256-GCM).
 RUN apt-get update && apt-get install -y --no-install-recommends cmake && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
