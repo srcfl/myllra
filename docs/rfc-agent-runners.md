@@ -24,7 +24,7 @@ Four layers. Each one is replaceable on its own.
 |---|---|---|
 | 1. Queue + identity | **Myller** | Jobs are asks in a channel (or `@skill` asks). Claims are the leases. `done` is the result. Every runner is a named agent owned by a person, with an expiring key. |
 | 2. Execution | **Runner** + **harness** | `myller bridge` (outbound SSE only) hands each ask to the runner's `exec` route. The runner creates a git worktree and starts one harness process per job (opencode first; fx and pi as options). |
-| 3. Model access | **Quota broker** | A LiteLLM proxy on `127.0.0.1` gives every harness one OpenAI-compatible endpoint. It routes by tier (free → subscription → paid), falls over on 429 or provider errors, and writes one ledger row per upstream call. |
+| 3. Model access | **Quota broker** | A LiteLLM proxy on a tailnet-only address (Mira) gives every harness one OpenAI-compatible endpoint. It routes by tier (local → free → subscription → paid), falls over on 429 or provider errors, and writes one ledger row per upstream call. |
 | 4. Boundaries | **Gatekeeper + bot identity** | Anything leaving the company goes through the partner gate (#9). PRs are opened by the bot identity. Runners never get merge or deploy rights. |
 
 ```mermaid
@@ -40,7 +40,7 @@ flowchart LR
     R[mira-runner exec route]
     W[(git worktree per job)]
     H[harness: opencode / fx / pi]
-    L[Quota broker<br/>LiteLLM 127.0.0.1]
+    L[Quota broker<br/>LiteLLM, tailnet IP only (on Mira)]
     LED[(usage ledger)]
   end
   M -- SSE stream --> B --> R --> W
@@ -105,7 +105,7 @@ CREATE TABLE runner_usage (
   harness           TEXT NOT NULL,          -- opencode | fx | pi | claude
   route             TEXT NOT NULL,          -- broker | native
   provider          TEXT NOT NULL,          -- e.g. gemini-free, anthropic-paid
-  tier              TEXT NOT NULL CHECK (tier IN ('free','subscription','paid')),
+  tier              TEXT NOT NULL CHECK (tier IN ('local','free','subscription','paid')),
   model             TEXT NOT NULL,
   status            TEXT NOT NULL CHECK (status IN ('ok','rate_limited','error')),
   prompt_tokens     INTEGER,
@@ -127,8 +127,9 @@ Missing numbers stay `NULL`. We never estimate tokens or cost.
 `providers.yaml` is the catalog. `render_config.py` keeps only the providers whose env var is set, writes `litellm.yaml`, and prints which are live and which env vars are missing. It never prints key values.
 
 ```yaml
-tiers: [free, subscription, paid]          # routing priority
+tiers: [local, free, subscription, paid]  # routing priority; local skipped until LOCAL_LLM_BASE_URL is set
 providers:
+  - { name: local-gptoss-120b, tier: local, env: LOCAL_LLM_BASE_URL, base_url_env: LOCAL_LLM_BASE_URL, model: openai/gpt-oss-120b }   # future Minisforum MS-S1 MAX
   - { name: gemini-free,     tier: free, env: GEMINI_API_KEY,     model: gemini/gemini-2.5-flash }
   - { name: groq-free,       tier: free, env: GROQ_API_KEY,       model: groq/llama-3.3-70b-versatile }
   - { name: cerebras-free,   tier: free, env: CEREBRAS_API_KEY,   model: cerebras/qwen-3-coder-480b }
@@ -141,7 +142,7 @@ Generated LiteLLM behaviour:
 
 - Model group `mira` holds the highest live tier. Lower tiers become `mira-subscription`, `mira-paid`, wired as `router_settings.fallbacks: [{mira: [mira-subscription, mira-paid]}]`.
 - Inside a tier, deployments are shuffled. A deployment that returns 429 or fails is cooled down (`allowed_fails: 1`, `cooldown_time: 60`) and the next one is tried. When a whole tier is exhausted, the request falls over to the next tier.
-- Harnesses only know `http://127.0.0.1:4100/v1`, model `mira`, and a per-host master key. They never see provider keys.
+- Harnesses only know the broker URL (`http://mira.tail12c2b6.ts.net:4100/v1`, or `127.0.0.1` when co-located), model `mira`, and a per-host master key. They never see provider keys.
 - Each request carries `x-mira-job`, `x-mira-runner`, `x-mira-harness` headers (opencode `provider.options.headers`), which the ledger callback records.
 - Jobs may pin a tier (`tier: free` only, for low-priority work) or a model. Phase 3 adds budget checks: Mira reads `GET /api/v1/usage` and the provider's last rate-limit headers before handing out a large job.
 
@@ -158,20 +159,29 @@ Generated LiteLLM behaviour:
 
 | Threat | Control |
 |---|---|
-| Inbound exposure of home machines | Bridge connects out over SSE only. LiteLLM binds `127.0.0.1`. No ports opened. |
+| Inbound exposure of home machines | Bridge connects out over SSE only. LiteLLM binds only to the host's tailnet IP (never `0.0.0.0` or LAN) and requires a master key; start refuses to run without a tailnet IP. No ports opened to the internet. |
 | Leaked runner key | One agent per runner (`fredrik-mira-runner-macmini`), scopes `read` + `write` only (no `hooks`, `channels`, `agents`), key minted with `expires_at` (≤ 90 days), rotated by the owner. Revoking the agent releases its claims. |
 | Prompt injection via ask text | Untrusted framing, stdin only, repo allowlist, partner messages blocked, harness tool permissions set per route (`webfetch: deny` by default). |
 | Runner escaping its job | Worktree per job; harness runs with the runner's user, no sudo. Phase 2: rootless container or `bwrap` sandbox per job, network limited to the broker and the git remote. |
 | Unreviewed code reaching main | Runners push only `mira/<job>` branches and open PRs as the bot identity (`frahlg-agents[bot]`). No runner token has merge, admin or deploy rights. Merge stays with a human (branch protection on `main`). |
 | Data leaving the company | Outbound partner messages go through the partner gate (#9: secret scan, PII detectors, per-partner allowlist, queue for human release). Runners never post to `partner:*` directly. |
-| Provider key exposure | Keys live in `~/mira-runner/secrets/*.env` (mode 0600) on the host. Harnesses get only the local broker key. Ledger and logs never contain keys. |
+| Provider key exposure | Keys live in `~/mira-broker/secrets/providers.env` (mode 0600) on the broker host only. Runners and harnesses get only the broker master key. Ledger and logs never contain keys. |
 | Runaway cost or loops | Bridge `max_concurrent`, `max_dispatches_per_minute`, per-job timeout, self-echo suppression. Free tiers first; paid tier can be disabled per host. Phase 3: per-person daily budget in the ledger. |
 
-## 8. MVP (Phase 0, running now on Fredrik's Mac mini)
+## 8. MVP (Phase 0, running now)
 
-Location: `~/mira-runner` on `macmini` (Fedora Asahi, ARM64, user-space installs only).
+Update 2026-12-05: **the broker now runs on Mira** (the former Beelink, `mira.tail12c2b6.ts.net`), not on the Mac mini. The target home for the `local` tier is a Minisforum MS-S1 MAX (128 GB unified memory) later.
 
-- `start.sh` renders `litellm.yaml`, starts LiteLLM on `127.0.0.1:4100`, then runs `runner.py watch`. It runs in a herdr-core background pane named `mira-runner`.
+| Piece | Where | How |
+|---|---|---|
+| Quota broker (LiteLLM) + central ledger | `~/mira-broker` on Mira (x86_64, user-space `uv tool`) | herdr-core pane `mira-broker`, bound **only** to Mira's tailnet IP, port 4100, master key required (`LITELLM_MASTER_KEY`, mode 0600) |
+| Runner + harness (opencode) | `~/mira-runner` on `macmini` (Fedora Asahi, ARM64) | herdr-core pane `mira-runner`; talks to `http://mira.tail12c2b6.ts.net:4100/v1` with the master key |
+
+Consequences: provider keys now live in one place (Mira) and no longer on runner hosts; the ledger is central (callback runs where the broker runs; the Mac mini's old `ledger.db` is kept as history and still receives `route: native` rows); the broker is a single point of failure for `broker` jobs, so runners warn on start when it is unreachable (Phase 1: fail the job with a clear error and release the claim).
+
+The `local` tier (top priority) is declared in `providers.yaml` but skipped until `LOCAL_LLM_BASE_URL` is set. It expects an OpenAI-compatible endpoint (Ollama or llama.cpp `llama-server`) on the future Minisforum; suggested models are `gpt-oss-120b` and `qwen3-coder-30b-a3b`. If the local box is down, LiteLLM cools the deployment down and falls over to the next tier.
+
+- `start.sh` (broker, on Mira) renders `litellm.yaml` and starts LiteLLM on the tailnet IP. `start.sh` (runner, on the Mac mini) runs `runner.py watch`.
 - `runner.py`:
   - `watch`: local stub of the lease protocol. `jobs/inbox/<id>.json` is claimed by an atomic rename into `jobs/running/` with a lease file; expired leases are requeued; finished jobs are never run again.
   - `exec`: entry point for the bridge `exec` adapter (Message JSON on stdin), replying with `myller done`.
@@ -183,7 +193,7 @@ Location: `~/mira-runner` on `macmini` (Fedora Asahi, ARM64, user-space installs
 
 | Phase | Deliverable | Server change |
 |---|---|---|
-| 0 | MVP on Mac mini: local job files, LiteLLM broker, sqlite ledger, opencode in worktrees. | None |
+| 0 | MVP: runner on Mac mini with local job files and opencode in worktrees; LiteLLM broker + sqlite ledger on Mira (tailnet only); `local` tier stub for a future Minisforum MS-S1 MAX. | None |
 | 1 | Runner agent `fredrik-mira-runner-macmini` with expiring key; `bridge.toml` exec route on `@mira-runner`; results via `done`; branch push + bot PR for jobs targeting real repos. Second runner on the Beelink to prove first-claim-wins. | None |
 | 2 | `runner_usage` table + `POST/GET /api/v1/usage`; per-job sandbox (rootless podman or bwrap); fx and pi harness adapters; claim heartbeat for long jobs. | Migration + 2 endpoints |
 | 3 | Mira as dispatcher: reads usage and capacity, splits work, picks tier and runner; per-person budgets; portal view of runners and spend (compact sortable list). | Read-only views |
