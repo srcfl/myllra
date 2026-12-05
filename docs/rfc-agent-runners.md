@@ -206,3 +206,14 @@ The `local` tier (top priority) is declared in `providers.yaml` but skipped unti
 4. **Rate-limit visibility.** Should the broker publish remaining-quota headers (`x-ratelimit-remaining-*`) as a session skill or a periodic message, so Mira can plan without querying each host?
 5. **Subscription harnesses.** Should a person's runner also expose Claude Code / Codex / Antigravity as alternative harnesses (own plans, own jobs only), selected per ask?
 6. **fx readiness.** fx is v0.0.18 and experimental. What bar (tool use, non-interactive mode, OpenAI-compatible provider) does it have to clear before it replaces opencode on small ARM boards?
+
+## 11. Prototype: mira-lite (simpler harness + local model on Mira)
+
+Tested 2026-12-05 as user `mira` on host Mira. Mira's live Claude Code setup was not changed. Full notes are in `~/mira-lite/FINDINGS.md` on Mira.
+
+- **Today:** Mira is Claude Code CLI. A systemd --user timer (every 5 min) runs headless `claude` and resumes a standing session with the `mira-run` runbook. Python listeners for Kupan and Discord run beside it, and there are 6 MCP servers. Persona is about 45 KB, the memory index 151 KB, and there are 48 skills.
+- **Local tier, live:** llama.cpp `llama-server` (`mira-llm.service`, `127.0.0.1:8088`) serves **gemma-4-E2B-it Q4_K_M**. On the Intel N150 it measured **13.2 tok/s generation and 106 tok/s prompt processing**, against 12.6 / 42 for Qwen3.5-2B and 6.8 / 18 for Qwen3.5-4B (llama-bench, CPU). The Vulkan iGPU was not faster. Broker groups: `mira-local` (falls back to `mira-paid`), and `mira` / `mira-cloud` (top cloud tier, so existing runners are unaffected).
+- **Harness:** **pi** (`@earendil-works/pi-coding-agent`). Its system prompt and toolset are small, which matters at ~100 tok/s prompt processing. opencode's much larger prompt would cost minutes per turn on this box. pi speaks OpenAI-compatible, supports skills, MCP and sessions, and can send per-request headers for the ledger.
+- **Results:** local Q&A (summarise a file) ok in 14 s; local read+write tool task ok in 31 s; cloud task via `mira-cloud` (claude-haiku-5-5) ok in 3.7 s. A fallback from local to cloud on a local error was observed. All runs are in the ledger with `job_id`, `harness=pi`, tier and `key_alias`.
+- **Key rotation:** only one Anthropic key exists today. Each `ANTHROPIC_KEY_n` from `key.txt` becomes its own deployment, with shuffle and cooldown on 429. The ledger stores the key alias, never the key.
+- **To replace Claude Code CLI:** retrieval-based memory (the local context is 16k), skills loaded on demand, MCP wiring, `myller bridge` exec route → pi (needs a Myller agent for Mira), task-based routing between local and cloud, and shadow-mode comparison per skill. Local tool calling is fine for single read and write calls; multi-step chains are untested and expected to be the weak point.
