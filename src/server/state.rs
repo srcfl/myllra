@@ -38,17 +38,17 @@ pub struct Inner {
     /// Hook addresses start with this; no trailing slash.
     pub public_url: String,
     /// Webhooks may use `http` and reach this machine and private networks
-    /// (`MYLLER_WEBHOOKS_LOCAL`).
+    /// (`MYLLRA_WEBHOOKS_LOCAL`).
     pub webhooks_local: bool,
-    /// Optional at-rest AEAD cipher (`MYLLER_ENCRYPTION_KEY`) for webhook signing secrets.
+    /// Optional at-rest AEAD cipher (`MYLLRA_ENCRYPTION_KEY`) for webhook signing secrets.
     pub cipher: Option<SecretCipher>,
-    /// Whether `X-Forwarded-For` is trusted for client IP rate limiting (`MYLLER_TRUST_PROXY`).
+    /// Whether `X-Forwarded-For` is trusted for client IP rate limiting (`MYLLRA_TRUST_PROXY`).
     pub trust_proxy: bool,
-    /// Additional allowed browser `Origin` headers for `/mcp` (`MYLLER_ALLOWED_ORIGINS`).
+    /// Additional allowed browser `Origin` headers for `/mcp` (`MYLLRA_ALLOWED_ORIGINS`).
     pub allowed_origins: Vec<String>,
-    /// Optional OAuth 2.1 validator (`MYLLER_OAUTH_ISSUER`).
+    /// Optional OAuth 2.1 validator (`MYLLRA_OAUTH_ISSUER`).
     pub oauth: Option<SharedOAuth>,
-    /// Optional Google Workspace OAuth 2.1 broker (`MYLLER_GOOGLE_CLIENT_ID`).
+    /// Optional Google Workspace OAuth 2.1 broker (`MYLLRA_GOOGLE_CLIENT_ID`).
     pub google_oauth: Option<SharedGoogleOAuth>,
     /// Bumped each time a message lands anywhere. A waiter subscribes before it looks, so a
     /// message that lands between the look and the sleep still wakes it.

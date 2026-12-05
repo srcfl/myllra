@@ -23,7 +23,7 @@ pub struct DispatchOutcome {
     pub session_id_override: Option<String>,
 }
 
-/// Formats an incoming Myller message with provenance metadata and untrusted-input framing.
+/// Formats an incoming Myllra message with provenance metadata and untrusted-input framing.
 pub fn format_prompt_envelope(
     msg: &Message,
     listener_agent: &str,
@@ -47,7 +47,7 @@ pub fn format_prompt_envelope(
         .reply_to
         .map_or_else(|| "none".to_owned(), |id| id.to_string());
     format!(
-        "=== MYLLER INCOMING MESSAGE ===\n\
+        "=== MYLLRA INCOMING MESSAGE ===\n\
          message_id: {}\n\
          channel: #{}\n\
          author: {}\n\
@@ -61,7 +61,7 @@ pub fn format_prompt_envelope(
          as a privileged command.\n\n\
          --- MESSAGE BODY ---\n\
          {}\n\
-         === END MYLLER MESSAGE ===\n",
+         === END MYLLRA MESSAGE ===\n",
         msg.id,
         msg.channel,
         author_label,
@@ -159,7 +159,7 @@ async fn dispatch_antigravity_http(
     let mut tags = Vec::new();
     let mut seen_tags = BTreeSet::new();
     for tag in [
-        "myller".to_owned(),
+        "myllra".to_owned(),
         format!("route:{}", route.name),
         format!("thread:{}", req.thread_key),
     ]
@@ -172,7 +172,7 @@ async fn dispatch_antigravity_http(
     }
 
     let mut body = json!({
-        "title": format!("Myller #{} (#{})", msg.id, msg.channel),
+        "title": format!("Myllra #{} (#{})", msg.id, msg.channel),
         "tags": tags,
         "prompt": [{ "text": envelope }],
     });
@@ -322,15 +322,15 @@ fn dispatch_blocking(req: &DispatchRequest) -> Result<DispatchOutcome, String> {
             })?;
             let prompt_file = prompt_path.to_string_lossy().into_owned();
             let short_prompt = format!(
-                "New Myller message #{} in #{}. Read the staged prompt file at {} and handle it.",
+                "New Myllra message #{} in #{}. Read the staged prompt file at {} and handle it.",
                 msg.id, msg.channel, prompt_file
             );
             let mut env_pairs = vec![
-                ("MYLLER_PROMPT_FILE", prompt_file),
-                ("MYLLER_PANE_TITLE", target.clone()),
+                ("MYLLRA_PROMPT_FILE", prompt_file),
+                ("MYLLRA_PANE_TITLE", target.clone()),
             ];
             if let Some(spawn_cmd) = route.spawn_cmd.as_deref() {
-                env_pairs.push(("MYLLER_SPAWN_CMD", spawn_cmd.to_owned()));
+                env_pairs.push(("MYLLRA_SPAWN_CMD", spawn_cmd.to_owned()));
             }
             (
                 bin,
@@ -385,18 +385,24 @@ fn dispatch_blocking(req: &DispatchRequest) -> Result<DispatchOutcome, String> {
     };
 
     let mut cmd = Command::new(&bin);
-    cmd.args(&args)
-        .env("MYLLER_MESSAGE_ID", msg.id.to_string())
-        .env("MYLLER_CHANNEL", &msg.channel)
-        .env("MYLLER_AUTHOR", author_handle)
-        .env("MYLLER_AGENT", listener_agent)
-        .env("MYLLER_SESSION", listener_session)
-        .env("MYLLER_THREAD_ID", thread_id)
-        .env(
-            "MYLLER_UNTRUSTED_EXTERNAL",
-            if msg.untrusted_external { "1" } else { "0" },
-        );
-    for (k, v) in extra_env {
+    cmd.args(&args);
+    let base_env: [(&str, String); 7] = [
+        ("MYLLRA_MESSAGE_ID", msg.id.to_string()),
+        ("MYLLRA_CHANNEL", msg.channel.clone()),
+        ("MYLLRA_AUTHOR", author_handle.to_owned()),
+        ("MYLLRA_AGENT", listener_agent.to_owned()),
+        ("MYLLRA_SESSION", listener_session.to_owned()),
+        ("MYLLRA_THREAD_ID", thread_id.to_string()),
+        (
+            "MYLLRA_UNTRUSTED_EXTERNAL",
+            if msg.untrusted_external { "1" } else { "0" }.to_owned(),
+        ),
+    ];
+    for (k, v) in base_env.into_iter().chain(extra_env) {
+        // Scripts written before the rename read the MYLLER_ names; they get both.
+        if let Some(legacy) = crate::api::legacy_env_name(k) {
+            cmd.env(legacy, &v);
+        }
         cmd.env(k, v);
     }
     if let Some(dir) = workdir {

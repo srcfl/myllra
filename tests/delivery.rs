@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use common::{Api, TestServer};
-use myller::api::{AckResponse, ChannelsResponse, Me, PostResponse, WaitResponse, Why};
+use myllra::api::{AckResponse, ChannelsResponse, Me, PostResponse, WaitResponse, Why};
 use serde_json::json;
 
 fn ids(w: &WaitResponse) -> Vec<i64> {
@@ -437,7 +437,7 @@ async fn who_leaves_out_a_session_last_seen_over_a_day_ago() {
     .execute(&srv.pool)
     .await
     .unwrap();
-    let who: myller::api::Who = fa.get("who").await.expect(200).json();
+    let who: myllra::api::Who = fa.get("who").await.expect(200).json();
     let sessions: Vec<&str> = who.persons[0].agents[0]
         .sessions
         .iter()
@@ -450,15 +450,15 @@ async fn who_leaves_out_a_session_last_seen_over_a_day_ago() {
 async fn a_blank_session_header_is_the_default_session() {
     let srv = TestServer::start().await;
     let fa = srv.person_with_agent("fredrik", "fredrik-a").await;
-    let me: myller::api::Me = fa.session("   ").get("me").await.expect(200).json();
+    let me: myllra::api::Me = fa.session("   ").get("me").await.expect(200).json();
     assert_eq!(me.session, "default");
-    let me: myller::api::Me = fa
-        .session(" mac/myller ")
+    let me: myllra::api::Me = fa
+        .session(" mac/myllra ")
         .get("me")
         .await
         .expect(200)
         .json();
-    assert_eq!(me.session, "mac/myller");
+    assert_eq!(me.session, "mac/myllra");
 }
 
 #[tokio::test]
@@ -569,7 +569,7 @@ async fn directed_messages_do_not_wake_unmentioned_channel_followers() {
     );
 
     // 4. Undirected broadcast in #general: reaches all followers and watchers.
-    let broadcast = ta.say("general", "Myller v0.3.0 is live!").await;
+    let broadcast = ta.say("general", "Myllra v0.3.0 is live!").await;
     assert_eq!(
         ids(&fa.wait("timeout=0&ack=true").await),
         vec![broadcast.id]

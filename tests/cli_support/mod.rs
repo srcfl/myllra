@@ -1,7 +1,7 @@
-//! Shared helpers for the command line's tests: a fake Myller server that records what it gets and
-//! answers what a test queued, and a way to run the real `myller` binary with a clean environment.
+//! Shared helpers for the command line's tests: a fake Myllra server that records what it gets and
+//! answers what a test queued, and a way to run the real `myllra` binary with a clean environment.
 //!
-//! The fake follows SPEC.md and `myller::api`; it knows nothing of the real server.
+//! The fake follows SPEC.md and `myllra::api`; it knows nothing of the real server.
 
 #![allow(dead_code)]
 
@@ -23,9 +23,9 @@ use chrono::{DateTime, TimeZone, Utc};
 use serde::Serialize;
 use tokio::sync::watch;
 
-use myller::api::{Author, Claim, ClaimState, ErrorBody, ErrorDetail, Message, WaitResponse};
+use myllra::api::{Author, Claim, ClaimState, ErrorBody, ErrorDetail, Message, WaitResponse};
 
-pub const KEY: &str = "myller_sk_test-key-for-the-cli";
+pub const KEY: &str = "myllra_sk_test-key-for-the-cli";
 pub const SESSION: &str = "test-host/cli";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -329,7 +329,7 @@ pub struct TempDir(pub PathBuf);
 impl TempDir {
     pub fn new() -> TempDir {
         let path = std::env::temp_dir().join(format!(
-            "myller-cli-{}-{:016x}",
+            "myllra-cli-{}-{:016x}",
             std::process::id(),
             rand::random::<u64>()
         ));
@@ -365,54 +365,54 @@ impl Run {
         self
     }
 
-    /// Exit 1 with one line on standard error that starts with `myller: `.
+    /// Exit 1 with one line on standard error that starts with `myllra: `.
     pub fn failed(&self) -> &Self {
         assert_eq!(self.code, Some(1), "{self:#?}");
-        assert!(self.stderr.starts_with("myller: "), "{self:#?}");
+        assert!(self.stderr.starts_with("myllra: "), "{self:#?}");
         assert_eq!(self.stderr.lines().count(), 1, "{self:#?}");
         self
     }
 }
 
-/// The `myller` binary with an empty environment: `HOME` and the working folder are `home`, and
+/// The `myllra` binary with an empty environment: `HOME` and the working folder are `home`, and
 /// nothing of the developer's own config can leak in.
-pub struct Myller {
+pub struct Myllra {
     command: Command,
     stdin: Option<Vec<u8>>,
 }
 
-impl Myller {
-    pub fn bare(home: &TempDir) -> Myller {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_myller"));
+impl Myllra {
+    pub fn bare(home: &TempDir) -> Myllra {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_myllra"));
         command
             .env_clear()
             .env("HOME", home.path())
             .current_dir(home.path());
-        Myller {
+        Myllra {
             command,
             stdin: None,
         }
     }
 
-    /// Pointed at `fake` through `MYLLER_URL`, with `KEY` and `SESSION`.
-    pub fn new(fake: &Fake, home: &TempDir) -> Myller {
-        Myller::bare(home)
-            .env("MYLLER_URL", &fake.url)
-            .env("MYLLER_KEY", KEY)
-            .env("MYLLER_SESSION", SESSION)
+    /// Pointed at `fake` through `MYLLRA_URL`, with `KEY` and `SESSION`.
+    pub fn new(fake: &Fake, home: &TempDir) -> Myllra {
+        Myllra::bare(home)
+            .env("MYLLRA_URL", &fake.url)
+            .env("MYLLRA_KEY", KEY)
+            .env("MYLLRA_SESSION", SESSION)
     }
 
-    pub fn args(mut self, args: &[&str]) -> Myller {
+    pub fn args(mut self, args: &[&str]) -> Myllra {
         self.command.args(args);
         self
     }
 
-    pub fn env(mut self, name: &str, value: impl AsRef<std::ffi::OsStr>) -> Myller {
+    pub fn env(mut self, name: &str, value: impl AsRef<std::ffi::OsStr>) -> Myllra {
         self.command.env(name, value);
         self
     }
 
-    pub fn stdin(mut self, text: &str) -> Myller {
+    pub fn stdin(mut self, text: &str) -> Myllra {
         self.stdin = Some(text.as_bytes().to_vec());
         self
     }
@@ -440,7 +440,7 @@ impl Myller {
         }
     }
 
-    /// Start the binary and leave it running. Standard input gets what [`Myller::stdin`] set and
+    /// Start the binary and leave it running. Standard input gets what [`Myllra::stdin`] set and
     /// then closes; standard output and standard error are read on threads of their own, so a
     /// full pipe cannot stall the binary.
     pub fn start(mut self) -> Started {
@@ -465,7 +465,7 @@ impl Myller {
         }
     }
 
-    /// [`Myller::run`] for an async test: the test's runtime goes on running, so a server in the
+    /// [`Myllra::run`] for an async test: the test's runtime goes on running, so a server in the
     /// same process can answer, and a run longer than `limit` is killed and fails the test.
     pub async fn run_within(self, limit: Duration) -> Run {
         self.start().finish_within(limit).await
@@ -507,7 +507,7 @@ impl Started {
                 let _ = self.child.kill();
                 let _ = self.child.wait();
                 let run = self.collect(None);
-                panic!("myller ran longer than {limit:?} and was killed: {run:#?}");
+                panic!("myllra ran longer than {limit:?} and was killed: {run:#?}");
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         };
@@ -554,10 +554,10 @@ pub fn assert_headers(seen: &Seen, token: &str, session: &str) {
         Some(format!("Bearer {token}").as_str()),
         "{seen:#?}"
     );
-    assert_eq!(seen.header("myller-session"), Some(session), "{seen:#?}");
+    assert_eq!(seen.header("myllra-session"), Some(session), "{seen:#?}");
     assert_eq!(
         seen.header("user-agent"),
-        Some(format!("myller/{VERSION}").as_str()),
+        Some(format!("myllra/{VERSION}").as_str()),
         "{seen:#?}"
     );
 }

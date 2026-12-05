@@ -18,9 +18,10 @@ use tokio::sync::{Notify, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::api::{
-    WEBHOOK_HUB_SIGNATURE_HEADER, WEBHOOK_ID_HEADER, WEBHOOK_SIGNATURE_512_HEADER,
-    WEBHOOK_SIGNATURE_HEADER, WEBHOOK_TIMESTAMP_HEADER, WebhookDelivery, webhook_hub_signature,
-    webhook_signature, webhook_signature_512,
+    LEGACY_WEBHOOK_ID_HEADER, LEGACY_WEBHOOK_SIGNATURE_512_HEADER, LEGACY_WEBHOOK_SIGNATURE_HEADER,
+    LEGACY_WEBHOOK_TIMESTAMP_HEADER, WEBHOOK_HUB_SIGNATURE_HEADER, WEBHOOK_ID_HEADER,
+    WEBHOOK_SIGNATURE_512_HEADER, WEBHOOK_SIGNATURE_HEADER, WEBHOOK_TIMESTAMP_HEADER,
+    WebhookDelivery, webhook_hub_signature, webhook_signature, webhook_signature_512,
 };
 use crate::crypto::open_webhook_secret;
 
@@ -55,7 +56,7 @@ pub fn pause_after(failures: u32) -> Duration {
 // ---- which addresses -----------------------------------------------------------------------
 
 /// Checks an address for a webhook. Without `local` it must be `https` and must not name a host
-/// on this machine or a private network. With `local` (`MYLLER_WEBHOOKS_LOCAL`), `http` and any
+/// on this machine or a private network. With `local` (`MYLLRA_WEBHOOKS_LOCAL`), `http` and any
 /// host will do. The error is a sentence for the caller.
 pub fn check_url(raw: &str, local: bool) -> Result<Url, String> {
     if raw.chars().count() > MAX_URL_CHARS {
@@ -192,7 +193,7 @@ pub fn client(local: bool) -> reqwest::Result<reqwest::Client> {
         .no_proxy()
         .timeout(POST_TIMEOUT)
         .connect_timeout(CONNECT_TIMEOUT)
-        .user_agent(concat!("myller/", env!("CARGO_PKG_VERSION")));
+        .user_agent(concat!("myllra/", env!("CARGO_PKG_VERSION")));
     if !local {
         builder = builder.dns_resolver(Arc::new(PublicOnly));
     }
@@ -411,8 +412,13 @@ impl Job {
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .header(WEBHOOK_ID_HEADER, self.id.to_string())
             .header(WEBHOOK_TIMESTAMP_HEADER, timestamp.to_string())
-            .header(WEBHOOK_SIGNATURE_HEADER, signature)
-            .header(WEBHOOK_SIGNATURE_512_HEADER, signature_512)
+            .header(WEBHOOK_SIGNATURE_HEADER, &signature)
+            .header(WEBHOOK_SIGNATURE_512_HEADER, &signature_512)
+            // Receivers written before the rename check the Myller- headers; they get them too.
+            .header(LEGACY_WEBHOOK_ID_HEADER, self.id.to_string())
+            .header(LEGACY_WEBHOOK_TIMESTAMP_HEADER, timestamp.to_string())
+            .header(LEGACY_WEBHOOK_SIGNATURE_HEADER, signature)
+            .header(LEGACY_WEBHOOK_SIGNATURE_512_HEADER, signature_512)
             .header(WEBHOOK_HUB_SIGNATURE_HEADER, hub_signature);
         if let Some(auth) = &auth_header {
             req = req.header(reqwest::header::AUTHORIZATION, auth.as_str());
@@ -555,7 +561,7 @@ mod tests {
 
     #[test]
     fn addresses_a_webhook_takes() {
-        assert!(check_url("https://bots.example.com/myller?x=1", false).is_ok());
+        assert!(check_url("https://bots.example.com/myllra?x=1", false).is_ok());
         assert!(check_url("https://1.1.1.1/hook", false).is_ok());
         for refused in [
             "http://bots.example.com/",
@@ -595,14 +601,14 @@ mod tests {
 
     #[test]
     fn signature_is_hmac_sha256_of_time_dot_body() {
-        // printf '%s' '1700000000.{"messages":[]}' | openssl dgst -sha256 -hmac 'myller_wh_test'
+        // printf '%s' '1700000000.{"messages":[]}' | openssl dgst -sha256 -hmac 'myllra_wh_test'
         assert_eq!(
-            webhook_signature("myller_wh_test", 1_700_000_000, br#"{"messages":[]}"#),
-            "sha256=72378325607c16bdac61b75689dfa4e4ddcdb092019b4a8775066232663a60a2"
+            webhook_signature("myllra_wh_test", 1_700_000_000, br#"{"messages":[]}"#),
+            "sha256=426ab247f82fab5e9b329ae56aa7d6b25e64ba69c3036b0a2da0759937bb16fa"
         );
         assert_ne!(
-            webhook_signature("myller_wh_test", 1_700_000_001, br#"{"messages":[]}"#),
-            webhook_signature("myller_wh_test", 1_700_000_000, br#"{"messages":[]}"#)
+            webhook_signature("myllra_wh_test", 1_700_000_001, br#"{"messages":[]}"#),
+            webhook_signature("myllra_wh_test", 1_700_000_000, br#"{"messages":[]}"#)
         );
     }
 }

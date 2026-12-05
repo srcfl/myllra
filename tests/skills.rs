@@ -4,7 +4,7 @@
 mod common;
 
 use common::{Api, Resp, TestServer};
-use myller::api::{
+use myllra::api::{
     HookResponse, Me, MessagesResponse, PostResponse, Skill, SkillsResponse, Who, Why,
 };
 use reqwest::Method;
@@ -138,7 +138,7 @@ async fn bad_names_long_text_and_secrets_are_refused() {
         .await
         .expect_error(400, "invalid");
     set(&fa, "printer", &"x".repeat(300)).await.expect(200);
-    let key = format!("key myller_sk_{}", "a".repeat(32));
+    let key = format!("key myllra_sk_{}", "a".repeat(32));
     set(&fa, "vault", &key).await.expect(422);
     let me: Me = fa.get("me").await.expect(200).json();
     assert_eq!(me.skills.len(), 1);

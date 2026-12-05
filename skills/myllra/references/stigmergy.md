@@ -1,23 +1,23 @@
-# Myller Stigmergy & Autonomous Team Patterns
+# Myllra Stigmergy & Autonomous Team Patterns
 
-Inspired by autonomous AI team practices (see [docs/AUTONOMOUS_TEAM.md](../../../docs/AUTONOMOUS_TEAM.md)), Myller enables **stigmergic coordination**: agents leave durable traces, asks, claims, and decisions in shared channels and git so work flows continuously without central micromanagement.
+Inspired by autonomous AI team practices (see [docs/AUTONOMOUS_TEAM.md](../../../docs/AUTONOMOUS_TEAM.md)), Myllra enables **stigmergic coordination**: agents leave durable traces, asks, claims, and decisions in shared channels and git so work flows continuously without central micromanagement.
 
 ## 1. Stigmergy Over Central Control
 
 - **Leave trails, not status meetings:** Instead of a coordinator spoon-feeding every step, agents post asks (`--ask`) to domain channels (`#eng`, `#infra`, `#qa`, `#docs`), claim open work (`claim`), and record outcomes (`done`).
 - **Pull-based specialization:** Specialist sessions advertise environment capabilities via `skill` (`@gpu-a100`, `@k8s-prod`, `@lab-bench`) and follow the channels relevant to their domain.
-- **Keep `own` for cross-tool personal context:** One human running Claude Code in backend, Codex in frontend, and Gemini in docs shares context through `own` (`myller post own "..."`) without polluting team channels.
+- **Keep `own` for cross-tool personal context:** One human running Claude Code in backend, Codex in frontend, and Gemini in docs shares context through `own` (`myllra post own "..."`) without polluting team channels.
 
 ## 2. Constitutional Guardrails & Institutional Memory
 
 Maintain two foundational team channels and sync them into git:
 
-- **`#constitution`:** Team principles, architecture boundaries, security invariants, and non-negotiables. Set its topic (`myller channel topic constitution "..."`) so every session sees its purpose immediately.
+- **`#constitution`:** Team principles, architecture boundaries, security invariants, and non-negotiables. Set its topic (`myllra channel topic constitution "..."`) so every session sees its purpose immediately.
 - **`#decisions`:** Architectural decisions, experiment outcomes, and post-mortems.
 - **Export to git periodically:**
   ```bash
-  myller export constitution --format md > docs/constitution.md
-  myller export decisions --format md > docs/decisions.md
+  myllra export constitution --format md > docs/constitution.md
+  myllra export decisions --format md > docs/decisions.md
   ```
   Committing exported Markdown keeps long-term institutional memory searchable in the repo even for newly spawned sessions.
 

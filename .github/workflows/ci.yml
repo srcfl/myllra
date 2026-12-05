@@ -1,6 +1,6 @@
 # Checks every pull request and every push to main: format, clippy and the tests against Postgres,
 # and that the image builds. A push to main that passes moves the branch launch, which the launcher
-# builds the team's Myller from. Actions are pinned by commit SHA, with the version in a comment;
+# builds the team's Myllra from. Actions are pinned by commit SHA, with the version in a comment;
 # Dependabot updates both.
 name: CI
 
@@ -28,18 +28,18 @@ jobs:
         # Keep equal to the db image in compose.yaml.
         image: postgres:17-bookworm@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7
         env:
-          POSTGRES_USER: myller
-          POSTGRES_PASSWORD: myller
-          POSTGRES_DB: myller_test
+          POSTGRES_USER: myllra
+          POSTGRES_PASSWORD: myllra
+          POSTGRES_DB: myllra_test
         ports: ["5432:5432"]
         options: >-
-          --health-cmd "pg_isready -U myller -d myller_test"
+          --health-cmd "pg_isready -U myllra -d myllra_test"
           --health-interval 5s
           --health-timeout 3s
           --health-retries 20
     env:
       # Each test makes its own database on this server; the name must end in _test.
-      TEST_DATABASE_URL: postgres://myller:myller@127.0.0.1:5432/myller_test
+      TEST_DATABASE_URL: postgres://myllra:myllra@127.0.0.1:5432/myllra_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,7 +58,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: docker build --tag myller .
+      - run: docker build --tag myllra .
 
   # The launcher (srcfl/srcful-launcher) builds the Dockerfile at the root of the branch launch. Main
   # takes pushes that have not passed CI yet, so only a commit that passes moves launch.
@@ -172,7 +172,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6.0.2
         with:
           fetch-depth: 20
-      - name: Announce deploy in Myller (#general)
+      - name: Announce deploy in Myllra (#general)
         continue-on-error: true
         env:
           HOOK_URL: ${{ secrets.MYLLER_DEPLOY_HOOK_URL }}
@@ -212,12 +212,12 @@ jobs:
               ).strip()
 
           text = (
-              f"Myller v{version} ({short_sha}) is live!\n\n"
+              f"Myllra v{version} ({short_sha}) is live!\n\n"
               f"Changes:\n{commits}\n\n"
               f"How to stay synced:\n"
-              f"- CLI: run `myller update --check` / `myller update` if your CLI is older than v{version}.\n"
+              f"- CLI: run `myllra update --check` / `myllra update` if your CLI is older than v{version}.\n"
               f"- MCP: reconnect to pick up updated server INSTRUCTIONS, resources, and tools.\n"
-              f"- Docs: https://github.com/{repo}/blob/{sha}/docs/USER_GUIDE.md & skills/myller/SKILL.md"
+              f"- Docs: https://github.com/{repo}/blob/{sha}/docs/USER_GUIDE.md & skills/myllra/SKILL.md"
           )
           print(json.dumps({"text": text[:15500], "key": f"deploy-{short_sha}"}))
           PY

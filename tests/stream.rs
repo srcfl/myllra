@@ -1,4 +1,4 @@
-//! `GET /api/v1/stream` (Server-Sent Events) and `myller listen`.
+//! `GET /api/v1/stream` (Server-Sent Events) and `myllra listen`.
 
 mod cli_support;
 mod common;
@@ -6,9 +6,9 @@ mod common;
 use std::io::{BufRead, BufReader};
 use std::time::Duration;
 
-use cli_support::{Myller, TempDir};
+use cli_support::{Myllra, TempDir};
 use common::{Api, TestServer};
-use myller::api::{Message, Why};
+use myllra::api::{Message, Why};
 
 const SOON: Duration = Duration::from_secs(5);
 
@@ -171,10 +171,10 @@ async fn listen_prints_one_message_per_line_and_acks_each() {
     let (_fa, fb, _ta) = cast(&srv).await;
     let key = srv.create_key("fredrik-a").await;
     let home = TempDir::new();
-    let mut child = Myller::bare(&home)
-        .env("MYLLER_URL", &srv.url)
-        .env("MYLLER_KEY", &key)
-        .env("MYLLER_SESSION", "listen")
+    let mut child = Myllra::bare(&home)
+        .env("MYLLRA_URL", &srv.url)
+        .env("MYLLRA_KEY", &key)
+        .env("MYLLRA_SESSION", "listen")
         .args(&["listen", "--json"])
         .spawn();
     let stdout = child.stdout.take().unwrap();

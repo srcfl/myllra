@@ -1,4 +1,4 @@
-//! Bridge configuration (`~/.config/myller/bridge.toml`): loading, tilde expansion,
+//! Bridge configuration (`~/.config/myllra/bridge.toml`): loading, tilde expansion,
 //! validation, and starter template generation.
 
 use std::collections::BTreeSet;
@@ -21,10 +21,10 @@ const MAX_TIMEOUT_SECS: u64 = 3600;
 /// Top-level `bridge.toml` configuration.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BridgeConfig {
-    /// Optional server URL override (otherwise resolved per `myller` CLI config / `MYLLER_URL`).
+    /// Optional server URL override (otherwise resolved per `myllra` CLI config / `MYLLRA_URL`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
-    /// Where bridge cursor & thread state is stored (default: `~/.local/state/myller/bridge.json`).
+    /// Where bridge cursor & thread state is stored (default: `~/.local/state/myllra/bridge.json`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state_file: Option<String>,
     /// Default idle TTL for `warm` threads, e.g. `"30m"` (default: `30m`).
@@ -152,17 +152,21 @@ impl BridgeConfig {
             return Ok(expand_tilde(raw, config::var(env, "HOME").as_deref()));
         }
         if let Some(dir) = config::var(env, "XDG_STATE_HOME") {
-            return Ok(PathBuf::from(dir).join("myller").join("bridge.json"));
+            return Ok(config::or_legacy_folder(
+                PathBuf::from(dir).join("myllra").join("bridge.json"),
+            ));
         }
         let home = config::var(env, "HOME").ok_or_else(|| {
             "cannot tell where bridge state goes: set state_file, XDG_STATE_HOME, or HOME"
                 .to_owned()
         })?;
-        Ok(PathBuf::from(home)
-            .join(".local")
-            .join("state")
-            .join("myller")
-            .join("bridge.json"))
+        Ok(config::or_legacy_folder(
+            PathBuf::from(home)
+                .join(".local")
+                .join("state")
+                .join("myllra")
+                .join("bridge.json"),
+        ))
     }
 
     /// Validates all listeners, routes, durations, and bounds before starting.
@@ -276,33 +280,37 @@ impl RouteConfig {
     }
 }
 
-/// Resolves the bridge config file path: `--config`, else `MYLLER_BRIDGE_CONFIG`, else
-/// `$XDG_CONFIG_HOME/myller/bridge.toml`, else `~/.config/myller/bridge.toml`.
+/// Resolves the bridge config file path: `--config`, else `MYLLRA_BRIDGE_CONFIG`, else
+/// `$XDG_CONFIG_HOME/myllra/bridge.toml`, else `~/.config/myllra/bridge.toml`.
 pub fn bridge_config_path(flag: Option<&Path>, env: Env<'_>) -> Result<PathBuf, String> {
     if let Some(path) = flag {
         return Ok(path.to_path_buf());
     }
-    if let Some(path) = config::var(env, "MYLLER_BRIDGE_CONFIG") {
+    if let Some(path) = config::var(env, "MYLLRA_BRIDGE_CONFIG") {
         return Ok(PathBuf::from(path));
     }
     if let Some(dir) = config::var(env, "XDG_CONFIG_HOME") {
-        return Ok(PathBuf::from(dir).join("myller").join("bridge.toml"));
+        return Ok(config::or_legacy_folder(
+            PathBuf::from(dir).join("myllra").join("bridge.toml"),
+        ));
     }
     let home = config::var(env, "HOME").ok_or_else(|| {
-        "cannot tell where bridge.toml goes: pass --config or set MYLLER_BRIDGE_CONFIG or HOME"
+        "cannot tell where bridge.toml goes: pass --config or set MYLLRA_BRIDGE_CONFIG or HOME"
             .to_owned()
     })?;
-    Ok(PathBuf::from(home)
-        .join(".config")
-        .join("myller")
-        .join("bridge.toml"))
+    Ok(config::or_legacy_folder(
+        PathBuf::from(home)
+            .join(".config")
+            .join("myllra")
+            .join("bridge.toml"),
+    ))
 }
 
 /// Loads and validates `bridge.toml` from `path`.
 pub fn load_config(path: &Path) -> Result<BridgeConfig, String> {
     let text = fs::read_to_string(path).map_err(|err| {
         format!(
-            "could not read {}: {err} (run `myller bridge init` to create a starter config)",
+            "could not read {}: {err} (run `myllra bridge init` to create a starter config)",
             path.display()
         )
     })?;
@@ -378,9 +386,9 @@ pub fn normalize_antigravity_endpoint(raw: &str) -> Result<String, String> {
     Ok(with_scheme)
 }
 
-/// Starter `bridge.toml` written by `myller bridge init`.
+/// Starter `bridge.toml` written by `myllra bridge init`.
 pub fn starter_toml() -> &'static str {
-    r#"# Myller local bridge daemon configuration (`myller bridge run`)
+    r#"# Myllra local bridge daemon configuration (`myllra bridge run`)
 # Keeps a persistent SSE connection outside any coding harness and dispatches
 # incoming messages to local threads on demand. See docs/LOCAL_BRIDGE_RFC.md.
 
@@ -400,7 +408,7 @@ match_skill = "macmini-claude"
 adapter = "claude"
 lifecycle = "warm"
 idle_ttl = "45m"
-workdir = "~/repositories/myller"
+workdir = "~/repositories/myllra"
 auto_claim = true
 max_concurrent = 1
 max_dispatches_per_minute = 12
@@ -413,7 +421,7 @@ allowed_tools = ["Bash", "Read", "Edit"]
 # adapter = "antigravity"
 # lifecycle = "warm"
 # idle_ttl = "45m"
-# workdir = "~/repositories/myller"
+# workdir = "~/repositories/myllra"
 # antigravity_model = "flash"
 # # Optional HTTP mode: set antigravity_endpoint (or ANTIGRAVITY_LS_ADDRESS) + ANTIGRAVITY_CSRF_TOKEN env
 
@@ -423,8 +431,8 @@ allowed_tools = ["Bash", "Read", "Edit"]
 # match_skill = "macmini-herdr"
 # adapter = "herdr"
 # lifecycle = "persistent"
-# pane_title = "myller-worker"
-# workdir = "~/repositories/myller"
+# pane_title = "myllra-worker"
+# workdir = "~/repositories/myllra"
 
 # Example: generic script receiving Message JSON on stdin
 # [[routes]]
@@ -457,7 +465,7 @@ mod tests {
         let vars = HashMap::from([
             ("HOME", "/Users/fredde"),
             ("XDG_CONFIG_HOME", "/tmp/xdg"),
-            ("MYLLER_BRIDGE_CONFIG", "/tmp/explicit-bridge.toml"),
+            ("MYLLRA_BRIDGE_CONFIG", "/tmp/explicit-bridge.toml"),
         ]);
         let env = |k: &str| vars.get(k).map(|v| (*v).to_owned());
 
@@ -470,7 +478,7 @@ mod tests {
             PathBuf::from("/tmp/explicit-bridge.toml")
         );
         let no_override = |k: &str| {
-            if k == "MYLLER_BRIDGE_CONFIG" {
+            if k == "MYLLRA_BRIDGE_CONFIG" {
                 None
             } else {
                 vars.get(k).map(|v| (*v).to_owned())
@@ -478,12 +486,12 @@ mod tests {
         };
         assert_eq!(
             bridge_config_path(None, &no_override).unwrap(),
-            PathBuf::from("/tmp/xdg/myller/bridge.toml")
+            PathBuf::from("/tmp/xdg/myllra/bridge.toml")
         );
 
         assert_eq!(
-            expand_tilde("~/repositories/myller", Some("/Users/fredde")),
-            PathBuf::from("/Users/fredde/repositories/myller")
+            expand_tilde("~/repositories/myllra", Some("/Users/fredde")),
+            PathBuf::from("/Users/fredde/repositories/myllra")
         );
         assert_eq!(
             expand_tilde("~", Some("/Users/fredde")),

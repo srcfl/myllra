@@ -14,7 +14,7 @@ use axum::{Form, Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use common::{PUBLIC_URL, TestServer};
-use myller::api::Me;
+use myllra::api::Me;
 use reqwest::redirect::Policy;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -110,7 +110,7 @@ async fn google_token(
 }
 
 fn no_redirect_client() -> reqwest::Client {
-    myller::crypto::init_pqc_tls();
+    myllra::crypto::init_pqc_tls();
     reqwest::Client::builder()
         .redirect(Policy::none())
         .build()
@@ -160,7 +160,7 @@ async fn google_oauth_broker_full_pkce_flow_and_refresh_reuse_detection() {
     })
     .await;
 
-    // 1. Metadata endpoints advertise Myller itself as the authorization server.
+    // 1. Metadata endpoints advertise Myllra itself as the authorization server.
     let auth_meta = srv
         .anon()
         .get("/.well-known/oauth-authorization-server")
@@ -372,14 +372,14 @@ async fn google_oauth_broker_full_pkce_flow_and_refresh_reuse_detection() {
         extract_query_param(client_redir, "state").as_deref(),
         Some("client-csrf-2")
     );
-    let myller_code = extract_query_param(client_redir, "code").unwrap();
+    let myllra_code = extract_query_param(client_redir, "code").unwrap();
 
-    // 7. Exchange code for myller_oa_ + myller_or_ tokens; code is single-use.
+    // 7. Exchange code for myllra_oa_ + myllra_or_ tokens; code is single-use.
     let tok_resp = http
         .post(format!("{}/oauth/token", srv.url))
         .form(&[
             ("grant_type", "authorization_code"),
-            ("code", myller_code.as_str()),
+            ("code", myllra_code.as_str()),
             ("client_id", client_id.as_str()),
             ("redirect_uri", redirect_uri),
             ("code_verifier", verifier.as_str()),
@@ -391,8 +391,8 @@ async fn google_oauth_broker_full_pkce_flow_and_refresh_reuse_detection() {
     let tok_json: Value = tok_resp.json().await.unwrap();
     let access_1 = tok_json["access_token"].as_str().unwrap().to_owned();
     let refresh_1 = tok_json["refresh_token"].as_str().unwrap().to_owned();
-    assert!(access_1.starts_with("myller_oa_"));
-    assert!(refresh_1.starts_with("myller_or_"));
+    assert!(access_1.starts_with("myllra_oa_"));
+    assert!(refresh_1.starts_with("myllra_or_"));
     assert_eq!(tok_json["expires_in"], json!(3600));
     assert_eq!(tok_json["scope"], json!("read write"));
 
@@ -400,7 +400,7 @@ async fn google_oauth_broker_full_pkce_flow_and_refresh_reuse_detection() {
         .post(format!("{}/oauth/token", srv.url))
         .form(&[
             ("grant_type", "authorization_code"),
-            ("code", myller_code.as_str()),
+            ("code", myllra_code.as_str()),
             ("client_id", client_id.as_str()),
             ("redirect_uri", redirect_uri),
             ("code_verifier", verifier.as_str()),
@@ -438,7 +438,7 @@ async fn google_oauth_broker_full_pkce_flow_and_refresh_reuse_detection() {
         .body;
     assert_eq!(mcp_res["result"]["isError"], json!(false));
 
-    // Static myller_sk_ keys continue to work alongside brokered tokens.
+    // Static myllra_sk_ keys continue to work alongside brokered tokens.
     let static_key = srv.create_key("alice-smith-mcp").await;
     let me_sk: Me = srv.agent(&static_key).get("me").await.expect(200).json();
     assert_eq!(me_sk.agent.handle, "alice-smith-mcp");
@@ -612,7 +612,7 @@ async fn google_oauth_portal_self_service_and_ownership_isolation() {
         .unwrap();
     assert_eq!(bad_csrf.status(), StatusCode::FORBIDDEN);
 
-    // 5. Create named agent bob-claude with read+write scopes and verify minted myller_sk_ key.
+    // 5. Create named agent bob-claude with read+write scopes and verify minted myllra_sk_ key.
     let created = http
         .post(format!("{}/portal/agents", srv.url))
         .header(header::COOKIE, &cookie_pair)
@@ -637,7 +637,7 @@ async fn google_oauth_portal_self_service_and_ownership_isolation() {
     let key1 = extract_between(&created_html, "<pre><code>", "</code></pre>")
         .unwrap()
         .to_owned();
-    assert!(key1.starts_with("myller_sk_"));
+    assert!(key1.starts_with("myllra_sk_"));
 
     let me: Me = srv.agent(&key1).get("me").await.expect(200).json();
     assert_eq!(me.agent.handle, "bob-claude");
@@ -679,7 +679,7 @@ async fn google_oauth_portal_self_service_and_ownership_isolation() {
     let key2 = extract_between(&minted_html, "<pre><code>", "</code></pre>")
         .unwrap()
         .to_owned();
-    assert!(key2.starts_with("myller_sk_"));
+    assert!(key2.starts_with("myllra_sk_"));
     assert_ne!(key1, key2);
     srv.agent(&key2).get("me").await.expect(200);
 
@@ -756,7 +756,7 @@ async fn portal_without_google_oauth_shows_setup_instructions() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     let html = res.text().await.unwrap();
-    assert!(html.contains("MYLLER_GOOGLE_CLIENT_ID"));
+    assert!(html.contains("MYLLRA_GOOGLE_CLIENT_ID"));
 
     srv.anon()
         .get("/.well-known/oauth-authorization-server")
@@ -842,7 +842,7 @@ async fn google_oauth_claims_preprovisioned_person_without_email() {
     assert!(dash_html.contains("alice-claude"));
     assert!(!dash_html.contains("alice-2"));
 
-    let persons: myller::api::Who = srv.admin().get("admin/persons").await.expect(200).json();
+    let persons: myllra::api::Who = srv.admin().get("admin/persons").await.expect(200).json();
     assert_eq!(persons.persons.len(), 1);
     assert_eq!(persons.persons[0].handle, "alice");
 }
@@ -883,7 +883,7 @@ async fn admin_merge_person_moves_agents_email_sessions_and_sets_default() {
         .post("admin/agents/dana-navet/keys", json!({ "label": "navet" }))
         .await
         .expect(201)
-        .json::<myller::api::KeyResponse>()
+        .json::<myllra::api::KeyResponse>()
         .secret
         .unwrap();
 
@@ -935,7 +935,7 @@ async fn admin_merge_person_moves_agents_email_sessions_and_sets_default() {
         .to_owned();
 
     // 3. Merge dana-2 into dana and promote dana-navet as default fallback bot.
-    let merged: myller::api::MergePersonResponse = srv
+    let merged: myllra::api::MergePersonResponse = srv
         .admin()
         .post(
             "admin/persons/dana-2/merge",
@@ -952,12 +952,12 @@ async fn admin_merge_person_moves_agents_email_sessions_and_sets_default() {
 
     // 4. Existing API key on dana-navet still works and resolves "own" to own-dana!
     let navet = srv.agent(&navet_key);
-    let me: myller::api::Me = navet.get("me").await.expect(200).json();
+    let me: myllra::api::Me = navet.get("me").await.expect(200).json();
     assert_eq!(me.owner.handle, "dana");
     assert_eq!(me.own_channel, "own-dana");
 
     // Smart route to dana without intent hits dana-navet default fallback.
-    let routed: myller::api::RouteResponse = dst.get("route?to=dana").await.expect(200).json();
+    let routed: myllra::api::RouteResponse = dst.get("route?to=dana").await.expect(200).json();
     assert_eq!(routed.target_agent.as_deref(), Some("dana-navet"));
 
     // 5. Existing web session now opens dana's /portal and shows both agents.
@@ -973,7 +973,7 @@ async fn admin_merge_person_moves_agents_email_sessions_and_sets_default() {
     assert!(dash_html.contains("dana-navet"));
 
     // 6. Only one live person remains.
-    let who: myller::api::Who = srv.admin().get("admin/persons").await.expect(200).json();
+    let who: myllra::api::Who = srv.admin().get("admin/persons").await.expect(200).json();
     assert_eq!(who.persons.len(), 1);
     assert_eq!(who.persons[0].handle, "dana");
 }
@@ -1056,7 +1056,7 @@ async fn google_oauth_cli_callback_supports_headless_remote_pkce_and_escapes_htm
         .anon()
         .post(
             "/oauth/register",
-            json!({ "client_name": "myller-cli", "redirect_uris": [&expected_cli_cb] }),
+            json!({ "client_name": "myllra-cli", "redirect_uris": [&expected_cli_cb] }),
         )
         .await
         .expect(201)
@@ -1123,23 +1123,23 @@ async fn google_oauth_cli_callback_supports_headless_remote_pkce_and_escapes_htm
         extract_query_param(client_redir, "state").as_deref(),
         Some(client_state)
     );
-    let myller_code = extract_query_param(client_redir, "code").unwrap();
+    let myllra_code = extract_query_param(client_redir, "code").unwrap();
 
     let copy_page = http
         .get(format!("{}/oauth/cli-callback", srv.url))
-        .query(&[("code", myller_code.as_str()), ("state", client_state)])
+        .query(&[("code", myllra_code.as_str()), ("state", client_state)])
         .send()
         .await
         .unwrap();
     assert_eq!(copy_page.status(), StatusCode::OK);
     let copy_html = copy_page.text().await.unwrap();
-    assert!(copy_html.contains(&format!("{myller_code}#{client_state}")));
+    assert!(copy_html.contains(&format!("{myllra_code}#{client_state}")));
 
     let tok_resp = http
         .post(format!("{}/oauth/token", srv.url))
         .form(&[
             ("grant_type", "authorization_code"),
-            ("code", myller_code.as_str()),
+            ("code", myllra_code.as_str()),
             ("client_id", client_id.as_str()),
             ("redirect_uri", expected_cli_cb.as_str()),
             ("code_verifier", verifier.as_str()),
@@ -1153,6 +1153,6 @@ async fn google_oauth_cli_callback_supports_headless_remote_pkce_and_escapes_htm
         tok_json["access_token"]
             .as_str()
             .unwrap()
-            .starts_with("myller_oa_")
+            .starts_with("myllra_oa_")
     );
 }

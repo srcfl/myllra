@@ -1,7 +1,7 @@
 mod common;
 
 use common::{Api, TestServer};
-use myller::api::{
+use myllra::api::{
     AgentInfo, AgentResponse, PersonResponse, PostResponse, RouteResponse, RouteStatus,
     RoutingFeedbackResponse, WaitResponse, Who,
 };
@@ -319,7 +319,7 @@ async fn profile_update_admin_default_failover_and_mcp_route_tool() {
     // 1. Update profile description dynamically (and refuse secrets).
     bot2.patch(
         "me/profile",
-        json!({ "description": "skp_not_a_real_secret_just_checking_myller_sk_12345678901234567890" }),
+        json!({ "description": "skp_not_a_real_secret_just_checking_myllra_sk_12345678901234567890" }),
     )
     .await
     .expect_error(422, "secret_in_text");

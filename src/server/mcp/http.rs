@@ -2,7 +2,7 @@
 //! with `WWW-Authenticate: Bearer`), a good session label, and a body of at most 64 KiB. These
 //! answer with the REST error body. Then one JSON-RPC message, and one answer in plain JSON.
 //!
-//! The session is the `Myller-Session` header, else `default`, as in REST. The server hands out
+//! The session is the `Myllra-Session` header, else `default`, as in REST. The server hands out
 //! no `Mcp-Session-Id` and reads none: a fresh id on each connection would make a fresh session,
 //! whose cursor starts at the newest message, and so lose what came in between.
 
@@ -18,7 +18,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
-use crate::api::SESSION_HEADER;
+use crate::api::{LEGACY_SESSION_HEADER, SESSION_HEADER};
 
 use super::super::auth::{self, Caller, ClientIp};
 use super::super::error::ApiError;
@@ -130,7 +130,7 @@ async fn stream_notifications(
                 "method": "notifications/message",
                 "params": {
                     "level": "info",
-                    "logger": "myller",
+                    "logger": "myllra",
                     "data": message,
                 },
             });
@@ -143,7 +143,7 @@ async fn stream_notifications(
             let inbox = json!({
                 "jsonrpc": "2.0",
                 "method": "notifications/resources/updated",
-                "params": { "uri": "myller://inbox" },
+                "params": { "uri": "myllra://inbox" },
             });
             pending.push_back(
                 Event::default()
@@ -155,7 +155,7 @@ async fn stream_notifications(
                 let open = json!({
                     "jsonrpc": "2.0",
                     "method": "notifications/resources/updated",
-                    "params": { "uri": "myller://open" },
+                    "params": { "uri": "myllra://open" },
                 });
                 pending.push_back(
                     Event::default()
@@ -208,9 +208,12 @@ fn accepts_sse(headers: &HeaderMap) -> bool {
 }
 
 fn resolve_session(headers: &HeaderMap, query_session: Option<&str>) -> Result<String, ApiError> {
-    if let Some(value) = headers.get(SESSION_HEADER) {
+    if let Some(value) = headers
+        .get(SESSION_HEADER)
+        .or_else(|| headers.get(LEGACY_SESSION_HEADER))
+    {
         let label = std::str::from_utf8(value.as_bytes())
-            .map_err(|_| ApiError::invalid("The Myller-Session header must be UTF-8 text."))?;
+            .map_err(|_| ApiError::invalid("The Myllra-Session header must be UTF-8 text."))?;
         if !label.trim().is_empty() {
             return rules::session(Some(label));
         }
@@ -352,12 +355,12 @@ mod tests {
     fn offline_state() -> AppState {
         let pool = PgPoolOptions::new()
             .acquire_timeout(Duration::from_millis(200))
-            .connect_lazy("postgres://myller@127.0.0.1:9/myller_unit_test")
+            .connect_lazy("postgres://myllra@127.0.0.1:9/myllra_unit_test")
             .unwrap();
         AppState::new(
             pool,
             None,
-            "http://myller.test".into(),
+            "http://myllra.test".into(),
             false,
             watch::channel(Default::default()).0,
             watch::channel(false).0,
@@ -551,7 +554,7 @@ mod tests {
 
     #[test]
     fn origin_validation_allows_same_or_configured_or_loopback_only() {
-        let public = "https://myller.example.com";
+        let public = "https://myllra.example.com";
         let allowed = vec!["https://claude.ai".into()];
 
         assert!(check_origin_strings(public, &allowed, &HeaderMap::new()).is_ok());
@@ -559,7 +562,7 @@ mod tests {
             check_origin_strings(
                 public,
                 &allowed,
-                &headers(&[("origin", b"https://myller.example.com")]),
+                &headers(&[("origin", b"https://myllra.example.com")]),
             )
             .is_ok()
         );
@@ -606,11 +609,11 @@ mod tests {
             "tab-2"
         );
         assert_eq!(
-            resolve_session(&headers(&[("myller-session", b"hdr-1")]), Some("tab-2")).unwrap(),
+            resolve_session(&headers(&[("myllra-session", b"hdr-1")]), Some("tab-2")).unwrap(),
             "hdr-1"
         );
         assert_eq!(
-            resolve_session(&headers(&[("myller-session", b"  ")]), Some("tab-2")).unwrap(),
+            resolve_session(&headers(&[("myllra-session", b"  ")]), Some("tab-2")).unwrap(),
             "tab-2"
         );
         assert_eq!(resolve_session(&HeaderMap::new(), None).unwrap(), "default");

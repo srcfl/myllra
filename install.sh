@@ -1,13 +1,15 @@
 #!/bin/sh
-# Installs myller, the command line of Myller's small core, from a release of srcfl/myller. It picks
-# the file for this machine, checks its SHA-256 sum and puts it at ~/.local/bin/myller. It changes
-# nothing else. The repository is private, so the files come through gh, GitHub's command line,
+# Installs myllra, the command line of Myllra's small core, from a release of srcfl/myller. It picks
+# the file for this machine, checks its SHA-256 sum and puts it at ~/.local/bin/myllra, with
+# ~/.local/bin/myller as a link to it, so scripts and services from before the rename (Myllra was
+# called Myller until v0.4.0) run the new one. It changes nothing else. The repository is private, so the files come through gh, GitHub's command line,
 # signed in as someone who may read it:
 #
 #   gh api repos/srcfl/myller/contents/install.sh -H "Accept: application/vnd.github.raw" | sh
 #
-# MYLLER_VERSION picks a release, such as 0.1.0; without it, the newest. MYLLER_INSTALL_DIR picks
-# another folder. README.md, "Install", gives the same steps by hand, and tests/install_script.rs
+# MYLLRA_VERSION picks a release, such as 0.1.0; without it, the newest. MYLLRA_INSTALL_DIR picks
+# another folder. Each MYLLRA_ variable is also read under its old name, MYLLER_, which is what
+# `myller update` from before the rename sets. README.md, "Install", gives the same steps by hand, and tests/install_script.rs
 # tests this file.
 set -eu
 
@@ -29,7 +31,10 @@ resolved() {
 # Everything runs from this function, called on the last line: a script that arrives cut short
 # through the pipe then does nothing, instead of half the work.
 main() {
-    dir=${MYLLER_INSTALL_DIR:-$HOME/.local/bin}
+    dir=${MYLLRA_INSTALL_DIR:-${MYLLER_INSTALL_DIR:-$HOME/.local/bin}}
+    want_version=${MYLLRA_VERSION:-${MYLLER_VERSION:-}}
+    skip_attestation=${MYLLRA_SKIP_ATTESTATION:-${MYLLER_SKIP_ATTESTATION:-0}}
+    require_attestation=${MYLLRA_REQUIRE_ATTESTATION:-${MYLLER_REQUIRE_ATTESTATION:-0}}
 
     command -v gh >/dev/null 2>&1 ||
         fail "this needs gh, GitHub's command line (https://cli.github.com), signed in with \"gh auth login\" as someone who may read $repo"
@@ -38,36 +43,42 @@ main() {
     case $(uname -s) in
         Darwin) os=apple-darwin ;;
         Linux) os=unknown-linux-musl ;;
-        *) fail "there is no myller for $(uname -s); build it from a checkout with \"cargo install --path . --locked\"" ;;
+        *) fail "there is no myllra for $(uname -s); build it from a checkout with \"cargo install --path . --locked\"" ;;
     esac
     case $(uname -m) in
         arm64 | aarch64) arch=aarch64 ;;
         x86_64 | amd64) arch=x86_64 ;;
-        *) fail "there is no myller for $(uname -m); build it from a checkout with \"cargo install --path . --locked\"" ;;
+        *) fail "there is no myllra for $(uname -m); build it from a checkout with \"cargo install --path . --locked\"" ;;
     esac
 
-    if [ -n "${MYLLER_VERSION:-}" ]; then
-        tag=$prefix${MYLLER_VERSION#v}
+    if [ -n "$want_version" ]; then
+        tag=$prefix${want_version#v}
     else
         # gh lists the newest release first.
         tags=$(gh release list --repo "$repo" --limit 100 --exclude-drafts --exclude-pre-releases \
             --json tagName --jq '.[].tagName') ||
             fail "could not list the releases of $repo; \"gh auth status\" says whether gh is signed in"
         tag=$(printf '%s\n' "$tags" | grep "^$prefix" | head -n 1)
-        [ -n "$tag" ] || fail "$repo has no release of this myller yet (no tag $prefix*)"
+        [ -n "$tag" ] || fail "$repo has no release of this myllra yet (no tag $prefix*)"
     fi
     version=${tag#"$prefix"}
-    file=myller-$version-$arch-$os
+    file=myllra-$version-$arch-$os
 
     tmp=$(mktemp -d)
     trap 'rm -rf "$tmp"' EXIT
 
-    gh release download "$tag" --repo "$repo" --dir "$tmp" --pattern "$file" --pattern SHA256SUMS ||
-        fail "could not fetch $file and SHA256SUMS from the release $tag of $repo"
-    gh release download "$tag" --repo "$repo" --dir "$tmp" --pattern SHA512SUMS >/dev/null 2>&1 || true
-
+    gh release download "$tag" --repo "$repo" --dir "$tmp" --pattern SHA256SUMS ||
+        fail "could not fetch SHA256SUMS from the release $tag of $repo"
+    # Releases from before the rename (v0.3.1 and older) name their files myller-.
+    if ! awk -v file="$file" '$2 == file { found = 1 } END { exit !found }' "$tmp/SHA256SUMS" &&
+        awk -v file="myller-$version-$arch-$os" '$2 == file { found = 1 } END { exit !found }' "$tmp/SHA256SUMS"; then
+        file=myller-$version-$arch-$os
+    fi
     want=$(awk -v file="$file" '$2 == file { print $1 }' "$tmp/SHA256SUMS")
     [ -n "$want" ] || fail "SHA256SUMS of the release $tag does not list $file; nothing was installed"
+    gh release download "$tag" --repo "$repo" --dir "$tmp" --pattern "$file" ||
+        fail "could not fetch $file from the release $tag of $repo"
+    gh release download "$tag" --repo "$repo" --dir "$tmp" --pattern SHA512SUMS >/dev/null 2>&1 || true
     if command -v sha256sum >/dev/null 2>&1; then
         got=$(sha256sum "$tmp/$file")
     else
@@ -90,14 +101,14 @@ main() {
             fail "$file does not have the SHA-512 sum that SHA512SUMS gives it; nothing was installed"
     fi
 
-    if [ "${MYLLER_SKIP_ATTESTATION:-0}" != "1" ]; then
+    if [ "$skip_attestation" != "1" ]; then
         if gh attestation verify --help >/dev/null 2>&1; then
             if ! attest_err=$(gh attestation verify "$tmp/$file" --repo "$repo" 2>&1); then
-                if [ "${MYLLER_REQUIRE_ATTESTATION:-0}" != "1" ] &&
+                if [ "$require_attestation" != "1" ] &&
                     printf '%s' "$attest_err" | grep -qiE 'no attestations|feature not available|http 403|http 404|not found'; then
                     echo "warning: no GitHub build attestation available for $repo; relying on SHA-256 + SHA-512 checksums" >&2
                 else
-                    fail "build provenance attestation failed for $file ($attest_err; set MYLLER_SKIP_ATTESTATION=1 to override); nothing was installed"
+                    fail "build provenance attestation failed for $file ($attest_err; set MYLLRA_SKIP_ATTESTATION=1 to override); nothing was installed"
                 fi
             fi
         else
@@ -112,35 +123,42 @@ main() {
         fi
     fi
 
-    # Under a new name first, then moved into place: a myller that is running keeps the old file.
+    # Under a new name first, then moved into place: a myllra that is running keeps the old file.
     mkdir -p "$dir"
-    cp "$tmp/$file" "$dir/myller.new"
-    chmod 0755 "$dir/myller.new"
+    cp "$tmp/$file" "$dir/myllra.new"
+    chmod 0755 "$dir/myllra.new"
+    mv -f "$dir/myllra.new" "$dir/myllra"
+
+    said=$("$dir/myllra" --version </dev/null) ||
+        fail "$dir/myllra is in place but does not run on this machine"
+
+    # The old name points at the new file, so hooks, bridge services and skills that still run
+    # myller keep working. A link made beside it first, then moved, replaces an old myller whole.
+    ln -sf myllra "$dir/myller.new"
     mv -f "$dir/myller.new" "$dir/myller"
 
-    said=$("$dir/myller" --version </dev/null) ||
-        fail "$dir/myller is in place but does not run on this machine"
-    echo "Installed $said at $dir/myller, from the release $tag."
+    echo "Installed $said at $dir/myllra, from the release $tag."
 
-    # The shell runs the first myller on PATH, and that may be another one.
-    first=$(command -v myller 2>/dev/null || true)
+    # The shell runs the first myllra on PATH, and that may be another one.
+    first=$(command -v myllra 2>/dev/null || true)
     if [ -z "$first" ]; then
         echo
-        echo "$dir is not on your PATH, so your shell does not find myller yet. Add this line to"
+        echo "$dir is not on your PATH, so your shell does not find myllra yet. Add this line to"
         echo "~/.zshrc or ~/.bashrc and open a new shell:"
         echo "  export PATH=\"$dir:\$PATH\""
-    elif [ "$(resolved "$first")" != "$(resolved "$dir/myller")" ]; then
+    elif [ "$(resolved "$first")" != "$(resolved "$dir/myllra")" ]; then
         echo
-        echo "Your shell finds another myller first: $first"
-        echo "Delete that one (\"cargo uninstall myller\" if cargo put it there), or put $dir"
+        echo "Your shell finds another myllra first: $first"
+        echo "Delete that one (\"cargo uninstall myllra\" if cargo put it there), or put $dir"
         echo "before its folder on your PATH."
     fi
 
-    config=${MYLLER_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/myller/config.toml}
-    if [ ! -e "$config" ]; then
+    config=${MYLLRA_CONFIG:-${MYLLER_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/myllra/config.toml}}
+    legacy_config=${XDG_CONFIG_HOME:-$HOME/.config}/myller/config.toml
+    if [ ! -e "$config" ] && [ ! -e "$legacy_config" ]; then
         echo
-        echo "To sign in, copy your key from 1Password and pipe it to myller login. On a Mac:"
-        echo "  pbpaste | myller login --url $team_url"
+        echo "To sign in, copy your key from 1Password and pipe it to myllra login. On a Mac:"
+        echo "  pbpaste | myllra login --url $team_url"
     fi
 }
 

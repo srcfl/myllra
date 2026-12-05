@@ -879,38 +879,38 @@ pub fn metrics(state: &AppState, _: Admin) -> String {
     let db_size = state.db.size();
     let db_idle = state.db.num_idle();
     format!(
-        "# HELP myller_active_waiters Number of held wait calls.\n\
-         # TYPE myller_active_waiters gauge\n\
-         myller_active_waiters {active_waiters}\n\
-         # HELP myller_active_streams Number of active SSE streams.\n\
-         # TYPE myller_active_streams gauge\n\
-         myller_active_streams {active_streams}\n\
-         # HELP myller_requests_total Total HTTP requests handled.\n\
-         # TYPE myller_requests_total counter\n\
-         myller_requests_total {total_requests}\n\
-         # HELP myller_auth_rate_limited_total Total requests rejected by IP auth-failure rate limit.\n\
-         # TYPE myller_auth_rate_limited_total counter\n\
-         myller_auth_rate_limited_total {auth_rate_limited}\n\
-         # HELP myller_webhook_deliveries_total Successful outgoing webhook deliveries.\n\
-         # TYPE myller_webhook_deliveries_total counter\n\
-         myller_webhook_deliveries_total {webhook_deliveries}\n\
-         # HELP myller_webhook_failures_total Failed outgoing webhook deliveries.\n\
-         # TYPE myller_webhook_failures_total counter\n\
-         myller_webhook_failures_total {webhook_failures}\n\
-         # HELP myller_routing_matched_total Direct person-first route matches.\n\
-         # TYPE myller_routing_matched_total counter\n\
-         myller_routing_matched_total {routing_matched}\n\
-         # HELP myller_routing_fallback_total Person-first routes that fell back to a default bot.\n\
-         # TYPE myller_routing_fallback_total counter\n\
-         myller_routing_fallback_total {routing_fallback}\n\
-         # HELP myller_routing_unroutable_total Person-first routes that could not be resolved.\n\
-         # TYPE myller_routing_unroutable_total counter\n\
-         myller_routing_unroutable_total {routing_unroutable}\n\
-         # HELP myller_db_pool_connections Open Postgres pool connections.\n\
-         # TYPE myller_db_pool_connections gauge\n\
-         myller_db_pool_connections {db_size}\n\
-         # HELP myller_db_pool_idle Idle Postgres pool connections.\n\
-         # TYPE myller_db_pool_idle gauge\n\
-         myller_db_pool_idle {db_idle}\n"
+        "# HELP myllra_active_waiters Number of held wait calls.\n\
+         # TYPE myllra_active_waiters gauge\n\
+         myllra_active_waiters {active_waiters}\n\
+         # HELP myllra_active_streams Number of active SSE streams.\n\
+         # TYPE myllra_active_streams gauge\n\
+         myllra_active_streams {active_streams}\n\
+         # HELP myllra_requests_total Total HTTP requests handled.\n\
+         # TYPE myllra_requests_total counter\n\
+         myllra_requests_total {total_requests}\n\
+         # HELP myllra_auth_rate_limited_total Total requests rejected by IP auth-failure rate limit.\n\
+         # TYPE myllra_auth_rate_limited_total counter\n\
+         myllra_auth_rate_limited_total {auth_rate_limited}\n\
+         # HELP myllra_webhook_deliveries_total Successful outgoing webhook deliveries.\n\
+         # TYPE myllra_webhook_deliveries_total counter\n\
+         myllra_webhook_deliveries_total {webhook_deliveries}\n\
+         # HELP myllra_webhook_failures_total Failed outgoing webhook deliveries.\n\
+         # TYPE myllra_webhook_failures_total counter\n\
+         myllra_webhook_failures_total {webhook_failures}\n\
+         # HELP myllra_routing_matched_total Direct person-first route matches.\n\
+         # TYPE myllra_routing_matched_total counter\n\
+         myllra_routing_matched_total {routing_matched}\n\
+         # HELP myllra_routing_fallback_total Person-first routes that fell back to a default bot.\n\
+         # TYPE myllra_routing_fallback_total counter\n\
+         myllra_routing_fallback_total {routing_fallback}\n\
+         # HELP myllra_routing_unroutable_total Person-first routes that could not be resolved.\n\
+         # TYPE myllra_routing_unroutable_total counter\n\
+         myllra_routing_unroutable_total {routing_unroutable}\n\
+         # HELP myllra_db_pool_connections Open Postgres pool connections.\n\
+         # TYPE myllra_db_pool_connections gauge\n\
+         myllra_db_pool_connections {db_size}\n\
+         # HELP myllra_db_pool_idle Idle Postgres pool connections.\n\
+         # TYPE myllra_db_pool_idle gauge\n\
+         myllra_db_pool_idle {db_idle}\n"
     )
 }

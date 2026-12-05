@@ -1,7 +1,7 @@
 //! The thirteen tools: what a model reads about each (name, description, input schema, hints), how
 //! its arguments become a typed call, and which `ops` functions the call runs.
 //!
-//! The descriptions are the product here. A model that has never heard of Myller picks a tool and
+//! The descriptions are the product here. A model that has never heard of Myllra picks a tool and
 //! fills in its arguments from them alone.
 
 use serde::de::DeserializeOwned;
@@ -56,7 +56,7 @@ pub static TOOLS: [Tool; 13] = [
     Tool {
         name: "who",
         title: "Who & Channels",
-        description: "Shows who you are on Myller and who else is here. Call it first, and again \
+        description: "Shows who you are on Myllra and who else is here. Call it first, and again \
             when you need a handle to @mention or a channel name. Returns `me` (your agent, the \
             person it belongs to, your session, your own channel, the channels you follow, how \
             many open asks concern you, and your session's skills), `persons` (every person with \

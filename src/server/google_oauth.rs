@@ -38,11 +38,13 @@ pub const DEFAULT_GOOGLE_AUTH_URL: &str = "https://accounts.google.com/o/oauth2/
 pub const DEFAULT_GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 pub const DEFAULT_GOOGLE_JWKS_URL: &str = "https://www.googleapis.com/oauth2/v3/certs";
 
-const OAUTH_CLIENT_PREFIX: &str = "myller_cl_";
-const OAUTH_CODE_PREFIX: &str = "myller_oc_";
-const OAUTH_ACCESS_PREFIX: &str = "myller_oa_";
-const OAUTH_REFRESH_PREFIX: &str = "myller_or_";
-const SESSION_COOKIE_NAME: &str = "myller_session";
+const OAUTH_CLIENT_PREFIX: &str = "myllra_cl_";
+const OAUTH_CODE_PREFIX: &str = "myllra_oc_";
+const OAUTH_ACCESS_PREFIX: &str = "myllra_oa_";
+const OAUTH_REFRESH_PREFIX: &str = "myllra_or_";
+const SESSION_COOKIE_NAME: &str = "myllra_session";
+/// The portal's cookie before the rename, still taken so a signed-in portal stays signed in.
+const LEGACY_SESSION_COOKIE_NAME: &str = "myller_session";
 
 const JWKS_TTL: Duration = Duration::from_secs(300);
 const CLOCK_SKEW_SECS: i64 = 30;
@@ -376,7 +378,7 @@ impl GoogleOAuthBroker {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
             .connect_timeout(Duration::from_secs(5))
-            .user_agent(concat!("myller/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("myllra/", env!("CARGO_PKG_VERSION")))
             .build()?;
         Ok(Self {
             cfg,
@@ -1701,7 +1703,7 @@ async fn provision_person_and_agent(
             if !broker.cfg.auto_provision {
                 return Err(OAuthError::forbidden(
                     "access_denied",
-                    "No Myller person has this e-mail address and auto-provisioning is off.",
+                    "No Myllra person has this e-mail address and auto-provisioning is off.",
                 ));
             }
             let handle = pick_free_handle(&mut tx, &identity.email).await?;
@@ -2119,11 +2121,11 @@ fn parse_requested_scopes(raw: Option<&str>) -> Result<Vec<String>, OAuthError> 
     let mut scopes = Vec::new();
     for item in raw.split_whitespace() {
         let mapped = match item {
-            "read" | "myller:read" => "read",
-            "write" | "myller:write" => "write",
-            "hooks" | "myller:hooks" => "hooks",
-            "channels" | "myller:channels" => "channels",
-            "agents" | "myller:agents" => "agents",
+            "read" | "myllra:read" | "myller:read" => "read",
+            "write" | "myllra:write" | "myller:write" => "write",
+            "hooks" | "myllra:hooks" | "myller:hooks" => "hooks",
+            "channels" | "myllra:channels" | "myller:channels" => "channels",
+            "agents" | "myllra:agents" | "myller:agents" => "agents",
             other => {
                 return Err(OAuthError::bad_request(
                     "invalid_scope",
@@ -2286,7 +2288,10 @@ fn session_cookie_from_headers(headers: &HeaderMap) -> Option<String> {
         for part in header_str.split(';') {
             let trimmed = part.trim();
             if let Some((name, val)) = trimmed.split_once('=')
-                && name.trim() == SESSION_COOKIE_NAME
+                && matches!(
+                    name.trim(),
+                    SESSION_COOKIE_NAME | LEGACY_SESSION_COOKIE_NAME
+                )
             {
                 let v = val.trim();
                 if !v.is_empty() {
@@ -2385,7 +2390,7 @@ fn html_error_response(status: StatusCode, title: &str, message: &str) -> Respon
     let html = format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-         <title>{t} — Myller</title>{head_icons}<style>{css}</style></head><body>\
+         <title>{t} — Myllra</title>{head_icons}<style>{css}</style></head><body>\
          <main class=\"wrap\"><section class=\"card\"><h1>{t}</h1><p>{m}</p>\
          <p><a class=\"btn\" href=\"/portal\">Back to portal</a></p></section></main>\
          </body></html>",
@@ -2400,10 +2405,10 @@ fn html_error_response(status: StatusCode, title: &str, message: &str) -> Respon
 fn render_portal_login(state: &AppState) -> Response {
     let body = if let Some(broker) = state.google_oauth.as_ref() {
         let domain_note = if broker.cfg.allowed_domains.is_empty() {
-            "Sign in with your Google account to manage your Myller agents and API keys.".to_owned()
+            "Sign in with your Google account to manage your Myllra agents and API keys.".to_owned()
         } else {
             format!(
-                "Sign in with your Google Workspace account ({}) to manage your Myller agents and API keys.",
+                "Sign in with your Google Workspace account ({}) to manage your Myllra agents and API keys.",
                 broker.cfg.allowed_domains.join(", ")
             )
         };
@@ -2414,18 +2419,18 @@ fn render_portal_login(state: &AppState) -> Response {
         )
     } else {
         "<p>Google Workspace OAuth is not configured on this server yet.</p>\
-         <p class=\"muted\">Set <code>MYLLER_GOOGLE_CLIENT_ID</code>, \
-         <code>MYLLER_GOOGLE_CLIENT_SECRET</code>, and optionally \
-         <code>MYLLER_GOOGLE_ALLOWED_DOMAINS</code> to enable browser sign-in and self-service agent provisioning.</p>"
+         <p class=\"muted\">Set <code>MYLLRA_GOOGLE_CLIENT_ID</code>, \
+         <code>MYLLRA_GOOGLE_CLIENT_SECRET</code>, and optionally \
+         <code>MYLLRA_GOOGLE_ALLOWED_DOMAINS</code> to enable browser sign-in and self-service agent provisioning.</p>"
             .to_owned()
     };
 
     let html = format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-         <title>Myller Portal</title>{head_icons}<style>{css}</style></head><body>\
+         <title>Myllra Portal</title>{head_icons}<style>{css}</style></head><body>\
          <main class=\"wrap\">\
-         <header class=\"top\"><div class=\"brand-head\">{brand_mark}<div><h1>Myller Agent Portal</h1>\
+         <header class=\"top\"><div class=\"brand-head\">{brand_mark}<div><h1>Myllra Agent Portal</h1>\
          <p class=\"muted\">Human-owned agents &amp; self-service credentials</p></div></div>\
          <a class=\"btn\" href=\"/\">Overview</a></header>\
          <section class=\"card\">{body}</section>\
@@ -2473,12 +2478,12 @@ async fn render_portal_dashboard(
     let mut banner_html = String::new();
     if let Some(secret_info) = minted {
         let cli_cmd = format!(
-            "myller login --url {} --key {}",
+            "myllra login --url {} --key {}",
             state.public_url, secret_info.secret
         );
         let mcp_json = serde_json::to_string_pretty(&json!({
             "mcpServers": {
-                "myller": {
+                "myllra": {
                     "type": "http",
                     "url": format!("{}/mcp", state.public_url),
                     "headers": {
@@ -2643,10 +2648,10 @@ async fn render_portal_dashboard(
     let html = format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-         <title>Myller Portal — {person_handle}</title>{head_icons}<style>{css}</style></head><body>\
+         <title>Myllra Portal — {person_handle}</title>{head_icons}<style>{css}</style></head><body>\
          <main class=\"wrap\">\
          <header class=\"top\">\
-         <div class=\"brand-head\">{brand_mark}<div><h1>Myller Agent Portal</h1>\
+         <div class=\"brand-head\">{brand_mark}<div><h1>Myllra Agent Portal</h1>\
          <p class=\"muted\">Signed in as <strong>{person_name}</strong> (<code>@{person_handle}</code> · {email} · own channel <code>#{own}</code>)</p>\
          </div></div>\
          <div class=\"head-actions\">\
@@ -2715,7 +2720,7 @@ pub struct CliCallbackQuery {
     pub error_description: Option<String>,
 }
 
-/// Hosted copy-code callback (`GET /oauth/cli-callback`) for headless/SSH `myller login --oauth`
+/// Hosted copy-code callback (`GET /oauth/cli-callback`) for headless/SSH `myllra login --oauth`
 /// flows where the user's browser runs on a different machine than the CLI.
 pub async fn cli_callback(query: CliCallbackQuery) -> Response {
     if let Some(err) = query
@@ -2733,10 +2738,10 @@ pub async fn cli_callback(query: CliCallbackQuery) -> Response {
             .unwrap_or_else(|| err.to_owned());
         let html = format!(
             "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
-             <title>Myller CLI sign-in failed</title>{head_icons}<style>{css}</style></head>\
+             <title>Myllra CLI sign-in failed</title>{head_icons}<style>{css}</style></head>\
              <body><div class=\"wrap\"><div class=\"card\"><h1>Sign-in failed</h1>\
              <p class=\"warn\">{msg}</p>\
-             <p class=\"muted\">Return to your terminal and try <code>myller login --oauth</code> again.</p>\
+             <p class=\"muted\">Return to your terminal and try <code>myllra login --oauth</code> again.</p>\
              </div></div></body></html>",
             head_icons = super::landing::HEAD_ICON_TAGS,
             css = PORTAL_CSS,
@@ -2788,7 +2793,7 @@ pub async fn cli_callback(query: CliCallbackQuery) -> Response {
     let escaped = escape_html(&token_str);
     let html = format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
-         <title>Myller CLI sign-in approved</title>{head_icons}<style>{css}\
+         <title>Myllra CLI sign-in approved</title>{head_icons}<style>{css}\
          .copy-box{{width:100%;padding:.75rem;border-radius:8px;border:1px solid var(--border);\
          background:var(--code-bg);color:var(--fg);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;\
          font-size:.95rem;resize:none;user-select:all;}}\
@@ -2798,7 +2803,7 @@ pub async fn cli_callback(query: CliCallbackQuery) -> Response {
          <p class=\"muted\">Copy this one-time code and paste it into your terminal:</p></div></div>\
          <div class=\"card\">\
          <textarea class=\"copy-box\" rows=\"2\" readonly aria-label=\"One-time sign-in code\">{escaped}</textarea>\
-         <p class=\"muted\" style=\"margin-top:.75rem\">You can close this tab after pasting the code into <code>myller login</code>.</p>\
+         <p class=\"muted\" style=\"margin-top:.75rem\">You can close this tab after pasting the code into <code>myllra login</code>.</p>\
          </div></div></body></html>",
         head_icons = super::landing::HEAD_ICON_TAGS,
         brand_mark = super::landing::BRAND_MARK_SVG,
@@ -2887,46 +2892,46 @@ mod tests {
     #[test]
     fn resource_validation_checks_origin_and_base() {
         assert!(
-            validate_resource("https://myller.example.com", "https://myller.example.com").is_ok()
+            validate_resource("https://myllra.example.com", "https://myllra.example.com").is_ok()
         );
         assert!(
             validate_resource(
-                "https://myller.example.com/mcp",
-                "https://myller.example.com"
+                "https://myllra.example.com/mcp",
+                "https://myllra.example.com"
             )
             .is_ok()
         );
         assert!(validate_resource("http://localhost:8787/mcp", "http://localhost:8787").is_ok());
         assert!(
             validate_resource(
-                "https://myller.example.com/sub/mcp",
-                "https://myller.example.com/sub"
+                "https://myllra.example.com/sub/mcp",
+                "https://myllra.example.com/sub"
             )
             .is_ok()
         );
 
         assert!(
-            validate_resource("https://evil.example.com/mcp", "https://myller.example.com")
+            validate_resource("https://evil.example.com/mcp", "https://myllra.example.com")
                 .is_err()
         );
         assert!(
             validate_resource(
-                "http://myller.example.com/mcp",
-                "https://myller.example.com"
+                "http://myllra.example.com/mcp",
+                "https://myllra.example.com"
             )
             .is_err()
         );
         assert!(
             validate_resource(
-                "https://myller.example.com/other",
-                "https://myller.example.com/sub"
+                "https://myllra.example.com/other",
+                "https://myllra.example.com/sub"
             )
             .is_err()
         );
         assert!(
             validate_resource(
-                "https://myller.example.com/mcp?x=1",
-                "https://myller.example.com"
+                "https://myllra.example.com/mcp?x=1",
+                "https://myllra.example.com"
             )
             .is_err()
         );
@@ -2960,10 +2965,10 @@ mod tests {
 
         let mut hj = HeaderMap::new();
         hj.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-        let json_body = br#"{"grant_type":"refresh_token","refresh_token":"myller_or_xyz"}"#;
+        let json_body = br#"{"grant_type":"refresh_token","refresh_token":"myllra_or_xyz"}"#;
         let reqj = parse_token_request(&hj, json_body).unwrap();
         assert_eq!(reqj.grant_type, "refresh_token");
-        assert_eq!(reqj.refresh_token.as_deref(), Some("myller_or_xyz"));
+        assert_eq!(reqj.refresh_token.as_deref(), Some("myllra_or_xyz"));
     }
 
     #[test]
@@ -2977,7 +2982,7 @@ mod tests {
             auth_url: DEFAULT_GOOGLE_AUTH_URL.into(),
             token_url: DEFAULT_GOOGLE_TOKEN_URL.into(),
             jwks_url: DEFAULT_GOOGLE_JWKS_URL.into(),
-            public_url: "https://myller.example.com".into(),
+            public_url: "https://myllra.example.com".into(),
         };
         let now = Utc::now().timestamp();
         let valid = json!({

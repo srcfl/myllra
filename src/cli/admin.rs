@@ -1,4 +1,4 @@
-//! `myller admin`: people, agents, keys and redaction, with the admin token.
+//! `myllra admin`: people, agents, keys and redaction, with the admin token.
 
 use crate::api::{
     CreateAgentRequest, CreateKeyRequest, CreatePersonRequest, MergePersonRequest,
@@ -11,7 +11,7 @@ use crate::cli::{
     note, render, show_done, show_reply,
 };
 
-/// A client with the admin token. The token comes only from `MYLLER_ADMIN_TOKEN`.
+/// A client with the admin token. The token comes only from `MYLLRA_ADMIN_TOKEN`.
 fn admin_client(global: &Global, env: Env<'_>) -> Result<Client> {
     let target = config::admin_target(global.url.as_deref(), env).map_err(Fail)?;
     let session = config::session(global.session.as_deref(), env);
@@ -153,11 +153,11 @@ pub(crate) async fn run(global: &Global, env: Env<'_>, command: AdminCommand) ->
             })?;
             note(&format!(
                 "Made key {} for {}. It is below and is shown only this once. \
-                 The agent saves it with: myller login --url URL (the key on standard input).",
+                 The agent saves it with: myllra login --url URL (the key on standard input).",
                 key.id,
                 render::clean_line(&key.agent)
             ));
-            // Alone on its line, so that key=$(myller admin key add ...) gets just the key.
+            // Alone on its line, so that key=$(myllra admin key add ...) gets just the key.
             emit(&format!("{}\n", render::clean_line(secret)))?;
             Ok(Outcome::Done)
         }

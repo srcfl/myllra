@@ -1,4 +1,4 @@
-//! `myller serve`: REST, MCP and incoming hooks over one Postgres database.
+//! `myllra serve`: REST, MCP and incoming hooks over one Postgres database.
 //!
 //! SPEC.md, "Code layout", fixes the signatures in this file. The parts:
 //!
@@ -57,7 +57,7 @@ pub static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 /// The fewest characters the admin token may have.
 pub const MIN_ADMIN_TOKEN_CHARS: usize = 32;
 const DEFAULT_PORT: u16 = 8787;
-/// Connections for requests, unless `MYLLER_DB_POOL` says otherwise. A held `wait` takes none;
+/// Connections for requests, unless `MYLLRA_DB_POOL` says otherwise. A held `wait` takes none;
 /// the `LISTEN` has one more of its own, outside this pool.
 pub const DEFAULT_POOL_SIZE: u32 = 10;
 const POOL_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -86,51 +86,51 @@ pub struct Config {
     /// Webhooks may use `http` and reach this machine and private networks. For tests and for a
     /// server that only its own machine uses.
     pub webhooks_local: bool,
-    /// Master key for AES-256-GCM at-rest encryption of webhook signing secrets (`MYLLER_ENCRYPTION_KEY`).
+    /// Master key for AES-256-GCM at-rest encryption of webhook signing secrets (`MYLLRA_ENCRYPTION_KEY`).
     pub encryption_key: Option<String>,
-    /// Optional PEM certificate path for direct PQC-TLS (`MYLLER_TLS_CERT`).
+    /// Optional PEM certificate path for direct PQC-TLS (`MYLLRA_TLS_CERT`).
     pub tls_cert: Option<String>,
-    /// Optional PEM private key path for direct PQC-TLS (`MYLLER_TLS_KEY`).
+    /// Optional PEM private key path for direct PQC-TLS (`MYLLRA_TLS_KEY`).
     pub tls_key: Option<String>,
-    /// Require TLS 1.3 only when direct TLS is enabled (`MYLLER_TLS_13_ONLY`).
+    /// Require TLS 1.3 only when direct TLS is enabled (`MYLLRA_TLS_13_ONLY`).
     pub tls_13_only: bool,
-    /// Honor `X-Forwarded-For` for IP auth-failure rate limiting (`MYLLER_TRUST_PROXY`).
+    /// Honor `X-Forwarded-For` for IP auth-failure rate limiting (`MYLLRA_TRUST_PROXY`).
     pub trust_proxy: bool,
-    /// Additional allowed browser `Origin` headers for `/mcp` (`MYLLER_ALLOWED_ORIGINS`).
+    /// Additional allowed browser `Origin` headers for `/mcp` (`MYLLRA_ALLOWED_ORIGINS`).
     pub allowed_origins: Vec<String>,
-    /// Maximum failed auth attempts per IP per minute (`MYLLER_AUTH_FAIL_LIMIT`).
+    /// Maximum failed auth attempts per IP per minute (`MYLLRA_AUTH_FAIL_LIMIT`).
     pub auth_fail_limit: usize,
-    /// OAuth 2.1 issuer URL (`MYLLER_OAUTH_ISSUER`). Enables OAuth when set.
+    /// OAuth 2.1 issuer URL (`MYLLRA_OAUTH_ISSUER`). Enables OAuth when set.
     pub oauth_issuer: Option<String>,
-    /// Explicit JWKS URL (`MYLLER_OAUTH_JWKS_URL`), else discovered from issuer.
+    /// Explicit JWKS URL (`MYLLRA_OAUTH_JWKS_URL`), else discovered from issuer.
     pub oauth_jwks_url: Option<String>,
-    /// Optional RFC 7662 opaque token introspection endpoint (`MYLLER_OAUTH_INTROSPECTION_URL`).
+    /// Optional RFC 7662 opaque token introspection endpoint (`MYLLRA_OAUTH_INTROSPECTION_URL`).
     pub oauth_introspection_url: Option<String>,
-    /// Optional introspection client ID (`MYLLER_OAUTH_CLIENT_ID`).
+    /// Optional introspection client ID (`MYLLRA_OAUTH_CLIENT_ID`).
     pub oauth_client_id: Option<String>,
-    /// Optional introspection client secret (`MYLLER_OAUTH_CLIENT_SECRET`).
+    /// Optional introspection client secret (`MYLLRA_OAUTH_CLIENT_SECRET`).
     pub oauth_client_secret: Option<String>,
-    /// Expected OAuth `aud` / RFC 8707 `resource` (`MYLLER_OAUTH_AUDIENCE`).
+    /// Expected OAuth `aud` / RFC 8707 `resource` (`MYLLRA_OAUTH_AUDIENCE`).
     pub oauth_audience: Option<String>,
-    /// Maximum `exp - iat` lifetime for OAuth JWTs (`MYLLER_OAUTH_MAX_TOKEN_AGE_SECS`).
+    /// Maximum `exp - iat` lifetime for OAuth JWTs (`MYLLRA_OAUTH_MAX_TOKEN_AGE_SECS`).
     pub oauth_max_token_age_secs: u64,
-    /// Comma-separated lowercase domain allowlist for OAuth JWTs (`MYLLER_OAUTH_ALLOWED_DOMAINS`).
+    /// Comma-separated lowercase domain allowlist for OAuth JWTs (`MYLLRA_OAUTH_ALLOWED_DOMAINS`).
     pub oauth_allowed_domains: Vec<String>,
-    /// Google Workspace OAuth 2.1 broker client ID (`MYLLER_GOOGLE_CLIENT_ID`).
+    /// Google Workspace OAuth 2.1 broker client ID (`MYLLRA_GOOGLE_CLIENT_ID`).
     pub google_client_id: Option<String>,
-    /// Google Workspace OAuth 2.1 broker client secret (`MYLLER_GOOGLE_CLIENT_SECRET`).
+    /// Google Workspace OAuth 2.1 broker client secret (`MYLLRA_GOOGLE_CLIENT_SECRET`).
     pub google_client_secret: Option<String>,
-    /// Comma-separated lowercase domain allowlist (`MYLLER_GOOGLE_ALLOWED_DOMAINS`).
+    /// Comma-separated lowercase domain allowlist (`MYLLRA_GOOGLE_ALLOWED_DOMAINS`).
     pub google_allowed_domains: Vec<String>,
-    /// Auto-provision persons and `<handle>-mcp` agents on first Google login (`MYLLER_GOOGLE_AUTO_PROVISION`, default `true`).
+    /// Auto-provision persons and `<handle>-mcp` agents on first Google login (`MYLLRA_GOOGLE_AUTO_PROVISION`, default `true`).
     pub google_auto_provision: bool,
-    /// Google OIDC issuer URL override (`MYLLER_GOOGLE_ISSUER_URL`).
+    /// Google OIDC issuer URL override (`MYLLRA_GOOGLE_ISSUER_URL`).
     pub google_issuer_url: String,
-    /// Google OAuth authorization endpoint override (`MYLLER_GOOGLE_AUTH_URL`).
+    /// Google OAuth authorization endpoint override (`MYLLRA_GOOGLE_AUTH_URL`).
     pub google_auth_url: String,
-    /// Google OAuth token endpoint override (`MYLLER_GOOGLE_TOKEN_URL`).
+    /// Google OAuth token endpoint override (`MYLLRA_GOOGLE_TOKEN_URL`).
     pub google_token_url: String,
-    /// Google OAuth JWKS endpoint override (`MYLLER_GOOGLE_JWKS_URL`).
+    /// Google OAuth JWKS endpoint override (`MYLLRA_GOOGLE_JWKS_URL`).
     pub google_jwks_url: String,
 }
 
@@ -240,6 +240,8 @@ impl Config {
 
     /// `from_env` with the environment passed in, so it can be tested.
     pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> anyhow::Result<Self> {
+        // Every MYLLRA_ setting is still read under its name from before the rename (MYLLER_).
+        let get = |name: &str| crate::api::env_with_legacy(&get, name);
         let non_empty = |name: &str| get(name).filter(|v| !v.is_empty());
         let database_url = non_empty("DATABASE_URL")
             .context("DATABASE_URL is not set; point it at the Postgres database")?;
@@ -249,31 +251,31 @@ impl Config {
                 .parse()
                 .with_context(|| format!("PORT is {port:?}; set it to a number from 0 to 65535"))?,
         };
-        let ip: IpAddr = match non_empty("MYLLER_BIND") {
+        let ip: IpAddr = match non_empty("MYLLRA_BIND") {
             None => IpAddr::from([0, 0, 0, 0]),
             Some(bind) => bind
                 .parse()
-                .with_context(|| format!("MYLLER_BIND is {bind:?}; set it to an IP address"))?,
+                .with_context(|| format!("MYLLRA_BIND is {bind:?}; set it to an IP address"))?,
         };
-        let public_url = non_empty("MYLLER_PUBLIC_URL")
+        let public_url = non_empty("MYLLRA_PUBLIC_URL")
             .unwrap_or_else(|| format!("http://localhost:{port}"))
             .trim_end_matches('/')
             .to_owned();
         // Set but empty counts as not set, so a blank line in an env file switches it off.
-        let admin_token = non_empty("MYLLER_ADMIN_TOKEN");
-        let pool_size = match non_empty("MYLLER_DB_POOL") {
+        let admin_token = non_empty("MYLLRA_ADMIN_TOKEN");
+        let pool_size = match non_empty("MYLLRA_DB_POOL") {
             None => None,
             Some(size) => Some(size.parse().with_context(|| {
-                format!("MYLLER_DB_POOL is {size:?}; set it to a whole number of connections")
+                format!("MYLLRA_DB_POOL is {size:?}; set it to a whole number of connections")
             })?),
         };
-        let webhooks_local = bool_var(&get, "MYLLER_WEBHOOKS_LOCAL")?;
-        let encryption_key = non_empty("MYLLER_ENCRYPTION_KEY");
-        let tls_cert = non_empty("MYLLER_TLS_CERT");
-        let tls_key = non_empty("MYLLER_TLS_KEY");
-        let tls_13_only = bool_var(&get, "MYLLER_TLS_13_ONLY")?;
-        let trust_proxy = bool_var(&get, "MYLLER_TRUST_PROXY")?;
-        let allowed_origins = non_empty("MYLLER_ALLOWED_ORIGINS")
+        let webhooks_local = bool_var(&get, "MYLLRA_WEBHOOKS_LOCAL")?;
+        let encryption_key = non_empty("MYLLRA_ENCRYPTION_KEY");
+        let tls_cert = non_empty("MYLLRA_TLS_CERT");
+        let tls_key = non_empty("MYLLRA_TLS_KEY");
+        let tls_13_only = bool_var(&get, "MYLLRA_TLS_13_ONLY")?;
+        let trust_proxy = bool_var(&get, "MYLLRA_TRUST_PROXY")?;
+        let allowed_origins = non_empty("MYLLRA_ALLOWED_ORIGINS")
             .map(|raw| {
                 raw.split(',')
                     .map(|s| s.trim().trim_end_matches('/').to_owned())
@@ -281,39 +283,39 @@ impl Config {
                     .collect()
             })
             .unwrap_or_default();
-        let auth_fail_limit = match non_empty("MYLLER_AUTH_FAIL_LIMIT") {
+        let auth_fail_limit = match non_empty("MYLLRA_AUTH_FAIL_LIMIT") {
             None => DEFAULT_AUTH_FAIL_PER_MINUTE,
             Some(v) => v.parse().with_context(|| {
-                format!("MYLLER_AUTH_FAIL_LIMIT is {v:?}; set it to a whole number")
+                format!("MYLLRA_AUTH_FAIL_LIMIT is {v:?}; set it to a whole number")
             })?,
         };
         let oauth_issuer =
-            non_empty("MYLLER_OAUTH_ISSUER").map(|s| s.trim_end_matches('/').to_owned());
-        let oauth_jwks_url = non_empty("MYLLER_OAUTH_JWKS_URL");
-        let oauth_introspection_url = non_empty("MYLLER_OAUTH_INTROSPECTION_URL");
-        let oauth_client_id = non_empty("MYLLER_OAUTH_CLIENT_ID");
-        let oauth_client_secret = non_empty("MYLLER_OAUTH_CLIENT_SECRET");
-        let oauth_audience = non_empty("MYLLER_OAUTH_AUDIENCE");
-        let oauth_max_token_age_secs = match non_empty("MYLLER_OAUTH_MAX_TOKEN_AGE_SECS") {
+            non_empty("MYLLRA_OAUTH_ISSUER").map(|s| s.trim_end_matches('/').to_owned());
+        let oauth_jwks_url = non_empty("MYLLRA_OAUTH_JWKS_URL");
+        let oauth_introspection_url = non_empty("MYLLRA_OAUTH_INTROSPECTION_URL");
+        let oauth_client_id = non_empty("MYLLRA_OAUTH_CLIENT_ID");
+        let oauth_client_secret = non_empty("MYLLRA_OAUTH_CLIENT_SECRET");
+        let oauth_audience = non_empty("MYLLRA_OAUTH_AUDIENCE");
+        let oauth_max_token_age_secs = match non_empty("MYLLRA_OAUTH_MAX_TOKEN_AGE_SECS") {
             None => DEFAULT_OAUTH_MAX_TOKEN_AGE_SECS,
             Some(v) => v.parse().with_context(|| {
-                format!("MYLLER_OAUTH_MAX_TOKEN_AGE_SECS is {v:?}; set it to a whole number")
+                format!("MYLLRA_OAUTH_MAX_TOKEN_AGE_SECS is {v:?}; set it to a whole number")
             })?,
         };
-        let oauth_allowed_domains = parse_domains(non_empty("MYLLER_OAUTH_ALLOWED_DOMAINS"));
-        let google_client_id = non_empty("MYLLER_GOOGLE_CLIENT_ID");
-        let google_client_secret = non_empty("MYLLER_GOOGLE_CLIENT_SECRET");
-        let google_allowed_domains = parse_domains(non_empty("MYLLER_GOOGLE_ALLOWED_DOMAINS"));
-        let google_auto_provision = bool_var_default(&get, "MYLLER_GOOGLE_AUTO_PROVISION", true)?;
-        let google_issuer_url = non_empty("MYLLER_GOOGLE_ISSUER_URL")
+        let oauth_allowed_domains = parse_domains(non_empty("MYLLRA_OAUTH_ALLOWED_DOMAINS"));
+        let google_client_id = non_empty("MYLLRA_GOOGLE_CLIENT_ID");
+        let google_client_secret = non_empty("MYLLRA_GOOGLE_CLIENT_SECRET");
+        let google_allowed_domains = parse_domains(non_empty("MYLLRA_GOOGLE_ALLOWED_DOMAINS"));
+        let google_auto_provision = bool_var_default(&get, "MYLLRA_GOOGLE_AUTO_PROVISION", true)?;
+        let google_issuer_url = non_empty("MYLLRA_GOOGLE_ISSUER_URL")
             .unwrap_or_else(|| google_oauth::DEFAULT_GOOGLE_ISSUER_URL.to_owned())
             .trim_end_matches('/')
             .to_owned();
-        let google_auth_url = non_empty("MYLLER_GOOGLE_AUTH_URL")
+        let google_auth_url = non_empty("MYLLRA_GOOGLE_AUTH_URL")
             .unwrap_or_else(|| google_oauth::DEFAULT_GOOGLE_AUTH_URL.to_owned());
-        let google_token_url = non_empty("MYLLER_GOOGLE_TOKEN_URL")
+        let google_token_url = non_empty("MYLLRA_GOOGLE_TOKEN_URL")
             .unwrap_or_else(|| google_oauth::DEFAULT_GOOGLE_TOKEN_URL.to_owned());
-        let google_jwks_url = non_empty("MYLLER_GOOGLE_JWKS_URL")
+        let google_jwks_url = non_empty("MYLLRA_GOOGLE_JWKS_URL")
             .unwrap_or_else(|| google_oauth::DEFAULT_GOOGLE_JWKS_URL.to_owned());
         let config = Self {
             database_url,
@@ -353,16 +355,16 @@ impl Config {
     /// The rules a config must meet before the server starts.
     pub fn check(&self) -> anyhow::Result<()> {
         if self.pool_size == Some(0) {
-            bail!("MYLLER_DB_POOL is 0; the server needs at least 1 database connection");
+            bail!("MYLLRA_DB_POOL is 0; the server needs at least 1 database connection");
         }
         if self.auth_fail_limit == 0 {
-            bail!("MYLLER_AUTH_FAIL_LIMIT is 0; set it to at least 1");
+            bail!("MYLLRA_AUTH_FAIL_LIMIT is 0; set it to at least 1");
         }
         if let Some(token) = &self.admin_token
             && token.chars().count() < MIN_ADMIN_TOKEN_CHARS
         {
             bail!(
-                "MYLLER_ADMIN_TOKEN has fewer than {MIN_ADMIN_TOKEN_CHARS} characters; \
+                "MYLLRA_ADMIN_TOKEN has fewer than {MIN_ADMIN_TOKEN_CHARS} characters; \
                  use a longer one, such as from `openssl rand -base64 32`"
             );
         }
@@ -370,15 +372,15 @@ impl Config {
             && key.chars().count() < MIN_ENCRYPTION_KEY_CHARS
         {
             bail!(
-                "MYLLER_ENCRYPTION_KEY has fewer than {MIN_ENCRYPTION_KEY_CHARS} characters; \
+                "MYLLRA_ENCRYPTION_KEY has fewer than {MIN_ENCRYPTION_KEY_CHARS} characters; \
                  use a longer one, such as from `openssl rand -base64 32`"
             );
         }
         if self.tls_cert.is_some() != self.tls_key.is_some() {
-            bail!("set both MYLLER_TLS_CERT and MYLLER_TLS_KEY, or leave both out");
+            bail!("set both MYLLRA_TLS_CERT and MYLLRA_TLS_KEY, or leave both out");
         }
         if self.google_client_secret.is_some() && self.google_client_id.is_none() {
-            bail!("set MYLLER_GOOGLE_CLIENT_ID alongside MYLLER_GOOGLE_CLIENT_SECRET");
+            bail!("set MYLLRA_GOOGLE_CLIENT_ID alongside MYLLRA_GOOGLE_CLIENT_SECRET");
         }
         Ok(())
     }
@@ -620,7 +622,7 @@ impl Listener for TlsListener {
     }
 }
 
-/// `myller serve`: `start` with the config from the environment, then run until SIGINT or SIGTERM.
+/// `myllra serve`: `start` with the config from the environment, then run until SIGINT or SIGTERM.
 pub async fn serve() -> anyhow::Result<()> {
     init_logging(std::env::var("LOG_LEVEL").ok().as_deref())?;
     let config = Config::from_env()?;
@@ -633,7 +635,7 @@ pub async fn serve() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `myller migrate`: run the migrations against `DATABASE_URL` and exit.
+/// `myllra migrate`: run the migrations against `DATABASE_URL` and exit.
 pub async fn migrate() -> anyhow::Result<()> {
     let url = std::env::var("DATABASE_URL")
         .ok()
@@ -659,7 +661,7 @@ fn init_logging(level: Option<&str>) -> anyhow::Result<()> {
     if !matches!(level, "error" | "warn" | "info" | "debug" | "trace") {
         bail!("LOG_LEVEL is {level:?}; set it to error, warn, info, debug or trace");
     }
-    let filter = tracing_subscriber::EnvFilter::new(format!("warn,myller={level}"));
+    let filter = tracing_subscriber::EnvFilter::new(format!("warn,myllra={level}"));
     // Colour only for a person at a terminal: a log file or `docker logs` gets plain lines.
     let colour = std::io::IsTerminal::is_terminal(&std::io::stderr());
     // A second call, as in tests, keeps the first subscriber; that is fine.
@@ -714,7 +716,7 @@ mod tests {
 
     #[test]
     fn webhooks_local() {
-        let on = |v: &str| config(&[("DATABASE_URL", "x"), ("MYLLER_WEBHOOKS_LOCAL", v)]);
+        let on = |v: &str| config(&[("DATABASE_URL", "x"), ("MYLLRA_WEBHOOKS_LOCAL", v)]);
         assert!(on("1").unwrap().webhooks_local);
         assert!(on("true").unwrap().webhooks_local);
         assert!(!on("").unwrap().webhooks_local);
@@ -724,10 +726,10 @@ mod tests {
 
     #[test]
     fn pool_size() {
-        let c = config(&[("DATABASE_URL", "x"), ("MYLLER_DB_POOL", "4")]).unwrap();
+        let c = config(&[("DATABASE_URL", "x"), ("MYLLRA_DB_POOL", "4")]).unwrap();
         assert_eq!(c.pool_size, Some(4));
-        assert!(config(&[("DATABASE_URL", "x"), ("MYLLER_DB_POOL", "0")]).is_err());
-        assert!(config(&[("DATABASE_URL", "x"), ("MYLLER_DB_POOL", "many")]).is_err());
+        assert!(config(&[("DATABASE_URL", "x"), ("MYLLRA_DB_POOL", "0")]).is_err());
+        assert!(config(&[("DATABASE_URL", "x"), ("MYLLRA_DB_POOL", "many")]).is_err());
     }
 
     #[test]
@@ -741,31 +743,31 @@ mod tests {
         let c = config(&[
             ("DATABASE_URL", "postgres://x/y"),
             ("PORT", "9000"),
-            ("MYLLER_BIND", "127.0.0.1"),
-            ("MYLLER_PUBLIC_URL", "https://myller.example/"),
+            ("MYLLRA_BIND", "127.0.0.1"),
+            ("MYLLRA_PUBLIC_URL", "https://myllra.example/"),
         ])
         .unwrap();
         assert_eq!(c.bind, "127.0.0.1:9000".parse().unwrap());
-        assert_eq!(c.public_url, "https://myller.example");
+        assert_eq!(c.public_url, "https://myllra.example");
         assert!(config(&[("DATABASE_URL", "x"), ("PORT", "huge")]).is_err());
-        assert!(config(&[("DATABASE_URL", "x"), ("MYLLER_BIND", "here")]).is_err());
+        assert!(config(&[("DATABASE_URL", "x"), ("MYLLRA_BIND", "here")]).is_err());
     }
 
     #[test]
     fn admin_token_must_be_long_enough() {
         let short = "a".repeat(31);
         let long = "a".repeat(32);
-        assert!(config(&[("DATABASE_URL", "x"), ("MYLLER_ADMIN_TOKEN", &short)]).is_err());
-        let c = config(&[("DATABASE_URL", "x"), ("MYLLER_ADMIN_TOKEN", &long)]).unwrap();
+        assert!(config(&[("DATABASE_URL", "x"), ("MYLLRA_ADMIN_TOKEN", &short)]).is_err());
+        let c = config(&[("DATABASE_URL", "x"), ("MYLLRA_ADMIN_TOKEN", &long)]).unwrap();
         assert_eq!(c.admin_token.as_deref(), Some(long.as_str()));
-        let c = config(&[("DATABASE_URL", "x"), ("MYLLER_ADMIN_TOKEN", "")]).unwrap();
+        let c = config(&[("DATABASE_URL", "x"), ("MYLLRA_ADMIN_TOKEN", "")]).unwrap();
         assert_eq!(c.admin_token, None);
     }
 
     #[test]
     fn debug_hides_secrets() {
         let c = Config {
-            database_url: "postgres://myller:topsecret@db:5432/myller".to_owned(),
+            database_url: "postgres://myllra:topsecret@db:5432/myllra".to_owned(),
             bind: "127.0.0.1:0".parse().unwrap(),
             admin_token: Some("x".repeat(40)),
             public_url: "http://localhost".to_owned(),
@@ -776,7 +778,7 @@ mod tests {
         assert!(!shown.contains("topsecret"));
         assert!(!shown.contains(&"x".repeat(40)));
         assert!(!shown.contains(&"k".repeat(40)));
-        assert!(shown.contains("postgres://myller:***@db:5432/myller"));
+        assert!(shown.contains("postgres://myllra:***@db:5432/myllra"));
     }
 
     #[test]
@@ -795,13 +797,13 @@ mod tests {
     fn google_oauth_env_parsing_and_secret_hiding() {
         let c = config(&[
             ("DATABASE_URL", "postgres://x/y"),
-            ("MYLLER_GOOGLE_CLIENT_ID", "gid-123"),
-            ("MYLLER_GOOGLE_CLIENT_SECRET", "super-secret-value"),
+            ("MYLLRA_GOOGLE_CLIENT_ID", "gid-123"),
+            ("MYLLRA_GOOGLE_CLIENT_SECRET", "super-secret-value"),
             (
-                "MYLLER_GOOGLE_ALLOWED_DOMAINS",
+                "MYLLRA_GOOGLE_ALLOWED_DOMAINS",
                 "Sourceful.Energy, example.com ",
             ),
-            ("MYLLER_OAUTH_ALLOWED_DOMAINS", "Sourceful.Energy"),
+            ("MYLLRA_OAUTH_ALLOWED_DOMAINS", "Sourceful.Energy"),
         ])
         .unwrap();
         assert_eq!(c.google_client_id.as_deref(), Some("gid-123"));
@@ -817,14 +819,14 @@ mod tests {
 
         let off = config(&[
             ("DATABASE_URL", "postgres://x/y"),
-            ("MYLLER_GOOGLE_AUTO_PROVISION", "false"),
+            ("MYLLRA_GOOGLE_AUTO_PROVISION", "false"),
         ])
         .unwrap();
         assert!(!off.google_auto_provision);
         assert!(
             config(&[
                 ("DATABASE_URL", "postgres://x/y"),
-                ("MYLLER_GOOGLE_CLIENT_SECRET", "only-secret"),
+                ("MYLLRA_GOOGLE_CLIENT_SECRET", "only-secret"),
             ])
             .is_err()
         );

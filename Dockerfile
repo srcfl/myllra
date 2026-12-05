@@ -17,14 +17,14 @@ COPY src/ src/
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     cargo build --release --locked \
-    && cp target/release/myller /myller
+    && cp target/release/myllra /myllra
 
 # glibc and libgcc for the binary, CA certificates, no shell or package manager. TLS is rustls, so no
 # OpenSSL.
 FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
-COPY --from=build /myller /usr/local/bin/myller
+COPY --from=build /myllra /usr/local/bin/myllra
 # Numeric, so Kubernetes can check runAsNonRoot without reading /etc/passwd.
 USER 65532:65532
 EXPOSE 8787
-ENTRYPOINT ["/usr/local/bin/myller"]
+ENTRYPOINT ["/usr/local/bin/myllra"]
 CMD ["serve"]

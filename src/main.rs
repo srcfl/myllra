@@ -1,9 +1,9 @@
-//! The one binary: `myller serve` runs the server, every other subcommand is the command line.
+//! The one binary: `myllra serve` runs the server, every other subcommand is the command line.
 
 use std::process::ExitCode;
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    myller::crypto::init_pqc_tls();
-    myller::cli::run().await
+    myllra::crypto::init_pqc_tls();
+    myllra::cli::run().await
 }

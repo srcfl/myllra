@@ -114,7 +114,7 @@ struct IntrospectionResponse {
     #[serde(default)]
     username: Option<String>,
     #[serde(default)]
-    myller_agent: Option<String>,
+    myllra_agent: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -135,7 +135,7 @@ impl OAuthValidator {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
             .connect_timeout(Duration::from_secs(5))
-            .user_agent(concat!("myller/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("myllra/", env!("CARGO_PKG_VERSION")))
             .build()?;
         let cache = Cache {
             jwks_url: cfg.jwks_url.clone(),
@@ -156,11 +156,11 @@ impl OAuthValidator {
             resource: format!("{}/mcp", self.cfg.public_url),
             authorization_servers: vec![self.cfg.issuer.clone()],
             scopes_supported: vec![
-                "myller:read".into(),
-                "myller:write".into(),
-                "myller:hooks".into(),
-                "myller:channels".into(),
-                "myller:agents".into(),
+                "myllra:read".into(),
+                "myllra:write".into(),
+                "myllra:hooks".into(),
+                "myllra:channels".into(),
+                "myllra:agents".into(),
             ],
             bearer_methods_supported: vec!["header".into()],
         }
@@ -173,7 +173,7 @@ impl OAuthValidator {
         )
     }
 
-    /// Validates an OAuth bearer token (JWT or opaque) and maps it to a Myller `Caller`.
+    /// Validates an OAuth bearer token (JWT or opaque) and maps it to a Myllra `Caller`.
     pub async fn authenticate(
         &self,
         db: &PgPool,
@@ -372,7 +372,7 @@ impl OAuthValidator {
         Ok(VerifiedClaims {
             email,
             scopes,
-            agent: info.myller_agent,
+            agent: info.myllra_agent,
         })
     }
 }
@@ -610,7 +610,7 @@ pub fn validate_claims_value(payload: &Value, cfg: &OAuthConfig) -> ApiResult<Ve
             })
         });
     let agent = obj
-        .get("myller_agent")
+        .get("myllra_agent")
         .and_then(Value::as_str)
         .map(str::to_owned);
     Ok(VerifiedClaims {
@@ -666,29 +666,29 @@ fn audience_matches(aud: &Value, cfg: &OAuthConfig) -> bool {
     }
 }
 
-/// Parses OAuth `scope` strings. If any `myller:*` scope is present, maps them to internal
+/// Parses OAuth `scope` strings. If any `myllra:*` scope is present, maps them to internal
 /// scopes (`read`, `write`, `hooks`, `channels`, `agents`). If none are present (standard OIDC
 /// `openid email profile`), returns `None` so the agent's own configured DB scopes apply.
 fn parse_oauth_scopes(raw: &str) -> Option<Vec<String>> {
     let mut mapped = Vec::new();
-    let mut saw_myller_scope = false;
+    let mut saw_myllra_scope = false;
     for item in raw.split_whitespace() {
         let internal = match item {
-            "myller:read" => Some("read"),
-            "myller:write" => Some("write"),
-            "myller:hooks" => Some("hooks"),
-            "myller:channels" => Some("channels"),
-            "myller:agents" => Some("agents"),
+            "myllra:read" | "myller:read" => Some("read"),
+            "myllra:write" | "myller:write" => Some("write"),
+            "myllra:hooks" | "myller:hooks" => Some("hooks"),
+            "myllra:channels" | "myller:channels" => Some("channels"),
+            "myllra:agents" | "myller:agents" => Some("agents"),
             _ => None,
         };
         if let Some(scope) = internal {
-            saw_myller_scope = true;
+            saw_myllra_scope = true;
             if !mapped.iter().any(|s| s == scope) {
                 mapped.push(scope.to_owned());
             }
         }
     }
-    saw_myller_scope.then_some(mapped)
+    saw_myllra_scope.then_some(mapped)
 }
 
 #[derive(sqlx::FromRow)]
@@ -732,7 +732,7 @@ async fn resolve_caller(
     .await?;
     let person = person.ok_or_else(|| {
         ApiError::forbidden(
-            "No live Myller person has this e-mail address; ask an admin to add you.",
+            "No live Myllra person has this e-mail address; ask an admin to add you.",
         )
     })?;
 
@@ -895,9 +895,9 @@ mod tests {
             introspection_url: None,
             client_id: None,
             client_secret: None,
-            audience: "https://myller.example.com/mcp".into(),
+            audience: "https://myllra.example.com/mcp".into(),
             max_token_age_secs: 3600,
-            public_url: "https://myller.example.com".into(),
+            public_url: "https://myllra.example.com".into(),
             allowed_domains: Vec::new(),
         }
     }
@@ -926,12 +926,12 @@ mod tests {
             json!({ "alg": "ES256", "kid": "k1" }),
             json!({
                 "iss": "https://auth.example.com",
-                "aud": "https://myller.example.com/mcp",
+                "aud": "https://myllra.example.com/mcp",
                 "iat": now,
                 "exp": now + 600,
                 "email": "fredrik@example.com",
                 "email_verified": true,
-                "scope": "openid myller:read"
+                "scope": "openid myllra:read"
             }),
             |msg| kp.sign(&rng, msg).unwrap().as_ref().to_vec(),
         );
@@ -977,12 +977,12 @@ mod tests {
         let now = chrono::Utc::now().timestamp();
         let ok = json!({
             "iss": "https://auth.example.com",
-            "aud": ["https://other.example", "https://myller.example.com/mcp"],
+            "aud": ["https://other.example", "https://myllra.example.com/mcp"],
             "iat": now,
             "exp": now + 300,
             "email": "fredrik@example.com",
             "email_verified": true,
-            "scope": "openid myller:read myller:write"
+            "scope": "openid myllra:read myllra:write"
         });
         let parsed = validate_claims_value(&ok, &cfg).unwrap();
         assert_eq!(parsed.email, "fredrik@example.com");

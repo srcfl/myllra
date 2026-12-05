@@ -1,4 +1,4 @@
-//! Browser OAuth 2.1 PKCE login (`myller login --oauth`) using RFC 8414 metadata discovery,
+//! Browser OAuth 2.1 PKCE login (`myllra login --oauth`) using RFC 8414 metadata discovery,
 //! RFC 7591 dynamic client registration, and either a local loopback callback listener or a
 //! hosted remote/SSH copy-code callback.
 
@@ -41,7 +41,7 @@ struct AuthServerMetadata {
     code_challenge_methods_supported: Vec<String>,
 }
 
-/// How `myller login --oauth` collects the authorization code.
+/// How `myllra login --oauth` collects the authorization code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LoginMode {
     Auto,
@@ -309,7 +309,7 @@ async fn register_client(
 ) -> Result<String> {
     let reg_url = parse_endpoint_url(registration_endpoint, "registration_endpoint")?;
     let body = RegisterClientRequest {
-        client_name: "myller-cli",
+        client_name: "myllra-cli",
         redirect_uris: [redirect_uri],
         token_endpoint_auth_method: "none",
         grant_types: ["authorization_code", "refresh_token"],
@@ -654,7 +654,7 @@ async fn wait_for_callback(
                     &mut stream,
                     400,
                     "Bad Request",
-                    &html_page("Myller sign-in failed", err.html_detail()),
+                    &html_page("Myllra sign-in failed", err.html_detail()),
                 )
                 .await;
                 return Err(err.into_fail());
@@ -666,7 +666,7 @@ async fn wait_for_callback(
             200,
             "OK",
             &html_page(
-                "Signed in to Myller",
+                "Signed in to Myllra",
                 "Authentication succeeded. You may close this tab and return to your terminal.",
             ),
         )
@@ -810,7 +810,7 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(ok.status(), 200);
-            assert!(ok.text().await.unwrap().contains("Signed in to Myller"));
+            assert!(ok.text().await.unwrap().contains("Signed in to Myllra"));
         });
 
         let code = wait_for_callback(&listener, "expected-state", Duration::from_secs(5))
@@ -887,7 +887,7 @@ mod tests {
 
         assert_eq!(
             parse_pasted_callback(
-                "https://myller.example.com/oauth/cli-callback?code=cb-1&state=expected-state",
+                "https://myllra.example.com/oauth/cli-callback?code=cb-1&state=expected-state",
                 "expected-state"
             )
             .unwrap(),

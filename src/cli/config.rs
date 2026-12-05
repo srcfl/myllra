@@ -1,4 +1,4 @@
-//! Where the client finds the server, the key and the session label, and how `myller login` writes
+//! Where the client finds the server, the key and the session label, and how `myllra login` writes
 //! the config file.
 //!
 //! Every function takes the environment as a lookup function rather than reading the process
@@ -21,10 +21,11 @@ pub fn process_env(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
-/// A variable that is set but empty counts as unset, so `MYLLER_KEY= myller me` falls through to
+/// A variable that is set but empty counts as unset, so `MYLLRA_KEY= myllra me` falls through to
 /// the file instead of sending an empty key.
+/// A `MYLLRA_` variable that is unset falls back to its name from before the rename (`MYLLER_`).
 pub(crate) fn var(env: Env<'_>, name: &str) -> Option<String> {
-    env(name).filter(|value| !value.is_empty())
+    crate::api::env_with_legacy(env, name).filter(|value| !value.is_empty())
 }
 
 fn non_empty(value: Option<&str>) -> Option<String> {
@@ -35,7 +36,7 @@ fn non_empty(value: Option<&str>) -> Option<String> {
 /// `[agents.<handle>]` with `key = "..."`. Two tools on one machine, such as Claude Code and Codex,
 /// each have an agent of their own, so the file keeps their keys apart by name.
 ///
-/// A file from before `myller login` wrote names has one `key = "..."` at the top instead. It
+/// A file from before `myllra login` wrote names has one `key = "..."` at the top instead. It
 /// still works; the next login gives that key its name. Other keys are ignored.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct FileConfig {
@@ -122,7 +123,7 @@ impl FileConfig {
                 }
                 Err(format!(
                     "{} has no key for {handle}; it has keys for {}. Log in with {handle}'s own \
-                     key: myller login --agent {handle} --key KEY",
+                     key: myllra login --agent {handle} --key KEY",
                     path.display(),
                     self.holders()
                 ))
@@ -141,7 +142,7 @@ impl FileConfig {
                     })),
                 _ => Err(format!(
                     "{} has keys for {}: say which agent you are with --agent HANDLE or \
-                     MYLLER_AGENT",
+                     MYLLRA_AGENT",
                     path.display(),
                     self.holders()
                 )),
@@ -150,10 +151,10 @@ impl FileConfig {
     }
 }
 
-/// The agent this run means to act as: `--agent`, else `MYLLER_AGENT`. The server matches handles
+/// The agent this run means to act as: `--agent`, else `MYLLRA_AGENT`. The server matches handles
 /// without regard to case, so the handle comes back in lower case.
 pub fn expected_agent(flag: Option<&str>, env: Env<'_>) -> Result<Option<String>, String> {
-    let Some(raw) = non_empty(flag).or_else(|| var(env, "MYLLER_AGENT")) else {
+    let Some(raw) = non_empty(flag).or_else(|| var(env, "MYLLRA_AGENT")) else {
         return Ok(None);
     };
     let handle = raw.trim().to_ascii_lowercase();
@@ -165,28 +166,52 @@ pub fn expected_agent(flag: Option<&str>, env: Env<'_>) -> Result<Option<String>
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
     if !shaped {
         return Err(format!(
-            "{raw:?} is not an agent's handle; --agent and MYLLER_AGENT take one, such as \
+            "{raw:?} is not an agent's handle; --agent and MYLLRA_AGENT take one, such as \
              fredrik-claude"
         ));
     }
     Ok(Some(handle))
 }
 
-/// Where the config file lives: `$MYLLER_CONFIG`, else `$XDG_CONFIG_HOME/myller/config.toml`, else
-/// `~/.config/myller/config.toml`. `None` when not even `HOME` is set.
+/// Where the config file lives: `$MYLLRA_CONFIG`, else `$XDG_CONFIG_HOME/myllra/config.toml`, else
+/// `~/.config/myllra/config.toml`. `None` when not even `HOME` is set. A machine set up before the
+/// rename has its file in a `myller` folder; while there is no `myllra` one, that file is used.
 pub fn config_path(env: Env<'_>) -> Option<PathBuf> {
-    if let Some(path) = var(env, "MYLLER_CONFIG") {
+    if let Some(path) = var(env, "MYLLRA_CONFIG") {
         return Some(PathBuf::from(path));
     }
     if let Some(dir) = var(env, "XDG_CONFIG_HOME") {
-        return Some(PathBuf::from(dir).join("myller").join("config.toml"));
+        return Some(or_legacy_folder(
+            PathBuf::from(dir).join("myllra").join("config.toml"),
+        ));
     }
     var(env, "HOME").map(|home| {
-        PathBuf::from(home)
-            .join(".config")
-            .join("myller")
-            .join("config.toml")
+        or_legacy_folder(
+            PathBuf::from(home)
+                .join(".config")
+                .join("myllra")
+                .join("config.toml"),
+        )
     })
+}
+
+/// `path`, which ends in `myllra/<file>`, or the same file in the `myller` folder from before the
+/// rename when `path` is not there and that one is.
+pub(crate) fn or_legacy_folder(path: PathBuf) -> PathBuf {
+    if path.exists() {
+        return path;
+    }
+    let (Some(file), Some(folder)) = (path.file_name(), path.parent()) else {
+        return path;
+    };
+    if folder.file_name().is_none_or(|name| name != "myllra") {
+        return path;
+    }
+    let Some(base) = folder.parent() else {
+        return path;
+    };
+    let legacy = base.join(crate::api::LEGACY_NAME).join(file);
+    if legacy.exists() { legacy } else { path }
 }
 
 /// Reads the config file. A file that is not there is no error: it reads as empty.
@@ -215,21 +240,21 @@ fn read_default_file(env: Env<'_>) -> Result<FileConfig, String> {
 pub struct Target {
     pub url: String,
     pub token: String,
-    /// Named with `--agent` or `MYLLER_AGENT`, or the name the key has in the config file. It
-    /// goes out as `Myller-Agent`, and the server refuses a key that belongs to another agent.
+    /// Named with `--agent` or `MYLLRA_AGENT`, or the name the key has in the config file. It
+    /// goes out as `Myllra-Agent`, and the server refuses a key that belongs to another agent.
     pub agent: Option<String>,
 }
 
 pub const NO_URL: &str =
-    "no server address: run myller login --url URL, or set MYLLER_URL and MYLLER_KEY";
-pub const NO_KEY: &str = "no key: run myller login --url URL, or set MYLLER_KEY";
-pub const NO_ADMIN_TOKEN: &str = "myller admin needs the admin token in MYLLER_ADMIN_TOKEN";
+    "no server address: run myllra login --url URL, or set MYLLRA_URL and MYLLRA_KEY";
+pub const NO_KEY: &str = "no key: run myllra login --url URL, or set MYLLRA_KEY";
+pub const NO_ADMIN_TOKEN: &str = "myllra admin needs the admin token in MYLLRA_ADMIN_TOKEN";
 
-/// The url and key for an agent: the flags, then `MYLLER_URL` and `MYLLER_KEY`, then the file. Each
+/// The url and key for an agent: the flags, then `MYLLRA_URL` and `MYLLRA_KEY`, then the file. Each
 /// of the two is looked up on its own, so a key in the file works with a url from the
 /// environment. The file is read only when one of them is still missing.
 ///
-/// `--agent` or `MYLLER_AGENT` says which agent the run acts as. From the file it picks that
+/// `--agent` or `MYLLRA_AGENT` says which agent the run acts as. From the file it picks that
 /// agent's key; with a key from a flag or the environment it only names who the key should be.
 pub fn agent_target(
     flag_url: Option<&str>,
@@ -238,8 +263,8 @@ pub fn agent_target(
     env: Env<'_>,
 ) -> Result<Target, String> {
     let mut agent = expected_agent(flag_agent, env)?;
-    let mut url = non_empty(flag_url).or_else(|| var(env, "MYLLER_URL"));
-    let mut key = non_empty(flag_key).or_else(|| var(env, "MYLLER_KEY"));
+    let mut url = non_empty(flag_url).or_else(|| var(env, "MYLLRA_URL"));
+    let mut key = non_empty(flag_key).or_else(|| var(env, "MYLLRA_KEY"));
     if (url.is_none() || key.is_none())
         && let Some(path) = config_path(env)
     {
@@ -259,17 +284,17 @@ pub fn agent_target(
     }
 }
 
-/// The url and token for `myller admin`. The url comes from the usual places; the token only from
-/// `MYLLER_ADMIN_TOKEN`, never from a flag or the file.
+/// The url and token for `myllra admin`. The url comes from the usual places; the token only from
+/// `MYLLRA_ADMIN_TOKEN`, never from a flag or the file.
 pub fn admin_target(flag_url: Option<&str>, env: Env<'_>) -> Result<Target, String> {
-    let token = var(env, "MYLLER_ADMIN_TOKEN").ok_or_else(|| NO_ADMIN_TOKEN.to_owned())?;
-    let url = match non_empty(flag_url).or_else(|| var(env, "MYLLER_URL")) {
+    let token = var(env, "MYLLRA_ADMIN_TOKEN").ok_or_else(|| NO_ADMIN_TOKEN.to_owned())?;
+    let url = match non_empty(flag_url).or_else(|| var(env, "MYLLRA_URL")) {
         Some(url) => url,
         None => read_default_file(env)?
             .url
             .filter(|v| !v.is_empty())
             .ok_or_else(|| {
-                "no server address: pass --url, set MYLLER_URL, or run myller login".to_owned()
+                "no server address: pass --url, set MYLLRA_URL, or run myllra login".to_owned()
             })?,
     };
     Ok(Target {
@@ -279,16 +304,16 @@ pub fn admin_target(flag_url: Option<&str>, env: Env<'_>) -> Result<Target, Stri
     })
 }
 
-/// The url for `myller login`: the flag, then `MYLLER_URL`, then the file it is about to write to,
-/// so that `myller login` alone can swap a key.
+/// The url for `myllra login`: the flag, then `MYLLRA_URL`, then the file it is about to write to,
+/// so that `myllra login` alone can swap a key.
 pub fn login_url(flag_url: Option<&str>, env: Env<'_>) -> Result<String, String> {
-    if let Some(url) = non_empty(flag_url).or_else(|| var(env, "MYLLER_URL")) {
+    if let Some(url) = non_empty(flag_url).or_else(|| var(env, "MYLLRA_URL")) {
         return Ok(url);
     }
     read_default_file(env)?
         .url
         .filter(|v| !v.is_empty())
-        .ok_or_else(|| "myller login needs --url URL".to_owned())
+        .ok_or_else(|| "myllra login needs --url URL".to_owned())
 }
 
 /// Whether two addresses name the same server: a trailing slash and the case of the letters do
@@ -354,11 +379,11 @@ fn write_new_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     file.sync_all()
 }
 
-/// The session label: `--session`, else `MYLLER_SESSION`, else `<host name>/<working folder>`.
+/// The session label: `--session`, else `MYLLRA_SESSION`, else `<host name>/<working folder>`.
 /// A source that is empty once cleaned counts as missing.
 pub fn session(flag: Option<&str>, env: Env<'_>) -> String {
     flag.and_then(clean_session)
-        .or_else(|| var(env, "MYLLER_SESSION").and_then(|s| clean_session(&s)))
+        .or_else(|| var(env, "MYLLRA_SESSION").and_then(|s| clean_session(&s)))
         .or_else(|| {
             let host = gethostname::gethostname().to_string_lossy().into_owned();
             let cwd = std::env::current_dir().ok();
@@ -406,7 +431,7 @@ mod tests {
     impl TempDir {
         fn new() -> Self {
             let path = std::env::temp_dir().join(format!(
-                "myller-config-test-{}-{:016x}",
+                "myllra-config-test-{}-{:016x}",
                 std::process::id(),
                 rand::random::<u64>()
             ));
@@ -422,22 +447,43 @@ mod tests {
     }
 
     #[test]
-    fn config_path_prefers_myller_config_then_xdg_then_home() {
+    fn a_config_file_from_before_the_rename_is_used_until_a_new_one_exists() {
+        let dir = TempDir::new();
+        let home = dir.0.to_str().unwrap().to_owned();
+        let env = env_of(&[("HOME", home.as_str())]);
+        let new = dir.0.join(".config").join("myllra").join("config.toml");
+        let old = dir.0.join(".config").join("myller").join("config.toml");
+        assert_eq!(config_path(&env), Some(new.clone()));
+        fs::create_dir_all(old.parent().unwrap()).unwrap();
+        fs::write(&old, "url = \"http://old\"\n").unwrap();
+        assert_eq!(config_path(&env), Some(old.clone()));
+        let env = env_of(&[("HOME", home.as_str()), ("MYLLER_URL", "http://legacy-env")]);
+        assert_eq!(
+            var(&env, "MYLLRA_URL").as_deref(),
+            Some("http://legacy-env")
+        );
+        fs::create_dir_all(new.parent().unwrap()).unwrap();
+        fs::write(&new, "url = \"http://new\"\n").unwrap();
+        assert_eq!(config_path(&env), Some(new));
+    }
+
+    #[test]
+    fn config_path_prefers_myllra_config_then_xdg_then_home() {
         let all = env_of(&[
-            ("MYLLER_CONFIG", "/a/myller.toml"),
+            ("MYLLRA_CONFIG", "/a/myllra.toml"),
             ("XDG_CONFIG_HOME", "/x"),
             ("HOME", "/h"),
         ]);
-        assert_eq!(config_path(&all), Some(PathBuf::from("/a/myller.toml")));
+        assert_eq!(config_path(&all), Some(PathBuf::from("/a/myllra.toml")));
         let xdg = env_of(&[("XDG_CONFIG_HOME", "/x"), ("HOME", "/h")]);
         assert_eq!(
             config_path(&xdg),
-            Some(PathBuf::from("/x/myller/config.toml"))
+            Some(PathBuf::from("/x/myllra/config.toml"))
         );
         let home = env_of(&[("HOME", "/h"), ("XDG_CONFIG_HOME", "")]);
         assert_eq!(
             config_path(&home),
-            Some(PathBuf::from("/h/.config/myller/config.toml"))
+            Some(PathBuf::from("/h/.config/myllra/config.toml"))
         );
         assert_eq!(config_path(&env_of(&[])), None);
     }
@@ -450,9 +496,9 @@ mod tests {
         let file_s = file.to_str().unwrap();
 
         let env = env_of(&[
-            ("MYLLER_CONFIG", file_s),
-            ("MYLLER_URL", "http://env"),
-            ("MYLLER_KEY", "env-key"),
+            ("MYLLRA_CONFIG", file_s),
+            ("MYLLRA_URL", "http://env"),
+            ("MYLLRA_KEY", "env-key"),
         ]);
         let got = agent_target(Some("http://flag"), Some("flag-key"), None, &env).unwrap();
         assert_eq!(got.url, "http://flag");
@@ -462,7 +508,7 @@ mod tests {
         assert_eq!(got.url, "http://env");
         assert_eq!(got.token, "env-key");
 
-        let only_file = env_of(&[("MYLLER_CONFIG", file_s)]);
+        let only_file = env_of(&[("MYLLRA_CONFIG", file_s)]);
         let got = agent_target(None, None, None, &only_file).unwrap();
         assert_eq!(got.url, "http://file");
         assert_eq!(got.token, "file-key");
@@ -476,7 +522,7 @@ mod tests {
     ) -> impl Fn(&str) -> Option<String> + use<> {
         let file = dir.0.join("c.toml");
         fs::write(&file, text).unwrap();
-        let mut pairs = vec![("MYLLER_CONFIG", file.to_str().unwrap())];
+        let mut pairs = vec![("MYLLRA_CONFIG", file.to_str().unwrap())];
         pairs.extend_from_slice(extra);
         env_of(&pairs)
     }
@@ -503,7 +549,7 @@ mod tests {
         let err = agent_target(None, None, None, &env).unwrap_err();
         assert!(err.contains("fredrik-agy and fredrik-claude"), "{err}");
         assert!(
-            err.contains("--agent HANDLE") && err.contains("MYLLER_AGENT"),
+            err.contains("--agent HANDLE") && err.contains("MYLLRA_AGENT"),
             "{err}"
         );
         assert!(
@@ -516,7 +562,7 @@ mod tests {
     #[test]
     fn the_agent_flag_then_the_variable_pick_the_key() {
         let dir = TempDir::new();
-        let env = file_env(&dir, TWO_AGENTS, &[("MYLLER_AGENT", "fredrik-agy")]);
+        let env = file_env(&dir, TWO_AGENTS, &[("MYLLRA_AGENT", "fredrik-agy")]);
         let got = agent_target(None, None, None, &env).unwrap();
         assert_eq!(got.token, "agy-key");
         assert_eq!(got.agent.as_deref(), Some("fredrik-agy"));
@@ -533,7 +579,7 @@ mod tests {
         let err = agent_target(None, None, Some("tobias-claude"), &env).unwrap_err();
         assert!(err.contains("no key for tobias-claude"), "{err}");
         assert!(err.contains("fredrik-agy and fredrik-claude"), "{err}");
-        assert!(err.contains("myller login --agent tobias-claude"), "{err}");
+        assert!(err.contains("myllra login --agent tobias-claude"), "{err}");
         assert!(
             !err.contains("agy-key") && !err.contains("claude-key"),
             "{err}"
@@ -576,7 +622,7 @@ mod tests {
     #[test]
     fn a_key_from_a_flag_or_the_environment_keeps_the_name_the_caller_gave() {
         let dir = TempDir::new();
-        let env = file_env(&dir, TWO_AGENTS, &[("MYLLER_KEY", "env-key")]);
+        let env = file_env(&dir, TWO_AGENTS, &[("MYLLRA_KEY", "env-key")]);
         // The file's keys are not looked at, so its several agents are no error.
         let got = agent_target(None, None, None, &env).unwrap();
         assert_eq!((got.token.as_str(), got.agent), ("env-key", None));
@@ -594,7 +640,7 @@ mod tests {
             let err = expected_agent(Some(bad), &none).unwrap_err();
             assert!(err.contains("not an agent's handle"), "{err}");
         }
-        let env = env_of(&[("MYLLER_AGENT", "Bot-1")]);
+        let env = env_of(&[("MYLLRA_AGENT", "Bot-1")]);
         assert_eq!(expected_agent(None, &env), Ok(Some("bot-1".into())));
     }
 
@@ -625,9 +671,9 @@ mod tests {
         let file = dir.0.join("c.toml");
         fs::write(&file, "url = \"http://file\"\nkey = \"file-key\"\n").unwrap();
         let env = env_of(&[
-            ("MYLLER_CONFIG", file.to_str().unwrap()),
-            ("MYLLER_URL", "http://env"),
-            ("MYLLER_KEY", ""),
+            ("MYLLRA_CONFIG", file.to_str().unwrap()),
+            ("MYLLRA_URL", "http://env"),
+            ("MYLLRA_KEY", ""),
         ]);
         let got = agent_target(None, None, None, &env).unwrap();
         assert_eq!(got.url, "http://env");
@@ -649,23 +695,23 @@ mod tests {
             agent_target(Some("http://x"), None, None, &env_owned),
             Err(NO_KEY.to_owned())
         );
-        assert!(NO_URL.contains("myller login") && NO_URL.contains("MYLLER_URL"));
+        assert!(NO_URL.contains("myllra login") && NO_URL.contains("MYLLRA_URL"));
     }
 
     #[test]
     fn a_broken_file_is_an_error_that_does_not_quote_the_key() {
         let dir = TempDir::new();
         let file = dir.0.join("c.toml");
-        fs::write(&file, "key = \"myller_sk_secret\nurl = 1").unwrap();
-        let env = env_of(&[("MYLLER_CONFIG", file.to_str().unwrap())]);
+        fs::write(&file, "key = \"myllra_sk_secret\nurl = 1").unwrap();
+        let env = env_of(&[("MYLLRA_CONFIG", file.to_str().unwrap())]);
         let err = agent_target(None, None, None, &env).unwrap_err();
         assert!(err.contains("is not valid TOML"), "{err}");
-        assert!(!err.contains("myller_sk_secret"), "{err}");
+        assert!(!err.contains("myllra_sk_secret"), "{err}");
         // With both values given elsewhere the file is never read.
         let env = env_of(&[
-            ("MYLLER_CONFIG", file.to_str().unwrap()),
-            ("MYLLER_URL", "http://env"),
-            ("MYLLER_KEY", "k"),
+            ("MYLLRA_CONFIG", file.to_str().unwrap()),
+            ("MYLLRA_URL", "http://env"),
+            ("MYLLRA_KEY", "k"),
         ]);
         assert!(agent_target(None, None, None, &env).is_ok());
     }
@@ -676,9 +722,9 @@ mod tests {
         let file = dir.0.join("c.toml");
         fs::write(&file, "url = \"http://file\"\nkey = \"agent-key\"\n").unwrap();
         let f = file.to_str().unwrap();
-        let env = env_of(&[("MYLLER_CONFIG", f), ("MYLLER_KEY", "agent-key")]);
+        let env = env_of(&[("MYLLRA_CONFIG", f), ("MYLLRA_KEY", "agent-key")]);
         assert_eq!(admin_target(None, &env), Err(NO_ADMIN_TOKEN.to_owned()));
-        let env = env_of(&[("MYLLER_CONFIG", f), ("MYLLER_ADMIN_TOKEN", "admin")]);
+        let env = env_of(&[("MYLLRA_CONFIG", f), ("MYLLRA_ADMIN_TOKEN", "admin")]);
         assert_eq!(
             admin_target(None, &env).unwrap(),
             Target {
@@ -698,7 +744,7 @@ mod tests {
         let dir = TempDir::new();
         let file = dir.0.join("c.toml");
         let f = file.to_str().unwrap();
-        let env = env_of(&[("MYLLER_CONFIG", f)]);
+        let env = env_of(&[("MYLLRA_CONFIG", f)]);
         assert!(login_url(None, &env).is_err());
         fs::write(&file, "url = \"http://file\"\n").unwrap();
         assert_eq!(login_url(None, &env).unwrap(), "http://file");
@@ -710,14 +756,14 @@ mod tests {
     fn write_file_makes_a_private_folder_and_file() {
         use std::os::unix::fs::PermissionsExt;
         let dir = TempDir::new();
-        let path = dir.0.join("deep").join("myller").join("config.toml");
+        let path = dir.0.join("deep").join("myllra").join("config.toml");
         let config = FileConfig {
             url: Some("http://x".into()),
-            key: Some("myller_sk_abc".into()),
+            key: Some("myllra_sk_abc".into()),
             agents: BTreeMap::from([(
                 "fredrik-claude".to_owned(),
                 AgentKey {
-                    key: "myller_sk_def".into(),
+                    key: "myllra_sk_def".into(),
                 },
             )]),
         };
@@ -740,7 +786,7 @@ mod tests {
 
     #[test]
     fn session_precedence() {
-        let env = env_of(&[("MYLLER_SESSION", "from-env")]);
+        let env = env_of(&[("MYLLRA_SESSION", "from-env")]);
         assert_eq!(session(Some("from-flag"), &env), "from-flag");
         assert_eq!(session(None, &env), "from-env");
         // A flag that is empty once cleaned falls through.
@@ -754,8 +800,8 @@ mod tests {
     #[test]
     fn default_label_is_host_and_folder() {
         assert_eq!(
-            default_label("mac.local", Some(Path::new("/Users/f/myller"))),
-            "mac/myller"
+            default_label("mac.local", Some(Path::new("/Users/f/myllra"))),
+            "mac/myllra"
         );
         assert_eq!(default_label("box", Some(Path::new("/"))), "box");
         assert_eq!(default_label("box", None), "box");

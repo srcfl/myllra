@@ -12,7 +12,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
 use common::{Api, TestServer};
-use myller::api::{
+use myllra::api::{
     WEBHOOK_HUB_SIGNATURE_HEADER, WEBHOOK_ID_HEADER, WEBHOOK_SIGNATURE_512_HEADER,
     WEBHOOK_SIGNATURE_HEADER, WEBHOOK_TIMESTAMP_HEADER, WebhookDelivery, WebhookResponse,
     WebhooksResponse, Why, webhook_hub_signature, webhook_signature, webhook_signature_512,
@@ -147,7 +147,7 @@ async fn a_webhook_gets_what_wait_would_signed_with_its_secret() {
     let bot = fa.session("bot");
     let made = make(&bot, &rx.url).await;
     let secret = made.secret.clone().expect("the secret, this once");
-    assert!(secret.starts_with("myller_wh_"), "{secret}");
+    assert!(secret.starts_with("myllra_wh_"), "{secret}");
     assert_eq!(made.webhook.agent, "fredrik-a");
     assert_eq!(made.webhook.session, "bot");
     assert_eq!(made.webhook.url, rx.url);
@@ -155,7 +155,7 @@ async fn a_webhook_gets_what_wait_would_signed_with_its_secret() {
     let own = fb.say("own", "for my sessions").await;
     let got = rx.nth(1, SOON).await;
     assert!(got.signed_with(&secret));
-    assert!(!got.signed_with("myller_wh_another"));
+    assert!(!got.signed_with("myllra_wh_another"));
     assert_eq!(got.header(WEBHOOK_ID_HEADER), made.webhook.id.to_string());
     assert!(got.header("content-type").starts_with("application/json"));
     let delivery = got.delivery();
@@ -179,7 +179,7 @@ async fn a_webhook_gets_what_wait_would_signed_with_its_secret() {
         )
         .await
         .expect(201)
-        .json::<myller::api::PostResponse>()
+        .json::<myllra::api::PostResponse>()
         .message;
     let got = rx.nth(2, SOON).await.delivery();
     let ids: Vec<(i64, Vec<Why>)> = got.messages.iter().map(|m| (m.id, m.why.clone())).collect();
@@ -190,7 +190,7 @@ async fn a_webhook_gets_what_wait_would_signed_with_its_secret() {
     assert!(listed[0].last_delivered_at.is_some());
     assert_eq!(listed[0].failures, 0);
     let raw = fb.get("webhooks").await.expect(200);
-    assert!(!raw.body.to_string().contains("myller_wh_"), "{}", raw.body);
+    assert!(!raw.body.to_string().contains("myllra_wh_"), "{}", raw.body);
     assert!(list(&ta).await.webhooks.is_empty());
 }
 

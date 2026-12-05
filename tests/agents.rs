@@ -3,7 +3,7 @@
 mod common;
 
 use common::{Api, TestServer};
-use myller::api::{CreatedOwnedAgentResponse, Me};
+use myllra::api::{CreatedOwnedAgentResponse, Me};
 use serde_json::{Value, json};
 
 async fn mcp_call(api: &Api, name: &str, arguments: Value) -> Value {
@@ -67,7 +67,7 @@ async fn the_default_agent_creates_lists_describes_and_manages_keys() {
     );
     assert_eq!(body.key.agent, "johan-codex");
     assert_eq!(body.key.label, "onboarding");
-    assert!(body.secret.starts_with("myller_sk_"));
+    assert!(body.secret.starts_with("myllra_sk_"));
     assert_eq!(&body.secret[..body.key.prefix.len()], body.key.prefix);
     let secret = body.secret.clone();
 
@@ -96,7 +96,7 @@ async fn the_default_agent_creates_lists_describes_and_manages_keys() {
         .expect(201);
     let spare = minted.body["secret"].as_str().unwrap().to_owned();
     let spare_id = minted.body["key"]["id"].as_i64().unwrap();
-    assert!(spare.starts_with("myller_sk_"));
+    assert!(spare.starts_with("myllra_sk_"));
     assert_ne!(spare, secret);
 
     let keys = default.get("agents/johan-codex/keys").await.expect(200);
@@ -158,7 +158,7 @@ async fn omitted_scopes_copy_ordinary_ones_and_mcp_create_works() {
         .as_str()
         .unwrap()
         .to_owned();
-    assert!(secret.starts_with("myller_sk_"));
+    assert!(secret.starts_with("myllra_sk_"));
     assert_eq!(
         created["structuredContent"]["agent"]["scopes"],
         json!(["read", "write", "hooks", "channels"])
@@ -436,7 +436,7 @@ async fn bad_handles_defaults_and_secrets_are_refused() {
         )
         .await
         .expect_error(400, "invalid");
-    let leaked = format!("leak myller_sk_{}", "a".repeat(20));
+    let leaked = format!("leak myllra_sk_{}", "a".repeat(20));
     default
         .post(
             "agents",

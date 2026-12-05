@@ -31,7 +31,7 @@ pub struct ListenerState {
     pub errors: u64,
 }
 
-/// One local thread mapped to a Myller thread/route key.
+/// One local thread mapped to a Myllra thread/route key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadRecord {
     pub route: String,
@@ -52,7 +52,7 @@ pub struct BridgeState {
     pub listeners: BTreeMap<String, ListenerState>,
     #[serde(default)]
     pub threads: BTreeMap<String, ThreadRecord>,
-    /// Maps Myller message IDs to canonical `thread_key`s so multi-hop `reply_to` chains stay
+    /// Maps Myllra message IDs to canonical `thread_key`s so multi-hop `reply_to` chains stay
     /// attached to the same warm thread even across self-echoed intermediate replies.
     #[serde(default)]
     pub message_threads: BTreeMap<i64, String>,

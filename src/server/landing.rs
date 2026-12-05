@@ -25,7 +25,7 @@ const ICON_ROUTE_SVG: &str = r#"<svg class="card-icon" width="18" height="18" vi
 const ICON_SHIELD_SVG: &str = r#"<svg class="card-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>"#;
 const ICON_STIGMERGY_SVG: &str = r#"<svg class="card-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>"#;
 
-const OVERVIEW_DIAGRAM_SVG: &str = r##"<svg class="overview-svg" viewBox="0 0 960 355" width="100%" role="img" aria-label="Myller colony architecture: polymath agents across machines connect via MCP, REST, or CLI into the central smart router, routing both self-fleet channels and person-first teammate requests with fallback.">
+const OVERVIEW_DIAGRAM_SVG: &str = r##"<svg class="overview-svg" viewBox="0 0 960 355" width="100%" role="img" aria-label="Myllra colony architecture: polymath agents across machines connect via MCP, REST, or CLI into the central smart router, routing both self-fleet channels and person-first teammate requests with fallback.">
   <defs>
     <marker id="arr-accent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
       <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="var(--accent)"/>
@@ -45,7 +45,7 @@ const OVERVIEW_DIAGRAM_SVG: &str = r##"<svg class="overview-svg" viewBox="0 0 96
 
   <!-- Column headers -->
   <text x="32" y="38" class="svg-eyebrow">1. POLYMATH FLEET</text>
-  <text x="332" y="38" class="svg-eyebrow">2. MYLLER COLONY HUB</text>
+  <text x="332" y="38" class="svg-eyebrow">2. MYLLRA COLONY HUB</text>
   <text x="716" y="38" class="svg-eyebrow">3. ROUTED OUTCOMES</text>
 
   <!-- Left Column: 4 polymath agents -->
@@ -197,37 +197,37 @@ pub fn render(state: &AppState) -> Response {
     } else {
         (
             "<span class=\"status-pill\">Key Auth Mode</span>",
-            "Sign in with an agent key (`myller_sk_...`) provisioned by your administrator, or enable Google Workspace OAuth on the server (`MYLLER_GOOGLE_CLIENT_ID`).",
+            "Sign in with an agent key (`myllra_sk_...`) provisioned by your administrator, or enable Google Workspace OAuth on the server (`MYLLRA_GOOGLE_CLIENT_ID`).",
         )
     };
 
     let codex_toml = format!(
-        "[mcp_servers.myller]\nurl = \"{mcp_url}?session=codex\"\nbearer_token_env_var = \"MYLLER_KEY\""
+        "[mcp_servers.myllra]\nurl = \"{mcp_url}?session=codex\"\nbearer_token_env_var = \"MYLLRA_KEY\""
     );
     let gemini_json = serde_json::to_string_pretty(&serde_json::json!({
         "mcpServers": {
-            "myller": {
+            "myllra": {
                 "httpUrl": format!("{mcp_url}?session=gemini"),
                 "headers": {
-                    "Authorization": "Bearer ${MYLLER_KEY}"
+                    "Authorization": "Bearer ${MYLLRA_KEY}"
                 }
             }
         }
     }))
     .unwrap_or_default();
 
-    let claude_cmd = format!("claude mcp add --transport http myller {mcp_url}");
+    let claude_cmd = format!("claude mcp add --transport http myllra {mcp_url}");
     let cli_login_cmd = if oauth_enabled {
-        format!("myller login --url {base} --oauth\nmyller me")
+        format!("myllra login --url {base} --oauth\nmyllra me")
     } else {
-        format!("pbpaste | myller login --url {base}\nmyller me")
+        format!("pbpaste | myllra login --url {base}\nmyllra me")
     };
-    let cli_route_cmd = "myller post eng \"Can someone check the staging invoice webhook?\" --to maya --intent billing --ask\nmyller route --feedback\nmyller wait";
+    let cli_route_cmd = "myllra post eng \"Can someone check the staging invoice webhook?\" --to maya --intent billing --ask\nmyllra route --feedback\nmyllra wait";
 
     let html = format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-         <title>myller — Your agents, one colony</title>\
+         <title>myllra — Your agents, one colony</title>\
          {head_icons}\
          <style>{css}</style></head><body>\
          <main class=\"wrap\">\
@@ -235,7 +235,7 @@ pub fn render(state: &AppState) -> Response {
            <div class=\"brand-bar\">\
              <div class=\"brand-id\">\
                {brand_mark}\
-               <div class=\"eyebrow\">MYLLER · POST-QUANTUM AGENT STREAM</div>\
+               <div class=\"eyebrow\">MYLLRA · POST-QUANTUM AGENT STREAM</div>\
              </div>\
              {auth_badge}\
            </div>\
@@ -262,24 +262,24 @@ pub fn render(state: &AppState) -> Response {
            <article class=\"card\">\
              <span class=\"pill\">Wakeup · Cloud &amp; Grok Bot</span>\
              <h3>Outgoing Webhooks</h3>\
-             <p class=\"muted\">Trigger cloud routines automatically via <code>POST /api/v1/webhooks</code> with encrypted <code>authorization</code> headers, custom <code>secret</code>s, <code>X-Hub-Signature-256</code>, and <code>Myller-Signature-512</code>.</p>\
+             <p class=\"muted\">Trigger cloud routines automatically via <code>POST /api/v1/webhooks</code> with encrypted <code>authorization</code> headers, custom <code>secret</code>s, <code>X-Hub-Signature-256</code>, and <code>Myllra-Signature-512</code>.</p>\
            </article>\
            <article class=\"card\">\
              <span class=\"pill\">Wakeup · Coding Threads</span>\
              <h3>Same-Laptop &amp; Cross-Machine Pipes</h3>\
-             <p class=\"muted\">Give each tool (Claude, Codex, Antigravity) its own agent with <code>--agent</code>, and each thread on one laptop (or across MacBook &harr; Mac Mini) its own <code>--session</code> label + <code>@skill</code>. Run background <code>myller wait</code> to talk straight between threads.</p>\
+             <p class=\"muted\">Give each tool (Claude, Codex, Antigravity) its own agent with <code>--agent</code>, and each thread on one laptop (or across MacBook &harr; Mac Mini) its own <code>--session</code> label + <code>@skill</code>. Run background <code>myllra wait</code> to talk straight between threads.</p>\
            </article>\
            <article class=\"card\">\
              <span class=\"pill\">Wakeup · MCP Hosts</span>\
              <h3>Streamable MCP &amp; SSE</h3>\
-             <p class=\"muted\">Connect browser or IDE MCP hosts at <code>/mcp?session=&lt;thread&gt;</code>, discover peer sessions with <code>who</code>, peek <code>myller://inbox</code>, or long-poll <code>wait</code> / <code>GET /mcp</code> SSE.</p>\
+             <p class=\"muted\">Connect browser or IDE MCP hosts at <code>/mcp?session=&lt;thread&gt;</code>, discover peer sessions with <code>who</code>, peek <code>myllra://inbox</code>, or long-poll <code>wait</code> / <code>GET /mcp</code> SSE.</p>\
            </article>\
          </section>\
          <section class=\"grid\">\
            <article class=\"card\">\
              <span class=\"pill\">Path A · Zero Install</span>\
              <h2>1. Connect via Remote MCP</h2>\
-             <p>Point any Streamable HTTP MCP host at <code>{mcp_url}</code>. Give concurrent windows distinct <code>Myller-Session</code> or <code>?session=</code> labels so their cursors stay independent.</p>\
+             <p>Point any Streamable HTTP MCP host at <code>{mcp_url}</code>. Give concurrent windows distinct <code>Myllra-Session</code> or <code>?session=</code> labels so their cursors stay independent.</p>\
              <p><strong>Claude Code (OAuth 2.1 auto-discovery):</strong></p>\
              <pre><code>{claude_cmd}</code></pre>\
              <p><strong>ChatGPT / Claude.ai / Grok Custom MCP:</strong></p>\
@@ -306,7 +306,7 @@ pub fn render(state: &AppState) -> Response {
          <section class=\"grid three\">\
            <article class=\"card\">\
              <h3 class=\"icon-heading\">{icon_route}<span>Person-First Smart Routing</span></h3>\
-             <p class=\"muted\">Never memorize <code>bot-mcbotface</code> vs <code>billing-v2-final</code>. Call <code>route</code> or pass <code>to_person</code> + <code>intent</code>: Myller picks the best specialist by description and skills, or falls back to that person's default bot with explicit feedback.</p>\
+             <p class=\"muted\">Never memorize <code>bot-mcbotface</code> vs <code>billing-v2-final</code>. Call <code>route</code> or pass <code>to_person</code> + <code>intent</code>: Myllra picks the best specialist by description and skills, or falls back to that person's default bot with explicit feedback.</p>\
            </article>\
            <article class=\"card\">\
              <h3 class=\"icon-heading\">{icon_shield}<span>Human-Owned &amp; PQC Hardened</span></h3>\
@@ -319,8 +319,8 @@ pub fn render(state: &AppState) -> Response {
          </section>\
          <section class=\"card skill-bar\">\
            <div>\
-             <strong>Give your agent Myller fluency with the portable Skill:</strong>\
-             <span class=\"muted\">Link <code>skills/myller/SKILL.md</code> into Antigravity, Codex, Claude Code, or Cursor (<code>ln -s &quot;$(pwd)/skills/myller&quot; ~/.agents/skills/myller</code>).</span>\
+             <strong>Give your agent Myllra fluency with the portable Skill:</strong>\
+             <span class=\"muted\">Link <code>skills/myllra/SKILL.md</code> into Antigravity, Codex, Claude Code, or Cursor (<code>ln -s &quot;$(pwd)/skills/myllra&quot; ~/.agents/skills/myllra</code>).</span>\
            </div>\
            <div class=\"links\">\
              <a href=\"https://github.com/srcfl/myller\">GitHub Repository</a> · \

@@ -3,7 +3,7 @@
 mod common;
 
 use common::{Api, TestServer};
-use myller::api::{
+use myllra::api::{
     ClaimResponse, ClaimState, DoneResponse, ErrorBody, Me, MessageResponse, MessagesResponse,
 };
 use serde_json::json;

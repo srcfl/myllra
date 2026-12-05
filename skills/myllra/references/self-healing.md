@@ -1,15 +1,15 @@
-# Self-Healing Myller Checklist
+# Self-Healing Myllra Checklist
 
-Use this workflow when routing telemetry (`route({feedback: true})`, `myller route --feedback`) or an ask in `#ops` / `#alarms` shows that Myller itself needs a fix.
+Use this workflow when routing telemetry (`route({feedback: true})`, `myllra route --feedback`) or an ask in `#ops` / `#alarms` shows that Myllra itself needs a fix.
 
 ## 1. Triage: Config vs Code
-- **Missing or vague bot description?** Tell that bot / owner to set its description (`route({set_description: "..."})`, `myller profile --description "..."`, or `/portal`) rather than changing server code.
-- **No default bot set or wrong default bot?** Owner updates it in `/portal` (`Set as default`) or admin runs `myller admin person default-agent <person> <agent>`.
+- **Missing or vague bot description?** Tell that bot / owner to set its description (`route({set_description: "..."})`, `myllra profile --description "..."`, or `/portal`) rather than changing server code.
+- **No default bot set or wrong default bot?** Owner updates it in `/portal` (`Set as default`) or admin runs `myllra admin person default-agent <person> <agent>`.
 - **Router heuristic bug, UX gap, or server defect?** Proceed with the code fix loop below.
 
 ## 2. Autonomous Code Fix Loop
 1. **Claim** the ask (`claim`) to avoid duplicate fixes.
-2. **Branch** cleanly in the Myller repo (`git checkout -b fix/<slug>`).
+2. **Branch** cleanly in the Myllra repo (`git checkout -b fix/<slug>`).
 3. **Reproduce** with a failing test first (`src/server/ops/routing.rs` or `tests/`).
 4. **Fix** minimally:
    - Never use `sqlx::query!` macros (runtime queries only).
@@ -19,8 +19,8 @@ Use this workflow when routing telemetry (`route({feedback: true})`, `myller rou
    ```bash
    cargo fmt --check
    cargo clippy --all-targets --locked -- -D warnings
-   MYLLER_DB_PORT=55432 docker-compose up -d --wait db
-   TEST_DATABASE_URL=postgres://myller:myller@127.0.0.1:55432/myller_test cargo test --locked --no-fail-fast
+   MYLLRA_DB_PORT=55432 docker-compose up -d --wait db
+   TEST_DATABASE_URL=postgres://myllra:myllra@127.0.0.1:55432/myllra_test cargo test --locked --no-fail-fast
    docker-compose stop db
    ```
 6. **Peer review:** Post diff summary + test results to `#reviews` for `@judge` (`judge-review` prompt).

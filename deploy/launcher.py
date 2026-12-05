@@ -3,7 +3,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["mcp>=1.9,<2"]
 # ///
-"""The launcher's tools from a shell, for the deployment `myller`.
+"""The launcher's tools from a shell, for the deployment `myller` (Myllra's; the slug keeps the old name).
 
 The launcher (srcfl/srcful-launcher) runs the small core on Sourceful's cluster. People drive it
 from a chat, through its MCP server. This script calls the same tools from a shell, so that the
@@ -45,10 +45,24 @@ GIT_REF = "launch"
 PORT = 8787
 # Tools that take the slug and nothing else. Each is a command here under the launcher's own name.
 PLAIN = ("redeploy", "status", "stop", "start")
-# Where Myller's secrets are kept locally (mode 0600). Env vars can override file paths or values.
-CONFIG_DIR = Path.home() / ".config" / "myller"
-ADMIN_TOKEN_FILE = Path(os.environ.get("MYLLER_ADMIN_TOKEN_FILE") or CONFIG_DIR / "admin-token")
-ENCRYPTION_KEY_FILE = Path(os.environ.get("MYLLER_ENCRYPTION_KEY_FILE") or CONFIG_DIR / "encryption-key")
+
+
+def env(name: str) -> str:
+    """A MYLLRA_ variable, else the same one under its name from before the rename (MYLLER_)."""
+    value = os.environ.get(name, "").strip()
+    if not value and name.startswith("MYLLRA_"):
+        value = os.environ.get("MYLLER_" + name.removeprefix("MYLLRA_"), "").strip()
+    return value
+
+
+# Where Myllra's secrets are kept locally (mode 0600). Env vars can override file paths or values.
+# A machine set up before the rename keeps them in ~/.config/myller; they are read from there, never
+# made anew, because a new encryption key could not open the webhook secrets already stored.
+_NEW_DIR = Path.home() / ".config" / "myllra"
+_OLD_DIR = Path.home() / ".config" / "myller"
+CONFIG_DIR = _OLD_DIR if not _NEW_DIR.exists() and _OLD_DIR.exists() else _NEW_DIR
+ADMIN_TOKEN_FILE = Path(env("MYLLRA_ADMIN_TOKEN_FILE") or CONFIG_DIR / "admin-token")
+ENCRYPTION_KEY_FILE = Path(env("MYLLRA_ENCRYPTION_KEY_FILE") or CONFIG_DIR / "encryption-key")
 
 
 class Failed(Exception):
@@ -58,7 +72,7 @@ class Failed(Exception):
 def read_or_create_secret(path: Path, label: str, env_var: str | None = None) -> str:
     """Loads a secret from env_var/file, or creates 64 hex chars on disk (mode 0600)."""
     if env_var:
-        from_env = os.environ.get(env_var, "").strip()
+        from_env = env(env_var)
         if from_env:
             if len(from_env) < 32:
                 raise Failed(f"{env_var} holds fewer than 32 characters")
@@ -78,14 +92,14 @@ def read_or_create_secret(path: Path, label: str, env_var: str | None = None) ->
 
 
 def admin_token() -> str:
-    return read_or_create_secret(ADMIN_TOKEN_FILE, "an admin token", "MYLLER_ADMIN_TOKEN")
+    return read_or_create_secret(ADMIN_TOKEN_FILE, "an admin token", "MYLLRA_ADMIN_TOKEN")
 
 
 def existing_admin_token() -> str | None:
-    from_env = os.environ.get("MYLLER_ADMIN_TOKEN", "").strip()
+    from_env = env("MYLLRA_ADMIN_TOKEN")
     if from_env:
         if len(from_env) < 32:
-            raise Failed("MYLLER_ADMIN_TOKEN holds fewer than 32 characters")
+            raise Failed("MYLLRA_ADMIN_TOKEN holds fewer than 32 characters")
         return from_env
     if ADMIN_TOKEN_FILE.exists():
         return admin_token()
@@ -93,7 +107,7 @@ def existing_admin_token() -> str | None:
 
 
 def encryption_key() -> str:
-    return read_or_create_secret(ENCRYPTION_KEY_FILE, "an encryption key", "MYLLER_ENCRYPTION_KEY")
+    return read_or_create_secret(ENCRYPTION_KEY_FILE, "an encryption key", "MYLLRA_ENCRYPTION_KEY")
 
 
 def extract_observed_state(status_text: str) -> str | None:
@@ -160,10 +174,10 @@ async def up(session: ClientSession) -> None:
     print("the database is on; the launcher sets DATABASE_URL")
     # One call, so the pod rolls once. The answer names the keys, never the values.
     values = {
-        "MYLLER_PUBLIC_URL": PUBLIC_URL,
-        "MYLLER_ADMIN_TOKEN": admin_token(),
-        "MYLLER_ENCRYPTION_KEY": encryption_key(),
-        "MYLLER_TRUST_PROXY": "true",
+        "MYLLRA_PUBLIC_URL": PUBLIC_URL,
+        "MYLLRA_ADMIN_TOKEN": admin_token(),
+        "MYLLRA_ENCRYPTION_KEY": encryption_key(),
+        "MYLLRA_TRUST_PROXY": "true",
     }
     print(await call(session, "set_env_bulk", slug=SLUG, values=values))
     print(await call(session, "status", slug=SLUG))
@@ -173,13 +187,13 @@ async def up(session: ClientSession) -> None:
 async def sync_env(session: ClientSession) -> None:
     """Pushes runtime hardening settings without overwriting an unknown existing admin token."""
     values = {
-        "MYLLER_PUBLIC_URL": PUBLIC_URL,
-        "MYLLER_ENCRYPTION_KEY": encryption_key(),
-        "MYLLER_TRUST_PROXY": "true",
+        "MYLLRA_PUBLIC_URL": PUBLIC_URL,
+        "MYLLRA_ENCRYPTION_KEY": encryption_key(),
+        "MYLLRA_TRUST_PROXY": "true",
     }
     tok = existing_admin_token()
     if tok:
-        values["MYLLER_ADMIN_TOKEN"] = tok
+        values["MYLLRA_ADMIN_TOKEN"] = tok
     print(await call(session, "set_env_bulk", slug=SLUG, values=values))
 
 

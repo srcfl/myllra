@@ -161,7 +161,7 @@ mod tests {
                 "prompts": { "listChanged": false },
             })
         );
-        assert_eq!(got["serverInfo"]["name"], json!("myller"));
+        assert_eq!(got["serverInfo"]["name"], json!("myllra"));
         assert_eq!(
             got["serverInfo"]["version"],
             json!(env!("CARGO_PKG_VERSION"))

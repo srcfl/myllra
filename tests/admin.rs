@@ -3,7 +3,7 @@
 mod common;
 
 use common::TestServer;
-use myller::api::{
+use myllra::api::{
     ChannelKind, ChannelsResponse, KeyResponse, KeysResponse, MessageResponse, MessagesResponse,
     PersonResponse, Who,
 };
@@ -150,8 +150,8 @@ async fn keys_are_made_listed_and_revoked() {
         .expect(201)
         .json();
     let secret = made.secret.clone().unwrap();
-    assert!(secret.starts_with("myller_sk_"));
-    assert_eq!(secret.len(), "myller_sk_".len() + 43);
+    assert!(secret.starts_with("myllra_sk_"));
+    assert_eq!(secret.len(), "myllra_sk_".len() + 43);
     assert_eq!(made.key.prefix, secret[..14]);
     assert_eq!(made.key.label, "laptop");
     assert_eq!(made.key.agent, "fredrik-a");
@@ -429,11 +429,11 @@ async fn scopes_key_expiry_restricted_channels_audit_metrics_and_security_header
     assert_eq!(metrics_resp.status().as_u16(), 200);
     let metrics_text = metrics_resp.text().await.unwrap();
     assert!(
-        metrics_text.contains("myller_requests_total "),
+        metrics_text.contains("myllra_requests_total "),
         "{metrics_text}"
     );
     assert!(
-        metrics_text.contains("myller_active_waiters "),
+        metrics_text.contains("myllra_active_waiters "),
         "{metrics_text}"
     );
 }

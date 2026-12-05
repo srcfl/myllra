@@ -77,7 +77,7 @@ impl Machine {
     fn new(os: &str, arch: &str, tags: &[&str]) -> Machine {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let root = std::env::temp_dir().join(format!(
-            "myller-install-{}-{}",
+            "myllra-install-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -116,13 +116,21 @@ impl Machine {
     /// The release `v<version>`: four files that each print their version and target, plus
     /// `SHA256SUMS` and `SHA512SUMS`.
     fn release(&self, version: &str) {
+        self.release_named(version, "myllra");
+    }
+
+    /// Like [`Machine::release`], with the files named `<name>-<version>-<target>`: releases from
+    /// before the rename call them `myller-`.
+    fn release_named(&self, version: &str, name: &str) {
+        let program = name;
         let dir = self.root.join("releases").join(format!("v{version}"));
+        let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let mut sums256 = String::new();
         let mut sums512 = String::new();
         for target in TARGETS {
-            let name = format!("myller-{version}-{target}");
-            let text = format!("#!/bin/sh\necho \"myller {version}\"\n# {target}\n");
+            let name = format!("{program}-{version}-{target}");
+            let text = format!("#!/bin/sh\necho \"{program} {version}\"\n# {target}\n");
             fs::write(dir.join(&name), &text).unwrap();
             let sum256: String = Sha256::digest(text.as_bytes())
                 .iter()
@@ -144,7 +152,7 @@ impl Machine {
     }
 
     fn installed(&self) -> PathBuf {
-        self.home().join(".local/bin/myller")
+        self.home().join(".local/bin/myllra")
     }
 
     fn calls(&self) -> String {
@@ -236,7 +244,7 @@ fn the_newest_release_is_installed() {
     let machine = Machine::new("Linux", "x86_64", &["v0.3.0", "v0.2.0"]);
     let run = machine.install(&[]).ok();
     assert!(
-        run.stdout().starts_with("Installed myller 0.3.0 at ")
+        run.stdout().starts_with("Installed myllra 0.3.0 at ")
             && run.stdout().contains("from the release v0.3.0."),
         "{}",
         run.stdout()
@@ -251,12 +259,12 @@ fn the_newest_release_is_installed() {
 }
 
 #[test]
-fn myller_version_picks_a_release_with_or_without_the_v() {
+fn myllra_version_picks_a_release_with_or_without_the_v() {
     for version in ["0.2.0", "v0.2.0"] {
         let machine = Machine::new("Darwin", "arm64", &["v0.3.0", "v0.2.0"]);
-        let run = machine.install(&[("MYLLER_VERSION", version)]).ok();
+        let run = machine.install(&[("MYLLRA_VERSION", version)]).ok();
         assert!(
-            run.stdout().starts_with("Installed myller 0.2.0 at "),
+            run.stdout().starts_with("Installed myllra 0.2.0 at "),
             "{}",
             run.stdout()
         );
@@ -269,14 +277,59 @@ fn myller_version_picks_a_release_with_or_without_the_v() {
 }
 
 #[test]
-fn myller_install_dir_picks_the_folder() {
+fn myllra_install_dir_picks_the_folder() {
     let machine = Machine::new("Darwin", "arm64", &["v0.3.0"]);
     let dir = machine.root.join("elsewhere/bin");
     machine
-        .install(&[("MYLLER_INSTALL_DIR", dir.to_str().unwrap())])
+        .install(&[("MYLLRA_INSTALL_DIR", dir.to_str().unwrap())])
         .ok();
-    assert!(dir.join("myller").is_file());
+    assert!(dir.join("myllra").is_file());
     assert!(!machine.installed().exists());
+}
+
+#[test]
+fn the_old_name_links_to_the_new_file() {
+    let machine = Machine::new("Linux", "x86_64", &["v0.4.0"]);
+    let old = machine.home().join(".local/bin/myller");
+    fs::create_dir_all(old.parent().unwrap()).unwrap();
+    fs::write(&old, "#!/bin/sh\necho \"myller 0.3.1\"\n").unwrap();
+    machine.install(&[]).ok();
+    assert_eq!(fs::read_link(&old).unwrap(), PathBuf::from("myllra"));
+    let said = Command::new(&old).arg("--version").output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&said.stdout), "myllra 0.4.0\n");
+}
+
+#[test]
+fn myller_update_from_before_the_rename_still_installs() {
+    // `myller update` in v0.3.x sets MYLLER_INSTALL_DIR and MYLLER_VERSION.
+    let machine = Machine::new("Darwin", "arm64", &["v0.4.0", "v0.3.1"]);
+    let dir = machine.root.join("old/bin");
+    let run = machine
+        .install(&[
+            ("MYLLER_INSTALL_DIR", dir.to_str().unwrap()),
+            ("MYLLER_VERSION", "0.4.0"),
+        ])
+        .ok();
+    assert!(dir.join("myllra").is_file(), "{}", run.stdout());
+    assert!(dir.join("myller").exists());
+    assert!(
+        run.stdout().starts_with("Installed myllra 0.4.0 at "),
+        "{}",
+        run.stdout()
+    );
+}
+
+#[test]
+fn a_release_from_before_the_rename_still_installs() {
+    let machine = Machine::new("Linux", "aarch64", &["v0.3.1"]);
+    machine.release_named("0.3.1", "myller");
+    let run = machine.install(&[]).ok();
+    assert!(
+        run.stdout().starts_with("Installed myller 0.3.1 at "),
+        "{}",
+        run.stdout()
+    );
+    assert!(machine.installed().is_file());
 }
 
 #[test]
@@ -284,12 +337,12 @@ fn a_file_with_the_wrong_sum_is_not_installed() {
     let machine = Machine::new("Linux", "aarch64", &["v0.3.0"]);
     let file = machine
         .root
-        .join("releases/v0.3.0/myller-0.3.0-aarch64-unknown-linux-musl");
+        .join("releases/v0.3.0/myllra-0.3.0-aarch64-unknown-linux-musl");
     fs::write(&file, "#!/bin/sh\necho tampered\n").unwrap();
     let run = machine.install(&[]);
     assert_eq!(
         run.failure(),
-        "myller-0.3.0-aarch64-unknown-linux-musl does not have the SHA-256 sum that SHA256SUMS \
+        "myllra-0.3.0-aarch64-unknown-linux-musl does not have the SHA-256 sum that SHA256SUMS \
          gives it; nothing was installed"
     );
     assert!(!machine.installed().exists());
@@ -310,7 +363,7 @@ fn it_says_so_when_there_is_no_release_yet() {
     let run = machine.install(&[]);
     assert_eq!(
         run.failure(),
-        "srcfl/myller has no release of this myller yet (no tag v*)"
+        "srcfl/myller has no release of this myllra yet (no tag v*)"
     );
 }
 
@@ -321,14 +374,14 @@ fn it_says_so_when_there_is_no_file_for_the_machine() {
         machine
             .install(&[])
             .failure()
-            .starts_with("there is no myller for FreeBSD;")
+            .starts_with("there is no myllra for FreeBSD;")
     );
     let machine = Machine::new("Linux", "riscv64", &["v0.3.0"]);
     assert!(
         machine
             .install(&[])
             .failure()
-            .starts_with("there is no myller for riscv64;")
+            .starts_with("there is no myllra for riscv64;")
     );
     assert_eq!(
         machine.calls(),
@@ -343,16 +396,16 @@ fn it_says_how_to_sign_in_until_there_is_a_config_file() {
     let run = machine.install(&[]).ok();
     assert!(
         run.stdout()
-            .contains("pbpaste | myller login --url https://myller.launch.sourceful.dev"),
+            .contains("pbpaste | myllra login --url https://myller.launch.sourceful.dev"),
         "{}",
         run.stdout()
     );
 
-    let config = machine.home().join(".config/myller/config.toml");
+    let config = machine.home().join(".config/myllra/config.toml");
     fs::create_dir_all(config.parent().unwrap()).unwrap();
     fs::write(&config, "url = \"https://myller.launch.sourceful.dev\"\n").unwrap();
     let run = machine.install(&[]).ok();
-    assert!(!run.stdout().contains("myller login"), "{}", run.stdout());
+    assert!(!run.stdout().contains("myllra login"), "{}", run.stdout());
 }
 
 #[test]
@@ -372,15 +425,15 @@ fn it_says_when_the_folder_is_not_on_the_path() {
     );
     let run = machine.install(&[("PATH", &path)]).ok();
     assert!(!run.stdout().contains("PATH"), "{}", run.stdout());
-    assert!(!run.stdout().contains("another myller"), "{}", run.stdout());
+    assert!(!run.stdout().contains("another myllra"), "{}", run.stdout());
 }
 
 #[test]
-fn it_says_when_another_myller_comes_first() {
+fn it_says_when_another_myllra_comes_first() {
     let machine = Machine::new("Darwin", "arm64", &["v0.3.0"]);
     machine.program(
-        "cargo/bin/myller",
-        "#!/bin/sh\n[ \"$1\" = --version ] && echo \"myller 0.1.0\"\n",
+        "cargo/bin/myllra",
+        "#!/bin/sh\n[ \"$1\" = --version ] && echo \"myllra 0.1.0\"\n",
     );
     let cargo = machine.root.join("cargo/bin");
     let path = format!("{}:{}", cargo.display(), machine.path);
@@ -388,20 +441,20 @@ fn it_says_when_another_myller_comes_first() {
     let out = run.stdout();
     assert!(
         out.contains(&format!(
-            "another myller first: {}/myller\n",
+            "another myllra first: {}/myllra\n",
             cargo.display()
         )),
         "{out}"
     );
-    assert!(out.contains("cargo uninstall myller"), "{out}");
+    assert!(out.contains("cargo uninstall myllra"), "{out}");
 }
 
 #[test]
 fn the_readme_the_script_and_the_mcp_instructions_give_the_same_line() {
-    let line = myller::server::mcp::INSTALL_LINE;
+    let line = myllra::server::mcp::INSTALL_LINE;
     assert!(include_str!("../README.md").contains(line));
     assert!(include_str!("../install.sh").contains(line));
-    assert!(myller::server::mcp::INSTRUCTIONS.contains(&format!("`{line}`")));
+    assert!(myllra::server::mcp::INSTRUCTIONS.contains(&format!("`{line}`")));
 }
 
 #[test]
@@ -409,7 +462,7 @@ fn sha512_tamper_and_attestation_failures_abort_install() {
     let machine = Machine::new("Linux", "x86_64", &["v0.3.0"]);
     fs::write(
         machine.root.join("releases/v0.3.0/SHA512SUMS"),
-        "0000  myller-0.3.0-x86_64-unknown-linux-musl\n",
+        "0000  myllra-0.3.0-x86_64-unknown-linux-musl\n",
     )
     .unwrap();
     let run = machine.install(&[]);
@@ -431,7 +484,7 @@ fn sha512_tamper_and_attestation_failures_abort_install() {
     assert!(!machine.installed().exists());
 
     machine
-        .install(&[("ATTESTATION_FAIL", "1"), ("MYLLER_SKIP_ATTESTATION", "1")])
+        .install(&[("ATTESTATION_FAIL", "1"), ("MYLLRA_SKIP_ATTESTATION", "1")])
         .ok();
     assert!(machine.installed().is_file());
 }
@@ -459,7 +512,7 @@ fn missing_attestation_warns_by_default_and_fails_when_required() {
     let strict = Machine::new("Linux", "x86_64", &["v0.3.0"]);
     let run = strict.install(&[
         ("ATTESTATION_UNAVAILABLE", "1"),
-        ("MYLLER_REQUIRE_ATTESTATION", "1"),
+        ("MYLLRA_REQUIRE_ATTESTATION", "1"),
     ]);
     assert!(
         run.failure()

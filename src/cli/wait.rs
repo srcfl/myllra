@@ -1,4 +1,4 @@
-//! `myller wait`: long-poll until messages come, print them, then ack. `myller listen`: the same,
+//! `myllra wait`: long-poll until messages come, print them, then ack. `myllra listen`: the same,
 //! again and again.
 //!
 //! The order matters. The messages are written and flushed to standard output before the ack, so
@@ -44,7 +44,7 @@ pub(crate) async fn run(global: &Global, env: Env<'_>, args: &WaitArgs) -> Resul
                         tokio::time::sleep_until(d).await;
                         // Still exit 2, but say why nothing came: the server was not there.
                         note(&format!(
-                            "myller: gave up waiting; the last try failed: {}",
+                            "myllra: gave up waiting; the last try failed: {}",
                             render::clean_line(&err.to_string())
                         ));
                         return Ok(Outcome::TimedOut);
@@ -66,7 +66,7 @@ pub(crate) async fn run(global: &Global, env: Env<'_>, args: &WaitArgs) -> Resul
     }
 }
 
-/// `myller listen`: streams messages over Server-Sent Events (`GET /api/v1/stream`), prints
+/// `myllra listen`: streams messages over Server-Sent Events (`GET /api/v1/stream`), prints
 /// each message, and acks it, reconnecting with `Last-Event-ID` if the connection drops.
 pub(crate) async fn listen(global: &Global, env: Env<'_>) -> Result<Outcome> {
     let client = agent_client(global, env)?;
@@ -77,7 +77,7 @@ pub(crate) async fn listen(global: &Global, env: Env<'_>) -> Result<Outcome> {
             Ok(resp) => resp,
             Err(err) if err.is_transient() => {
                 note(&format!(
-                    "myller: trying again in {} s: {}",
+                    "myllra: trying again in {} s: {}",
                     pause.as_secs(),
                     render::clean_line(&err.to_string())
                 ));
@@ -95,7 +95,7 @@ pub(crate) async fn listen(global: &Global, env: Env<'_>) -> Result<Outcome> {
                 Ok(b) => b,
                 Err(err) => {
                     note(&format!(
-                        "myller: stream closed, reconnecting: {}",
+                        "myllra: stream closed, reconnecting: {}",
                         render::clean_line(&err.to_string())
                     ));
                     break;

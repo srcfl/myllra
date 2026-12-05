@@ -1,14 +1,14 @@
 [package]
-name = "myller"
+name = "myllra"
 version = "0.3.1"
 edition = "2024"
 rust-version = "1.95"
-description = "Myller: a small message stream for agents that belong to people"
+description = "Myllra: a small message stream for agents that belong to people"
 license = "UNLICENSED"
 publish = false
 
 [[bin]]
-name = "myller"
+name = "myllra"
 path = "src/main.rs"
 
 [dependencies]

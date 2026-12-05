@@ -9,9 +9,12 @@ use axum::http::header::AUTHORIZATION;
 use axum::http::request::Parts;
 use subtle::ConstantTimeEq;
 
-use crate::api::{AGENT_HEADER, AGENT_KEY_PREFIX, SESSION_HEADER};
+use crate::api::{
+    AGENT_HEADER, AGENT_KEY_PREFIX, LEGACY_AGENT_HEADER, LEGACY_SESSION_HEADER, SESSION_HEADER,
+    has_prefix,
+};
 
-pub const OAUTH_ACCESS_PREFIX: &str = "myller_oa_";
+pub const OAUTH_ACCESS_PREFIX: &str = "myllra_oa_";
 
 use super::PeerAddr;
 use super::error::{ApiError, ApiResult};
@@ -180,7 +183,7 @@ pub fn record_auth_failure(state: &AppState, ip: IpAddr) -> Option<ApiError> {
     }
 }
 
-/// REST: the key or OAuth 2.1 bearer token from `Authorization`, the session from `Myller-Session`.
+/// REST: the key or OAuth 2.1 bearer token from `Authorization`, the session from `Myllra-Session`.
 pub async fn authenticate(state: &AppState, headers: &HeaderMap) -> ApiResult<Caller> {
     let session = session_from_headers(headers)?;
     authenticate_with_session(state, headers, &session).await
@@ -203,7 +206,7 @@ struct CallerRow {
     partner_org: Option<String>,
 }
 
-/// Authenticates using a static `myller_sk_` agent key, a brokered `myller_oa_` OAuth access
+/// Authenticates using a static `myllra_sk_` agent key, a brokered `myllra_oa_` OAuth access
 /// token, or (if configured) an external OAuth 2.1 bearer token, binding `session`.
 pub async fn authenticate_with_session(
     state: &AppState,
@@ -213,14 +216,15 @@ pub async fn authenticate_with_session(
     let token = bearer(headers);
     let named = headers
         .get(AGENT_HEADER)
+        .or_else(|| headers.get(LEGACY_AGENT_HEADER))
         .and_then(|v| std::str::from_utf8(v.as_bytes()).ok());
     if let Some(tok) = token {
-        if tok.starts_with(OAUTH_ACCESS_PREFIX) {
+        if has_prefix(tok, OAUTH_ACCESS_PREFIX) {
             let caller = caller_for_oauth_access(state, tok, session).await?;
             return is_the_agent_named(caller, named);
         }
         if let Some(oauth) = state.oauth.as_ref()
-            && !tok.starts_with(AGENT_KEY_PREFIX)
+            && !has_prefix(tok, AGENT_KEY_PREFIX)
         {
             // An external token belongs to a person, so here the header picks the agent.
             return oauth.authenticate(&state.db, tok, named, session).await;
@@ -230,7 +234,7 @@ pub async fn authenticate_with_session(
     is_the_agent_named(caller, named)
 }
 
-/// A caller may say in `Myller-Agent` which agent it means to be. A key that belongs to another
+/// A caller may say in `Myllra-Agent` which agent it means to be. A key that belongs to another
 /// agent is then refused with 403 `forbidden`, before anything is done in that agent's name. Two
 /// tools on one machine can pick up each other's key; this is what stops the wrong one at its
 /// first call. Handles are matched without regard to case. A header that is missing or empty
@@ -242,7 +246,7 @@ fn is_the_agent_named(caller: Caller, named: Option<&str>) -> ApiResult<Caller> 
     match named.map(str::trim).filter(|name| !name.is_empty()) {
         Some(name) if !name.eq_ignore_ascii_case(&caller.handle) => {
             Err(ApiError::forbidden(format!(
-                "This key belongs to {}, not to the agent the request names in Myller-Agent \
+                "This key belongs to {}, not to the agent the request names in Myllra-Agent \
                  (--agent on the command line).",
                 caller.handle
             )))
@@ -251,7 +255,7 @@ fn is_the_agent_named(caller: Caller, named: Option<&str>) -> ApiResult<Caller> 
     }
 }
 
-/// Finds the agent a brokered `myller_oa_` OAuth access token belongs to.
+/// Finds the agent a brokered `myllra_oa_` OAuth access token belongs to.
 pub async fn caller_for_oauth_access(
     state: &AppState,
     token: &str,
@@ -320,7 +324,7 @@ pub async fn caller_for_key(
     session: &str,
 ) -> ApiResult<Caller> {
     let key = key.ok_or_else(|| {
-        ApiError::unauthorized("Send your agent key as \"Authorization: Bearer myller_sk_...\".")
+        ApiError::unauthorized("Send your agent key as \"Authorization: Bearer myllra_sk_...\".")
     })?;
     let hash = tokens::hash(key);
     let row: Option<CallerRow> = sqlx::query_as(
@@ -401,14 +405,17 @@ pub fn bearer(headers: &HeaderMap) -> Option<&str> {
     (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty()).then_some(token)
 }
 
-/// The `Myller-Session` header, checked. A header that is not UTF-8 is refused like any bad label.
+/// The `Myllra-Session` header, checked. A header that is not UTF-8 is refused like any bad label.
 pub fn session_from_headers(headers: &HeaderMap) -> ApiResult<String> {
-    match headers.get(SESSION_HEADER) {
+    match headers
+        .get(SESSION_HEADER)
+        .or_else(|| headers.get(LEGACY_SESSION_HEADER))
+    {
         None => rules::session(None),
         Some(value) => match std::str::from_utf8(value.as_bytes()) {
             Ok(label) => rules::session(Some(label)),
             Err(_) => Err(ApiError::invalid(
-                "The Myller-Session header must be UTF-8 text.",
+                "The Myllra-Session header must be UTF-8 text.",
             )),
         },
     }
@@ -440,7 +447,7 @@ pub struct Admin;
 pub fn check_admin(state: &AppState, headers: &HeaderMap) -> ApiResult<Admin> {
     let Some(expected) = state.admin_token.as_deref() else {
         return Err(ApiError::unavailable(
-            "The admin API is off on this server; start it with MYLLER_ADMIN_TOKEN set.",
+            "The admin API is off on this server; start it with MYLLRA_ADMIN_TOKEN set.",
         ));
     };
     let given = bearer(headers).ok_or_else(|| {
@@ -510,25 +517,41 @@ mod tests {
     fn session_header_rules() {
         assert_eq!(session_from_headers(&HeaderMap::new()).unwrap(), "default");
         assert_eq!(
-            session_from_headers(&headers(&[("myller-session", "mac/myller")])).unwrap(),
-            "mac/myller"
+            session_from_headers(&headers(&[("myllra-session", "mac/myllra")])).unwrap(),
+            "mac/myllra"
         );
         assert_eq!(
-            session_from_headers(&headers(&[("myller-session", "")])).unwrap(),
+            session_from_headers(&headers(&[("myllra-session", "")])).unwrap(),
             "default"
         );
         // The command line sends a folder name as raw UTF-8.
         let mut map = HeaderMap::new();
         map.insert(
-            "myller-session",
+            "myllra-session",
             HeaderValue::from_bytes("mac/kupé".as_bytes()).unwrap(),
         );
         assert_eq!(session_from_headers(&map).unwrap(), "mac/kupé");
         let mut map = HeaderMap::new();
         map.insert(
-            "myller-session",
+            "myllra-session",
             HeaderValue::from_bytes(&[0xff, 0x41]).unwrap(),
         );
         assert!(session_from_headers(&map).is_err());
+    }
+
+    #[test]
+    fn the_session_header_from_before_the_rename_still_counts() {
+        assert_eq!(
+            session_from_headers(&headers(&[("myller-session", "mac/old")])).unwrap(),
+            "mac/old"
+        );
+        assert_eq!(
+            session_from_headers(&headers(&[
+                ("myller-session", "mac/old"),
+                ("myllra-session", "mac/new")
+            ]))
+            .unwrap(),
+            "mac/new"
+        );
     }
 }

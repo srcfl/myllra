@@ -1,4 +1,4 @@
-//! A typed client for Myller's REST API, one method per route. This is the only place in the
+//! A typed client for Myllra's REST API, one method per route. This is the only place in the
 //! command line that knows the paths.
 //!
 //! Every method returns the parsed answer together with the body as it came, so `--json` can
@@ -29,8 +29,8 @@ use crate::api::{
 };
 use crate::cli::render;
 
-/// `myller/<version>`, sent as `User-Agent` on every request.
-pub const USER_AGENT_VALUE: &str = concat!("myller/", env!("CARGO_PKG_VERSION"));
+/// `myllra/<version>`, sent as `User-Agent` on every request.
+pub const USER_AGENT_VALUE: &str = concat!("myllra/", env!("CARGO_PKG_VERSION"));
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -57,7 +57,7 @@ pub enum Error {
         status: StatusCode,
         error: Box<ErrorDetail>,
     },
-    /// The server answered with a status and a body that is not Myller's, such as a proxy's page.
+    /// The server answered with a status and a body that is not Myllra's, such as a proxy's page.
     Status(StatusCode),
     /// A success whose body this client could not read, most likely because the server is newer.
     /// `json` holds the body when it is at least JSON, so `--json` can still print it.
@@ -96,7 +96,7 @@ impl Error {
     }
 }
 
-/// One line, without the `myller: ` that the caller puts in front.
+/// One line, without the `myllra: ` that the caller puts in front.
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -156,7 +156,7 @@ impl fmt::Display for Error {
                 status, problem, ..
             } => write!(
                 f,
-                "the server answered {} with a body this client cannot read; is myller older than the server? {}",
+                "the server answered {} with a body this client cannot read; is myllra older than the server? {}",
                 status_text(*status),
                 render::clean_line(problem)
             ),
@@ -190,7 +190,7 @@ pub struct Client {
     base: Url,
     auth: HeaderValue,
     session: HeaderValue,
-    /// The agent the token should belong to, sent as `Myller-Agent` when the client knows.
+    /// The agent the token should belong to, sent as `Myllra-Agent` when the client knows.
     agent: Option<HeaderValue>,
 }
 
@@ -723,11 +723,12 @@ async fn send(request: RequestBuilder) -> Result<(StatusCode, String), Error> {
     {
         let local = env!("CARGO_PKG_VERSION");
         if is_newer_version(server_ver, local)
+            && std::env::var_os("MYLLRA_NO_UPDATE_CHECK").is_none()
             && std::env::var_os("MYLLER_NO_UPDATE_CHECK").is_none()
             && !UPDATE_NOTED.swap(true, Ordering::Relaxed)
         {
             eprintln!(
-                "myller: server runs v{server_ver} (this CLI is v{local}); run 'myller update' to upgrade."
+                "myllra: server runs v{server_ver} (this CLI is v{local}); run 'myllra update' to upgrade."
             );
         }
     }
@@ -891,10 +892,10 @@ mod tests {
             let c = Client::new(base, "k", "s").unwrap();
             assert_eq!(c.url(&["me"]).unwrap().as_str(), "http://h:1/api/v1/me");
         }
-        let c = Client::new("https://h/myller/", "k", "s").unwrap();
+        let c = Client::new("https://h/myllra/", "k", "s").unwrap();
         assert_eq!(
             c.url(&["channels", "a b/c", "messages"]).unwrap().as_str(),
-            "https://h/myller/api/v1/channels/a%20b%2Fc/messages"
+            "https://h/myllra/api/v1/channels/a%20b%2Fc/messages"
         );
     }
 
@@ -908,7 +909,7 @@ mod tests {
     #[test]
     fn bad_setup() {
         assert!(matches!(
-            Client::new("myller.example", "k", "s"),
+            Client::new("myllra.example", "k", "s"),
             Err(Error::Setup(_))
         ));
         assert!(matches!(

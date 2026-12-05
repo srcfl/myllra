@@ -257,6 +257,11 @@ async fn security_headers(req: Request, next: Next) -> Response {
         header::HeaderName::from_static(crate::api::SERVER_VERSION_HEADER),
         HeaderValue::from_static(env!("CARGO_PKG_VERSION")),
     );
+    // CLIs from before the rename read this one to say that an update is out.
+    headers.insert(
+        header::HeaderName::from_static(crate::api::LEGACY_SERVER_VERSION_HEADER),
+        HeaderValue::from_static(env!("CARGO_PKG_VERSION")),
+    );
     if !is_healthz {
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }

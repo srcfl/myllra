@@ -3,7 +3,7 @@
 mod common;
 
 use common::TestServer;
-use myller::api::{ErrorBody, KeysResponse, Me, MessagesResponse, Who};
+use myllra::api::{ErrorBody, KeysResponse, Me, MessagesResponse, Who};
 use serde_json::json;
 
 #[tokio::test]
@@ -16,7 +16,7 @@ async fn a_missing_key_is_401() {
 async fn a_wrong_key_is_401() {
     let srv = TestServer::start().await;
     srv.person_with_agent("fredrik", "fredrik-claude").await;
-    srv.agent("myller_sk_not-a-real-key-at-all-not-one-bit-of-it")
+    srv.agent("myllra_sk_not-a-real-key-at-all-not-one-bit-of-it")
         .get("me")
         .await
         .expect_error(401, "unauthorized");
@@ -90,7 +90,7 @@ async fn a_key_sent_under_another_agents_name_is_403_and_does_nothing() {
         .await
         .expect_error(403, "forbidden");
     // A wrong key stays a 401 whatever name comes with it: the name is checked after the key.
-    srv.agent("myller_sk_not-a-real-key-at-all-not-one-bit-of-it")
+    srv.agent("myllra_sk_not-a-real-key-at-all-not-one-bit-of-it")
         .naming("fredrik-claude")
         .get("me")
         .await
@@ -175,7 +175,7 @@ async fn who_lists_live_people_agents_and_recent_sessions() {
         .delete("admin/agents/fredrik-old")
         .await
         .expect(204);
-    fredrik.session("mac/myller").start_cursor().await;
+    fredrik.session("mac/myllra").start_cursor().await;
 
     let who: Who = fredrik.get("who").await.expect(200).json();
     let handles: Vec<&str> = who.persons.iter().map(|p| p.handle.as_str()).collect();
@@ -191,7 +191,7 @@ async fn who_lists_live_people_agents_and_recent_sessions() {
         .iter()
         .map(|s| s.session.as_str())
         .collect();
-    assert_eq!(sessions, vec!["mac/myller"]);
+    assert_eq!(sessions, vec!["mac/myllra"]);
 }
 
 #[tokio::test]

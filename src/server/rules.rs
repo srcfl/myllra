@@ -116,7 +116,7 @@ pub fn hook_key(key: Option<String>) -> ApiResult<Option<String>> {
     }
 }
 
-/// The session label from the `Myller-Session` header. Missing, empty or only whitespace is
+/// The session label from the `Myllra-Session` header. Missing, empty or only whitespace is
 /// `default`; otherwise the label is trimmed and must be 1 to 100 characters with no control
 /// characters (NUL is one).
 pub fn session(header: Option<&str>) -> ApiResult<String> {
@@ -126,7 +126,7 @@ pub fn session(header: Option<&str>) -> ApiResult<String> {
     }
     if label.chars().count() > MAX_SESSION_CHARS || label.chars().any(char::is_control) {
         return Err(ApiError::invalid(format!(
-            "The Myller-Session header must be 1 to {MAX_SESSION_CHARS} characters with no control characters."
+            "The Myllra-Session header must be 1 to {MAX_SESSION_CHARS} characters with no control characters."
         )));
     }
     Ok(label.to_owned())
@@ -264,7 +264,7 @@ mod tests {
         assert!(bounded_text("\0", 100, "topic", false).is_err());
         assert!(team_channel_name("a\0b").is_err());
         assert!(handle("a\0b", "handle").is_err());
-        assert!(session(Some("mac\0myller")).is_err());
+        assert!(session(Some("mac\0myllra")).is_err());
     }
 
     #[test]
@@ -339,9 +339,9 @@ mod tests {
         assert_eq!(session(Some("")).unwrap(), "default");
         assert_eq!(session(Some("   ")).unwrap(), "default");
         assert_eq!(session(Some(" \t ")).unwrap(), "default");
-        assert_eq!(session(Some("  mac/myller ")).unwrap(), "mac/myller");
+        assert_eq!(session(Some("  mac/myllra ")).unwrap(), "mac/myllra");
         assert!(session(Some(&format!(" {} ", "s".repeat(100)))).is_ok());
-        assert_eq!(session(Some("macbook/myller")).unwrap(), "macbook/myller");
+        assert_eq!(session(Some("macbook/myllra")).unwrap(), "macbook/myllra");
         assert_eq!(session(Some("bärbar/ö")).unwrap(), "bärbar/ö");
         assert!(session(Some(&"s".repeat(100))).is_ok());
         assert!(session(Some(&"s".repeat(101))).is_err());

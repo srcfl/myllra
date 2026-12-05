@@ -1,4 +1,4 @@
-//! `myller agent`: a person's default agent (or an agent with the `agents` scope) managing that
+//! `myllra agent`: a person's default agent (or an agent with the `agents` scope) managing that
 //! person's own agents. The key is the caller's agent key, not the admin token.
 
 use crate::api::{CreateKeyRequest, CreateOwnedAgentRequest, UpdateAgentProfileRequest};
@@ -140,7 +140,7 @@ pub(crate) async fn run(
                 reply,
                 format!(
                     "Made a key for {}. It is below and is shown only this once. \
-                     The agent saves it with: myller login --url URL (the key on standard input).",
+                     The agent saves it with: myllra login --url URL (the key on standard input).",
                     render::clean_line(&agent)
                 ),
             )
@@ -192,7 +192,7 @@ async fn add(
     let secret = reply.value.secret.clone();
     note(&format!(
         "Made agent {} for {}. Its key is below and is shown only this once. \
-         The new agent saves it with: myller login --url URL (the key on standard input).",
+         The new agent saves it with: myllra login --url URL (the key on standard input).",
         render::clean_line(&reply.value.agent.handle),
         render::clean_line(&reply.value.agent.owner),
     ));

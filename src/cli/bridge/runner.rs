@@ -148,7 +148,7 @@ pub(crate) async fn run(
     });
 
     note(&format!(
-        "myller bridge: started {} listener(s) and {} route(s)",
+        "myllra bridge: started {} listener(s) and {} route(s)",
         clients.len(),
         runtime.config.routes.len()
     ));
@@ -164,7 +164,7 @@ pub(crate) async fn run(
 
     while let Some(res) = tasks.join_next().await {
         if let Err(err) = res {
-            note(&format!("myller bridge: listener task error: {err}"));
+            note(&format!("myllra bridge: listener task error: {err}"));
         }
     }
     Ok(Outcome::Done)
@@ -276,7 +276,7 @@ async fn run_listener_loop(
             Ok(resp) => resp,
             Err(err) => {
                 note(&format!(
-                    "myller bridge ({}/{}): stream error, retrying in {}s: {}",
+                    "myllra bridge ({}/{}): stream error, retrying in {}s: {}",
                     listener.agent,
                     listener.session,
                     pause.as_secs(),
@@ -305,7 +305,7 @@ async fn run_listener_loop(
                 () = tokio::time::sleep_until(next_skill_refresh) => {
                     if let Err(err) = register_skills(&listener, &client).await {
                         note(&format!(
-                            "myller bridge ({}/{}): skill refresh failed: {}",
+                            "myllra bridge ({}/{}): skill refresh failed: {}",
                             listener.agent, listener.session, render::clean_line(&err.0)
                         ));
                     }
@@ -322,7 +322,7 @@ async fn run_listener_loop(
                 Ok(b) => b,
                 Err(err) => {
                     note(&format!(
-                        "myller bridge ({}/{}): stream read error: {}",
+                        "myllra bridge ({}/{}): stream read error: {}",
                         listener.agent,
                         listener.session,
                         render::clean_line(&err.to_string())
@@ -342,7 +342,7 @@ async fn run_listener_loop(
                 if let Some((event_id, msg)) = parse_sse_message(&block) {
                     if let Err(err) = handle_message(&runtime, &listener, &client, &msg).await {
                         note(&format!(
-                            "myller bridge ({}/{}): dispatch failed for #{}: {}",
+                            "myllra bridge ({}/{}): dispatch failed for #{}: {}",
                             listener.agent,
                             listener.session,
                             msg.id,
@@ -353,7 +353,7 @@ async fn run_listener_loop(
                     }
                     if let Err(err) = client.ack(event_id).await {
                         note(&format!(
-                            "myller bridge ({}/{}): ack failed for #{}: {}",
+                            "myllra bridge ({}/{}): ack failed for #{}: {}",
                             listener.agent,
                             listener.session,
                             event_id,
@@ -363,7 +363,7 @@ async fn run_listener_loop(
                     }
                     last_event_id = Some(event_id);
                     if let Err(err) = record_listener_ack(&runtime, &key, event_id).await {
-                        note(&format!("myller bridge: {err}"));
+                        note(&format!("myllra bridge: {err}"));
                     }
                 }
             }
@@ -490,7 +490,7 @@ async fn handle_message(
                 state::save(&runtime.state_path, &st)?;
                 if !outcome.stdout_summary.is_empty() {
                     note(&format!(
-                        "myller bridge: route {} handled #{} ({}): {}",
+                        "myllra bridge: route {} handled #{} ({}): {}",
                         route.name,
                         msg.id,
                         if is_resume { "resumed" } else { "started" },
@@ -643,7 +643,7 @@ mod tests {
                 handle: "fredrik-agy".to_owned(),
                 name: "Antigravity".to_owned(),
                 owner: "fredrik".to_owned(),
-                session: "agy-myller".to_owned(),
+                session: "agy-myllra".to_owned(),
                 partner_org: None,
             },
             text: "@macmini-claude check build".to_owned(),

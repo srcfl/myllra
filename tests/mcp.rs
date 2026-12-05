@@ -6,12 +6,12 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::{Api, TestServer};
-use myller::api::{
+use myllra::api::{
     AckResponse, Author, ChannelInfo, ChannelKind, ChannelResponse, ChannelsResponse,
     ClaimResponse, ClaimState, DoneResponse, KeysResponse, Me, MessageResponse, MessagesResponse,
     PersonInfo, PostResponse, SkillsResponse, WaitResponse, Who, Why,
 };
-use myller::server::mcp::{INSTRUCTIONS, NOTE};
+use myllra::server::mcp::{INSTRUCTIONS, NOTE};
 use reqwest::Method;
 use reqwest::header::HeaderMap;
 use serde::de::DeserializeOwned;
@@ -172,7 +172,7 @@ fn text_of(result: &Value) -> &str {
     result["content"][0]["text"].as_str().unwrap()
 }
 
-fn ids(messages: &[myller::api::Message]) -> Vec<i64> {
+fn ids(messages: &[myllra::api::Message]) -> Vec<i64> {
     messages.iter().map(|m| m.id).collect()
 }
 
@@ -225,7 +225,7 @@ async fn without_a_live_key_the_answer_is_401() {
     let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
     for client in [
         Mcp::anon(&srv),
-        Mcp::new(&srv, "myller_sk_this-key-does-not-exist-at-all"),
+        Mcp::new(&srv, "myllra_sk_this-key-does-not-exist-at-all"),
     ] {
         let reply = client.post_json(ping.clone()).await;
         assert_eq!(reply.status, 401, "{}", reply.body);
@@ -260,7 +260,7 @@ async fn initialize_picks_a_version_and_hands_out_no_session_id() {
             "prompts": { "listChanged": false }
         })
     );
-    assert_eq!(result["serverInfo"]["name"], json!("myller"));
+    assert_eq!(result["serverInfo"]["name"], json!("myllra"));
     assert_eq!(
         result["serverInfo"]["version"],
         json!(env!("CARGO_PKG_VERSION"))
@@ -468,7 +468,7 @@ async fn a_body_over_64_kib_is_413() {
 // ---- sessions -------------------------------------------------------------------------------
 
 #[tokio::test]
-async fn the_session_is_myller_session_else_default_and_mcp_session_id_is_ignored() {
+async fn the_session_is_myllra_session_else_default_and_mcp_session_id_is_ignored() {
     let srv = TestServer::start().await;
     srv.create_person("fredrik").await;
     let fa = agent(&srv, "fredrik-a", "fredrik").await;
@@ -478,8 +478,8 @@ async fn the_session_is_myller_session_else_default_and_mcp_session_id_is_ignore
     };
     assert_eq!(session_of(fa.mcp.clone()).await, "default");
     assert_eq!(
-        session_of(fa.mcp.with("myller-session", "macbook/myller")).await,
-        "macbook/myller"
+        session_of(fa.mcp.with("myllra-session", "macbook/myllra")).await,
+        "macbook/myllra"
     );
     assert_eq!(
         session_of(fa.mcp.with("mcp-session-id", "0123456789abcdef")).await,
@@ -487,14 +487,14 @@ async fn the_session_is_myller_session_else_default_and_mcp_session_id_is_ignore
     );
     // An empty header counts as missing, as in REST.
     assert_eq!(
-        session_of(fa.mcp.with("myller-session", "")).await,
+        session_of(fa.mcp.with("myllra-session", "")).await,
         "default"
     );
 
     // A label REST would refuse is refused here too, before any JSON-RPC.
     let reply = fa
         .mcp
-        .with("myller-session", &"s".repeat(101))
+        .with("myllra-session", &"s".repeat(101))
         .post_json(json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }))
         .await;
     assert_eq!(reply.status, 400);
@@ -502,12 +502,12 @@ async fn the_session_is_myller_session_else_default_and_mcp_session_id_is_ignore
 }
 
 #[tokio::test]
-async fn two_clients_with_their_own_myller_session_hear_each_other_in_the_own_channel() {
+async fn two_clients_with_their_own_myllra_session_hear_each_other_in_the_own_channel() {
     let srv = TestServer::start().await;
     srv.create_person("fredrik").await;
     let fa = agent(&srv, "fredrik-a", "fredrik").await;
-    let s1 = fa.mcp.with("myller-session", "macbook/api");
-    let s2 = fa.mcp.with("myller-session", "macbook/web");
+    let s1 = fa.mcp.with("myllra-session", "macbook/api");
+    let s2 = fa.mcp.with("myllra-session", "macbook/web");
     s1.ok("wait", json!({ "timeout_seconds": 0 })).await;
     s2.ok("wait", json!({ "timeout_seconds": 0 })).await;
 
@@ -844,7 +844,7 @@ async fn a_second_claim_by_another_agent_names_the_holder() {
     // The holder renews it from another session; the default life is 30 minutes.
     let renewed: ClaimResponse = of(&fa
         .mcp
-        .with("myller-session", "other")
+        .with("myllra-session", "other")
         .ok("claim", json!({ "message_id": ask.id }))
         .await);
     assert_eq!(renewed.claim.agent, "fredrik-a");
@@ -1222,19 +1222,19 @@ async fn resources_and_prompts_work_end_to_end() {
         .iter()
         .map(|r| r["uri"].as_str().unwrap())
         .collect();
-    assert_eq!(uris, ["myller://me", "myller://open", "myller://inbox"]);
+    assert_eq!(uris, ["myllra://me", "myllra://open", "myllra://inbox"]);
 
     let templates = fa.mcp.request("resources/templates/list", json!({})).await;
     assert_eq!(
         templates["result"]["resourceTemplates"][0]["uriTemplate"],
-        json!("myller://channels/{channel}")
+        json!("myllra://channels/{channel}")
     );
 
     for uri in [
-        "myller://me",
-        "myller://open",
-        "myller://inbox",
-        "myller://channels/general",
+        "myllra://me",
+        "myllra://open",
+        "myllra://inbox",
+        "myllra://channels/general",
     ] {
         let got = fa
             .mcp
@@ -1295,7 +1295,7 @@ async fn query_session_origin_check_and_get_sse_notifications() {
     let fa = agent(&srv, "fredrik-a", "fredrik").await;
     let fb = agent(&srv, "fredrik-b", "fredrik").await;
 
-    // `?session=...` fallback sets session without `Myller-Session` header.
+    // `?session=...` fallback sets session without `Myllra-Session` header.
     let mut query_mcp = fa.mcp.clone();
     query_mcp.url = format!("{}/mcp?session=query-tab", srv.url);
     let who = query_mcp.ok("who", json!({})).await;
@@ -1340,8 +1340,8 @@ async fn query_session_origin_check_and_get_sse_notifications() {
                 let bytes = chunk.expect("stream stays open").expect("chunk ok");
                 buf.push_str(&String::from_utf8_lossy(&bytes));
                 if buf.contains("notifications/message")
-                    && buf.contains("myller://inbox")
-                    && buf.contains("myller://open")
+                    && buf.contains("myllra://inbox")
+                    && buf.contains("myllra://open")
                 {
                     break;
                 }

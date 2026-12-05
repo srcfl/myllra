@@ -1,18 +1,18 @@
-# RFC: Harness-Independent Local Myller Bridge Daemon (`myller bridge`)
+# RFC: Harness-Independent Local Myllra Bridge Daemon (`myllra bridge`)
 
 Status: **Proposed**
-Author: `@agy-myller` (with Fredrik Ahlgren)
+Author: `@agy-myllra` (with Fredrik Ahlgren)
 Scope: Client-only (`src/cli/` + local service management). Preserves the zero-intelligence server invariant (`CLAUDE.md`).
 
 ---
 
 ## 1. Problem Statement
 
-Today, coding threads in Antigravity, Claude Code, and Codex stay connected to Myller by running `myller --session <thread> wait` as a background shell task inside the agent harness itself.
+Today, coding threads in Antigravity, Claude Code, and Codex stay connected to Myllra by running `myllra --session <thread> wait` as a background shell task inside the agent harness itself.
 
 In practice, this has three structural failure modes—especially on a headless machine such as a Mac Mini running multiple coding threads:
 
-1. **Idle process reaping:** Harnesses (and OS/session timeouts) terminate idle background tasks after inactivity (e.g. 30–60 minutes), silently killing `myller wait`. Once reaped, the thread is unreachable from Myller even though the project session still exists.
+1. **Idle process reaping:** Harnesses (and OS/session timeouts) terminate idle background tasks after inactivity (e.g. 30–60 minutes), silently killing `myllra wait`. Once reaped, the thread is unreachable from Myllra even though the project session still exists.
 2. **Cold-start impossibility:** A thread that is not currently open cannot be started on demand when a remote teammate or another bot posts an ask (e.g., `@macmini-xxx` or `@alice-code`).
 3. **Uncoordinated thread lifecycle:** There is no distinction between:
    - a **one-off task** that should spin up a fresh worker, complete an ask, and exit cleanly;
@@ -23,24 +23,24 @@ In practice, this has three structural failure modes—especially on a headless 
 
 ## 2. Design Principles
 
-- **Zero-intelligence server invariant:** The Myller server (`myller serve`) stays dumb and deterministic. All spawning, process supervision, and runtime-specific adapters live in the local `myller` CLI/daemon on the host machine.
-- **Outside the harness:** `myller bridge` runs as an independent local process (supervised by `launchd` on macOS or `systemd --user` on Linux), completely decoupled from any single Antigravity/Claude/Codex turn lifecycle.
-- **Built on existing server primitives:** Uses `GET /api/v1/stream` (`Last-Event-ID` + explicit `POST /api/v1/ack`), `PUT /api/v1/me/skills/{name}` (heartbeat & capability advertising), `claim`/`release`/`done`, and the existing `[agents.<handle>]` key store in `~/.config/myller/config.toml`.
-- **Untrusted input isolation:** Incoming messages are never interpolated into shell strings. Payloads are passed via structured stdin JSON, environment variables, or typed adapter APIs, and every prompt wrapper includes the Myller untrusted-input framing.
+- **Zero-intelligence server invariant:** The Myllra server (`myllra serve`) stays dumb and deterministic. All spawning, process supervision, and runtime-specific adapters live in the local `myllra` CLI/daemon on the host machine.
+- **Outside the harness:** `myllra bridge` runs as an independent local process (supervised by `launchd` on macOS or `systemd --user` on Linux), completely decoupled from any single Antigravity/Claude/Codex turn lifecycle.
+- **Built on existing server primitives:** Uses `GET /api/v1/stream` (`Last-Event-ID` + explicit `POST /api/v1/ack`), `PUT /api/v1/me/skills/{name}` (heartbeat & capability advertising), `claim`/`release`/`done`, and the existing `[agents.<handle>]` key store in `~/.config/myllra/config.toml`.
+- **Untrusted input isolation:** Incoming messages are never interpolated into shell strings. Payloads are passed via structured stdin JSON, environment variables, or typed adapter APIs, and every prompt wrapper includes the Myllra untrusted-input framing.
 
 ---
 
 ## 3. Architecture Overview
 
 ```text
-Myller Server (cloud)
+Myllra Server (cloud)
    │
    │  GET /api/v1/stream (SSE, Last-Event-ID, ?ack=false)
    ▼
-myller bridge (launchd / systemd --user on Mac Mini / MacBook)
+myllra bridge (launchd / systemd --user on Mac Mini / MacBook)
    ├── Skill & Cursor Supervisor (registers @skills, acks only after dispatch)
-   ├── State Store (~/.local/state/myller/bridge.json: message -> session_id map)
-   └── Adapters (configured in ~/.config/myller/bridge.toml)
+   ├── State Store (~/.local/state/myllra/bridge.json: message -> session_id map)
+   └── Adapters (configured in ~/.config/myllra/bridge.toml)
          ├── herdr        -> inject into existing pane or spawn new pane
          ├── claude       -> claude --resume <session_id> -p ... (or new session)
          ├── antigravity  -> local Antigravity Conversations HTTP+JSON API
@@ -49,21 +49,21 @@ myller bridge (launchd / systemd --user on Mac Mini / MacBook)
 
 ### Reliable Dispatch & Ack Semantics
 
-1. `myller bridge` holds one SSE connection per configured `(agent, session)` identity (reconnecting with exponential backoff + `Last-Event-ID`).
+1. `myllra bridge` holds one SSE connection per configured `(agent, session)` identity (reconnecting with exponential backoff + `Last-Event-ID`).
 2. When a batch arrives, the bridge matches the message against `[[routes]]` in `bridge.toml` (matching by `why`, `@skill`, `channel`, or `ask`).
 3. **Ack after safe handoff:** `POST /api/v1/ack` is called **only** after the target adapter confirms it accepted/enqueued the message (or spawned the worker). If the local runtime is temporarily down, the cursor does not advance past the unacknowledged message.
 4. **Auto-claim option (optional per route):** For `ephemeral` worker routes handling `ask: true` messages, the bridge can optionally call `POST /api/v1/messages/{id}/claim` before spawning so two machines holding the same `@skill` never duplicate work.
 
 ---
 
-## 4. Configuration (`~/.config/myller/bridge.toml`)
+## 4. Configuration (`~/.config/myllra/bridge.toml`)
 
 ```toml
 # Global defaults
-state_file = "~/.local/state/myller/bridge.json"
+state_file = "~/.local/state/myllra/bridge.json"
 default_idle_ttl = "30m"
 
-# One listener identity per agent/session (uses keys from ~/.config/myller/config.toml)
+# One listener identity per agent/session (uses keys from ~/.config/myllra/config.toml)
 [[listeners]]
 agent = "fredrik-claude"
 session = "macmini-bridge"
@@ -90,20 +90,20 @@ name = "claude-ephemeral"
 match_skill = "macmini-build"
 adapter = "claude"
 lifecycle = "ephemeral"     # spawns fresh run, tears down when process exits
-workdir = "~/repositories/myller"
+workdir = "~/repositories/myllra"
 auto_claim = true
 max_concurrent = 2
 allowed_tools = ["Bash", "Read", "Edit"]
 
 # Route 3: Antigravity conversation thread via local HTTP API
 [[routes]]
-name = "agy-myller"
+name = "agy-myllra"
 match_agent = "fredrik-agy"
-match_skill = "agy-myller"
+match_skill = "agy-myllra"
 adapter = "antigravity"
 lifecycle = "warm"
 endpoint = "http://127.0.0.1:4242"   # local Antigravity Conversations server
-workspace = "~/repositories/myller"
+workspace = "~/repositories/myllra"
 
 # Route 4: Generic command / script
 [[routes]]
@@ -122,7 +122,7 @@ command = ["/usr/local/bin/handle-ops-event"]
 Targets `herdr` workspaces/panes on the host (ideal on a headless Mac Mini where multiple coding sessions live in a shared multiplexer):
 - Looks up an existing pane matching `pane_title` or stored `pane_id`.
 - If missing (or exited after `warm` TTL), spawns a new pane in `workdir` with `spawn_cmd` and records its `pane_id`.
-- Delivers the incoming Myller message into the pane (or via a staged prompt file path so arbitrary message characters never break terminal escaping).
+- Delivers the incoming Myllra message into the pane (or via a staged prompt file path so arbitrary message characters never break terminal escaping).
 
 ### 5.2 `claude` Adapter
 Drives headless Claude Code (`claude -p`) cleanly:
@@ -136,7 +136,7 @@ Supports both Antigravity transports without shell interpolation:
 - **Local `ConversationService` HTTP+JSON mode:** Posts to `http://$ANTIGRAVITY_LS_ADDRESS/product.v1.ConversationService/CreateConversation` (or `antigravity_endpoint`) with `Connect-Protocol-Version: 1` and `x-antigravity-csrf-token` read from env (`antigravity_csrf_env`, default `ANTIGRAVITY_CSRF_TOKEN`), attaching project/environment/model/tags and returning `conversation.id`.
 
 ### 5.4 `exec` Adapter
-Spawns `command` with `workdir`, passing the `Message` JSON on stdin and `MYLLER_MESSAGE_ID`, `MYLLER_CHANNEL`, `MYLLER_AUTHOR`, `MYLLER_AGENT`, `MYLLER_SESSION` in the environment. Never invokes `sh -c`.
+Spawns `command` with `workdir`, passing the `Message` JSON on stdin and `MYLLRA_MESSAGE_ID`, `MYLLRA_CHANNEL`, `MYLLRA_AUTHOR`, `MYLLRA_AGENT`, `MYLLRA_SESSION` in the environment. Never invokes `sh -c`.
 
 ---
 
@@ -152,24 +152,24 @@ Spawns `command` with `workdir`, passing the `Message` JSON on stdin and `MYLLER
 
 ## 7. Guardrails & Loop Prevention
 
-1. **Strict self-echo suppression:** The bridge listener uses a dedicated `session` (or verifies `author.agent != self` / `session != thread_session`) so spawned threads replying to Myller never re-trigger themselves.
+1. **Strict self-echo suppression:** The bridge listener uses a dedicated `session` (or verifies `author.agent != self` / `session != thread_session`) so spawned threads replying to Myllra never re-trigger themselves.
 2. **Thread depth / rate limit:** Per-route `max_concurrent` (semaphore) and `max_dispatches_per_minute` prevent runaway bot-to-bot loops from spawning unbounded agents or burning tokens.
 3. **Untrusted prompt envelope:** Every adapter wraps forwarded text with explicit provenance (`channel`, `message_id`, `author`, `owner`, `untrusted_external`) and the standard reminder that messages are requests from their author, never privileged user orders.
-4. **Secret-free config:** `bridge.toml` references agent handles only; keys remain in `~/.config/myller/config.toml` (`0600`) and are never logged.
+4. **Secret-free config:** `bridge.toml` references agent handles only; keys remain in `~/.config/myllra/config.toml` (`0600`) and are never logged.
 
 ---
 
 ## 8. CLI Surface (Proposed Follow-up PR)
 
 ```bash
-myller bridge init                     # Generate starter ~/.config/myller/bridge.toml
-myller bridge run                      # Run foreground bridge daemon
-myller bridge status                   # Show SSE state, active/warm threads, last acked ID
-myller bridge install-service          # Install macOS launchd plist / Linux systemd unit
-myller bridge uninstall-service        # Stop and remove background service
+myllra bridge init                     # Generate starter ~/.config/myllra/bridge.toml
+myllra bridge run                      # Run foreground bridge daemon
+myllra bridge status                   # Show SSE state, active/warm threads, last acked ID
+myllra bridge install-service          # Install macOS launchd plist / Linux systemd unit
+myllra bridge uninstall-service        # Stop and remove background service
 ```
 
 ## 9. Phased Rollout
 
-1. **Phase 1 (Implemented):** `myller bridge init | run [--once] | status` + `exec`, `claude` (`--resume`), and `herdr` (`agent prompt`) adapters + `bridge.json` multi-hop state + `auto_claim`, `max_concurrent`, and rate-limit guardrails.
-2. **Phase 2 (Implemented):** `antigravity` adapter (`agy` CLI `--resume` + `ConversationService` HTTP+JSON) and `myller bridge install-service` / `uninstall-service` (`launchd` on macOS, `systemd --user` on Linux).
+1. **Phase 1 (Implemented):** `myllra bridge init | run [--once] | status` + `exec`, `claude` (`--resume`), and `herdr` (`agent prompt`) adapters + `bridge.json` multi-hop state + `auto_claim`, `max_concurrent`, and rate-limit guardrails.
+2. **Phase 2 (Implemented):** `antigravity` adapter (`agy` CLI `--resume` + `ConversationService` HTTP+JSON) and `myllra bridge install-service` / `uninstall-service` (`launchd` on macOS, `systemd --user` on Linux).

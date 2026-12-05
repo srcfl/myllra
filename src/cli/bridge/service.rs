@@ -1,5 +1,5 @@
 //! Background service installation (`launchd` on macOS, `systemd --user` on Linux) for
-//! `myller bridge run`.
+//! `myllra bridge run`.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -13,6 +13,15 @@ use super::config as bridge_config;
 
 /// Default service label for the current OS.
 pub fn default_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "dev.sourceful.myllra.bridge"
+    } else {
+        "myllra-bridge"
+    }
+}
+
+/// [`default_label`] before the rename; a bridge installed then still runs under it.
+pub fn legacy_label() -> &'static str {
     if cfg!(target_os = "macos") {
         "dev.sourceful.myller.bridge"
     } else {
@@ -49,7 +58,7 @@ pub struct ServiceSpec {
     pub state_dir: PathBuf,
     pub home: PathBuf,
     pub path_env: String,
-    pub myller_config: Option<PathBuf>,
+    pub myllra_config: Option<PathBuf>,
 }
 
 /// Builds a `PATH` string that always includes `~/.local/bin`, `/opt/homebrew/bin`,
@@ -120,9 +129,9 @@ pub fn render_launchd_plist(spec: &ServiceSpec) -> String {
         xml_escape(&spec.home.to_string_lossy()),
         xml_escape(&spec.path_env),
     );
-    if let Some(ref cfg) = spec.myller_config {
+    if let Some(ref cfg) = spec.myllra_config {
         env_entries.push_str(&format!(
-            "\n    <key>MYLLER_CONFIG</key>\n    <string>{}</string>",
+            "\n    <key>MYLLRA_CONFIG</key>\n    <string>{}</string>",
             xml_escape(&cfg.to_string_lossy())
         ));
     }
@@ -181,16 +190,16 @@ pub fn render_systemd_unit(spec: &ServiceSpec) -> String {
         systemd_quote(&format!("HOME={}", spec.home.display())),
         systemd_quote(&format!("PATH={}", spec.path_env)),
     );
-    if let Some(ref cfg) = spec.myller_config {
+    if let Some(ref cfg) = spec.myllra_config {
         env_lines.push_str(&format!(
             "\nEnvironment={}",
-            systemd_quote(&format!("MYLLER_CONFIG={}", cfg.display()))
+            systemd_quote(&format!("MYLLRA_CONFIG={}", cfg.display()))
         ));
     }
 
     format!(
         r#"[Unit]
-Description=Myller local bridge daemon ({label})
+Description=Myllra local bridge daemon ({label})
 After=network-online.target
 Wants=network-online.target
 
@@ -225,7 +234,7 @@ fn absolutize(path: &Path, env: Env<'_>) -> std::result::Result<PathBuf, String>
     Ok(cwd.join(path))
 }
 
-/// Installs (or previews with `dry_run`) the OS background service for `myller bridge run`.
+/// Installs (or previews with `dry_run`) the OS background service for `myllra bridge run`.
 pub(crate) fn install(
     global: &Global,
     env: Env<'_>,
@@ -255,8 +264,8 @@ pub(crate) fn install(
         .map(PathBuf::from)
         .ok_or_else(|| Fail("HOME must be set to install a user service".into()))?;
     let binary_path = std::env::current_exe()
-        .map_err(|err| Fail(format!("could not locate current myller binary: {err}")))?;
-    let myller_config = match config::var(env, "MYLLER_CONFIG") {
+        .map_err(|err| Fail(format!("could not locate current myllra binary: {err}")))?;
+    let myllra_config = match config::var(env, "MYLLRA_CONFIG") {
         Some(p) => Some(absolutize(Path::new(&p), env).map_err(Fail)?),
         None => None,
     };
@@ -268,7 +277,7 @@ pub(crate) fn install(
         state_dir: state_dir.clone(),
         home: home.clone(),
         path_env: build_service_path_env(&home, config::var(env, "PATH").as_deref()),
-        myller_config,
+        myllra_config,
     };
 
     let content = if cfg!(target_os = "macos") {
@@ -335,10 +344,19 @@ pub(crate) fn install(
             service_path.display()
         ))?;
     }
+    let legacy = legacy_label();
+    let legacy_path = service_file_path(&home, legacy);
+    if label != legacy && legacy_path.exists() {
+        note(&format!(
+            "a bridge service from before the rename is still installed at {}; stop it so two \
+             bridges do not answer the same messages: myllra bridge uninstall-service --label {legacy}",
+            legacy_path.display()
+        ));
+    }
     Ok(Outcome::Done)
 }
 
-/// Unloads and removes the OS background service for `myller bridge run`.
+/// Unloads and removes the OS background service for `myllra bridge run`.
 pub(crate) fn uninstall(
     global: &Global,
     env: Env<'_>,
@@ -467,7 +485,7 @@ fn unload_service(label: &str, service_path: &Path) {
                     .arg(service_path)
                     .output();
             }
-            Err(err) => note(&format!("myller bridge: {err}")),
+            Err(err) => note(&format!("myllra bridge: {err}")),
         }
     } else {
         let unit = format!("{label}.service");
@@ -486,8 +504,8 @@ mod tests {
 
     #[test]
     fn label_validation_rejects_traversal_and_spaces() {
-        assert!(validate_label("dev.sourceful.myller.bridge").is_ok());
-        assert!(validate_label("myller-bridge_1").is_ok());
+        assert!(validate_label("dev.sourceful.myllra.bridge").is_ok());
+        assert!(validate_label("myllra-bridge_1").is_ok());
         assert!(validate_label("").is_err());
         assert!(validate_label("../escape").is_err());
         assert!(validate_label(".hidden").is_err());
@@ -498,31 +516,31 @@ mod tests {
     #[test]
     fn launchd_plist_and_systemd_unit_render_cleanly_with_escaping() {
         let spec = ServiceSpec {
-            label: "dev.sourceful.myller.bridge".to_owned(),
-            binary_path: PathBuf::from("/Users/fredde/.local/bin/myller"),
-            config_path: PathBuf::from("/Users/fredde/.config/myller/bridge&1.toml"),
-            state_dir: PathBuf::from("/Users/fredde/.local/state/myller"),
+            label: "dev.sourceful.myllra.bridge".to_owned(),
+            binary_path: PathBuf::from("/Users/fredde/.local/bin/myllra"),
+            config_path: PathBuf::from("/Users/fredde/.config/myllra/bridge&1.toml"),
+            state_dir: PathBuf::from("/Users/fredde/.local/state/myllra"),
             home: PathBuf::from("/Users/fredde"),
             path_env: build_service_path_env(
                 Path::new("/Users/fredde"),
                 Some("/usr/local/bin:/custom/bin"),
             ),
-            myller_config: Some(PathBuf::from("/Users/fredde/.config/myller/config.toml")),
+            myllra_config: Some(PathBuf::from("/Users/fredde/.config/myllra/config.toml")),
         };
 
         let plist = render_launchd_plist(&spec);
-        assert!(plist.contains("<string>dev.sourceful.myller.bridge</string>"));
+        assert!(plist.contains("<string>dev.sourceful.myllra.bridge</string>"));
         assert!(plist.contains("bridge&amp;1.toml"));
         assert!(plist.contains("<key>KeepAlive</key>"));
-        assert!(plist.contains("<key>MYLLER_CONFIG</key>"));
+        assert!(plist.contains("<key>MYLLRA_CONFIG</key>"));
         assert!(plist.contains("/opt/homebrew/bin"));
         assert!(plist.contains("/custom/bin"));
 
         let unit = render_systemd_unit(&spec);
-        assert!(unit.contains("ExecStart=\"/Users/fredde/.local/bin/myller\" bridge run --config"));
+        assert!(unit.contains("ExecStart=\"/Users/fredde/.local/bin/myllra\" bridge run --config"));
         assert!(unit.contains("Restart=on-failure"));
         assert!(
-            unit.contains("Environment=\"MYLLER_CONFIG=/Users/fredde/.config/myller/config.toml\"")
+            unit.contains("Environment=\"MYLLRA_CONFIG=/Users/fredde/.config/myllra/config.toml\"")
         );
     }
 }

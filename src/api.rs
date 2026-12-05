@@ -9,35 +9,92 @@ use serde::{Deserialize, Serialize};
 /// Every REST route but `/healthz`, `/in/{token}` and `/mcp` lives under this prefix.
 pub const API_PREFIX: &str = "/api/v1";
 /// Request header that names the caller's session. Missing or empty means [`DEFAULT_SESSION`].
-pub const SESSION_HEADER: &str = "myller-session";
+pub const SESSION_HEADER: &str = "myllra-session";
 /// Optional request header that names the agent the caller means to be. With an agent key or a
 /// token from the built-in broker the server refuses a key that belongs to another agent; with an
 /// external OAuth 2.1 token it picks among the person's agents.
-pub const AGENT_HEADER: &str = "myller-agent";
+pub const AGENT_HEADER: &str = "myllra-agent";
 /// The session of a caller that names none.
 pub const DEFAULT_SESSION: &str = "default";
 /// An agent's key starts with this.
-pub const AGENT_KEY_PREFIX: &str = "myller_sk_";
+pub const AGENT_KEY_PREFIX: &str = "myllra_sk_";
 /// A hook's token starts with this.
-pub const HOOK_TOKEN_PREFIX: &str = "myller_in_";
+pub const HOOK_TOKEN_PREFIX: &str = "myllra_in_";
 /// A webhook's secret starts with this; it signs each post the server makes to the webhook.
-pub const WEBHOOK_SECRET_PREFIX: &str = "myller_wh_";
+pub const WEBHOOK_SECRET_PREFIX: &str = "myllra_wh_";
 /// The id of the webhook a post comes from.
-pub const WEBHOOK_ID_HEADER: &str = "myller-webhook";
+pub const WEBHOOK_ID_HEADER: &str = "myllra-webhook";
 /// When the server signed a webhook post, in seconds since 1970 (UTC).
-pub const WEBHOOK_TIMESTAMP_HEADER: &str = "myller-timestamp";
+pub const WEBHOOK_TIMESTAMP_HEADER: &str = "myllra-timestamp";
 /// `sha256=` and the hex HMAC-SHA256 of a webhook post; see [`webhook_signature`].
-pub const WEBHOOK_SIGNATURE_HEADER: &str = "myller-signature";
+pub const WEBHOOK_SIGNATURE_HEADER: &str = "myllra-signature";
 /// `sha512=` and the hex HMAC-SHA512 of a webhook post (CNSA 2.0 post-quantum integrity);
 /// see [`webhook_signature_512`].
-pub const WEBHOOK_SIGNATURE_512_HEADER: &str = "myller-signature-512";
+pub const WEBHOOK_SIGNATURE_512_HEADER: &str = "myllra-signature-512";
 /// GitHub / Grok Bot compatible `sha256=` hex HMAC-SHA256 of the raw body;
 /// see [`webhook_hub_signature`].
 pub const WEBHOOK_HUB_SIGNATURE_HEADER: &str = "x-hub-signature-256";
 /// Response header advertising the server's semantic version so older CLIs can prompt to upgrade.
-pub const SERVER_VERSION_HEADER: &str = "myller-version";
+pub const SERVER_VERSION_HEADER: &str = "myllra-version";
 /// The channel name that stands for the caller's own channel.
 pub const OWN_ALIAS: &str = "own";
+
+// Myllra was called Myller until v0.4.0. Keys, tokens, headers and environment variables from then
+// keep working: the server still takes them, and sends the old webhook and version headers beside
+// the new ones, so CLIs, bots and receivers that have not moved yet see no change.
+
+/// The name before the rename, in lower case.
+pub const LEGACY_NAME: &str = "myller";
+/// [`SESSION_HEADER`] before the rename.
+pub const LEGACY_SESSION_HEADER: &str = "myller-session";
+/// [`AGENT_HEADER`] before the rename.
+pub const LEGACY_AGENT_HEADER: &str = "myller-agent";
+/// [`AGENT_KEY_PREFIX`] before the rename.
+pub const LEGACY_AGENT_KEY_PREFIX: &str = "myller_sk_";
+/// [`HOOK_TOKEN_PREFIX`] before the rename.
+pub const LEGACY_HOOK_TOKEN_PREFIX: &str = "myller_in_";
+/// [`WEBHOOK_SECRET_PREFIX`] before the rename.
+pub const LEGACY_WEBHOOK_SECRET_PREFIX: &str = "myller_wh_";
+/// [`WEBHOOK_ID_HEADER`] before the rename.
+pub const LEGACY_WEBHOOK_ID_HEADER: &str = "myller-webhook";
+/// [`WEBHOOK_TIMESTAMP_HEADER`] before the rename.
+pub const LEGACY_WEBHOOK_TIMESTAMP_HEADER: &str = "myller-timestamp";
+/// [`WEBHOOK_SIGNATURE_HEADER`] before the rename.
+pub const LEGACY_WEBHOOK_SIGNATURE_HEADER: &str = "myller-signature";
+/// [`WEBHOOK_SIGNATURE_512_HEADER`] before the rename.
+pub const LEGACY_WEBHOOK_SIGNATURE_512_HEADER: &str = "myller-signature-512";
+/// [`SERVER_VERSION_HEADER`] before the rename; CLIs older than v0.4.0 read this one.
+pub const LEGACY_SERVER_VERSION_HEADER: &str = "myller-version";
+
+/// True when `token` starts with `prefix` or with the same prefix under the old name.
+pub fn has_prefix(token: &str, prefix: &str) -> bool {
+    token.starts_with(prefix)
+        || legacy_prefix(prefix).is_some_and(|legacy| token.starts_with(legacy.as_str()))
+}
+
+/// `myllra_xx_` → `myller_xx_`, or `None` for a prefix that does not carry the name.
+pub fn legacy_prefix(prefix: &str) -> Option<String> {
+    prefix
+        .strip_prefix("myllra_")
+        .map(|rest| format!("{LEGACY_NAME}_{rest}"))
+}
+
+/// The environment variable a `MYLLRA_…` name had before the rename (`MYLLER_…`), or `None`.
+pub fn legacy_env_name(name: &str) -> Option<String> {
+    name.strip_prefix("MYLLRA_")
+        .map(|rest| format!("MYLLER_{rest}"))
+}
+
+/// Looks `name` up with `get`, and when it is unset or empty, the same variable under the old name.
+pub fn env_with_legacy(get: &dyn Fn(&str) -> Option<String>, name: &str) -> Option<String> {
+    match get(name) {
+        Some(value) if !value.is_empty() => Some(value),
+        other => legacy_env_name(name)
+            .and_then(|legacy| get(&legacy))
+            .filter(|value| !value.is_empty())
+            .or(other),
+    }
+}
 
 /// The longest text of one message, in bytes of UTF-8.
 pub const MAX_TEXT_BYTES: usize = 16 * 1024;
@@ -921,8 +978,8 @@ pub struct WebhookDelivery {
     pub more: bool,
 }
 
-/// The `Myller-Signature` of a webhook post: `sha256=` and the lowercase hex HMAC-SHA256, keyed
-/// with the webhook's secret as text, of the `Myller-Timestamp` value, a dot, and the body.
+/// The `Myllra-Signature` of a webhook post: `sha256=` and the lowercase hex HMAC-SHA256, keyed
+/// with the webhook's secret as text, of the `Myllra-Timestamp` value, a dot, and the body.
 pub fn webhook_signature(secret: &str, timestamp: i64, body: &[u8]) -> String {
     use hmac::{Hmac, Mac};
     let mut mac = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes())
@@ -947,8 +1004,8 @@ pub fn webhook_hub_signature(secret: &str, body: &[u8]) -> String {
     format!("sha256={hex}")
 }
 
-/// The `Myller-Signature-512` of a webhook post: `sha512=` and the lowercase hex HMAC-SHA512,
-/// keyed with the webhook's secret as text, of the `Myller-Timestamp` value, a dot, and the body.
+/// The `Myllra-Signature-512` of a webhook post: `sha512=` and the lowercase hex HMAC-SHA512,
+/// keyed with the webhook's secret as text, of the `Myllra-Timestamp` value, a dot, and the body.
 pub fn webhook_signature_512(secret: &str, timestamp: i64, body: &[u8]) -> String {
     use hmac::{Hmac, Mac};
     let mut mac = Hmac::<sha2::Sha512>::new_from_slice(secret.as_bytes())
@@ -1206,4 +1263,50 @@ pub struct GateActionResponse {
     /// The published channel message when the action released or masked-and-released the item.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<Message>,
+}
+
+#[cfg(test)]
+mod legacy_tests {
+    use super::*;
+
+    #[test]
+    fn old_prefixes_still_match() {
+        assert!(has_prefix("myllra_sk_abc", AGENT_KEY_PREFIX));
+        assert!(has_prefix("myller_sk_abc", AGENT_KEY_PREFIX));
+        assert!(!has_prefix("myller_in_abc", AGENT_KEY_PREFIX));
+        assert!(has_prefix("myller_wh_abc", WEBHOOK_SECRET_PREFIX));
+        assert_eq!(legacy_prefix("myllra_oa_").as_deref(), Some("myller_oa_"));
+        assert_eq!(legacy_prefix("sk-ant-"), None);
+    }
+
+    #[test]
+    fn new_env_name_wins_and_old_one_is_the_fallback() {
+        let both = |name: &str| match name {
+            "MYLLRA_URL" => Some("new".to_owned()),
+            "MYLLER_URL" => Some("old".to_owned()),
+            _ => None,
+        };
+        assert_eq!(env_with_legacy(&both, "MYLLRA_URL").as_deref(), Some("new"));
+        let old_only = |name: &str| (name == "MYLLER_URL").then(|| "old".to_owned());
+        assert_eq!(
+            env_with_legacy(&old_only, "MYLLRA_URL").as_deref(),
+            Some("old")
+        );
+        let empty_new = |name: &str| match name {
+            "MYLLRA_URL" => Some(String::new()),
+            "MYLLER_URL" => Some("old".to_owned()),
+            _ => None,
+        };
+        assert_eq!(
+            env_with_legacy(&empty_new, "MYLLRA_URL").as_deref(),
+            Some("old")
+        );
+        let empty_only = |name: &str| (name == "MYLLRA_URL").then(String::new);
+        assert_eq!(
+            env_with_legacy(&empty_only, "MYLLRA_URL").as_deref(),
+            Some("")
+        );
+        assert_eq!(env_with_legacy(&old_only, "DATABASE_URL"), None);
+        assert_eq!(legacy_env_name("MYLLRA_KEY").as_deref(), Some("MYLLER_KEY"));
+    }
 }

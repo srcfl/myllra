@@ -1,25 +1,26 @@
-# Postgres for running Myller and its tests on a laptop. The team's Myller gets its database from
+# Postgres for running Myllra and its tests on a laptop. The team's Myllra gets its database from
 # the launcher instead (README.md, "Run it for the team").
 #
 #   docker compose up -d --wait db
 #
-# MYLLER_DB_PORT picks another port when 5432 is taken.
+# MYLLRA_DB_PORT picks another port when 5432 is taken.
 services:
   db:
     # Keep equal to the postgres service in .github/workflows/ci.yml.
     image: postgres:17-bookworm@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7
     environment:
-      POSTGRES_USER: myller
-      POSTGRES_PASSWORD: myller
+      POSTGRES_USER: myllra
+      POSTGRES_PASSWORD: myllra
       # The tests make their own databases through this one; its name must end in _test.
-      POSTGRES_DB: myller_test
-    ports: ["127.0.0.1:${MYLLER_DB_PORT:-5432}:5432"]
-    volumes: [db:/var/lib/postgresql/data]
+      POSTGRES_DB: myllra_test
+    ports: ["127.0.0.1:${MYLLRA_DB_PORT:-5432}:5432"]
+    # A volume of its own since the rename: one made for user myller would refuse user myllra.
+    volumes: [pgdata:/var/lib/postgresql/data]
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "myller", "-d", "myller_test"]
+      test: ["CMD", "pg_isready", "-U", "myllra", "-d", "myllra_test"]
       interval: 5s
       timeout: 3s
       retries: 20
 
 volumes:
-  db:
+  pgdata:

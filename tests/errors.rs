@@ -3,7 +3,7 @@
 mod common;
 
 use common::TestServer;
-use myller::api::ErrorBody;
+use myllra::api::ErrorBody;
 use reqwest::Method;
 use serde_json::json;
 
@@ -16,7 +16,7 @@ async fn healthz_answers_without_a_key() {
     assert_eq!(raw.status(), 200);
     assert_eq!(
         raw.headers()
-            .get(myller::api::SERVER_VERSION_HEADER)
+            .get(myllra::api::SERVER_VERSION_HEADER)
             .and_then(|v| v.to_str().ok()),
         Some(env!("CARGO_PKG_VERSION"))
     );
@@ -45,7 +45,7 @@ async fn landing_page_serves_onboarding_html_without_a_key() {
     assert!(html.contains("/mcp"));
     assert!(html.contains("/favicon.svg"));
     assert!(html.contains("<svg"));
-    assert!(html.contains(&myller::server::mcp::INSTALL_LINE.replace('"', "&quot;")));
+    assert!(html.contains(&myllra::server::mcp::INSTALL_LINE.replace('"', "&quot;")));
 }
 
 #[tokio::test]
@@ -121,7 +121,7 @@ async fn an_unknown_route_is_404() {
     a.get("nothing-here").await.expect_error(404, "not_found");
     a.get("/no-such-page").await.expect_error(404, "not_found");
     srv.anon()
-        .get("/in/myller_in_x/extra")
+        .get("/in/myllra_in_x/extra")
         .await
         .expect_error(404, "not_found");
 }
@@ -135,7 +135,7 @@ async fn a_wrong_method_is_405_invalid() {
         .expect_error(405, "invalid");
     a.get("ack").await.expect_error(405, "invalid");
     srv.anon()
-        .get("/in/myller_in_x")
+        .get("/in/myllra_in_x")
         .await
         .expect_error(405, "invalid");
     srv.anon()

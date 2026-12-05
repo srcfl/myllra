@@ -1,4 +1,4 @@
-//! `myller wait` whose standard output is closed: it must not ack what nobody read.
+//! `myllra wait` whose standard output is closed: it must not ack what nobody read.
 //!
 //! This sits in its own file, so its test binary runs no other test: no other process is being
 //! started at the moment the pipe closes, and none can hold a copy of the pipe's read end.
@@ -6,7 +6,7 @@
 mod cli_support;
 
 use cli_support::*;
-use myller::api::*;
+use myllra::api::*;
 
 #[test]
 fn closed_standard_output_means_no_ack() {
@@ -23,7 +23,7 @@ fn closed_standard_output_means_no_ack() {
         },
     );
     fake.reply("POST", "/api/v1/ack", 200, &AckResponse { cursor: 6 });
-    let mut child = Myller::new(&fake, &home).args(&["wait"]).spawn();
+    let mut child = Myllra::new(&fake, &home).args(&["wait"]).spawn();
     // Close the read end, and only then let the messages go out.
     drop(child.stdout.take());
     gate.open();
@@ -31,7 +31,7 @@ fn closed_standard_output_means_no_ack() {
     assert_eq!(output.status.code(), Some(1), "{output:#?}");
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(
-        stderr.starts_with("myller: could not write to standard output"),
+        stderr.starts_with("myllra: could not write to standard output"),
         "{stderr}"
     );
     assert!(stderr.contains("nothing was acked"), "{stderr}");

@@ -1,4 +1,4 @@
-//! Harness-independent local Myller bridge daemon (`myller bridge`).
+//! Harness-independent local Myllra bridge daemon (`myllra bridge`).
 //!
 //! Holds persistent SSE streams outside coding harnesses and dispatches incoming messages to
 //! local `exec`, `claude`, `herdr`, or `antigravity` threads. See `docs/LOCAL_BRIDGE_RFC.md`.
@@ -20,7 +20,7 @@ use serde::Serialize;
 use crate::cli::config::{Env, write_private_bytes};
 use crate::cli::{Fail, Global, Outcome, Result, emit, emit_json};
 
-/// Arguments for `myller bridge`.
+/// Arguments for `myllra bridge`.
 #[derive(Debug, Args)]
 pub(crate) struct BridgeArgs {
     #[command(subcommand)]
@@ -31,7 +31,7 @@ pub(crate) struct BridgeArgs {
 pub(crate) enum BridgeCommand {
     /// Write a starter bridge.toml configuration file
     Init {
-        /// Path to write [default: $MYLLER_BRIDGE_CONFIG or ~/.config/myller/bridge.toml]
+        /// Path to write [default: $MYLLRA_BRIDGE_CONFIG or ~/.config/myllra/bridge.toml]
         #[arg(long, value_name = "PATH")]
         config: Option<PathBuf>,
         /// Overwrite an existing bridge.toml
@@ -40,7 +40,7 @@ pub(crate) enum BridgeCommand {
     },
     /// Run the bridge daemon (or drain pending messages once with --once)
     Run {
-        /// Path to bridge.toml [default: $MYLLER_BRIDGE_CONFIG or ~/.config/myller/bridge.toml]
+        /// Path to bridge.toml [default: $MYLLRA_BRIDGE_CONFIG or ~/.config/myllra/bridge.toml]
         #[arg(long, value_name = "PATH")]
         config: Option<PathBuf>,
         /// Drain currently queued messages once and exit
@@ -49,16 +49,16 @@ pub(crate) enum BridgeCommand {
     },
     /// Show configured listeners, routes, and persisted bridge thread state
     Status {
-        /// Path to bridge.toml [default: $MYLLER_BRIDGE_CONFIG or ~/.config/myller/bridge.toml]
+        /// Path to bridge.toml [default: $MYLLRA_BRIDGE_CONFIG or ~/.config/myllra/bridge.toml]
         #[arg(long, value_name = "PATH")]
         config: Option<PathBuf>,
     },
     /// Install and load a user background service (`launchd` on macOS, `systemd --user` on Linux)
     InstallService {
-        /// Path to bridge.toml [default: $MYLLER_BRIDGE_CONFIG or ~/.config/myller/bridge.toml]
+        /// Path to bridge.toml [default: $MYLLRA_BRIDGE_CONFIG or ~/.config/myllra/bridge.toml]
         #[arg(long, value_name = "PATH")]
         config: Option<PathBuf>,
-        /// Service label [default: dev.sourceful.myller.bridge on macOS, myller-bridge on Linux]
+        /// Service label [default: dev.sourceful.myllra.bridge on macOS, myllra-bridge on Linux]
         #[arg(long, value_name = "LABEL")]
         label: Option<String>,
         /// Print the generated plist/unit file without writing or loading it
@@ -70,7 +70,7 @@ pub(crate) enum BridgeCommand {
     },
     /// Unload and remove the installed user background service
     UninstallService {
-        /// Service label [default: dev.sourceful.myller.bridge on macOS, myller-bridge on Linux]
+        /// Service label [default: dev.sourceful.myllra.bridge on macOS, myllra-bridge on Linux]
         #[arg(long, value_name = "LABEL")]
         label: Option<String>,
         /// Remove the service file without calling `launchctl bootout` or `systemctl disable`

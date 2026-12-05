@@ -17,7 +17,7 @@ use axum::{Form, Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use common::{PUBLIC_URL, TestServer};
-use myller::api::{Me, PostResponse};
+use myllra::api::{Me, PostResponse};
 use serde_json::{Value, json};
 
 #[derive(Clone)]
@@ -189,7 +189,7 @@ async fn oauth_metadata_jwts_scopes_and_opaque_introspection() {
         "exp": now + 600,
         "email": "fredrik@sourceful.energy",
         "email_verified": true,
-        "scope": "openid email myller:read myller:write"
+        "scope": "openid email myllra:read myllra:write"
     }));
 
     // 3. JWT authenticates over REST and auto-provisions `fredrik-oauth`, and works on /mcp.
@@ -227,7 +227,7 @@ async fn oauth_metadata_jwts_scopes_and_opaque_introspection() {
         "exp": now + 600,
         "email": "fredrik@sourceful.energy",
         "email_verified": true,
-        "scope": "openid myller:read"
+        "scope": "openid myllra:read"
     }));
     srv.agent(&readonly_jwt)
         .get("channels/own/messages")
@@ -263,7 +263,7 @@ async fn oauth_metadata_jwts_scopes_and_opaque_introspection() {
             "exp": now + 600,
             "email": "fredrik@sourceful.energy",
             "email_verified": true,
-            "scope": "myller:read"
+            "scope": "myllra:read"
         }),
     );
     let me_opaque: Me = srv

@@ -1,7 +1,7 @@
 //! Partner outbound gatekeeper ("grindvakt"): deterministic Layer 1 (per-partner allowlist +
 //! secret/PII scan) and the Layer 2 classifier interface + stub.
 //!
-//! Myller holds no intelligence: the server ships only [`StubClassifier`], which makes no LLM
+//! Myllra holds no intelligence: the server ships only [`StubClassifier`], which makes no LLM
 //! or network calls and preserves Layer 1's verdict (default-deny).
 
 use std::cmp::Reverse;
@@ -813,7 +813,7 @@ pub struct ClassifyOutcome {
 
 /// Async trait for Gate Layer 2 classification (`green` / `yellow` / `red` / `mask`).
 ///
-/// Myller itself holds no intelligence and makes no LLM calls: the server ships only
+/// Myllra itself holds no intelligence and makes no LLM calls: the server ships only
 /// [`StubClassifier`]. External classifiers may be plugged in via tests or out-of-process agents
 /// reviewing the queue over MCP/REST.
 pub trait GateClassifier: Send + Sync {
@@ -825,7 +825,7 @@ pub trait GateClassifier: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = ClassifyOutcome> + Send + 'a>>;
 }
 
-/// Default Layer 2 stub shipped in Myller: makes no LLM calls and preserves Layer 1's verdict.
+/// Default Layer 2 stub shipped in Myllra: makes no LLM calls and preserves Layer 1's verdict.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct StubClassifier;
 

@@ -1,4 +1,4 @@
-//! End-to-end tests for `myller bridge` (`init`, `run --once`, live SSE `run`, and `status`).
+//! End-to-end tests for `myllra bridge` (`init`, `run --once`, live SSE `run`, and `status`).
 
 mod cli_support;
 mod common;
@@ -14,9 +14,9 @@ use axum::routing::post;
 use axum::{Json, Router};
 use serde_json::{Value, json};
 
-use cli_support::{Myller, TempDir};
+use cli_support::{Myllra, TempDir};
 use common::TestServer;
-use myller::api::{ClaimState, MessageResponse, PostResponse, Who};
+use myllra::api::{ClaimState, MessageResponse, PostResponse, Who};
 
 const LIMIT: Duration = Duration::from_secs(20);
 
@@ -32,7 +32,7 @@ fn write_executable(path: &Path, script: &str) {
 }
 
 async fn login_agent(srv: &TestServer, home: &TempDir, handle: &str, key: &str) {
-    let run = Myller::bare(home)
+    let run = Myllra::bare(home)
         .args(&["login", "--url", &srv.url, "--agent", handle, "--key", key])
         .run_within(LIMIT)
         .await;
@@ -44,7 +44,7 @@ async fn bridge_init_writes_valid_private_config() {
     let home = TempDir::new();
     let cfg_path = home.path().join("custom").join("bridge.toml");
 
-    let run = Myller::bare(&home)
+    let run = Myllra::bare(&home)
         .args(&["bridge", "init", "--config", cfg_path.to_str().unwrap()])
         .run_within(LIMIT)
         .await;
@@ -64,14 +64,14 @@ async fn bridge_init_writes_valid_private_config() {
     assert!(parsed.get("routes").is_some());
 
     // Without --force, a second init fails cleanly.
-    let second = Myller::bare(&home)
+    let second = Myllra::bare(&home)
         .args(&["bridge", "init", "--config", cfg_path.to_str().unwrap()])
         .run_within(LIMIT)
         .await;
     second.failed();
 
     // With --force and --json, it overwrites and reports JSON.
-    let forced = Myller::bare(&home)
+    let forced = Myllra::bare(&home)
         .args(&[
             "--json",
             "bridge",
@@ -145,7 +145,7 @@ async fn bridge_once_exec_claude_warm_resume_auto_claim_and_untrusted_e2e() {
         )
         .await
         .expect(201)
-        .json::<myller::api::AgentResponse>()
+        .json::<myllra::api::AgentResponse>()
         .agent;
     srv.admin()
         .put("admin/channels/partner:acme/members/acme-bot")
@@ -159,7 +159,7 @@ async fn bridge_once_exec_claude_warm_resume_auto_claim_and_untrusted_e2e() {
         )
         .await
         .expect(201)
-        .json::<myller::api::KeyResponse>();
+        .json::<myllra::api::KeyResponse>();
     let acme_api = srv.agent(acme_key_resp.secret.as_deref().unwrap());
 
     let home = TempDir::new();
@@ -173,7 +173,7 @@ async fn bridge_once_exec_claude_warm_resume_auto_claim_and_untrusted_e2e() {
     write_executable(
         &exec_script,
         &format!(
-            "#!/bin/sh\nset -eu\nBODY=$(/bin/cat)\nprintf '%s|%s|%s|%s|%s\\n' \"$MYLLER_MESSAGE_ID\" \"$MYLLER_CHANNEL\" \"$MYLLER_AUTHOR\" \"$MYLLER_THREAD_ID\" \"$BODY\" >> {}\n",
+            "#!/bin/sh\nset -eu\nBODY=$(/bin/cat)\nprintf '%s|%s|%s|%s|%s\\n' \"$MYLLRA_MESSAGE_ID\" \"$MYLLRA_CHANNEL\" \"$MYLLRA_AUTHOR\" \"$MYLLRA_THREAD_ID\" \"$BODY\" >> {}\n",
             exec_log.display()
         ),
     );
@@ -193,7 +193,7 @@ async fn bridge_once_exec_claude_warm_resume_auto_claim_and_untrusted_e2e() {
     write_executable(
         &herdr_script,
         &format!(
-            "#!/bin/sh\nset -eu\nprintf 'ARGS=%s|FILE=%s|TITLE=%s\\n' \"$*\" \"$MYLLER_PROMPT_FILE\" \"$MYLLER_PANE_TITLE\" >> {log}\n/bin/cat \"$MYLLER_PROMPT_FILE\" >> {log}\nprintf '\\n---\\n' >> {log}\n",
+            "#!/bin/sh\nset -eu\nprintf 'ARGS=%s|FILE=%s|TITLE=%s\\n' \"$*\" \"$MYLLRA_PROMPT_FILE\" \"$MYLLRA_PANE_TITLE\" >> {log}\n/bin/cat \"$MYLLRA_PROMPT_FILE\" >> {log}\nprintf '\\n---\\n' >> {log}\n",
             log = herdr_log.display()
         ),
     );
@@ -254,7 +254,7 @@ command = ["{exec_script}"]
     fs::write(&cfg_path, cfg).unwrap();
 
     // First --once registers skills and initializes the session cursor at current newest id.
-    let boot = Myller::bare(&home)
+    let boot = Myllra::bare(&home)
         .args(&[
             "bridge",
             "run",
@@ -303,7 +303,7 @@ command = ["{exec_script}"]
         .await
         .expect(201);
 
-    let run = Myller::bare(&home)
+    let run = Myllra::bare(&home)
         .args(&[
             "bridge",
             "run",
@@ -389,8 +389,8 @@ command = ["{exec_script}"]
         assert_eq!(mode, 0o600);
     }
 
-    // Verify `myller bridge status --json` reports listener progress and warm thread record.
-    let status = Myller::bare(&home)
+    // Verify `myllra bridge status --json` reports listener progress and warm thread record.
+    let status = Myllra::bare(&home)
         .args(&[
             "--json",
             "bridge",
@@ -430,7 +430,7 @@ async fn bridge_live_sse_stream_dispatches_and_acks() {
     write_executable(
         &script,
         &format!(
-            "#!/bin/sh\nset -eu\n/bin/cat > /dev/null\nprintf '%s\\n' \"$MYLLER_MESSAGE_ID\" >> {}\n",
+            "#!/bin/sh\nset -eu\n/bin/cat > /dev/null\nprintf '%s\\n' \"$MYLLRA_MESSAGE_ID\" >> {}\n",
             out_file.display()
         ),
     );
@@ -457,8 +457,8 @@ command = ["{script}"]
     );
     fs::write(&cfg_path, cfg).unwrap();
 
-    // Start `myller bridge run` in the background; Started drops and kills it on return.
-    let mut daemon = Myller::bare(&home)
+    // Start `myllra bridge run` in the background; Started drops and kills it on return.
+    let mut daemon = Myllra::bare(&home)
         .args(&["bridge", "run", "--config", cfg_path.to_str().unwrap()])
         .start();
 
@@ -584,7 +584,7 @@ adapter = "antigravity"
 lifecycle = "warm"
 antigravity_endpoint = "{addr}"
 antigravity_csrf_env = "TEST_AGY_CSRF"
-antigravity_project_id = "proj-myller"
+antigravity_project_id = "proj-myllra"
 antigravity_model = "flash"
 antigravity_tags = ["team-sync"]
 
@@ -604,7 +604,7 @@ antigravity_model = "pro"
     fs::write(&cfg_path, cfg).unwrap();
 
     // Initialize cursor & register skills.
-    let boot = Myller::bare(&home)
+    let boot = Myllra::bare(&home)
         .env("TEST_AGY_CSRF", "secret-csrf-xyz")
         .args(&[
             "bridge",
@@ -632,7 +632,7 @@ antigravity_model = "pro"
     .await
     .expect(201);
 
-    let run = Myller::bare(&home)
+    let run = Myllra::bare(&home)
         .env("TEST_AGY_CSRF", "secret-csrf-xyz")
         .args(&[
             "bridge",
@@ -650,10 +650,10 @@ antigravity_model = "pro"
     assert_eq!(http_calls.len(), 1);
     assert_eq!(http_calls[0].0, "1");
     assert_eq!(http_calls[0].1, "secret-csrf-xyz");
-    assert_eq!(http_calls[0].2["projectId"], "proj-myller");
+    assert_eq!(http_calls[0].2["projectId"], "proj-myllra");
     assert_eq!(http_calls[0].2["model"], "flash");
     let tags = http_calls[0].2["tags"].as_array().unwrap();
-    assert!(tags.iter().any(|t| t == "myller"));
+    assert!(tags.iter().any(|t| t == "myllra"));
     assert!(tags.iter().any(|t| t == "team-sync"));
     assert!(
         http_calls[0].2["prompt"][0]["text"]
@@ -679,7 +679,7 @@ antigravity_model = "pro"
     );
 
     // Assert `bridge status --json` persisted BOTH real conversation IDs.
-    let status = Myller::bare(&home)
+    let status = Myllra::bare(&home)
         .args(&[
             "--json",
             "bridge",
@@ -706,13 +706,13 @@ antigravity_model = "pro"
 async fn bridge_install_and_uninstall_service_dry_run_and_no_load() {
     let home = TempDir::new();
     let cfg_path = home.path().join("bridge.toml");
-    Myller::bare(&home)
+    Myllra::bare(&home)
         .args(&["bridge", "init", "--config", cfg_path.to_str().unwrap()])
         .run_within(LIMIT)
         .await
         .ok();
 
-    let dry = Myller::bare(&home)
+    let dry = Myllra::bare(&home)
         .args(&[
             "--json",
             "bridge",
@@ -720,7 +720,7 @@ async fn bridge_install_and_uninstall_service_dry_run_and_no_load() {
             "--config",
             cfg_path.to_str().unwrap(),
             "--label",
-            "test.myller.bridge",
+            "test.myllra.bridge",
             "--dry-run",
         ])
         .run_within(LIMIT)
@@ -733,7 +733,7 @@ async fn bridge_install_and_uninstall_service_dry_run_and_no_load() {
     assert!(content.contains("bridge"));
     assert!(content.contains(cfg_path.to_str().unwrap()));
 
-    let installed = Myller::bare(&home)
+    let installed = Myllra::bare(&home)
         .args(&[
             "--json",
             "bridge",
@@ -741,7 +741,7 @@ async fn bridge_install_and_uninstall_service_dry_run_and_no_load() {
             "--config",
             cfg_path.to_str().unwrap(),
             "--label",
-            "test.myller.bridge",
+            "test.myllra.bridge",
             "--no-load",
         ])
         .run_within(LIMIT)
@@ -749,13 +749,13 @@ async fn bridge_install_and_uninstall_service_dry_run_and_no_load() {
     installed.ok();
     assert!(service_path.exists());
 
-    let uninstalled = Myller::bare(&home)
+    let uninstalled = Myllra::bare(&home)
         .args(&[
             "--json",
             "bridge",
             "uninstall-service",
             "--label",
-            "test.myller.bridge",
+            "test.myllra.bridge",
             "--no-unload",
         ])
         .run_within(LIMIT)

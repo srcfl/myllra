@@ -3,7 +3,7 @@
 mod common;
 
 use common::{Api, TestServer};
-use myller::api::{
+use myllra::api::{
     Author, HookResponse, HooksResponse, IncomingResponse, Message, MessagesResponse, Why,
 };
 use serde_json::json;
@@ -43,10 +43,10 @@ async fn making_and_listing_hooks() {
         .expect(201)
         .json();
     let url = made.hook.url.as_deref().unwrap();
-    assert!(url.starts_with(&format!("{}/in/myller_in_", common::PUBLIC_URL)));
+    assert!(url.starts_with(&format!("{}/in/myllra_in_", common::PUBLIC_URL)));
     assert_eq!(
         url.len(),
-        common::PUBLIC_URL.len() + "/in/myller_in_".len() + 43
+        common::PUBLIC_URL.len() + "/in/myllra_in_".len() + 43
     );
     assert!(made.hook.ask);
     assert_eq!(made.hook.created_by, "fredrik-a");
@@ -73,7 +73,7 @@ async fn making_and_listing_hooks() {
     assert_eq!(names, vec!["grafana", "deploys"]);
     assert!(list.hooks.iter().all(|h| h.url.is_none()));
     assert!(!list.hooks.is_empty());
-    assert!(!serde_json::to_string(&list).unwrap().contains("myller_in_"));
+    assert!(!serde_json::to_string(&list).unwrap().contains("myllra_in_"));
 }
 
 #[tokio::test]
@@ -234,7 +234,7 @@ async fn unknown_and_revoked_tokens_are_404() {
     let fb = srv.new_agent("fredrik-b", "fredrik").await;
     let ta = srv.person_with_agent("tobias", "tobias-a").await;
     srv.anon()
-        .post_raw("/in/myller_in_nothing-here", "x")
+        .post_raw("/in/myllra_in_nothing-here", "x")
         .await
         .expect_error(404, "not_found");
 

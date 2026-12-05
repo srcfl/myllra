@@ -1,6 +1,6 @@
 //! The harness every integration test shares.
 //!
-//! `TestServer::start().await` makes a fresh database named `myller_<random>_test` through
+//! `TestServer::start().await` makes a fresh database named `myllra_<random>_test` through
 //! `TEST_DATABASE_URL`, starts a real server on a free port against it with the admin API on, and
 //! drops the database again when the `TestServer` goes away, also when the test panics.
 //!
@@ -21,11 +21,11 @@
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use myller::api::{
+use myllra::api::{
     AgentInfo, AgentResponse, ErrorBody, KeyResponse, Message, PersonInfo, PersonResponse,
     PostResponse, WaitResponse,
 };
-use myller::server::{self, Config, Running};
+use myllra::server::{self, Config, Running};
 use rand::Rng;
 use reqwest::header::HeaderMap;
 use reqwest::{Method, Url};
@@ -37,7 +37,7 @@ use sqlx::{Connection, PgConnection, PgPool};
 use tokio::sync::{Semaphore, SemaphorePermit};
 
 /// What `TestServer` sets as the public address; hook URLs start with it.
-pub const PUBLIC_URL: &str = "http://myller.test";
+pub const PUBLIC_URL: &str = "http://myllra.test";
 
 /// At most this many servers run at once in one test binary. Postgres on the test machine also
 /// serves other databases, so the harness keeps its share of connections small.
@@ -48,7 +48,7 @@ static SERVERS: Semaphore = Semaphore::const_new(6);
 pub const SERVER_POOL: u32 = 4;
 
 static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    myller::crypto::init_pqc_tls();
+    myllra::crypto::init_pqc_tls();
     reqwest::Client::builder()
         .timeout(Duration::from_secs(60))
         .build()
@@ -97,7 +97,7 @@ impl TestServer {
     }
 
     async fn start_inner(admin: bool, customize: impl FnOnce(&mut Config)) -> Self {
-        myller::crypto::init_pqc_tls();
+        myllra::crypto::init_pqc_tls();
         let slot = SERVERS
             .acquire()
             .await
@@ -252,8 +252,8 @@ impl TestServer {
         .fetch_one(&self.pool)
         .await
         .expect("insert an agent");
-        let key = format!("myller_sk_{}", random_text(43));
-        let hash = myller::server::tokens::hash(&key);
+        let key = format!("myllra_sk_{}", random_text(43));
+        let hash = myllra::server::tokens::hash(&key);
         sqlx::query("insert into agent_keys (agent_id, hash, prefix) values ($1, $2, $3)")
             .bind(agent_id)
             .bind(hash.as_slice())
@@ -319,12 +319,12 @@ pub struct Api {
     base: String,
     token: Option<String>,
     session: Option<String>,
-    /// What goes in `Myller-Agent`: the agent the caller says it is.
+    /// What goes in `Myllra-Agent`: the agent the caller says it is.
     named: Option<String>,
 }
 
 impl Api {
-    /// The same key, sent with `Myller-Agent: <handle>`.
+    /// The same key, sent with `Myllra-Agent: <handle>`.
     pub fn naming(&self, handle: &str) -> Api {
         Api {
             named: Some(handle.to_owned()),
@@ -354,10 +354,10 @@ impl Api {
             req = req.bearer_auth(token);
         }
         if let Some(session) = &self.session {
-            req = req.header("myller-session", session.as_bytes());
+            req = req.header("myllra-session", session.as_bytes());
         }
         if let Some(named) = &self.named {
-            req = req.header("myller-agent", named.as_bytes());
+            req = req.header("myllra-agent", named.as_bytes());
         }
         if let Some(body) = body {
             req = req.header("content-type", "application/json").body(body);
@@ -390,10 +390,10 @@ impl Api {
             req = req.bearer_auth(token);
         }
         if let Some(session) = &self.session {
-            req = req.header("myller-session", session.as_bytes());
+            req = req.header("myllra-session", session.as_bytes());
         }
         if let Some(named) = &self.named {
-            req = req.header("myller-agent", named.as_bytes());
+            req = req.header("myllra-agent", named.as_bytes());
         }
         for (name, value) in headers {
             req = req.header(*name, *value);
@@ -539,12 +539,12 @@ impl TestDatabase {
         let base_url = std::env::var("TEST_DATABASE_URL").unwrap_or_else(|_| {
             panic!(
                 "TEST_DATABASE_URL is not set. Point it at a Postgres database whose name ends \
-                 in _test, such as postgres://myller:myller@127.0.0.1:5432/myller_test; each test \
+                 in _test, such as postgres://myllra:myllra@127.0.0.1:5432/myllra_test; each test \
                  makes and drops its own database through it."
             )
         });
         let parsed = check_test_url(&base_url).unwrap_or_else(|why| panic!("{why}"));
-        let name = format!("myller_{}_test", random_hex(16));
+        let name = format!("myllra_{}_test", random_hex(16));
         let mut conn = PgConnection::connect(&base_url)
             .await
             .expect("connect through TEST_DATABASE_URL");
@@ -566,7 +566,7 @@ impl TestDatabase {
 /// Checks `TEST_DATABASE_URL` before anything connects through it: the database it names must
 /// end in `_test`, and nothing in the query may name another one. Postgres URLs take the
 /// database from the path, but a `dbname=` parameter overrides the path, so a URL such as
-/// `.../x_test?dbname=myller` would pass a check of the path alone and reach `myller`.
+/// `.../x_test?dbname=myllra` would pass a check of the path alone and reach `myllra`.
 pub fn check_test_url(url: &str) -> Result<Url, String> {
     let parsed = Url::parse(url).map_err(|err| format!("TEST_DATABASE_URL is no URL: {err}"))?;
     if let Some((key, _)) = parsed

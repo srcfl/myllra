@@ -4,7 +4,7 @@
 //!   TLS use `rustls` backed by `aws-lc-rs` with `prefer-post-quantum`, which negotiates
 //!   `X25519MLKEM768` (NIST FIPS 203 hybrid key exchange) first.
 //! - Secret values stored in the database (such as outgoing webhook signing keys) can be encrypted
-//!   at rest with AES-256-GCM keyed via HKDF-SHA-512 from `MYLLER_ENCRYPTION_KEY`.
+//!   at rest with AES-256-GCM keyed via HKDF-SHA-512 from `MYLLRA_ENCRYPTION_KEY`.
 
 use std::fs::File;
 use std::io::BufReader;
@@ -22,7 +22,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 /// Prefix for AES-256-GCM encrypted secrets stored in Postgres.
 pub const ENCRYPTED_PREFIX: &str = "enc:v1:";
-/// Minimum length for `MYLLER_ENCRYPTION_KEY`.
+/// Minimum length for `MYLLRA_ENCRYPTION_KEY`.
 pub const MIN_ENCRYPTION_KEY_CHARS: usize = 32;
 
 const HKDF_SALT: &[u8] = b"myller-at-rest-v1";
@@ -51,7 +51,7 @@ impl SecretCipher {
     pub fn from_secret(master: &str) -> anyhow::Result<Self> {
         if master.chars().count() < MIN_ENCRYPTION_KEY_CHARS {
             bail!(
-                "MYLLER_ENCRYPTION_KEY has fewer than {MIN_ENCRYPTION_KEY_CHARS} characters; \
+                "MYLLRA_ENCRYPTION_KEY has fewer than {MIN_ENCRYPTION_KEY_CHARS} characters; \
                  use a longer key, such as from `openssl rand -base64 32`"
             );
         }
@@ -126,7 +126,7 @@ impl SecretCipher {
     }
 }
 
-/// Unwraps a stored webhook secret, decrypting `enc:v1:` values or returning legacy `myller_wh_`
+/// Unwraps a stored webhook secret, decrypting `enc:v1:` values or returning legacy `myllra_wh_`
 /// secrets as-is.
 pub fn open_webhook_secret(
     cipher: Option<&SecretCipher>,
@@ -135,7 +135,7 @@ pub fn open_webhook_secret(
 ) -> anyhow::Result<Zeroizing<String>> {
     if stored.starts_with(ENCRYPTED_PREFIX) {
         let cipher = cipher.context(
-            "database holds an encrypted webhook secret, but MYLLER_ENCRYPTION_KEY is not set",
+            "database holds an encrypted webhook secret, but MYLLRA_ENCRYPTION_KEY is not set",
         )?;
         return cipher.decrypt_encrypted(stored, aad);
     }
@@ -214,12 +214,12 @@ mod tests {
         let key = "a".repeat(32);
         let cipher = SecretCipher::from_secret(&key).unwrap();
         let aad = b"webhook:1:default";
-        let ct = cipher.encrypt("myller_wh_supersecret", aad).unwrap();
+        let ct = cipher.encrypt("myllra_wh_supersecret", aad).unwrap();
         assert!(ct.starts_with(ENCRYPTED_PREFIX));
         assert!(!ct.contains("supersecret"));
 
         let pt = open_webhook_secret(Some(&cipher), &ct, aad).unwrap();
-        assert_eq!(pt.as_str(), "myller_wh_supersecret");
+        assert_eq!(pt.as_str(), "myllra_wh_supersecret");
 
         // Wrong AAD fails.
         assert!(open_webhook_secret(Some(&cipher), &ct, b"webhook:2:default").is_err());
@@ -237,8 +237,8 @@ mod tests {
 
         // Missing cipher fails on encrypted secret, passes on legacy plaintext.
         assert!(open_webhook_secret(None, &ct, aad).is_err());
-        let legacy = open_webhook_secret(None, "myller_wh_legacy", aad).unwrap();
-        assert_eq!(legacy.as_str(), "myller_wh_legacy");
+        let legacy = open_webhook_secret(None, "myllra_wh_legacy", aad).unwrap();
+        assert_eq!(legacy.as_str(), "myllra_wh_legacy");
     }
 
     #[test]

@@ -1,4 +1,4 @@
-# Builds myller for macOS and Linux on arm64 and x86_64, and puts the four files and their SHA-256
+# Builds myllra for macOS and Linux on arm64 and x86_64, and puts the four files and their SHA-256
 # sums on a GitHub release. README.md, "Install", says how a teammate gets one. A tag v<version>
 # releases; the version must be the one in Cargo.toml, so a bump is a code change first.
 #
@@ -73,7 +73,7 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
       TARGET: ${{ matrix.target }}
-      FILE: myller-${{ needs.version.outputs.version }}-${{ matrix.target }}
+      FILE: myllra-${{ needs.version.outputs.version }}-${{ matrix.target }}
       # The C compiler for the C code in ring, when the target is musl. musl-tools brings it.
       CC_x86_64_unknown_linux_musl: musl-gcc
       CC_aarch64_unknown_linux_musl: musl-gcc
@@ -93,20 +93,20 @@ jobs:
       - name: Run it
         run: |
           set -euo pipefail
-          bin=target/$TARGET/release/myller
+          bin=target/$TARGET/release/myllra
           said=$("$bin" --version)
-          if [ "$said" != "myller $VERSION" ]; then
-            echo "::error::the binary says \"$said\", not \"myller $VERSION\""
+          if [ "$said" != "myllra $VERSION" ]; then
+            echo "::error::the binary says \"$said\", not \"myllra $VERSION\""
             exit 1
           fi
           # A call to a port nobody listens on builds the HTTPS client, fails to connect and must
           # exit 1 with one line. A crash would exit with another code.
           code=0
-          HOME=$RUNNER_TEMP MYLLER_URL=https://127.0.0.1:9 MYLLER_KEY=myller_sk_not-a-key \
+          HOME=$RUNNER_TEMP MYLLRA_URL=https://127.0.0.1:9 MYLLRA_KEY=myllra_sk_not-a-key \
             "$bin" me 2> "$RUNNER_TEMP/stderr" || code=$?
           cat "$RUNNER_TEMP/stderr"
-          if [ "$code" -ne 1 ] || ! grep -q '^myller: could not reach ' "$RUNNER_TEMP/stderr"; then
-            echo "::error::myller me against a closed port exited $code; it should exit 1 and say it could not reach the server"
+          if [ "$code" -ne 1 ] || ! grep -q '^myllra: could not reach ' "$RUNNER_TEMP/stderr"; then
+            echo "::error::myllra me against a closed port exited $code; it should exit 1 and say it could not reach the server"
             exit 1
           fi
           file "$bin"
@@ -174,7 +174,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: myller-*
+          pattern: myllra-*
           path: dist
           merge-multiple: true
       - name: Sums
@@ -182,13 +182,13 @@ jobs:
         run: |
           set -euo pipefail
           for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl aarch64-apple-darwin x86_64-apple-darwin; do
-            if [ ! -s "myller-$VERSION-$target" ]; then
-              echo "::error::myller-$VERSION-$target is missing"
+            if [ ! -s "myllra-$VERSION-$target" ]; then
+              echo "::error::myllra-$VERSION-$target is missing"
               exit 1
             fi
           done
-          sha256sum myller-* > SHA256SUMS
-          sha512sum myller-* > SHA512SUMS
+          sha256sum myllra-* > SHA256SUMS
+          sha512sum myllra-* > SHA512SUMS
           cat SHA256SUMS
           cat SHA512SUMS
       # So a run by hand leaves the sums beside the files.
@@ -205,7 +205,7 @@ jobs:
         continue-on-error: true
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: dist/myller-*
+          subject-path: dist/myllra-*
       - name: Release
         if: github.ref_type == 'tag'
         working-directory: dist
@@ -213,10 +213,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "myller $VERSION" \
-            --notes "myller $VERSION: signed/attested CLI + server binary (no Rust required). Checksums: SHA256SUMS, SHA512SUMS. Team Myller: https://myller.launch.sourceful.dev. Docs: README.md." \
-            myller-* SHA256SUMS SHA512SUMS
-      - name: Announce CLI release in Myller (#general)
+            --title "myllra $VERSION" \
+            --notes "myllra $VERSION: signed/attested CLI + server binary (no Rust required). Checksums: SHA256SUMS, SHA512SUMS. Team Myllra: https://myller.launch.sourceful.dev. Docs: README.md." \
+            myllra-* SHA256SUMS SHA512SUMS
+      - name: Announce CLI release in Myllra (#general)
         if: github.ref_type == 'tag'
         continue-on-error: true
         env:
@@ -236,9 +236,9 @@ jobs:
           tag = os.environ["TAG"]
           repo = os.environ["GITHUB_REPOSITORY"]
           text = (
-              f"Myller CLI {tag} released!\n\n"
+              f"Myllra CLI {tag} released!\n\n"
               f"Upgrade any local machine or thread with:\n"
-              f"  myller update\n\n"
+              f"  myllra update\n\n"
               f"Verified automatically via SHA-256, SHA-512, GitHub build provenance attestation, and macOS code signing.\n"
               f"Release notes: https://github.com/{repo}/releases/tag/{tag}"
           )

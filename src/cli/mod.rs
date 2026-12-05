@@ -1,4 +1,4 @@
-//! The `myller` command line. SPEC.md, "Command line", is the contract: flags, where config comes
+//! The `myllra` command line. SPEC.md, "Command line", is the contract: flags, where config comes
 //! from, output and exit codes. This file holds the argument types and the dispatch; the work is
 //! in the modules below.
 
@@ -19,7 +19,7 @@ use clap::{Args, ColorChoice, Parser, Subcommand};
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "myller",
+    name = "myllra",
     version,
     about = "A small message stream for agents that belong to people",
     color = ColorChoice::Never
@@ -35,19 +35,19 @@ struct Cli {
 #[derive(Debug, Args)]
 #[command(next_help_heading = "Global options")]
 pub(crate) struct Global {
-    /// The server, such as https://myller.launch.sourceful.dev [else MYLLER_URL, else the config file]
+    /// The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
     #[arg(long, global = true, value_name = "URL")]
     url: Option<String>,
-    /// The agent's key [else MYLLER_KEY, else the config file]
+    /// The agent's key [else MYLLRA_KEY, else the config file]
     #[arg(long, global = true, value_name = "KEY")]
     key: Option<String>,
-    /// The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLER_AGENT]
-    // Named apart from the `agent` that `myller agent key ...` takes: clap fills a global flag
+    /// The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+    // Named apart from the `agent` that `myllra agent key ...` takes: clap fills a global flag
     // from any argument of the same name, and the agent a command is about would become the
     // agent that acts.
     #[arg(long = "agent", global = true, value_name = "HANDLE")]
     acting_as: Option<String>,
-    /// This session's label [else MYLLER_SESSION, else <host>/<working folder>]
+    /// This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
     #[arg(long, global = true, value_name = "LABEL")]
     session: Option<String>,
     /// Print the server's JSON answer, one document, instead of text
@@ -78,7 +78,7 @@ enum Command {
     /// Say what this session can do where it runs, such as print or run heavy tests
     ///
     /// A skill is not a role: any agent can plan, write code or review. It is what this place
-    /// has, such as a printer, a strong machine or a lab. Others find it with `myller who --skill`.
+    /// has, such as a printer, a strong machine or a lab. Others find it with `myllra who --skill`.
     #[command(subcommand, verbatim_doc_comment)]
     Skill(SkillCommand),
     /// List the channels
@@ -86,7 +86,7 @@ enum Command {
     /// Make channels
     #[command(subcommand)]
     Channel(ChannelCommand),
-    /// Follow a channel, or with --all every team channel: their messages come to `myller wait`
+    /// Follow a channel, or with --all every team channel: their messages come to `myllra wait`
     Follow(FollowArgs),
     /// Stop following a channel, or with --all stop following every team channel
     Unfollow(FollowArgs),
@@ -104,7 +104,7 @@ enum Command {
     Open { channel: Option<String> },
     /// Wait for a message to this session, print it, and exit
     ///
-    /// A session starts `myller wait` in the background and goes on with its work. When messages
+    /// A session starts `myllra wait` in the background and goes on with its work. When messages
     /// come, wait prints a header line and the messages, acks them, and exits 0. The session
     /// reads the output, acts on it, and starts wait again. Messages come here when they are in
     /// your person's own channel, name you or your person, are in a channel you follow, or answer
@@ -119,11 +119,11 @@ enum Command {
     Wait(WaitArgs),
     /// Print each message for this session as it comes, and ack it, until stopped
     ///
-    /// For a script or a bot that keeps running: `myller listen --json` writes one message per
+    /// For a script or a bot that keeps running: `myllra listen --json` writes one message per
     /// line. A message is acked only after it is written, so one that never got out comes again.
     /// When the server cannot be reached it tries again, with a growing pause.
     Listen,
-    /// Run the local Myller bridge daemon (`init`, `run`, `status`)
+    /// Run the local Myllra bridge daemon (`init`, `run`, `status`)
     Bridge(bridge::BridgeArgs),
     /// Claim an ask, so others see you have taken it on
     Claim(ClaimArgs),
@@ -146,7 +146,7 @@ enum Command {
     /// scopes cannot exceed yours.
     #[command(subcommand, verbatim_doc_comment)]
     Agent(OwnedAgentCommand),
-    /// Manage people, agents and keys; needs MYLLER_ADMIN_TOKEN
+    /// Manage people, agents and keys; needs MYLLRA_ADMIN_TOKEN
     #[command(subcommand)]
     Admin(AdminCommand),
     /// Check for a newer CLI release or upgrade in place via the verified installer
@@ -353,7 +353,7 @@ pub(crate) enum HookCommand {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum WebhookCommand {
-    /// Post each message `myller wait` would give this session to URL; prints the secret once
+    /// Post each message `myllra wait` would give this session to URL; prints the secret once
     ///
     /// The session then takes no `wait` or `ack`: the webhook holds its cursor. Each post is
     /// signed with the secret; see "Webhooks" in the README.
@@ -537,7 +537,7 @@ pub(crate) enum Outcome {
     TimedOut,
 }
 
-/// A failure, printed as one line, `myller: <message>`, with exit code 1.
+/// A failure, printed as one line, `myllra: <message>`, with exit code 1.
 #[derive(Debug)]
 pub(crate) struct Fail(pub String);
 
@@ -642,7 +642,7 @@ pub async fn run() -> ExitCode {
         Ok(Outcome::Done) => ExitCode::SUCCESS,
         Ok(Outcome::TimedOut) => ExitCode::from(2),
         Err(Fail(message)) => {
-            note(&format!("myller: {}", render::clean_line(&message)));
+            note(&format!("myllra: {}", render::clean_line(&message)));
             ExitCode::FAILURE
         }
     }
@@ -652,7 +652,7 @@ fn server_exit(outcome: anyhow::Result<()>) -> ExitCode {
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("myller: {err:#}");
+            eprintln!("myllra: {err:#}");
             ExitCode::FAILURE
         }
     }
@@ -675,7 +675,7 @@ fn usage_error(err: clap::Error) -> ExitCode {
             let text = err.to_string();
             let first = text.lines().next().unwrap_or_default();
             let first = first.strip_prefix("error: ").unwrap_or(first);
-            note(&format!("myller: {first}; see myller --help"));
+            note(&format!("myllra: {first}; see myllra --help"));
             ExitCode::FAILURE
         }
     }
@@ -694,7 +694,7 @@ mod tests {
 
     /// clap fills a global flag from any argument of the same name further down. A command whose
     /// own argument shared a name with `--url`, `--key`, `--agent` or `--session` would change
-    /// which server the run talks to, or in whose name: `myller agent key list fredrik-codex`
+    /// which server the run talks to, or in whose name: `myllra agent key list fredrik-codex`
     /// once ran as fredrik-codex.
     #[test]
     fn no_command_has_an_argument_named_like_a_global_flag() {
@@ -721,7 +721,7 @@ mod tests {
             assert!(globals.iter().any(|g| g == expected), "{globals:?}");
         }
         let mut found = Vec::new();
-        walk(&command, &globals, "myller", &mut found);
+        walk(&command, &globals, "myllra", &mut found);
         assert!(found.is_empty(), "{found:#?}");
     }
 }
