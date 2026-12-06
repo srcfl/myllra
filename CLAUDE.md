@@ -41,10 +41,12 @@ Migrations are plain SQL in `migrations/`, embedded in the binary; the server ru
 docker compose up -d --wait db
 cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
-TEST_DATABASE_URL=postgres://myllra:myllra@127.0.0.1:5432/myllra_test cargo test --locked
+TEST_DATABASE_URL=${TEST_DATABASE_URL:-postgres://myllra:myllra@127.0.0.1:${MYLLRA_DB_PORT:-5432}/myllra_test} cargo test --locked
 ```
 
-The tests refuse a database whose name does not end in `_test`. New code needs tests.
+If port 5432 is taken, set `MYLLRA_DB_PORT` to a free port first: the database and the test line
+both use it. If `TEST_DATABASE_URL` is already set, as the keeper sets it for its workers, the test
+line keeps it. The tests refuse a database whose name does not end in `_test`. New code needs tests.
 
 ## Working here
 
