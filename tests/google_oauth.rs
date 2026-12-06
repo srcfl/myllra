@@ -1021,6 +1021,13 @@ async fn google_oauth_cli_callback_supports_headless_remote_pkce_and_escapes_htm
         .await
         .unwrap();
     assert_eq!(err_cb.status(), StatusCode::BAD_REQUEST);
+    let err_csp = err_cb
+        .headers()
+        .get("content-security-policy")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(!err_csp.contains("script-src"), "{err_csp}");
     let err_html = err_cb.text().await.unwrap();
     assert!(!err_html.contains("<script>alert(1)</script>"));
     assert!(err_html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
@@ -1132,8 +1139,23 @@ async fn google_oauth_cli_callback_supports_headless_remote_pkce_and_escapes_htm
         .await
         .unwrap();
     assert_eq!(copy_page.status(), StatusCode::OK);
+    let copy_csp = copy_page
+        .headers()
+        .get("content-security-policy")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(copy_csp.contains("script-src 'sha256-"), "{copy_csp}");
+    assert!(
+        !copy_csp.contains("script-src 'unsafe-inline'"),
+        "{copy_csp}"
+    );
     let copy_html = copy_page.text().await.unwrap();
     assert!(copy_html.contains(&format!("{myllra_code}#{client_state}")));
+    assert!(copy_html.contains("id=\"copy-btn\""));
+    assert!(copy_html.contains("Copy code"));
+    assert!(copy_html.contains("id=\"cli-code\""));
 
     let tok_resp = http
         .post(format!("{}/oauth/token", srv.url))

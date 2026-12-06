@@ -2,7 +2,7 @@
 //! PKCE authorization code + refresh token rotation with reuse detection) and self-service
 //! human-owned agent portal.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use axum::Json;
@@ -13,7 +13,7 @@ use axum::http::header::{
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -2720,6 +2720,17 @@ pub struct CliCallbackQuery {
     pub error_description: Option<String>,
 }
 
+const CLI_CALLBACK_SCRIPT: &str = r#"(function(){var b=document.getElementById("cli-code"),btn=document.getElementById("copy-btn"),s=document.getElementById("copy-status");if(!b||!btn)return;var t=null;function show(l,m){btn.textContent=l;if(s)s.textContent=m;clearTimeout(t);t=setTimeout(function(){btn.textContent="Copy code";},2000);}function fb(){b.focus();b.select();try{if(document.execCommand("copy")){show("Copied!","Code copied to clipboard.");return;}}catch(_){}if(s)s.textContent="Selected. Press Ctrl+C or Cmd+C to copy.";}b.addEventListener("click",function(){b.select();});btn.addEventListener("click",function(){if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(b.value).then(function(){show("Copied!","Code copied to clipboard.");},fb);}else{fb();}});})();"#;
+
+fn cli_callback_csp() -> &'static HeaderValue {
+    static CSP: OnceLock<HeaderValue> = OnceLock::new();
+    CSP.get_or_init(|| {
+        let hash = STANDARD.encode(Sha256::digest(CLI_CALLBACK_SCRIPT.as_bytes()));
+        HeaderValue::from_str(&format!("{PORTAL_CSP}; script-src 'sha256-{hash}'"))
+            .expect("valid static CSP header")
+    })
+}
+
 /// Hosted copy-code callback (`GET /oauth/cli-callback`) for headless/SSH `myllra login --oauth`
 /// flows where the user's browser runs on a different machine than the CLI.
 pub async fn cli_callback(query: CliCallbackQuery) -> Response {
@@ -2793,23 +2804,31 @@ pub async fn cli_callback(query: CliCallbackQuery) -> Response {
     let escaped = escape_html(&token_str);
     let html = format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
          <title>Myllra CLI sign-in approved</title>{head_icons}<style>{css}\
          .copy-box{{width:100%;padding:.75rem;border-radius:8px;border:1px solid var(--border);\
          background:var(--code-bg);color:var(--fg);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;\
          font-size:.95rem;resize:none;user-select:all;}}\
+         .copy-actions{{display:flex;align-items:center;gap:.75rem;flex-wrap:wrap;margin-top:.75rem;}}\
          </style></head>\
          <body><div class=\"wrap\">\
          <div class=\"brand-head\">{brand_mark}<div><h1>Sign-in approved</h1>\
          <p class=\"muted\">Copy this one-time code and paste it into your terminal:</p></div></div>\
          <div class=\"card\">\
-         <textarea class=\"copy-box\" rows=\"2\" readonly aria-label=\"One-time sign-in code\">{escaped}</textarea>\
+         <textarea id=\"cli-code\" class=\"copy-box\" rows=\"2\" readonly aria-label=\"One-time sign-in code\">{escaped}</textarea>\
+         <div class=\"copy-actions\"><button type=\"button\" id=\"copy-btn\" class=\"btn primary\">Copy code</button>\
+         <span id=\"copy-status\" class=\"muted\" role=\"status\" aria-live=\"polite\"></span></div>\
          <p class=\"muted\" style=\"margin-top:.75rem\">You can close this tab after pasting the code into <code>myllra login</code>.</p>\
-         </div></div></body></html>",
+         </div></div><script>{script}</script></body></html>",
         head_icons = super::landing::HEAD_ICON_TAGS,
         brand_mark = super::landing::BRAND_MARK_SVG,
         css = PORTAL_CSS,
+        script = CLI_CALLBACK_SCRIPT,
     );
-    html_response(StatusCode::OK, html)
+    let mut resp = html_response(StatusCode::OK, html);
+    resp.headers_mut()
+        .insert(CONTENT_SECURITY_POLICY, cli_callback_csp().clone());
+    resp
 }
 
 fn escape_html(s: &str) -> String {
@@ -3019,6 +3038,65 @@ mod tests {
         assert_eq!(
             escape_html("<script>\"a\" & 'b'</script>"),
             "&lt;script&gt;&quot;a&quot; &amp; &#39;b&#39;&lt;/script&gt;"
+        );
+    }
+
+    #[tokio::test]
+    async fn cli_callback_includes_copy_button_and_matching_sha256_csp() {
+        let resp = cli_callback(CliCallbackQuery {
+            code: Some("myllra_oc_abc".into()),
+            state: Some("st-1".into()),
+            error: None,
+            error_description: None,
+        })
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let csp = resp
+            .headers()
+            .get(CONTENT_SECURITY_POLICY)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        assert!(csp.contains("script-src 'sha256-"), "{csp}");
+        assert!(!csp.contains("script-src 'unsafe-inline'"), "{csp}");
+
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let html = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(html.contains("id=\"copy-btn\""), "{html}");
+        assert!(html.contains("id=\"cli-code\""), "{html}");
+        assert!(
+            html.contains(&format!("<script>{CLI_CALLBACK_SCRIPT}</script>")),
+            "{html}"
+        );
+
+        let script_start = html.find("<script>").unwrap() + "<script>".len();
+        let script_end = html[script_start..].find("</script>").unwrap() + script_start;
+        let embedded = &html[script_start..script_end];
+        let expected_hash = STANDARD.encode(Sha256::digest(embedded.as_bytes()));
+        assert!(
+            csp.contains(&format!("script-src 'sha256-{expected_hash}'")),
+            "CSP {csp:?} did not match embedded script hash {expected_hash}"
+        );
+
+        let err_resp = cli_callback(CliCallbackQuery {
+            code: None,
+            state: None,
+            error: None,
+            error_description: None,
+        })
+        .await;
+        assert_eq!(err_resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            err_resp
+                .headers()
+                .get(CONTENT_SECURITY_POLICY)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            PORTAL_CSP
         );
     }
 }
