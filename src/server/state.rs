@@ -15,7 +15,8 @@ use super::google_oauth::SharedGoogleOAuth;
 use super::limits::{
     AGENT_MANAGEMENT_PER_MINUTE, AGENT_POSTS_PER_MINUTE, CHANNEL_CREATES_PER_MINUTE,
     DEFAULT_AUTH_FAIL_PER_MINUTE, HOOK_CREATES_PER_MINUTE, HOOK_POSTS_PER_MINUTE,
-    MAX_SSE_STREAMS_PER_AGENT, Metrics, RateLimiter, SEEN_EVERY, StreamTracker, Throttle,
+    LEASE_TAKES_PER_MINUTE, MAX_SSE_STREAMS_PER_AGENT, Metrics, RateLimiter, SEEN_EVERY,
+    StreamTracker, Throttle,
 };
 use super::oauth::SharedOAuth;
 
@@ -60,6 +61,7 @@ pub struct Inner {
     pub hook_posts: RateLimiter<i64>,
     pub channel_creates: RateLimiter<i64>,
     pub hook_creates: RateLimiter<i64>,
+    pub lease_takes: RateLimiter<i64>,
     /// Keyed by the person's id, so every agent of that person shares one budget.
     pub agent_management: RateLimiter<i64>,
     pub auth_failures: RateLimiter<IpAddr>,
@@ -129,6 +131,7 @@ impl AppState {
             hook_posts: RateLimiter::per_minute(HOOK_POSTS_PER_MINUTE),
             channel_creates: RateLimiter::per_minute(CHANNEL_CREATES_PER_MINUTE),
             hook_creates: RateLimiter::per_minute(HOOK_CREATES_PER_MINUTE),
+            lease_takes: RateLimiter::per_minute(LEASE_TAKES_PER_MINUTE),
             agent_management: RateLimiter::per_minute(AGENT_MANAGEMENT_PER_MINUTE),
             auth_failures: RateLimiter::per_minute(auth_fail_limit),
             streams: StreamTracker::new(MAX_SSE_STREAMS_PER_AGENT),

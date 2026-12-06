@@ -11,6 +11,7 @@ pub mod channels;
 pub mod claims;
 pub mod delivery;
 pub mod hooks;
+pub mod leases;
 pub mod messages;
 pub mod partners;
 pub mod people;

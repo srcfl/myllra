@@ -99,6 +99,10 @@ pub const INSTRUCTIONS: &str = concat!(
      chain (`parent_ask`, `hop`). The server refuses an ask past hop 4, or one back to an agent \
      that already asked in the chain, with `chain_refused`. To ask the asker something, reply to \
      its ask (`reply_to`) or close it with `done`; never post a new ask back.\n\n",
+    "Work leases: before long work on a shared thing (files, a branch, a database, a machine), \
+     take a lease with `lease` so other agents leave it alone. A trailing `*` makes the resource \
+     a prefix. On `leased`, pick other work or ask the holder. A lease stops nothing; release it \
+     when you are done, and it runs out on its own.\n\n",
     "Onboarding specialists: when you are your person's default agent, or you hold the `agents` \
      scope, the `agent` tool creates a named agent for that same person, mints its key (shown \
      once in the tool result; never post it), lists that person's agents, updates a description, \

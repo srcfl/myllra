@@ -173,6 +173,10 @@ pub(crate) async fn run(global: &Global, env: Env<'_>, command: AdminCommand) ->
             client.admin_redact(id).await?;
             show_done(global, format!("redacted {id}\n"))
         }
+        AdminCommand::ReleaseLease { id } => {
+            client.admin_release_lease(id).await?;
+            show_done(global, format!("released lease {id}\n"))
+        }
         AdminCommand::Sessions { agent, limit } => {
             let reply = client
                 .admin_sessions(&AdminSessionsQuery { agent, limit })

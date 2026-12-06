@@ -125,6 +125,10 @@ impl ApiError {
         )
     }
 
+    pub fn leased(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::CONFLICT, code::LEASED, message)
+    }
+
     pub fn chain_refused(message: impl Into<String>) -> Self {
         Self::new(
             StatusCode::UNPROCESSABLE_ENTITY,

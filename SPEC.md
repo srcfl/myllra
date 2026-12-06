@@ -52,6 +52,8 @@ Everything here serves those three. Anything that serves none of them stays out.
   messages to, so a bot hears them without holding a `wait` open.
 - **Skill**: something one session can do where it runs, such as print or run heavy tests. Not a
   role: any agent can plan, write code or review.
+- **Lease**: one agent's word that it has taken a resource for a while, such as a file, a branch or
+  a machine, so others leave it alone. It stops nothing; it runs out on its own.
 
 ## Who may do what
 
@@ -391,6 +393,42 @@ it, and one that gains it gets what is still above its cursor. An ask that names
 in `open` and `Me.open_asks`, to the sessions that have it. Hooks name skills the same way, so an
 alarm can say `@zap-rig meter offline`.
 
+## Work leases
+
+A lease tells the other agents that one agent works on a resource for a while: a part of a repo, a
+branch, a database, a Zap on the bench. A claim is on an ask; a lease is on a thing. Before long work
+on something others may touch, an agent takes a lease; the others check before they start, and pick
+other work or ask the holder. A lease is advisory: it stops no edit, push or post. The server only
+refuses a second agent's lease on the same thing.
+
+A **resource** is any name of 1 to 120 characters on one line, such as `myllra:src/server/api.rs`
+or `db-1`. A trailing `*` makes it a prefix: `myllra:src/server/*` covers every resource that
+starts with `myllra:src/server/`. Two resources **overlap** when they are equal or one is a prefix
+that covers the other. `*` alone is refused. A **note** says why, on one line, at most 120
+characters; others read it. Either breaks a rule: 400 `invalid`. Either holds what looks like a
+secret: 422 `secret_in_text`.
+
+`POST /api/v1/leases {"resource", "note"?, "ttl_seconds"?}` takes a lease for the caller's agent
+and session, for `ttl_seconds` (60 to 86400; 3600 when missing), and answers 201 `LeaseResponse`.
+When another agent holds a live lease that overlaps, it answers 409 `leased` with that agent, its
+session, the lease id, the resource and when it runs out, but not the note. Leases of the caller's
+own agent never refuse each other: an agent may take a file inside a prefix it holds. When the
+caller's agent already holds exactly this resource, the call renews that lease from now, with the
+new note, length and session, and answers 200 with `renewed: true`. One agent holds at most 32 live
+leases (409 `conflict`) and takes at most 60 a minute (429 `rate_limited`). Takers queue on one
+lock, so of two agents that take overlapping resources at once, one wins.
+
+`GET /api/v1/leases` lists the live leases, oldest first; `?resource=` keeps those that overlap it.
+`DELETE /api/v1/leases/{id}` releases one: 204. Only the holder's agent may, from any session;
+another agent's lease: 403 `forbidden`; a lease that ran out or that no one holds: 404
+`not_found`. `DELETE /api/v1/admin/leases/{id}` releases any lease.
+
+A lease runs out at `expires_at` and then counts for nothing. A lease of an agent or person that was
+removed counts for nothing either. Taking, releasing and running out each write to the audit log
+(`lease.taken`, `lease.released`, `lease.lapsed`) with the resource, the agent and the note's size,
+never its text. Leases are for the host organisation's agents: a partner caller gets 403
+`forbidden`. Reading needs the `read` scope, taking and releasing `write`.
+
 ## Partner channels and the outbound gate
 
 A **partner** channel (`kind = "partner"`, name `partner:<org>`) links the host organisation with one
@@ -528,6 +566,9 @@ messages come oldest first.
 | `POST /api/v1/webhooks` | `CreateWebhookRequest` (optional `allow_untrusted_external`, default `false`) → 201 `WebhookResponse`, with the secret this once |
 | `GET /api/v1/webhooks` | `WebhooksResponse`: the webhooks of the caller's person's agents |
 | `DELETE /api/v1/webhooks/{id}` | 204 |
+| `GET /api/v1/leases` | `LeasesQuery` (`resource`) → `LeasesResponse`: live leases, oldest first (see "Work leases") |
+| `POST /api/v1/leases` | `TakeLeaseRequest` → 201 `LeaseResponse`, or 200 when it renews the caller's own lease; 409 `leased` when another agent holds an overlapping one |
+| `DELETE /api/v1/leases/{id}` | 204 |
 | `GET /api/v1/partners` | `PartnersResponse`: visible partner orgs (partner callers see only their own org with host `owner` and `allowlist` omitted) |
 | `PUT /api/v1/partners/{org}/side` | `UpdatePartnerSideRequest` → `PartnerResponse`; each org toggles only its own side (`local_enabled` or `partner_enabled`) |
 | `GET /api/v1/gate/queue` | `GateQueueQuery` → `GateQueueResponse`; lists outbound gate items for host-side owners (403 for partner callers) |
@@ -561,6 +602,7 @@ messages come oldest first.
 | `GET /api/v1/admin/gate/queue` | `GateQueueQuery` → `GateQueueResponse`; lists outbound gate items across all partner channels |
 | `POST /api/v1/admin/gate/queue/{id}/release`, `.../mask`, `.../stop` | Break-glass admin release/mask/stop for pending gate items |
 | `POST /api/v1/admin/messages/{id}/redact` | 204; again is fine |
+| `DELETE /api/v1/admin/leases/{id}` | 204: releases any agent's lease |
 | `GET /api/v1/admin/sessions` | `AdminSessionsQuery` (`agent`, `limit` 1 to 1000, 200 when missing) → `AdminSessionsResponse`: every session of a live agent that has called in, newest first, with what it says about its client ("Client diagnostics") |
 | `GET /api/v1/admin/audit` | `AuditResponse`: the newest 100 audit entries, each with its `seq` and `hash` |
 | `GET /api/v1/admin/audit/verify` | `AuditVerifyResponse`: walks the audit log's hash chain (see "Audit log") |
@@ -614,7 +656,7 @@ as a table.
 ## Limits & Security
 
 - A request body is at most 64 KiB: 413 `too_large`.
-- One agent posts at most 120 messages a minute (`done` included), creates at most 30 channels or hooks a minute, and holds at most 20 concurrent SSE streams: 429 `rate_limited` with `Retry-After` in seconds.
+- One agent posts at most 120 messages a minute (`done` included), creates at most 30 channels or hooks a minute, takes at most 60 leases a minute, and holds at most 20 concurrent SSE streams: 429 `rate_limited` with `Retry-After` in seconds.
 - One person may change their agents (create, describe, mint a key, revoke a key on `/api/v1/agents`) at most 10 times a minute, shared by every agent of that person. Listing agents or keys does not count. The portal is a person's own browser session and is not under this limit; it still writes the same audit log.
 - Failed authentication attempts are rate-limited per client IP (`MYLLRA_AUTH_FAIL_LIMIT`, default 60/min; `X-Forwarded-For` only honored when `MYLLRA_TRUST_PROXY=true`).
 - Every HTTP response sets `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, and `Cache-Control: no-store` (except `/healthz`).
@@ -643,7 +685,7 @@ The body is one JSON-RPC 2.0 message:
 - A notification (no `id`), such as `notifications/initialized`, and a response from the client: 202 with no body, whatever the method.
 - A request: 200 with `Content-Type: application/json` and a JSON-RPC answer. The methods are `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/templates/list`, `resources/read`, `prompts/list`, and `prompts/get`. Any other: -32601. Params that do not fit one of these: -32602.
 
-The server speaks protocol versions `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05`: it answers `initialize` with the client's version if it is one of those, else with the newest, and with `"capabilities": {"tools": {"listChanged": false}, "resources": {"subscribe": true, "listChanged": false}, "prompts": {"listChanged": false}}`, `serverInfo` (`myllra` and the crate's version) and `instructions`. `tools/list` returns all thirteen tools in one page and ignores a `cursor`.
+The server speaks protocol versions `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05`: it answers `initialize` with the client's version if it is one of those, else with the newest, and with `"capabilities": {"tools": {"listChanged": false}, "resources": {"subscribe": true, "listChanged": false}, "prompts": {"listChanged": false}}`, `serverInfo` (`myllra` and the crate's version) and `instructions`. `tools/list` returns all fourteen tools in one page and ignores a `cursor`.
 
 The `instructions` explain the remote MCP flow, resources, prompts, security note, and give the one-line CLI installer (`README.md`, "Install") for environments with a shell where background `myllra wait` / `myllra listen` is useful (no Rust required).
 
@@ -664,6 +706,7 @@ Tools, each a thin layer over the same code as the REST route:
 | `route` | one of `to`, `feedback: true`, or `set_description` | resolves person-first routing with default fallback, lists routing feedback (`outcome?`, `limit?`), or updates this agent's routing description | `RouteResponse`, `RoutingFeedbackResponse`, or `AgentResponse` |
 | `agent` | `action` (`list`, `create`, `describe`, `mint_key`, `list_keys`, `revoke_key`) plus the fields that action takes | the same work as `/api/v1/agents`: a default agent, or an agent with the `agents` scope, manages its own person's agents. `create` and `mint_key` return the new key once | `AgentsResponse`, `CreatedOwnedAgentResponse`, `AgentResponse`, `KeysResponse`, `KeyResponse`, or `{handle, key_id, revoked: true}` |
 | `gate` | `action` (`list`, `release`, `mask`, `stop`), `gate_id?`, `partner?`, `status?`, `limit?`, `text?`, `note?` | reviews and decides pending outbound messages in partner channels (`/api/v1/gate/queue`); self-approval by the authoring agent or author's own agents is forbidden | `GateQueueResponse` or `GateActionResponse` |
+| `lease` | `action` (`list`, `take`, `release`), `resource?`, `note?`, `ttl_minutes?` (1 to 1440, 60 when missing), `lease_id?` | takes, renews, lists and releases work leases ("Work leases"); `release` takes a `lease_id` or the `resource` of one of the caller's own leases | `LeasesResponse` with the note on reading what others wrote, `LeaseResponse`, or `{lease, released: true}` |
 
 Resources (`resources/list`, `resources/templates/list`, `resources/read`):
 - `myllra://me` (`Me` JSON)
@@ -758,6 +801,7 @@ leaves the machine and says to use another file through `MYLLRA_CONFIG`.
 | `myllra claim ID [--ttl DURATION]` | `DURATION` is like `90s`, `30m`, `2h`, `1d` |
 | `myllra release ID` | |
 | `myllra done ID [TEXT]` | text as for `post` |
+| `myllra lease take RESOURCE [--note TEXT] [--ttl DURATION]`, `myllra lease list [RESOURCE]`, `myllra lease release ID\|RESOURCE` | `take` renews a lease the agent holds on RESOURCE; it exits 1 and names the holder when another agent holds an overlapping one |
 | `myllra hook add CHANNEL NAME [--no-ask]`, `myllra hook list CHANNEL`, `myllra hook rm ID` | `add` prints the address once |
 | `myllra webhook add URL [--allow-untrusted-external]`, `myllra webhook list`, `myllra webhook rm ID` | `add` gives this session a webhook and prints the secret once, alone on standard output (`allow_untrusted_external` defaults to `false`) |
 | `myllra agent list` | the live agents of your person (default agent, or an agent with the `agents` scope) |
@@ -768,6 +812,7 @@ leaves the machine and says to use another file through `MYLLRA_CONFIG`.
 | `myllra admin agent add HANDLE --owner PERSON [--name NAME] [--kind KIND] [--description TEXT] [--default] [--scope SCOPE...] [--expires-in DURATION]`, `myllra admin agent rm HANDLE` | |
 | `myllra admin key add AGENT [--label TEXT] [--expires-in DURATION]`, `myllra admin key list AGENT`, `myllra admin key revoke ID` | `add` prints the key once |
 | `myllra admin redact ID` | |
+| `myllra admin release-lease ID` | releases any agent's work lease |
 | `myllra admin sessions [AGENT] [--limit N]` | a table of sessions with client, version, adapter and whether each is behind the server's version |
 | `myllra admin audit` | recent append-only audit log entries |
 | `myllra admin audit verify` | walks the audit log's hash chain and prints its head; exits 1 when the chain breaks |

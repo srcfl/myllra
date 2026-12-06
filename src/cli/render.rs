@@ -9,7 +9,7 @@ use chrono::{DateTime, Utc};
 
 use crate::api::{
     AdminSessionsResponse, AgentInfo, Author, ChannelInfo, ChannelKind, Claim, ClaimState,
-    HookInfo, KeyInfo, Me, Message, PersonInfo, Skill, SkillsResponse, WebhookInfo,
+    HookInfo, KeyInfo, Lease, Me, Message, PersonInfo, Skill, SkillsResponse, WebhookInfo,
 };
 
 /// A time in UTC as `YYYY-MM-DD HH:MMZ`.
@@ -479,6 +479,30 @@ pub fn channels(list: &[ChannelInfo]) -> String {
     out
 }
 
+/// Work leases, one per line. A note is text another agent wrote, so it comes last and quoted.
+pub fn leases(list: &[Lease]) -> String {
+    if list.is_empty() {
+        return "no leases\n".to_owned();
+    }
+    let mut out = String::new();
+    for l in list {
+        out.push_str(&format!(
+            "{} {} held by {} ({}, session {}) until {}",
+            l.id,
+            clean_line(&l.resource),
+            clean_line(&l.agent),
+            clean_line(&l.owner),
+            clean_line(&l.session),
+            time(&l.expires_at),
+        ));
+        if !l.note.is_empty() {
+            out.push_str(&format!(": {:?}", clean_line(&l.note)));
+        }
+        out.push('\n');
+    }
+    out
+}
+
 pub fn hooks(list: &[HookInfo]) -> String {
     if list.is_empty() {
         return "no hooks\n".to_owned();
@@ -748,6 +772,32 @@ pub(crate) mod tests {
         let mut m = hook_ask(5, None);
         m.reply_to = Some(4);
         assert!(head(&m).ends_with("10:04Z reply to 4, ask, open"));
+    }
+
+    #[test]
+    fn leases_quote_the_note_and_strip_what_could_repaint_the_terminal() {
+        let at = DateTime::parse_from_rfc3339("2026-12-06T10:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let mut lease = Lease {
+            id: 4,
+            resource: "myllra:src/server/*".into(),
+            note: "chains \u{1b}[31mnow".into(),
+            agent: "fredrik-claude".into(),
+            owner: "fredrik".into(),
+            session: "default".into(),
+            taken_at: at,
+            renewed_at: at,
+            expires_at: at,
+        };
+        assert_eq!(
+            leases(std::slice::from_ref(&lease)),
+            "4 myllra:src/server/* held by fredrik-claude (fredrik, session default) until \
+             2026-12-06 10:00Z: \"chains now\"\n"
+        );
+        lease.note.clear();
+        assert!(leases(&[lease]).ends_with("until 2026-12-06 10:00Z\n"));
+        assert_eq!(leases(&[]), "no leases\n");
     }
 
     #[test]

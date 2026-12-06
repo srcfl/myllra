@@ -300,7 +300,7 @@ async fn notifications_and_responses_get_202_and_no_body() {
 }
 
 #[tokio::test]
-async fn tools_list_shows_the_thirteen_tools_with_strict_schemas() {
+async fn tools_list_shows_the_fourteen_tools_with_strict_schemas() {
     let srv = TestServer::start().await;
     srv.create_person("fredrik").await;
     let fa = agent(&srv, "fredrik-a", "fredrik").await;
@@ -311,7 +311,7 @@ async fn tools_list_shows_the_thirteen_tools_with_strict_schemas() {
         names,
         [
             "who", "post", "read", "wait", "claim", "release", "done", "follow", "channel",
-            "skill", "route", "agent", "gate"
+            "skill", "route", "agent", "gate", "lease"
         ]
     );
     for tool in tools {
@@ -1348,4 +1348,58 @@ async fn query_session_origin_check_and_get_sse_notifications() {
             }
         }
     }
+}
+
+// ---- work leases ----------------------------------------------------------------------------
+
+#[tokio::test]
+async fn the_lease_tool_takes_lists_and_releases() {
+    let srv = TestServer::start().await;
+    let (fa, _fb, ta) = cast(&srv).await;
+
+    let took = fa
+        .mcp
+        .ok(
+            "lease",
+            json!({ "action": "take", "resource": "db-*", "note": "restore test", "ttl_minutes": 5 }),
+        )
+        .await;
+    assert_eq!(took["renewed"], json!(false));
+    let id = took["lease"]["id"].as_i64().unwrap();
+
+    let refused = ta
+        .mcp
+        .fails(
+            "lease",
+            json!({ "action": "take", "resource": "db-1" }),
+            "leased",
+        )
+        .await;
+    let text = refused["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("fredrik-a"), "{text}");
+
+    // The list carries the note on how to read what others wrote.
+    let listed = ta
+        .mcp
+        .ok("lease", json!({ "action": "list", "resource": "db-1" }))
+        .await;
+    assert_eq!(listed["note"], json!(NOTE));
+    assert_eq!(listed["leases"][0]["note"], json!("restore test"));
+
+    ta.mcp
+        .fails(
+            "lease",
+            json!({ "action": "release", "lease_id": id }),
+            "forbidden",
+        )
+        .await;
+    let released = fa
+        .mcp
+        .ok("lease", json!({ "action": "release", "resource": "db-*" }))
+        .await;
+    assert_eq!(released["released"], json!(true));
+    assert_eq!(released["lease"]["id"], json!(id));
+    ta.mcp
+        .ok("lease", json!({ "action": "take", "resource": "db-1" }))
+        .await;
 }

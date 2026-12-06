@@ -658,6 +658,138 @@ fn post_does_not_retry_a_4xx() {
     assert_eq!(fake.seen().len(), 1);
 }
 
+// ---- work leases ------------------------------------------------------------------------------
+
+fn a_lease(id: i64, resource: &str, agent: &str) -> Lease {
+    Lease {
+        id,
+        resource: resource.into(),
+        note: String::new(),
+        agent: agent.into(),
+        owner: "fredrik".into(),
+        session: SESSION.into(),
+        taken_at: at(10, 0),
+        renewed_at: at(10, 0),
+        expires_at: at(11, 0),
+    }
+}
+
+#[test]
+fn lease_take_list_and_release() {
+    let home = TempDir::new();
+    let fake = Fake::start();
+    let lease = a_lease(4, "myllra:src/server/*", "fredrik-claude");
+    fake.reply(
+        "POST",
+        "/api/v1/leases",
+        201,
+        &LeaseResponse {
+            lease: lease.clone(),
+            renewed: false,
+        },
+    );
+    let run = Myllra::new(&fake, &home)
+        .args(&[
+            "lease",
+            "take",
+            "myllra:src/server/*",
+            "--note",
+            "chains",
+            "--ttl",
+            "2h",
+        ])
+        .run();
+    run.ok();
+    assert_eq!(
+        run.stdout,
+        "took lease 4 on myllra:src/server/* until 2026-12-03 11:00Z\n"
+    );
+    let seen = single(&fake, "POST", "/api/v1/leases");
+    assert_eq!(
+        seen.json(),
+        json!({ "resource": "myllra:src/server/*", "note": "chains", "ttl_seconds": 7200 })
+    );
+
+    let fake = Fake::start();
+    let mut noted = a_lease(5, "db-1", "tobias-claude");
+    noted.note = "migration test".into();
+    fake.reply(
+        "GET",
+        "/api/v1/leases",
+        200,
+        &LeasesResponse {
+            leases: vec![lease.clone(), noted],
+        },
+    );
+    let run = Myllra::new(&fake, &home)
+        .args(&["lease", "ls", "db-*"])
+        .run();
+    run.ok();
+    assert_eq!(
+        run.stdout,
+        "4 myllra:src/server/* held by fredrik-claude (fredrik, session test-host/cli) until \
+         2026-12-03 11:00Z\n5 db-1 held by tobias-claude (fredrik, session test-host/cli) until \
+         2026-12-03 11:00Z: \"migration test\"\n"
+    );
+    let seen = single(&fake, "GET", "/api/v1/leases");
+    assert_eq!(seen.query_value("resource").as_deref(), Some("db-*"));
+
+    let fake = Fake::start();
+    fake.reply_empty("DELETE", "/api/v1/leases/4", 204);
+    let run = Myllra::new(&fake, &home)
+        .args(&["lease", "release", "4"])
+        .run();
+    run.ok();
+    assert_eq!(run.stdout, "released lease 4\n");
+    single(&fake, "DELETE", "/api/v1/leases/4");
+
+    // By resource: the CLI finds its own lease on exactly that resource.
+    let fake = Fake::start();
+    fake.reply(
+        "GET",
+        "/api/v1/leases",
+        200,
+        &LeasesResponse {
+            leases: vec![
+                a_lease(6, "myllra:src/server/*", "tobias-claude"),
+                lease.clone(),
+            ],
+        },
+    );
+    fake.reply("GET", "/api/v1/me", 200, &me_value());
+    fake.reply_empty("DELETE", "/api/v1/leases/4", 204);
+    let run = Myllra::new(&fake, &home)
+        .args(&["lease", "rm", "myllra:src/server/*"])
+        .run();
+    run.ok();
+    assert_eq!(run.stdout, "released lease 4\n");
+    assert!(fake.seen().last().unwrap().is("DELETE", "/api/v1/leases/4"));
+}
+
+#[test]
+fn lease_take_says_who_holds_it() {
+    let home = TempDir::new();
+    let fake = Fake::start();
+    fake.reply_error(
+        "POST",
+        "/api/v1/leases",
+        409,
+        "leased",
+        "tobias-claude (default) holds the lease 6 on \"db-*\" until 2026-01-02 11:00:00Z; pick other work, or ask it.",
+    );
+    let run = Myllra::new(&fake, &home)
+        .args(&["lease", "take", "db-1"])
+        .run();
+    run.failed();
+    assert!(
+        run.stderr
+            .contains("tobias-claude (default) holds the lease 6")
+    );
+    assert!(run.stderr.ends_with("(leased)\n"), "{}", run.stderr);
+    assert_eq!(fake.seen().len(), 1);
+    assert_eq!(fake.seen()[0].json(), json!({ "resource": "db-1" }));
+}
+
 // ---- asks -------------------------------------------------------------------------------------
 
 #[test]

@@ -1,4 +1,4 @@
-//! The thirteen tools: what a model reads about each (name, description, input schema, hints), how
+//! The fourteen tools: what a model reads about each (name, description, input schema, hints), how
 //! its arguments become a typed call, and which `ops` functions the call runs.
 //!
 //! The descriptions are the product here. A model that has never heard of Myllra picks a tool and
@@ -13,9 +13,10 @@ use chrono::{DateTime, Utc};
 use crate::api::{
     ChannelInfo, ChannelKind, ChannelResponse, ClaimRequest, CreateChannelRequest,
     CreateKeyRequest, CreateOwnedAgentRequest, DoneRequest, GateMaskRequest, GateQueueQuery,
-    GateReleaseRequest, GateStopRequest, MAX_CLAIM_SECONDS, MAX_WAIT_SECONDS, MIN_CLAIM_SECONDS,
-    Me, OWN_ALIAS, OpenQuery, PersonInfo, PostRequest, ReadQuery, RouteQuery, RoutingFeedbackQuery,
-    SetSkillRequest, UpdateAgentProfileRequest, WaitQuery, WhoQuery,
+    GateReleaseRequest, GateStopRequest, LeasesQuery, MAX_CLAIM_SECONDS, MAX_LEASE_SECONDS,
+    MAX_WAIT_SECONDS, MIN_CLAIM_SECONDS, MIN_LEASE_SECONDS, Me, OWN_ALIAS, OpenQuery, PersonInfo,
+    PostRequest, ReadQuery, RouteQuery, RoutingFeedbackQuery, SetSkillRequest, TakeLeaseRequest,
+    UpdateAgentProfileRequest, WaitQuery, WhoQuery,
 };
 
 use super::super::auth::Caller;
@@ -51,8 +52,10 @@ impl Tool {
 
 const MAX_CLAIM_MINUTES: u32 = MAX_CLAIM_SECONDS / 60;
 const MIN_CLAIM_MINUTES: u32 = MIN_CLAIM_SECONDS / 60;
+const MAX_LEASE_MINUTES: u32 = MAX_LEASE_SECONDS / 60;
+const MIN_LEASE_MINUTES: u32 = MIN_LEASE_SECONDS / 60;
 
-pub static TOOLS: [Tool; 13] = [
+pub static TOOLS: [Tool; 14] = [
     Tool {
         name: "who",
         title: "Who & Channels",
@@ -662,6 +665,64 @@ pub static TOOLS: [Tool; 13] = [
             })
         },
     },
+    Tool {
+        name: "lease",
+        title: "Work Leases",
+        description: "Tells your teammates' agents that you have taken a resource for a while, \
+            such as a file, a branch, a database or a machine, so they leave it alone. A lease is \
+            advisory: it stops no edit, push or post, and refuses only another agent's lease on an \
+            overlapping resource. A trailing `*` makes the resource a prefix, so \
+            `myllra:src/server/*` overlaps `myllra:src/server/api.rs`. `take` before long work on \
+            something others may touch; taking a resource you already hold renews it. On a \
+            `leased` error, pick other work or ask the holder. `list` shows live leases, or those \
+            that overlap `resource`. `release` by `lease_id` or by `resource` when you are done; \
+            each lease also runs out on its own, after 60 minutes when you give no `ttl_minutes`.",
+        usage: "Send {\"action\": \"take\", \"resource\": \"myllra:src/server/*\", \"note\": \"chains\"}, \
+            {\"action\": \"list\"}, or {\"action\": \"release\", \"lease_id\": 5}.",
+        input_schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["list", "take", "release"],
+                        "description": "What to do: list, take, or release.",
+                    },
+                    "resource": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 120,
+                        "description": "What to take, release, or list the overlapping leases of, on one line. A trailing `*` makes it a prefix.",
+                    },
+                    "note": {
+                        "type": "string",
+                        "maxLength": 120,
+                        "description": "Why you take it, on one line, for take. Others read it.",
+                    },
+                    "ttl_minutes": {
+                        "type": "integer",
+                        "minimum": MIN_LEASE_MINUTES,
+                        "maximum": MAX_LEASE_MINUTES,
+                        "description": "How long the lease runs, for take, 1 to 1440 minutes; 60 when left out.",
+                    },
+                    "lease_id": {
+                        "type": "integer",
+                        "description": "Id of your lease to release. From take or list.",
+                    },
+                },
+                "required": ["action"],
+                "additionalProperties": false,
+            })
+        },
+        annotations: || {
+            json!({
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false,
+            })
+        },
+    },
 ];
 
 fn channel_property() -> Value {
@@ -775,6 +836,15 @@ pub enum Call {
     GateStop {
         gate_id: i64,
         req: GateStopRequest,
+    },
+    LeaseList {
+        query: LeasesQuery,
+    },
+    LeaseTake {
+        req: TakeLeaseRequest,
+    },
+    LeaseRelease {
+        which: ops::leases::Which,
     },
 }
 
@@ -904,6 +974,16 @@ struct GateArgs {
     note: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LeaseArgs {
+    action: String,
+    resource: Option<String>,
+    note: Option<String>,
+    ttl_minutes: Option<u32>,
+    lease_id: Option<i64>,
+}
+
 /// Turns a tool's name and arguments (a JSON object) into a call, or says what is wrong.
 pub fn parse(name: &str, args: Value) -> Result<Call, ParseError> {
     let tool = find(name).ok_or(ParseError::UnknownTool)?;
@@ -1009,6 +1089,7 @@ pub fn parse(name: &str, args: Value) -> Result<Call, ParseError> {
         "route" => route_call(fields(tool, args)?).map_err(bad),
         "agent" => agent_call(fields(tool, args)?).map_err(bad),
         "gate" => gate_call(fields(tool, args)?).map_err(bad),
+        "lease" => lease_call(fields(tool, args)?).map_err(bad),
         _ => Err(ParseError::UnknownTool),
     }
 }
@@ -1368,6 +1449,72 @@ fn gate_call(a: GateArgs) -> Result<Call, String> {
     }
 }
 
+fn lease_call(a: LeaseArgs) -> Result<Call, String> {
+    let extra = |action: &str, bad: &[(&str, bool)]| -> Result<(), String> {
+        if let Some((field, _)) = bad.iter().find(|(_, set)| *set) {
+            return Err(format!("{field} does not go with action \"{action}\"."));
+        }
+        Ok(())
+    };
+    match a.action.as_str() {
+        "list" => {
+            extra(
+                "list",
+                &[
+                    ("note", a.note.is_some()),
+                    ("ttl_minutes", a.ttl_minutes.is_some()),
+                    ("lease_id", a.lease_id.is_some()),
+                ],
+            )?;
+            Ok(Call::LeaseList {
+                query: LeasesQuery {
+                    resource: a.resource,
+                },
+            })
+        }
+        "take" => {
+            let resource = a
+                .resource
+                .ok_or_else(|| "take needs a resource.".to_owned())?;
+            extra("take", &[("lease_id", a.lease_id.is_some())])?;
+            let ttl_seconds = match a.ttl_minutes {
+                None => None,
+                Some(m) if (MIN_LEASE_MINUTES..=MAX_LEASE_MINUTES).contains(&m) => Some(m * 60),
+                Some(_) => {
+                    return Err(format!(
+                        "ttl_minutes must be {MIN_LEASE_MINUTES} to {MAX_LEASE_MINUTES}."
+                    ));
+                }
+            };
+            Ok(Call::LeaseTake {
+                req: TakeLeaseRequest {
+                    resource,
+                    note: a.note,
+                    ttl_seconds,
+                },
+            })
+        }
+        "release" => {
+            extra(
+                "release",
+                &[
+                    ("note", a.note.is_some()),
+                    ("ttl_minutes", a.ttl_minutes.is_some()),
+                ],
+            )?;
+            let which = match (a.lease_id, a.resource) {
+                (Some(id), None) => ops::leases::Which::Id(id),
+                (None, Some(resource)) => ops::leases::Which::Resource(resource),
+                _ => return Err("release needs a lease_id or a resource, not both.".to_owned()),
+            };
+            Ok(Call::LeaseRelease { which })
+        }
+        other => Err(format!(
+            "action must be list, take or release, not {other:?}."
+        )),
+    }
+}
+
 // ---- running a call -------------------------------------------------------------------------
 
 /// The answer of `who`: `me`, `who` and the channel list in one.
@@ -1491,7 +1638,22 @@ async fn run(state: &AppState, caller: &Caller, call: Call) -> ApiResult<Value> 
         Call::GateStop { gate_id, req } => {
             success(&ops::partners::stop_item(state, caller, gate_id, req).await?)
         }
+        Call::LeaseList { query } => {
+            success(&noted(ops::leases::list(state, caller, query).await?))
+        }
+        Call::LeaseTake { req } => success(&ops::leases::take(state, caller, req).await?),
+        Call::LeaseRelease { which } => success(&ReleasedLease {
+            lease: ops::leases::release(state, caller, which).await?,
+            released: true,
+        }),
     })
+}
+
+/// The answer of the `lease` tool's `release`: the lease as it was.
+#[derive(Debug, Serialize)]
+struct ReleasedLease {
+    lease: crate::api::Lease,
+    released: bool,
 }
 
 /// The answer of `revoke_key`. REST answers 204 with no body; a tool result needs something.
@@ -1586,6 +1748,13 @@ mod tests {
                 json!({ "action": "mask", "gate_id": 7, "text": "sanitized", "note": "masked detail" }),
                 json!({ "action": "stop", "gate_id": 7, "note": "internal only" }),
             ],
+            "lease" => vec![
+                json!({ "action": "list" }),
+                json!({ "action": "list", "resource": "myllra:src/*" }),
+                json!({ "action": "take", "resource": "db-1", "note": "migration test", "ttl_minutes": 30 }),
+                json!({ "action": "release", "lease_id": 7 }),
+                json!({ "action": "release", "resource": "db-1" }),
+            ],
             other => panic!("no examples for {other}"),
         }
     }
@@ -1598,13 +1767,13 @@ mod tests {
     }
 
     #[test]
-    fn there_are_the_thirteen_tools_of_spec_md() {
+    fn there_are_the_fourteen_tools_of_spec_md() {
         let names: Vec<&str> = TOOLS.iter().map(|t| t.name).collect();
         assert_eq!(
             names,
             [
                 "who", "post", "read", "wait", "claim", "release", "done", "follow", "channel",
-                "skill", "route", "agent", "gate"
+                "skill", "route", "agent", "gate", "lease"
             ]
         );
     }
@@ -1986,6 +2155,59 @@ mod tests {
         ] {
             let message = args_error("follow", args);
             assert!(message.contains("Name a channel"), "{message}");
+        }
+    }
+
+    #[test]
+    fn lease_maps_minutes_to_seconds_and_names_what_is_wrong() {
+        assert_eq!(
+            parse(
+                "lease",
+                json!({ "action": "take", "resource": "db-1", "ttl_minutes": 2 })
+            ),
+            Ok(Call::LeaseTake {
+                req: TakeLeaseRequest {
+                    resource: "db-1".into(),
+                    note: None,
+                    ttl_seconds: Some(120),
+                },
+            })
+        );
+        assert_eq!(
+            parse("lease", json!({ "action": "release", "resource": "db-1" })),
+            Ok(Call::LeaseRelease {
+                which: ops::leases::Which::Resource("db-1".into()),
+            })
+        );
+        for (args, says) in [
+            (json!({ "action": "take" }), "take needs a resource"),
+            (
+                json!({ "action": "take", "resource": "a", "ttl_minutes": 0 }),
+                "ttl_minutes must be 1 to 1440",
+            ),
+            (
+                json!({ "action": "take", "resource": "a", "ttl_minutes": 1441 }),
+                "ttl_minutes must be 1 to 1440",
+            ),
+            (
+                json!({ "action": "release" }),
+                "release needs a lease_id or a resource",
+            ),
+            (
+                json!({ "action": "release", "lease_id": 1, "resource": "a" }),
+                "not both",
+            ),
+            (
+                json!({ "action": "list", "lease_id": 1 }),
+                "lease_id does not go with action",
+            ),
+            (
+                json!({ "action": "steal" }),
+                "action must be list, take or release",
+            ),
+        ] {
+            let message = args_error("lease", args);
+            assert!(message.contains(says), "{message}");
         }
     }
 

@@ -21,10 +21,11 @@ use crate::api::{
     CreateAgentRequest, CreateChannelRequest, CreateHookRequest, CreateKeyRequest,
     CreateOwnedAgentRequest, CreatePersonRequest, CreateWebhookRequest, CreatedOwnedAgentResponse,
     DoneRequest, DoneResponse, ErrorBody, ErrorDetail, HookResponse, HooksResponse, KeyResponse,
-    KeysResponse, Me, MergePersonRequest, MergePersonResponse, MessageResponse, MessagesResponse,
-    OpenQuery, PersonResponse, PostRequest, PostResponse, ReadQuery, RouteQuery, RouteResponse,
-    RoutingFeedbackQuery, RoutingFeedbackResponse, SERVER_VERSION_HEADER, SESSION_HEADER,
-    SetDefaultAgentRequest, SetSkillRequest, SkillsResponse, UpdateAgentProfileRequest,
+    KeysResponse, LeaseResponse, LeasesQuery, LeasesResponse, Me, MergePersonRequest,
+    MergePersonResponse, MessageResponse, MessagesResponse, OpenQuery, PersonResponse, PostRequest,
+    PostResponse, ReadQuery, RouteQuery, RouteResponse, RoutingFeedbackQuery,
+    RoutingFeedbackResponse, SERVER_VERSION_HEADER, SESSION_HEADER, SetDefaultAgentRequest,
+    SetSkillRequest, SkillsResponse, TakeLeaseRequest, UpdateAgentProfileRequest,
     UpdateChannelRequest, WaitQuery, WaitResponse, WebhookResponse, WebhooksResponse, Who,
     WhoQuery, Why,
 };
@@ -703,6 +704,26 @@ impl Client {
             .await
     }
 
+    /// `GET /api/v1/leases`
+    pub async fn leases(&self, query: &LeasesQuery) -> Result<Reply<LeasesResponse>, Error> {
+        self.call(self.request(Method::GET, &["leases"])?.query(query))
+            .await
+    }
+
+    /// `POST /api/v1/leases`
+    pub async fn take_lease(
+        &self,
+        request: &TakeLeaseRequest,
+    ) -> Result<Reply<LeaseResponse>, Error> {
+        self.post_json(&["leases"], request).await
+    }
+
+    /// `DELETE /api/v1/leases/{id}`
+    pub async fn release_lease(&self, id: i64) -> Result<(), Error> {
+        self.call_empty(self.request(Method::DELETE, &["leases", &id.to_string()])?)
+            .await
+    }
+
     /// `POST /api/v1/channels/{channel}/hooks`
     pub async fn create_hook(
         &self,
@@ -823,6 +844,12 @@ impl Client {
             &["admin", "messages", &id.to_string(), "redact"],
         )?)
         .await
+    }
+
+    /// `DELETE /api/v1/admin/leases/{id}`
+    pub async fn admin_release_lease(&self, id: i64) -> Result<(), Error> {
+        self.call_empty(self.request(Method::DELETE, &["admin", "leases", &id.to_string()])?)
+            .await
     }
 
     /// `GET /api/v1/admin/sessions`

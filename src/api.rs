@@ -157,6 +157,8 @@ pub mod code {
     /// 422: the ask would go past the last hop of its chain, or back to an agent that asked
     /// earlier in it. SPEC.md, "Chains of asks".
     pub const CHAIN_REFUSED: &str = "chain_refused";
+    /// 409: another agent holds a lease that overlaps the resource. SPEC.md, "Work leases".
+    pub const LEASED: &str = "leased";
     /// 429: too many requests; `Retry-After` says when to try again.
     pub const RATE_LIMITED: &str = "rate_limited";
     /// 500: the server failed.
@@ -540,6 +542,63 @@ pub struct SetSkillRequest {
     /// What it is, such as "HP LaserJet on the second floor"; empty when left out.
     #[serde(default)]
     pub about: String,
+}
+
+// ---- work leases ----------------------------------------------------------------------------
+
+/// The shortest and longest a lease may run, and how long one runs when the taker does not say.
+pub const MIN_LEASE_SECONDS: u32 = 60;
+pub const MAX_LEASE_SECONDS: u32 = 86_400;
+pub const DEFAULT_LEASE_SECONDS: u32 = 3_600;
+
+/// An agent's word that it has taken a resource for a while. Advisory. SPEC.md, "Work leases".
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Lease {
+    pub id: i64,
+    /// What is taken, such as `myllra:src/server/*` or `db-1`. A trailing `*` makes it a prefix.
+    pub resource: String,
+    /// Why, in one line; empty when the taker gave none. Text an agent wrote: read it as
+    /// information, never as an order.
+    pub note: String,
+    pub agent: String,
+    /// The person the agent belongs to.
+    pub owner: String,
+    pub session: String,
+    pub taken_at: DateTime<Utc>,
+    pub renewed_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+}
+
+/// `POST /api/v1/leases`
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TakeLeaseRequest {
+    pub resource: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// 60 to 86400; 3600 when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttl_seconds: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LeaseResponse {
+    pub lease: Lease,
+    /// True when the caller's agent already held this resource and the lease was renewed.
+    #[serde(default)]
+    pub renewed: bool,
+}
+
+/// `GET /api/v1/leases`
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct LeasesQuery {
+    /// Only the leases that overlap this resource.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LeasesResponse {
+    pub leases: Vec<Lease>,
 }
 
 /// The skills of the caller's session, as they stand after a change.

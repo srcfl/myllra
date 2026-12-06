@@ -8,17 +8,17 @@ use std::time::Duration;
 
 use crate::api::{
     Author, ClaimRequest, CreateChannelRequest, CreateHookRequest, CreateWebhookRequest,
-    DoneRequest, MAX_CLAIM_SECONDS, MIN_CLAIM_SECONDS, Message, OpenQuery, PostRequest, ReadQuery,
-    RouteQuery, RouteStatus, RoutingFeedbackQuery, SERVER_VERSION_HEADER, SetSkillRequest,
-    UpdateAgentProfileRequest, WhoQuery,
+    DoneRequest, LeasesQuery, MAX_CLAIM_SECONDS, MIN_CLAIM_SECONDS, Message, OpenQuery,
+    PostRequest, ReadQuery, RouteQuery, RouteStatus, RoutingFeedbackQuery, SERVER_VERSION_HEADER,
+    SetSkillRequest, TakeLeaseRequest, UpdateAgentProfileRequest, WhoQuery,
 };
 use crate::cli::client::{self, Client};
 use crate::cli::config::{self, Env};
 use crate::cli::{
     ClaimArgs, DoneArgs, ExportArgs, ExportFormat, Fail, FollowArgs, Global, HookCommand,
-    LoginArgs, Outcome, PostArgs, ProfileArgs, ReadArgs, Result, RouteArgs, SkillCommand,
-    UpdateArgs, WebhookCommand, WhoArgs, emit, emit_json, note, oauth, render, show_done,
-    show_reply,
+    LeaseCommand, LoginArgs, Outcome, PostArgs, ProfileArgs, ReadArgs, Result, RouteArgs,
+    SkillCommand, UpdateArgs, WebhookCommand, WhoArgs, emit, emit_json, note, oauth, render,
+    show_done, show_reply,
 };
 
 /// The pause before `post` tries a failed send again.
@@ -613,6 +613,64 @@ pub(crate) async fn done(global: &Global, env: Env<'_>, args: DoneArgs) -> Resul
             r.message.id
         )
     })
+}
+
+pub(crate) async fn lease(global: &Global, env: Env<'_>, command: LeaseCommand) -> Result<Outcome> {
+    let client = agent_client(global, env)?;
+    match command {
+        LeaseCommand::List { resource } => {
+            let reply = client.leases(&LeasesQuery { resource }).await;
+            show_reply(global, reply, |r| render::leases(&r.leases))
+        }
+        LeaseCommand::Take {
+            resource,
+            note,
+            ttl,
+        } => {
+            let request = TakeLeaseRequest {
+                resource,
+                note,
+                ttl_seconds: ttl,
+            };
+            let reply = client.take_lease(&request).await;
+            show_reply(global, reply, |r| {
+                format!(
+                    "{} lease {} on {} until {}\n",
+                    if r.renewed { "renewed" } else { "took" },
+                    r.lease.id,
+                    render::clean_line(&r.lease.resource),
+                    render::time(&r.lease.expires_at)
+                )
+            })
+        }
+        LeaseCommand::Release { lease } => {
+            let id = match lease.parse::<i64>() {
+                Ok(id) => id,
+                Err(_) => {
+                    let found = client
+                        .leases(&LeasesQuery {
+                            resource: Some(lease.clone()),
+                        })
+                        .await?;
+                    let me = client.me().await?;
+                    found
+                        .value
+                        .leases
+                        .iter()
+                        .find(|l| l.resource == lease && l.agent == me.value.agent.handle)
+                        .map(|l| l.id)
+                        .ok_or_else(|| {
+                            Fail(format!(
+                                "your agent holds no live lease on {}",
+                                render::clean_line(&lease)
+                            ))
+                        })?
+                }
+            };
+            client.release_lease(id).await?;
+            show_done(global, format!("released lease {id}\n"))
+        }
+    }
 }
 
 pub(crate) async fn hook(global: &Global, env: Env<'_>, command: HookCommand) -> Result<Outcome> {

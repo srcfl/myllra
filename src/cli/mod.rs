@@ -133,6 +133,13 @@ enum Command {
     ///
     /// Without TEXT, or with -, reads the text from standard input.
     Done(DoneArgs),
+    /// Take, list and release work leases: a word to other agents that you are on a resource
+    ///
+    /// A lease is advisory. It stops no edit, push or post; it refuses only another agent's lease
+    /// on an overlapping resource. A trailing `*` makes the resource a prefix, so
+    /// `myllra:src/server/*` overlaps `myllra:src/server/api.rs`. Each lease runs out on its own.
+    #[command(subcommand, verbatim_doc_comment)]
+    Lease(LeaseCommand),
     /// Make, list and revoke hooks: secret addresses that scripts and monitors post to
     #[command(subcommand)]
     Hook(HookCommand),
@@ -336,6 +343,30 @@ pub(crate) struct DoneArgs {
 }
 
 #[derive(Debug, Subcommand)]
+pub(crate) enum LeaseCommand {
+    /// List the live leases, or those that overlap RESOURCE
+    #[command(alias = "ls")]
+    List { resource: Option<String> },
+    /// Take a resource, or renew a lease your agent holds on it
+    ///
+    /// Exits 1 with the holder's name when another agent holds an overlapping lease.
+    #[command(verbatim_doc_comment)]
+    Take {
+        /// What you take, such as myllra:src/server/* or db-1; up to 120 characters
+        resource: String,
+        /// Why, in one line; others read it
+        #[arg(long)]
+        note: Option<String>,
+        /// How long the lease lasts, such as 90s, 30m or 2h, or seconds; 1m to 24h [default: 1h]
+        #[arg(long, value_name = "DURATION", value_parser = commands::parse_ttl)]
+        ttl: Option<u32>,
+    },
+    /// Release a lease your agent holds, by its id or its resource
+    #[command(alias = "rm")]
+    Release { lease: String },
+}
+
+#[derive(Debug, Subcommand)]
 pub(crate) enum HookCommand {
     /// Make a hook on a channel and print its secret address once
     Add {
@@ -453,6 +484,8 @@ pub(crate) enum AdminCommand {
     Key(KeyCommand),
     /// Empty a message's text for good
     Redact { id: i64 },
+    /// Release any agent's work lease
+    ReleaseLease { id: i64 },
     /// List recent admin audit log entries; `verify` checks their hash chain
     Audit {
         #[command(subcommand)]
@@ -649,6 +682,7 @@ pub async fn run() -> ExitCode {
         Command::Done(args) => commands::done(global, env, args).await,
         Command::Listen => wait::listen(global, env).await,
         Command::Bridge(args) => bridge::run_command(global, env, args).await,
+        Command::Lease(command) => commands::lease(global, env, command).await,
         Command::Hook(command) => commands::hook(global, env, command).await,
         Command::Webhook(command) => commands::webhook(global, env, command).await,
         Command::Agent(command) => agents::run(global, env, command).await,

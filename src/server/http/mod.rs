@@ -106,6 +106,8 @@ pub fn router(state: AppState) -> Router {
         .route(&api("/stream"), get(h::stream))
         .route(&api("/open"), get(h::open))
         .route(&api("/hooks/{id}"), delete(h::revoke_hook))
+        .route(&api("/leases"), get(h::list_leases).post(h::take_lease))
+        .route(&api("/leases/{id}"), delete(h::release_lease))
         .route(
             &api("/webhooks"),
             get(h::list_webhooks).post(h::create_webhook),
@@ -152,6 +154,7 @@ pub fn router(state: AppState) -> Router {
             get(h::admin_list_keys).post(h::admin_create_key),
         )
         .route(&api("/admin/keys/{id}"), delete(h::admin_revoke_key))
+        .route(&api("/admin/leases/{id}"), delete(h::admin_release_lease))
         .route(&api("/admin/messages/{id}/redact"), post(h::admin_redact))
         .route(
             &api("/admin/agents/{handle}/scopes"),

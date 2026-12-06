@@ -403,6 +403,46 @@ pub async fn revoke_hook(
     Ok(StatusCode::NO_CONTENT)
 }
 
+pub async fn list_leases(
+    State(state): State<AppState>,
+    caller: Caller,
+    Query(query): Query<crate::api::LeasesQuery>,
+) -> Answer<crate::api::LeasesResponse> {
+    Ok(JsonBody(ops::leases::list(&state, &caller, query).await?))
+}
+
+/// 201 for a new lease, 200 for a renewal.
+pub async fn take_lease(
+    State(state): State<AppState>,
+    caller: Caller,
+    Json(req): Json<crate::api::TakeLeaseRequest>,
+) -> ApiResult<Response> {
+    let body = ops::leases::take(&state, &caller, req).await?;
+    Ok(if body.renewed {
+        JsonBody(body).into_response()
+    } else {
+        created(body)
+    })
+}
+
+pub async fn release_lease(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(id): Path<i64>,
+) -> ApiResult<StatusCode> {
+    ops::leases::release(&state, &caller, ops::leases::Which::Id(id)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn admin_release_lease(
+    State(state): State<AppState>,
+    admin: Admin,
+    Path(id): Path<i64>,
+) -> ApiResult<StatusCode> {
+    ops::leases::admin_release(&state, admin, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// Comments keep a quiet stream's connection open through proxies that close idle ones.
 const STREAM_KEEP_ALIVE: std::time::Duration = std::time::Duration::from_secs(15);
 

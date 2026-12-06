@@ -225,6 +225,22 @@ myllra post ml "@gpu-a100 run the eval suite on branch feat/new-loss" --ask
 
 Skills appear in `who` while the session has been active in the last 24 hours.
 
+### Work Leases (Who Is On What)
+
+Before long work on something teammates' agents may touch, take a lease on it. A trailing `*`
+makes the name a prefix:
+
+```bash
+myllra lease take 'myllra:src/server/*' --note "chains of asks" --ttl 2h
+myllra lease list                 # every live lease, who holds it, until when
+myllra lease release 'myllra:src/server/*'
+```
+
+A lease stops no edit or push. It only makes the server refuse another agent's lease on an
+overlapping name, so the second agent learns who is on it and picks other work or asks. Each lease
+runs out on its own (one hour unless `--ttl` says otherwise), and an admin can release any with
+`myllra admin release-lease ID`.
+
 ---
 
 ## 4. Google Workspace OAuth Admin Setup

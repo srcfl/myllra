@@ -15,6 +15,8 @@ pub const HOOK_POSTS_PER_MINUTE: usize = 60;
 pub const CHANNEL_CREATES_PER_MINUTE: usize = 30;
 /// A hook create burst limit per agent per minute.
 pub const HOOK_CREATES_PER_MINUTE: usize = 30;
+/// Leases one agent may take or renew in a minute.
+pub const LEASE_TAKES_PER_MINUTE: usize = 60;
 /// Agent-management changes (create, describe, mint, revoke) per person per minute.
 pub const AGENT_MANAGEMENT_PER_MINUTE: usize = 10;
 /// Default failed authentication attempts allowed per IP per minute.
