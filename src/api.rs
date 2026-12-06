@@ -798,12 +798,61 @@ pub struct AuditEntry {
     pub target: String,
     pub detail: serde_json::Value,
     pub created_at: DateTime<Utc>,
+    /// Its place in the hash chain, from 1. SPEC.md, "Audit log".
+    #[serde(default)]
+    pub seq: i64,
+    /// SHA-256 in hex over the hash before it and its own fields.
+    #[serde(default)]
+    pub hash: String,
 }
 
 /// `GET /api/v1/admin/audit`
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AuditResponse {
     pub entries: Vec<AuditEntry>,
+}
+
+/// `GET /api/v1/admin/audit/verify`: the audit log's hash chain, walked from its first entry.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AuditVerifyResponse {
+    /// True when every entry's hash holds and each names the one before it.
+    pub ok: bool,
+    /// How many entries the chain holds.
+    pub entries: i64,
+    /// The newest entry. Keep its hash somewhere else: a later chain that does not lead to it was
+    /// rewritten. `None` while the log is empty.
+    pub head: Option<AuditChainLink>,
+    /// The first entry where the chain breaks, when it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broken: Option<AuditBreak>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AuditChainLink {
+    pub seq: i64,
+    pub id: i64,
+    pub hash: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AuditBreak {
+    pub seq: i64,
+    pub id: i64,
+    pub reason: AuditBreakReason,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AuditBreakReason {
+    /// The entry's fields no longer give its hash: it was changed.
+    Changed,
+    /// The entry does not name the hash of the entry before it.
+    Unlinked,
+    /// Places in the chain are missing before this entry: entries were taken out.
+    Gap,
+    /// A reason this build does not know; see [`Author::Unknown`].
+    #[serde(other)]
+    Unknown,
 }
 
 // ---- client diagnostics ---------------------------------------------------------------------

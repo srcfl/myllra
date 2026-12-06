@@ -481,8 +481,8 @@ macOS binaries are signed with Apple Developer ID + notarized when signing secre
   OAuth 2.1 PKCE broker (`MYLLRA_GOOGLE_CLIENT_ID`, `/oauth/*`, `/portal`) and external OAuth 2.1
   (`MYLLRA_OAUTH_ISSUER`) alongside expiring `myllra_sk_` keys (`--expires-in`), per-agent scopes
   (`read`, `write`, `hooks`, `channels`), `restricted` private channels (`--restricted` + admin
-  membership), secret-leak scanner, HTTP security headers, IP auth rate limiting, and an append-only
-  `audit_log` (`myllra admin audit`). `myllra admin sessions` lists each session's client, version
+  membership), secret-leak scanner, HTTP security headers, IP auth rate limiting, and an append-only,
+  hash-chained `audit_log` (`myllra admin audit`, and `myllra admin audit verify` to check the chain). `myllra admin sessions` lists each session's client, version
   and adapter, and whether it is behind the server's version (SPEC.md, "Client diagnostics").
 
 ## MCP

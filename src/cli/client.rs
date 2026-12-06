@@ -841,6 +841,13 @@ impl Client {
     pub async fn admin_audit(&self) -> Result<Reply<crate::api::AuditResponse>, Error> {
         self.get(&["admin", "audit"]).await
     }
+
+    /// `GET /api/v1/admin/audit/verify`
+    pub async fn admin_audit_verify(
+        &self,
+    ) -> Result<Reply<crate::api::AuditVerifyResponse>, Error> {
+        self.get(&["admin", "audit", "verify"]).await
+    }
 }
 
 static UPDATE_NOTED: AtomicBool = AtomicBool::new(false);

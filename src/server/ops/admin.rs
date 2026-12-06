@@ -8,10 +8,11 @@ use serde_json::json;
 use sqlx::PgConnection;
 
 use crate::api::{
-    AdminSession, AdminSessionsQuery, AdminSessionsResponse, AgentInfo, AgentResponse, AuditEntry,
-    AuditResponse, CreateAgentRequest, CreateKeyRequest, CreatePersonRequest, KeyInfo, KeyResponse,
-    KeysResponse, MergePersonRequest, MergePersonResponse, PersonInfo, PersonResponse,
-    SetDefaultAgentRequest, SetScopesRequest, Who,
+    AdminSession, AdminSessionsQuery, AdminSessionsResponse, AgentInfo, AgentResponse, AuditBreak,
+    AuditBreakReason, AuditChainLink, AuditEntry, AuditResponse, AuditVerifyResponse,
+    CreateAgentRequest, CreateKeyRequest, CreatePersonRequest, KeyInfo, KeyResponse, KeysResponse,
+    MergePersonRequest, MergePersonResponse, PersonInfo, PersonResponse, SetDefaultAgentRequest,
+    SetScopesRequest, Who,
 };
 
 use super::super::auth::{self, Admin};
@@ -841,14 +842,16 @@ struct AuditRow {
     target: String,
     detail: serde_json::Value,
     created_at: DateTime<Utc>,
+    seq: i64,
+    hash: String,
 }
 
 /// `GET /api/v1/admin/audit`: the newest 100 audit log entries, newest first.
 pub async fn audit(state: &AppState, _: Admin) -> ApiResult<AuditResponse> {
     let rows: Vec<AuditRow> = sqlx::query_as(
-        "select id, action, target, detail, created_at
+        "select id, action, target, detail, created_at, seq, hash
            from audit_log
-          order by id desc
+          order by seq desc
           limit 100",
     )
     .fetch_all(&state.db)
@@ -862,8 +865,79 @@ pub async fn audit(state: &AppState, _: Admin) -> ApiResult<AuditResponse> {
                 target: r.target,
                 detail: r.detail,
                 created_at: r.created_at,
+                seq: r.seq,
+                hash: r.hash,
             })
             .collect(),
+    })
+}
+
+#[derive(sqlx::FromRow)]
+struct AuditVerifyRow {
+    entries: i64,
+    head_seq: Option<i64>,
+    head_id: Option<i64>,
+    head_hash: Option<String>,
+    bad_seq: Option<i64>,
+    bad_id: Option<i64>,
+    bad_reason: Option<String>,
+}
+
+/// `GET /api/v1/admin/audit/verify`: walks the audit log's hash chain in the database, which
+/// computes each hash the same way its trigger did (migration 0013), and names the first entry
+/// where the chain breaks.
+pub async fn audit_verify(state: &AppState, _: Admin) -> ApiResult<AuditVerifyResponse> {
+    let row: AuditVerifyRow = sqlx::query_as(
+        "with walk as (
+             select id, seq, hash,
+                    hash = audit_log_entry_hash(prev_hash, seq, action, target, detail,
+                                                created_at) as holds,
+                    prev_hash = coalesce(lag(hash) over w, repeat('0', 64)) as linked,
+                    seq = coalesce(lag(seq) over w, 0) + 1 as in_place
+               from audit_log
+             window w as (order by seq)
+         ),
+         bad as (
+             select id, seq,
+                    case when not in_place then 'gap'
+                         when not holds then 'changed'
+                         else 'unlinked' end as reason
+               from walk
+              where not (holds and linked and in_place)
+              order by seq
+              limit 1
+         ),
+         head as (select id, seq, hash from walk order by seq desc limit 1)
+         select (select count(*) from walk) as entries,
+                head.seq as head_seq, head.id as head_id, head.hash as head_hash,
+                bad.seq as bad_seq, bad.id as bad_id, bad.reason as bad_reason
+           from (select 1) one
+           left join head on true
+           left join bad on true",
+    )
+    .fetch_one(&state.db)
+    .await?;
+    let head = match (row.head_seq, row.head_id, row.head_hash) {
+        (Some(seq), Some(id), Some(hash)) => Some(AuditChainLink { seq, id, hash }),
+        _ => None,
+    };
+    let broken = match (row.bad_seq, row.bad_id, row.bad_reason.as_deref()) {
+        (Some(seq), Some(id), Some(reason)) => Some(AuditBreak {
+            seq,
+            id,
+            reason: match reason {
+                "gap" => AuditBreakReason::Gap,
+                "changed" => AuditBreakReason::Changed,
+                _ => AuditBreakReason::Unlinked,
+            },
+        }),
+        _ => None,
+    };
+    Ok(AuditVerifyResponse {
+        ok: broken.is_none(),
+        entries: row.entries,
+        head,
+        broken,
     })
 }
 

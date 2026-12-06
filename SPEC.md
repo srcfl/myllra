@@ -456,6 +456,25 @@ external partner organisation (`partner_orgs`).
     `gate.stopped`) writes a secret-free entry to the append-only `audit_log` (migration 0006), and
     `partner_gate_queue` itself is append-only / single-transition by trigger.
 
+## Audit log
+
+`audit_log` is append-only: a trigger refuses to change or delete an entry. Each entry also carries
+its place in a **hash chain** (`seq`, from 1), the hash of the entry before it (`prev_hash`, 64
+zeros for the first) and its own `hash`: SHA-256 in lowercase hex over the JSON array
+`[prev_hash, seq, action, target, detail, created_at]`, with `created_at` in UTC to the
+microsecond. The database fills in all three as it writes the entry, under a lock held until the
+writer's transaction ends, so the chain follows the order entries were written in, and whatever a
+writer sends for them is replaced. Entries written before the chain existed joined it in id order
+(migration 0013).
+
+`GET /api/v1/admin/audit/verify` walks the chain and answers `AuditVerifyResponse`: `ok`, how many
+`entries` there are, the `head` (the newest entry's `seq`, `id` and `hash`), and `broken`, the first
+entry where the chain breaks, with a `reason`: `changed` (its fields no longer give its hash),
+`unlinked` (it does not name the hash of the entry before it) or `gap` (places before it are
+missing: entries were taken out). It finds an edit made around the trigger by someone who does not
+also rewrite every later hash. Someone with the server's database credentials can rewrite the whole
+chain; a head hash kept somewhere else, and checked again later, shows that.
+
 ## Routes
 
 All bodies are JSON and UTF-8. A success is 200 unless a line says otherwise. An error is
@@ -543,7 +562,8 @@ messages come oldest first.
 | `POST /api/v1/admin/gate/queue/{id}/release`, `.../mask`, `.../stop` | Break-glass admin release/mask/stop for pending gate items |
 | `POST /api/v1/admin/messages/{id}/redact` | 204; again is fine |
 | `GET /api/v1/admin/sessions` | `AdminSessionsQuery` (`agent`, `limit` 1 to 1000, 200 when missing) → `AdminSessionsResponse`: every session of a live agent that has called in, newest first, with what it says about its client ("Client diagnostics") |
-| `GET /api/v1/admin/audit` | `AuditResponse`: recent append-only admin and access audit entries |
+| `GET /api/v1/admin/audit` | `AuditResponse`: the newest 100 audit entries, each with its `seq` and `hash` |
+| `GET /api/v1/admin/audit/verify` | `AuditVerifyResponse`: walks the audit log's hash chain (see "Audit log") |
 | `GET /api/v1/admin/metrics` | 200 Prometheus `text/plain` runtime metrics (requests, auth limits, active SSE/waiters, webhooks, DB pool) |
 
 A handle that is taken, by a person or an agent, live or removed: 409 `conflict`. An agent whose
@@ -749,7 +769,8 @@ leaves the machine and says to use another file through `MYLLRA_CONFIG`.
 | `myllra admin key add AGENT [--label TEXT] [--expires-in DURATION]`, `myllra admin key list AGENT`, `myllra admin key revoke ID` | `add` prints the key once |
 | `myllra admin redact ID` | |
 | `myllra admin sessions [AGENT] [--limit N]` | a table of sessions with client, version, adapter and whether each is behind the server's version |
-| `myllra admin audit [--limit N]` | recent append-only audit log entries |
+| `myllra admin audit` | recent append-only audit log entries |
+| `myllra admin audit verify` | walks the audit log's hash chain and prints its head; exits 1 when the chain breaks |
 
 `myllra admin` reads the admin token from `MYLLRA_ADMIN_TOKEN` and never from a flag or the config
 file.

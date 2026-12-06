@@ -7,8 +7,8 @@ use crate::api::{
 use crate::cli::client::Client;
 use crate::cli::config::{self, Env};
 use crate::cli::{
-    AdminCommand, AgentCommand, Fail, Global, KeyCommand, Outcome, PersonCommand, Result, emit,
-    note, render, show_done, show_reply,
+    AdminCommand, AgentCommand, AuditCommand, Fail, Global, KeyCommand, Outcome, PersonCommand,
+    Result, emit, emit_json, note, render, show_done, show_reply,
 };
 
 /// A client with the admin token. The token comes only from `MYLLRA_ADMIN_TOKEN`.
@@ -179,7 +179,24 @@ pub(crate) async fn run(global: &Global, env: Env<'_>, command: AdminCommand) ->
                 .await;
             show_reply(global, reply, render::admin_sessions)
         }
-        AdminCommand::Audit => {
+        AdminCommand::Audit {
+            command: Some(AuditCommand::Verify),
+        } => {
+            let reply = client.admin_audit_verify().await?;
+            if global.json {
+                emit_json(&reply.body)?;
+            } else {
+                emit(&render::audit_verify(&reply.value))?;
+            }
+            match &reply.value.broken {
+                Some(b) => Err(Fail(format!(
+                    "the audit log's hash chain breaks at seq {} (id {})",
+                    b.seq, b.id
+                ))),
+                None => Ok(Outcome::Done),
+            }
+        }
+        AdminCommand::Audit { command: None } => {
             let reply = client.admin_audit().await;
             show_reply(global, reply, |r| {
                 if r.entries.is_empty() {

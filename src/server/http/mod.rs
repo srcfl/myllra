@@ -188,6 +188,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route(&api("/admin/sessions"), get(h::admin_sessions))
         .route(&api("/admin/audit"), get(h::admin_audit))
+        .route(&api("/admin/audit/verify"), get(h::admin_audit_verify))
         .route(&api("/admin/metrics"), get(h::admin_metrics))
         .fallback(no_route)
         .method_not_allowed_fallback(wrong_method)

@@ -435,6 +435,12 @@ pub(crate) enum OwnedKeyCommand {
 }
 
 #[derive(Debug, Subcommand)]
+pub(crate) enum AuditCommand {
+    /// Walk the audit log's hash chain and print its head; exits 1 when the chain breaks
+    Verify,
+}
+
+#[derive(Debug, Subcommand)]
 pub(crate) enum AdminCommand {
     /// Add and list people
     #[command(subcommand)]
@@ -447,8 +453,11 @@ pub(crate) enum AdminCommand {
     Key(KeyCommand),
     /// Empty a message's text for good
     Redact { id: i64 },
-    /// List recent admin audit log entries
-    Audit,
+    /// List recent admin audit log entries; `verify` checks their hash chain
+    Audit {
+        #[command(subcommand)]
+        command: Option<AuditCommand>,
+    },
     /// List agent sessions with the client version each one reports
     Sessions {
         /// Only this agent's sessions

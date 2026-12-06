@@ -843,6 +843,13 @@ pub async fn admin_audit(State(state): State<AppState>, admin: Admin) -> Answer<
     Ok(JsonBody(ops::admin::audit(&state, admin).await?))
 }
 
+pub async fn admin_audit_verify(
+    State(state): State<AppState>,
+    admin: Admin,
+) -> Answer<crate::api::AuditVerifyResponse> {
+    Ok(JsonBody(ops::admin::audit_verify(&state, admin).await?))
+}
+
 pub async fn admin_metrics(State(state): State<AppState>, admin: Admin) -> Response {
     let body = ops::admin::metrics(&state, admin);
     (

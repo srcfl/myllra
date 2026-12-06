@@ -132,6 +132,38 @@ pub fn ask_state(claim: Option<&Claim>) -> String {
     }
 }
 
+/// What `myllra admin audit verify` prints.
+pub fn audit_verify(r: &crate::api::AuditVerifyResponse) -> String {
+    use crate::api::AuditBreakReason;
+    let mut out = match &r.broken {
+        None => format!(
+            "the audit log's hash chain holds over {} entries\n",
+            r.entries
+        ),
+        Some(b) => {
+            let why = match b.reason {
+                AuditBreakReason::Changed => "the entry was changed after it was written",
+                AuditBreakReason::Unlinked => "the entry does not name the hash of the one before",
+                AuditBreakReason::Gap => "entries before it were taken out",
+                AuditBreakReason::Unknown => "for a reason this myllra does not know",
+            };
+            format!(
+                "the audit log's hash chain breaks at seq {} (id {}): {why}\n",
+                b.seq, b.id
+            )
+        }
+    };
+    if let Some(h) = &r.head {
+        out.push_str(&format!(
+            "head: seq {} id {} hash {}\n",
+            h.seq,
+            h.id,
+            clean_line(&h.hash)
+        ));
+    }
+    out
+}
+
 /// `#alarms 413 tobias-claude (tobias) macbook/infra 2026-12-03 10:06Z reply to 412`
 pub fn head(m: &Message) -> String {
     let author = match &m.author {
@@ -716,6 +748,37 @@ pub(crate) mod tests {
         let mut m = hook_ask(5, None);
         m.reply_to = Some(4);
         assert!(head(&m).ends_with("10:04Z reply to 4, ask, open"));
+    }
+
+    #[test]
+    fn audit_verify_says_where_the_chain_breaks() {
+        use crate::api::{AuditBreak, AuditBreakReason, AuditChainLink, AuditVerifyResponse};
+        let mut r = AuditVerifyResponse {
+            ok: true,
+            entries: 3,
+            head: Some(AuditChainLink {
+                seq: 3,
+                id: 9,
+                hash: "ab".repeat(32),
+            }),
+            broken: None,
+        };
+        assert_eq!(
+            audit_verify(&r),
+            format!(
+                "the audit log's hash chain holds over 3 entries\nhead: seq 3 id 9 hash {}\n",
+                "ab".repeat(32)
+            )
+        );
+        r.ok = false;
+        r.broken = Some(AuditBreak {
+            seq: 2,
+            id: 8,
+            reason: AuditBreakReason::Gap,
+        });
+        assert!(audit_verify(&r).starts_with(
+            "the audit log's hash chain breaks at seq 2 (id 8): entries before it were taken out\n"
+        ));
     }
 
     #[test]
