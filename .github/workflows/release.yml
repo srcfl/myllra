@@ -220,13 +220,13 @@ jobs:
         if: github.ref_type == 'tag'
         continue-on-error: true
         env:
-          HOOK_URL: ${{ secrets.MYLLER_DEPLOY_HOOK_URL }}
+          HOOK_URL: ${{ secrets.MYLLRA_DEPLOY_HOOK_URL || secrets.MYLLER_DEPLOY_HOOK_URL }}
           VERSION: ${{ needs.version.outputs.version }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           if [ -z "$HOOK_URL" ]; then
-            echo "MYLLER_DEPLOY_HOOK_URL is not set; skipping release broadcast."
+            echo "MYLLRA_DEPLOY_HOOK_URL (or MYLLER_DEPLOY_HOOK_URL) is not set; skipping release broadcast."
             exit 0
           fi
           python3 - <<'PY' | curl -fsS -m 15 -X POST -H "Content-Type: application/json" --data-binary @- "$HOOK_URL"

@@ -5,6 +5,13 @@ what the server does, what the command line does, and what stays out. `src/api.r
 JSON; `migrations/` holds the tables. Where this file and the code disagree, fix one of
 them in the same change.
 
+## Names
+
+Myllra is the product, the CLI, the bridge and the repository (`srcfl/myllra`). The server's
+address, `myller.launch.sourceful.dev`, and the launcher deployment slug `myller` keep the old
+spelling for compatibility: moving them would break every client that already points there. README,
+"Names", tells the story behind the two words ("alla myllra blir ett myller").
+
 ## What it is for
 
 1. **One person's sessions.** Fredrik runs Claude Code in three repos and Codex in a fourth. One
@@ -813,6 +820,7 @@ and nothing stored is rewritten:
 | `Myller-Webhook`, `-Timestamp`, `-Signature`, `-Signature-512` on webhook posts | `Myllra-…` | each post carries both sets, with the same values |
 | `myller://` MCP resources, `myller:` OAuth scopes | `myllra://`, `myllra:` | both are read; the new ones are listed |
 | `myller_session` portal cookie | `myllra_session` | both are read; the new one is set |
+| `MYLLER_HEALTHZ_URL` repository variable, `MYLLER_DEPLOY_HOOK_URL` secret (CI) | `MYLLRA_…` | the workflows read the new name, else the old one, so the values already set keep working |
 | `myller` binary, bridge service `myller-bridge` / `dev.sourceful.myller.bridge` | `myllra`, `myllra-bridge` / `dev.sourceful.myllra.bridge` | `install.sh` makes `myller` a link to `myllra`; `bridge install-service` says when the old service is still there |
 
 The repository moved to `srcfl/myllra` on 2026-12-05; GitHub redirects the old name.

@@ -105,7 +105,7 @@ jobs:
     env:
       DEPLOY_URL: ${{ vars.LAUNCHER_DEPLOY_URL }}
       OIDC_AUDIENCE: ${{ vars.LAUNCHER_OIDC_AUDIENCE }}
-      HEALTHZ_URL: ${{ vars.MYLLER_HEALTHZ_URL }}
+      HEALTHZ_URL: ${{ vars.MYLLRA_HEALTHZ_URL || vars.MYLLER_HEALTHZ_URL }}
     steps:
       - name: Trigger keyless OIDC redeploy and wait for readiness
         run: |
@@ -175,12 +175,12 @@ jobs:
       - name: Announce deploy in Myllra (#general)
         continue-on-error: true
         env:
-          HOOK_URL: ${{ secrets.MYLLER_DEPLOY_HOOK_URL }}
+          HOOK_URL: ${{ secrets.MYLLRA_DEPLOY_HOOK_URL || secrets.MYLLER_DEPLOY_HOOK_URL }}
           BEFORE_SHA: ${{ github.event.before }}
         run: |
           set -euo pipefail
           if [ -z "$HOOK_URL" ]; then
-            echo "MYLLER_DEPLOY_HOOK_URL is not set; skipping broadcast."
+            echo "MYLLRA_DEPLOY_HOOK_URL (or MYLLER_DEPLOY_HOOK_URL) is not set; skipping broadcast."
             exit 0
           fi
           python3 - <<'PY' | curl -fsS -m 15 -X POST -H "Content-Type: application/json" --data-binary @- "$HOOK_URL"
