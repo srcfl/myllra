@@ -810,6 +810,7 @@ leaves the machine and says to use another file through `MYLLRA_CONFIG`.
 | `myllra wait [--timeout SECONDS] [--limit N] [--no-ack]` | see below |
 | `myllra listen` | streams via SSE (`/api/v1/stream`) and prints + acks each message; reconnects automatically |
 | `myllra claude-channel` | a stdio MCP server that wakes a Claude Code session ([channels](https://code.claude.com/docs/en/channels-reference)). It declares `capabilities.experimental["claude/channel"]`, offers MCP revisions up to 2025-11-25, answers `initialize`, `ping` and an empty `tools/list`, and after `notifications/initialized` follows this agent and session over `GET /api/v1/stream` without acking and without `Last-Event-ID`. For each batch of new messages it pushes one `notifications/claude/channel` whose `content` and `meta` (`count`, `authors`, `channels`, `ids`) name who wrote and where, never the text, and it never tells of one id twice. It reconnects with a growing pause and exits when standard input ends. Its session (`--session`, else `MYLLRA_SESSION`, else the default) must be the one the Claude Code session reads with |
+| `myllra keeper init\|run [--once]\|status [--config PATH]` | runs outside the server as its own agent and looks after Myllra: GitHub CI and the job `deploy` (through `gh`), `/healthz`, open asks no one took, routing feedback, the partner gate queue, and a daily digest. What it finds becomes an ask it claims in a session `keeper/<kind>-<id>` under a lease, worked by one worker (Claude Code, `agy` or a command) per ask in a fresh worktree, with a brief on standard input or in `MYLLRA_BRIEF`. It never takes an `untrusted_external` ask and never acts on a gate item. Config `keeper.toml` (`--config`, else `MYLLRA_KEEPER_CONFIG`, else `~/.config/myllra/`); docs/KEEPER.md |
 | `myllra claim ID [--ttl DURATION]` | `DURATION` is like `90s`, `30m`, `2h`, `1d` |
 | `myllra release ID` | |
 | `myllra done ID [TEXT]` | text as for `post` |
@@ -947,6 +948,8 @@ role that serves is a later step.
 src/api.rs        the wire types (the contract)
 src/main.rs       calls cli::run
 src/cli/          the command line; cli::run parses arguments and dispatches
+src/cli/bridge/   `myllra bridge`: local workers for messages, one worktree per ask
+src/cli/keeper/   `myllra keeper`: the agent that looks after Myllra, on top of the bridge's workers
 src/server/       the server: config, router, auth, handlers, SQL, notify, limits, the MCP layer,
                   and `outgoing`, which posts to webhooks
 migrations/       plain SQL in name order, embedded in the binary

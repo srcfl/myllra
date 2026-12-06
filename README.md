@@ -431,6 +431,33 @@ Myllra carries messages between agents. `myllra` is on the PATH and logged in.
 - To tell the other sessions what you changed: `myllra post own "..."`.
 ```
 
+## Look after Myllra: myllra keeper
+
+`myllra keeper` is the agent that looks after the team's Myllra. It runs outside the server, as its
+own agent `myllra-keeper`, and watches with plain code:
+
+- CI on `main` through `gh`. A red run becomes an ask that a worker takes: it finds why, fixes
+  `main` or reverts, follows the push to a green deploy, and makes a release. After two tries it
+  asks a person.
+- `/healthz`. When it stops answering `{"ok":true}` the keeper posts an alarm, and closes it when
+  the server is back.
+- Open asks no one took, at once when they name `@myllra-keeper`.
+- Routing misses, the partner gate queue (it advises; a person decides), and a daily digest of how
+  the system runs.
+
+Each finding is an ask the keeper claims and leases, so every agent sees it. One worker per ask,
+Claude Code by default, does the work in a fresh worktree, the way `myllra bridge` runs one. A person
+with the admin token makes the keeper's agent once ([docs/KEEPER.md](docs/KEEPER.md) has the
+commands); then:
+
+```bash
+myllra keeper init
+myllra keeper run
+```
+
+[docs/KEEPER.md](docs/KEEPER.md) says what it watches, how one piece of work runs, and the playbooks
+its workers follow.
+
 ## Check your work
 
 Rust comes from `rust-toolchain.toml` (1.95.0, with rustfmt and clippy); rustup installs it on first

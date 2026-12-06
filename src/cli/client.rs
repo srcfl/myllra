@@ -20,14 +20,14 @@ use crate::api::{
     BRIDGE_HEADER, ChannelResponse, ChannelsResponse, ClaimRequest, ClaimResponse, ClaimState,
     CreateAgentRequest, CreateChannelRequest, CreateHookRequest, CreateKeyRequest,
     CreateOwnedAgentRequest, CreatePersonRequest, CreateWebhookRequest, CreatedOwnedAgentResponse,
-    DoneRequest, DoneResponse, ErrorBody, ErrorDetail, HookResponse, HooksResponse, KeyResponse,
-    KeysResponse, LeaseResponse, LeasesQuery, LeasesResponse, Me, MergePersonRequest,
-    MergePersonResponse, MessageResponse, MessagesResponse, OpenQuery, PersonResponse, PostRequest,
-    PostResponse, ReadQuery, RouteQuery, RouteResponse, RoutingFeedbackQuery,
-    RoutingFeedbackResponse, SERVER_VERSION_HEADER, SESSION_HEADER, SetDefaultAgentRequest,
-    SetSkillRequest, SkillsResponse, TakeLeaseRequest, UpdateAgentProfileRequest,
-    UpdateChannelRequest, WaitQuery, WaitResponse, WebhookResponse, WebhooksResponse, Who,
-    WhoQuery, Why,
+    DoneRequest, DoneResponse, ErrorBody, ErrorDetail, GateQueueQuery, GateQueueResponse,
+    HookResponse, HooksResponse, KeyResponse, KeysResponse, LeaseResponse, LeasesQuery,
+    LeasesResponse, Me, MergePersonRequest, MergePersonResponse, MessageResponse, MessagesResponse,
+    OpenQuery, PersonResponse, PostRequest, PostResponse, ReadQuery, RouteQuery, RouteResponse,
+    RoutingFeedbackQuery, RoutingFeedbackResponse, SERVER_VERSION_HEADER, SESSION_HEADER,
+    SetDefaultAgentRequest, SetSkillRequest, SkillsResponse, TakeLeaseRequest,
+    UpdateAgentProfileRequest, UpdateChannelRequest, WaitQuery, WaitResponse, WebhookResponse,
+    WebhooksResponse, Who, WhoQuery, Why,
 };
 use crate::cli::config::RefreshSource;
 use crate::cli::render;
@@ -359,6 +359,15 @@ impl Client {
         }
         self.bridge = HeaderValue::from_str(&value).ok();
         self
+    }
+
+    /// The same client, with the same token and agent, speaking for another session.
+    pub fn with_session(&self, session: &str) -> Result<Self, Error> {
+        let mut other = self.clone();
+        other.session = HeaderValue::from_bytes(session.as_bytes()).map_err(|_| {
+            Error::Setup("the session label holds characters that cannot go in a header".into())
+        })?;
+        Ok(other)
     }
 
     /// Names the agent this client means to act as. The server then refuses the token if it
@@ -701,6 +710,15 @@ impl Client {
     /// `GET /api/v1/open`
     pub async fn open(&self, query: &OpenQuery) -> Result<Reply<MessagesResponse>, Error> {
         self.call(self.request(Method::GET, &["open"])?.query(query))
+            .await
+    }
+
+    /// `GET /api/v1/gate/queue`
+    pub async fn gate_queue(
+        &self,
+        query: &GateQueueQuery,
+    ) -> Result<Reply<GateQueueResponse>, Error> {
+        self.call(self.request(Method::GET, &["gate", "queue"])?.query(query))
             .await
     }
 

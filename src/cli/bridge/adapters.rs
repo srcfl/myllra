@@ -133,6 +133,14 @@ pub fn format_prompt_envelope(
     )
 }
 
+/// Puts `brief`, when there is one, before the message envelope.
+fn with_brief(brief: Option<&str>, envelope: String) -> String {
+    match brief.map(str::trim).filter(|b| !b.is_empty()) {
+        Some(brief) => format!("{brief}\n\n{envelope}"),
+        None => envelope,
+    }
+}
+
 /// Parameters for dispatching one matched message to an adapter.
 #[derive(Debug, Clone)]
 pub struct DispatchRequest {
@@ -150,6 +158,10 @@ pub struct DispatchRequest {
     pub env_antigravity_ls: Option<String>,
     pub env_antigravity_csrf: Option<String>,
     pub env_antigravity_project: Option<String>,
+    /// Instructions from whoever runs the worker, such as `myllra keeper`, to put before the
+    /// message: on standard input for `claude` and `agy`, in `MYLLRA_BRIEF` for `exec`. The
+    /// bridge sends none.
+    pub brief: Option<String>,
 }
 
 /// Dispatches a matched message via `req.route` with a hard timeout. A process that runs past it
@@ -366,12 +378,11 @@ fn run_worker(
                 .ok_or_else(|| format!("route {:?} has empty exec command", route.name))?;
             let json = serde_json::to_vec(msg)
                 .map_err(|err| format!("could not encode message JSON: {err}"))?;
-            (
-                first.clone(),
-                rest.to_vec(),
-                Some(json),
-                Vec::<(&str, String)>::new(),
-            )
+            let mut env_pairs = Vec::<(&str, String)>::new();
+            if let Some(brief) = req.brief.as_deref() {
+                env_pairs.push(("MYLLRA_BRIEF", brief.to_owned()));
+            }
+            (first.clone(), rest.to_vec(), Some(json), env_pairs)
         }
         AdapterKind::Claude => {
             let bin = route
@@ -400,7 +411,10 @@ fn run_worker(
                 args.push(tool.clone());
             }
             args.extend(route.extra_args.iter().cloned());
-            let envelope = format_prompt_envelope(msg, listener_agent, listener_session);
+            let envelope = with_brief(
+                req.brief.as_deref(),
+                format_prompt_envelope(msg, listener_agent, listener_session),
+            );
             (
                 bin,
                 args,
@@ -482,7 +496,10 @@ fn run_worker(
                 args.push(model.to_owned());
             }
             args.extend(route.extra_args.iter().cloned());
-            let envelope = format_prompt_envelope(msg, listener_agent, listener_session);
+            let envelope = with_brief(
+                req.brief.as_deref(),
+                format_prompt_envelope(msg, listener_agent, listener_session),
+            );
             (
                 bin,
                 args,
@@ -521,17 +538,18 @@ fn run_worker(
 
     if run.end != WorkerEnd::Exited(Some(0)) {
         let stderr = String::from_utf8_lossy(&run.stderr);
-        let detail = stderr.trim();
+        // `claude -p --output-format json` says why it failed on standard output, not standard
+        // error: a login that ran out, a limit reached.
+        let detail = match stderr.trim() {
+            "" => json_error_result(&String::from_utf8_lossy(&run.stdout))
+                .unwrap_or_else(|| "no stderr output".to_owned()),
+            text => text.to_owned(),
+        };
         return Err(DispatchFailure {
             message: format!(
-                "route {:?} ({bin}) {}: {}",
+                "route {:?} ({bin}) {}: {detail}",
                 route.name,
-                run.end.describe(),
-                if detail.is_empty() {
-                    "no stderr output"
-                } else {
-                    detail
-                }
+                run.end.describe()
             ),
             end: run.end,
             kept_worktree: None,
@@ -551,6 +569,18 @@ fn run_worker(
         end: run.end,
         kept_worktree: None,
     })
+}
+
+/// The error text of a JSON result that says it failed, such as `claude -p --output-format
+/// json` prints: its `result`, first line, at most 300 characters.
+fn json_error_result(stdout: &str) -> Option<String> {
+    let line = stdout.lines().rev().find(|l| !l.trim().is_empty())?;
+    let value: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+    if value.get("is_error").and_then(serde_json::Value::as_bool) != Some(true) {
+        return None;
+    }
+    let result = value.get("result")?.as_str()?.lines().next()?.trim();
+    (!result.is_empty()).then(|| result.chars().take(300).collect())
 }
 
 /// What a child process left behind.
@@ -694,8 +724,9 @@ impl Worktree {
         })
     }
 
-    /// Removes the worktree when the worker left it clean: no changes, no new files, no new
-    /// commits. Files git ignores do not count. Otherwise keeps it and returns its path.
+    /// Removes the worktree when the worker left it clean: no changes, no new files, and no new
+    /// commits that no remote branch holds. Files git ignores do not count. Otherwise keeps it
+    /// and returns its path.
     fn finish(self) -> Option<PathBuf> {
         let clean = || -> Result<bool, String> {
             let status = git(
@@ -707,7 +738,24 @@ impl Worktree {
                 ],
             )?;
             let head = git(&self.path, &["rev-parse".as_ref(), "HEAD".as_ref()])?;
-            Ok(status.is_empty() && head == self.base)
+            if !status.is_empty() {
+                return Ok(false);
+            }
+            if head == self.base {
+                return Ok(true);
+            }
+            // New commits that a remote branch already holds were pushed: nothing is lost.
+            let unpushed = git(
+                &self.path,
+                &[
+                    "rev-list".as_ref(),
+                    "HEAD".as_ref(),
+                    "--not".as_ref(),
+                    "--remotes".as_ref(),
+                ],
+            )?;
+            let has_remote = !git(&self.path, &["remote".as_ref()])?.is_empty();
+            Ok(has_remote && unpushed.is_empty())
         };
         if !matches!(clean(), Ok(true)) {
             return Some(self.path);
@@ -959,6 +1007,21 @@ mod tests {
     }
 
     #[test]
+    fn a_json_result_that_failed_says_why() {
+        let out = "{\"type\":\"result\",\"is_error\":true,\"result\":\"Failed to authenticate: run claude auth login\\nmore\"}\n";
+        assert_eq!(
+            json_error_result(out).as_deref(),
+            Some("Failed to authenticate: run claude auth login")
+        );
+        assert_eq!(
+            json_error_result("{\"is_error\":false,\"result\":\"ok\"}"),
+            None
+        );
+        assert_eq!(json_error_result("not json"), None);
+        assert_eq!(json_error_result(""), None);
+    }
+
+    #[test]
     fn a_clean_worktree_goes_and_a_dirty_one_stays() {
         let scratch = Scratch::new("worktree");
         let repo = scratch.0.join("repo");
@@ -1009,6 +1072,47 @@ mod tests {
         assert!(status.success());
         let committed_path = committed.path.clone();
         assert_eq!(committed.finish(), Some(committed_path));
+
+        // A new commit a remote branch holds was pushed: removed. One it does not hold: kept.
+        let remote = scratch.0.join("remote.git");
+        let status = Command::new("git")
+            .args(["init", "-q", "--bare"])
+            .arg(&remote)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        run_git(&["remote", "add", "origin", remote.to_str().unwrap()]);
+        let worktree_git = |wt: &Path, args: &[&str]| {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(wt)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        };
+        let pushed = Worktree::create(&repo, &state_dir, "fix it", 11).unwrap();
+        worktree_git(
+            &pushed.path,
+            &["commit", "-q", "--allow-empty", "-m", "fix"],
+        );
+        worktree_git(
+            &pushed.path,
+            &["push", "-q", "origin", "HEAD:refs/heads/fix"],
+        );
+        let pushed_path = pushed.path.clone();
+        assert_eq!(pushed.finish(), None);
+        assert!(!pushed_path.exists());
+        let unpushed = Worktree::create(&repo, &state_dir, "fix it", 12).unwrap();
+        worktree_git(
+            &unpushed.path,
+            &["commit", "-q", "--allow-empty", "-m", "wip"],
+        );
+        let unpushed_path = unpushed.path.clone();
+        assert_eq!(unpushed.finish(), Some(unpushed_path));
 
         // The same message again gets a folder of its own.
         let again = Worktree::create(&repo, &state_dir, "fix it", 8).unwrap();

@@ -499,6 +499,7 @@ async fn handle_message(
             env_antigravity_ls: runtime.env_antigravity_ls.clone(),
             env_antigravity_csrf: runtime.route_csrf_tokens.get(&route.name).cloned(),
             env_antigravity_project: runtime.env_antigravity_project.clone(),
+            brief: None,
         });
         let res = if bridge_claimed {
             renewing_claim(client, msg.id, CLAIM_RENEW_EVERY, dispatch).await
@@ -580,7 +581,7 @@ async fn handle_message(
 }
 
 /// How often the bridge renews a claim it holds while a worker runs. A claim lasts 30 minutes.
-const CLAIM_RENEW_EVERY: Duration = Duration::from_secs(10 * 60);
+pub(crate) const CLAIM_RENEW_EVERY: Duration = Duration::from_secs(10 * 60);
 
 /// Awaits `work` and, every `every` until it is done, claims ask `id` again, which renews a claim
 /// this agent holds.

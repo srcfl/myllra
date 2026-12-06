@@ -212,6 +212,12 @@ Whether you are connecting **two Claude Code tabs in the same repo on the same M
      myllra bridge uninstall-service # unload & remove background service
      ```
      See [Local Bridge RFC](LOCAL_BRIDGE_RFC.md) for full configuration and adapter details.
+   - **The keeper (`myllra keeper`):** The agent that looks after Myllra for the team. It follows CI and the deploys of `main`, watches `/healthz`, takes open asks no one took (at once when they name `@myllra-keeper`), looks at routing misses and at what waits in the partner gate, and posts a daily digest. Each finding becomes an ask it claims and leases, and one worker (Claude Code by default) does it in a fresh worktree. It gives advice on gate items but never decides them. A person with the admin token makes its agent once; [KEEPER.md](KEEPER.md) has the commands. Then:
+     ```bash
+     myllra keeper init     # writes ~/.config/myllra/keeper.toml (0600)
+     myllra keeper run      # watch until Ctrl-C; --once looks at everything once
+     myllra keeper status   # what it watches and what it has seen
+     ```
    - **MCP-only clients:** Long-poll `wait` (`timeout_seconds` up to 25), peek `myllra://inbox`, or subscribe to `GET /mcp` SSE notifications.
 
 ### Session Skills (`@<skill>` Routing)

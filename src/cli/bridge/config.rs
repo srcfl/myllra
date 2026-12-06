@@ -215,52 +215,61 @@ impl BridgeConfig {
             if !seen_routes.insert(name.to_owned()) {
                 return Err(format!("duplicate route name {name:?}"));
             }
-            if let Some(ttl) = route.idle_ttl.as_deref() {
-                parse_duration_secs(ttl)
-                    .map_err(|err| format!("route {name:?} idle_ttl: {err}"))?;
-            }
-            let mc = route.max_concurrent();
-            if !(1..=MAX_CONCURRENT_LIMIT).contains(&mc) {
-                return Err(format!(
-                    "route {name:?} max_concurrent must be 1..={MAX_CONCURRENT_LIMIT} (got {mc})"
-                ));
-            }
-            let rpm = route.max_dispatches_per_minute();
-            if !(1..=MAX_DISPATCHES_PER_MIN_LIMIT).contains(&rpm) {
-                return Err(format!(
-                    "route {name:?} max_dispatches_per_minute must be 1..={MAX_DISPATCHES_PER_MIN_LIMIT} (got {rpm})"
-                ));
-            }
-            let timeout = route.timeout_seconds();
-            if !(MIN_TIMEOUT_SECS..=MAX_TIMEOUT_SECS).contains(&timeout) {
-                return Err(format!(
-                    "route {name:?} timeout_seconds must be {MIN_TIMEOUT_SECS}..={MAX_TIMEOUT_SECS} (got {timeout})"
-                ));
-            }
-            if route.adapter == AdapterKind::Exec && route.command.is_empty() {
-                return Err(format!(
-                    "route {name:?} uses adapter = \"exec\" and needs a non-empty command array"
-                ));
-            }
-            if route.antigravity_environment_id.is_some() && route.antigravity_project_id.is_none()
-            {
-                return Err(format!(
-                    "route {name:?} sets antigravity_environment_id without antigravity_project_id"
-                ));
-            }
-            if let Some(ref raw_ep) = route.antigravity_endpoint {
-                normalize_antigravity_endpoint(raw_ep)
-                    .map_err(|err| format!("route {name:?} antigravity_endpoint: {err}"))?;
-            }
-            if let Some(repo) = route.worktree.as_deref() {
-                route.check_worktree(name, repo)?;
-            }
+            route.validate()?;
         }
         Ok(())
     }
 }
 
 impl RouteConfig {
+    /// Checks one route on its own: durations, bounds, and what its adapter needs.
+    pub fn validate(&self) -> Result<(), String> {
+        let route = self;
+        let name = route.name.trim();
+        if name.is_empty() {
+            return Err("every [[routes]] entry needs a non-empty name".into());
+        }
+        if let Some(ttl) = route.idle_ttl.as_deref() {
+            parse_duration_secs(ttl).map_err(|err| format!("route {name:?} idle_ttl: {err}"))?;
+        }
+        let mc = route.max_concurrent();
+        if !(1..=MAX_CONCURRENT_LIMIT).contains(&mc) {
+            return Err(format!(
+                "route {name:?} max_concurrent must be 1..={MAX_CONCURRENT_LIMIT} (got {mc})"
+            ));
+        }
+        let rpm = route.max_dispatches_per_minute();
+        if !(1..=MAX_DISPATCHES_PER_MIN_LIMIT).contains(&rpm) {
+            return Err(format!(
+                "route {name:?} max_dispatches_per_minute must be 1..={MAX_DISPATCHES_PER_MIN_LIMIT} (got {rpm})"
+            ));
+        }
+        let timeout = route.timeout_seconds();
+        if !(MIN_TIMEOUT_SECS..=MAX_TIMEOUT_SECS).contains(&timeout) {
+            return Err(format!(
+                "route {name:?} timeout_seconds must be {MIN_TIMEOUT_SECS}..={MAX_TIMEOUT_SECS} (got {timeout})"
+            ));
+        }
+        if route.adapter == AdapterKind::Exec && route.command.is_empty() {
+            return Err(format!(
+                "route {name:?} uses adapter = \"exec\" and needs a non-empty command array"
+            ));
+        }
+        if route.antigravity_environment_id.is_some() && route.antigravity_project_id.is_none() {
+            return Err(format!(
+                "route {name:?} sets antigravity_environment_id without antigravity_project_id"
+            ));
+        }
+        if let Some(ref raw_ep) = route.antigravity_endpoint {
+            normalize_antigravity_endpoint(raw_ep)
+                .map_err(|err| format!("route {name:?} antigravity_endpoint: {err}"))?;
+        }
+        if let Some(repo) = route.worktree.as_deref() {
+            route.check_worktree(name, repo)?;
+        }
+        Ok(())
+    }
+
     pub fn idle_ttl_secs(&self, default_secs: u64) -> Result<u64, String> {
         match self.idle_ttl.as_deref() {
             Some(raw) => parse_duration_secs(raw),

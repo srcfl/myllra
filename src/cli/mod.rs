@@ -9,6 +9,7 @@ mod claude_channel;
 pub mod client;
 mod commands;
 mod config;
+mod keeper;
 mod oauth;
 mod render;
 mod wait;
@@ -138,6 +139,12 @@ enum Command {
     ///   claude --dangerously-load-development-channels server:myllra-wake
     #[command(verbatim_doc_comment)]
     ClaudeChannel,
+    /// Look after Myllra: CI, deploys, /healthz, open asks, routing and the gate (`init`, `run`, `status`)
+    ///
+    /// Runs outside the server as its own agent. It watches with plain code and hands each piece
+    /// of work to a worker (Claude Code, agy or a command) in a fresh worktree, as an ask it
+    /// claims and leases. docs/KEEPER.md says how to start it.
+    Keeper(keeper::KeeperArgs),
     /// Claim an ask, so others see you have taken it on
     Claim(ClaimArgs),
     /// Give up a claim you hold
@@ -696,6 +703,7 @@ pub async fn run() -> ExitCode {
         Command::Listen => wait::listen(global, env).await,
         Command::Bridge(args) => bridge::run_command(global, env, args).await,
         Command::ClaudeChannel => claude_channel::run(global, env).await,
+        Command::Keeper(args) => keeper::run_command(global, env, args).await,
         Command::Lease(command) => commands::lease(global, env, command).await,
         Command::Hook(command) => commands::hook(global, env, command).await,
         Command::Webhook(command) => commands::webhook(global, env, command).await,

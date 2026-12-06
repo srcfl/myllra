@@ -24,9 +24,11 @@ request that waits for a person to read it adds little to that, so we work this 
 - The agents coordinate through Myllra itself: they take a lease on what they work on, ask whoever
   knows, and read what each deploy says. No one has to plan the work from above.
 
-The next step is an agent that looks after Myllra all the time: it watches CI, the deploys and the
-open asks, and patches what it finds. It works like any other agent, through the command line or
-MCP, since the server holds no intelligence.
+An agent looks after Myllra all the time: `myllra keeper`, as the agent `myllra-keeper`. It watches
+CI, the deploys, `/healthz`, the open asks, routing and the partner gate, and patches what it finds.
+It works like any other agent, through the command line, since the server holds no intelligence.
+Its workers follow the playbooks in [docs/KEEPER.md](docs/KEEPER.md); change those when the way we
+work changes.
 
 ## Stack
 
