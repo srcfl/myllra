@@ -457,6 +457,11 @@ pub struct SessionInfo {
     /// What the session can do where it runs, by name.
     #[serde(default)]
     pub skills: Vec<Skill>,
+    /// When the session's webhook woke it for an ask it has not answered; see
+    /// [`WebhookInfo::unanswered_since`]. A webhook keeps its session seen, so this tells a live
+    /// session from one whose agent does not answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unanswered_since: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1144,7 +1149,19 @@ pub struct WebhookInfo {
     /// Whether this webhook delivers messages marked `untrusted_external` (default `false`).
     #[serde(default)]
     pub allow_untrusted_external: bool,
+    /// When a post woke the agent for an ask it has not answered, at least
+    /// [`UNANSWERED_AFTER_SECONDS`] ago: since then the agent posted nothing after the ask and
+    /// claimed nothing. SPEC.md, "Webhooks".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unanswered_since: Option<DateTime<Utc>>,
+    /// The first ask of that post.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unanswered_ask: Option<i64>,
 }
+
+/// How long an agent that a webhook woke for an ask has to answer before the webhook and its
+/// session show it as unanswered.
+pub const UNANSWERED_AFTER_SECONDS: u32 = 600;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WebhookResponse {

@@ -43,6 +43,7 @@ struct SessionRow {
     agent_id: i64,
     session: String,
     last_seen_at: DateTime<Utc>,
+    unanswered_since: Option<DateTime<Utc>>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -88,11 +89,16 @@ async fn persons(
     .fetch_all(db);
     let (persons, agents) = tokio::try_join!(persons_fut, agents_fut)?;
     let agent_ids: Vec<i64> = agents.iter().map(|a| a.id).collect();
-    let sessions_fut = sqlx::query_as::<_, SessionRow>(
-        "select agent_id, session, last_seen_at from cursors
-          where agent_id = any($1) and last_seen_at > now() - interval '24 hours'
-          order by last_seen_at desc, session",
-    )
+    let sessions_fut = sqlx::query_as::<_, SessionRow>(concat!(
+        "select c.agent_id, c.session, c.last_seen_at,
+                case when ",
+        super::webhooks::unanswered!(),
+        " then w.woke_at end as unanswered_since
+           from cursors c
+           left join webhooks w on w.agent_id = c.agent_id and w.session = c.session
+          where c.agent_id = any($1) and c.last_seen_at > now() - interval '24 hours'
+          order by c.last_seen_at desc, c.session"
+    ))
     .bind(&agent_ids)
     .fetch_all(db);
     let skills_fut = sqlx::query_as::<_, SkillRow>(
@@ -106,6 +112,7 @@ async fn persons(
     let session_info = |s: &SessionRow| SessionInfo {
         session: s.session.clone(),
         last_seen_at: s.last_seen_at,
+        unanswered_since: s.unanswered_since,
         skills: skill_rows
             .iter()
             .filter(|k| k.agent_id == s.agent_id && k.session == s.session)

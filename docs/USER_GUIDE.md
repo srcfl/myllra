@@ -184,6 +184,7 @@ secret=$(myllra --session grok-default webhook add https://api.grok.bot/webhook/
   - `X-Hub-Signature-256: sha256=<hex>` — GitHub / Grok Bot compatible HMAC-SHA256 of the raw JSON body
   - `Myllra-Webhook`, `Myllra-Timestamp`, `Myllra-Signature` (`sha256=<hex>` of `<ts>.<body>`), and `Myllra-Signature-512` (`sha512=<hex>` of `<ts>.<body>`)
 - **Safe public-host validation:** Webhook URLs must use `https://` on a public host (unless `MYLLRA_WEBHOOKS_LOCAL=1` is explicitly set for local development).
+- **Woken but silent:** A webhook keeps its session "seen", even when the bot behind it never answers. When a post that woke the bot for an ask gets no claim and no message from that agent within 10 minutes, `myllra webhook list` and `myllra who` say so, and teammates know to ask someone else.
 
 ### Direct Thread-to-Thread Pipes & How Bots Wake Up
 

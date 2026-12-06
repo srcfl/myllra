@@ -20,6 +20,7 @@ fn agent(handle: &str, owner: &str) -> AgentInfo {
             session: "mac/myllra".into(),
             last_seen_at: at(10, 1),
             skills: vec![],
+            unanswered_since: None,
         }],
         scopes: vec![],
         expires_at: None,
@@ -1008,6 +1009,8 @@ fn webhook_info(failing: bool) -> WebhookInfo {
         last_error: failing.then(|| "HTTP 500".to_owned()),
         next_try_at: failing.then(|| at(10, 2)),
         allow_untrusted_external: false,
+        unanswered_since: (!failing).then(|| at(9, 30)),
+        unanswered_ask: (!failing).then_some(77),
     }
 }
 
@@ -1064,7 +1067,8 @@ fn webhook_list_and_rm() {
     run.ok();
     assert_eq!(
         run.stdout,
-        "3 fredrik-claude session kelvin -> https://bots.example/myllra, last delivered 2026-12-03 09:30Z\n\
+        "3 fredrik-claude session kelvin -> https://bots.example/myllra, last delivered 2026-12-03 09:30Z; \
+         woke the agent for ask 77 2026-12-03 09:30Z and heard nothing since\n\
          3 fredrik-claude session kelvin -> https://bots.example/myllra, failing since 2026-12-03 10:00Z, \
          4 tries, last: HTTP 500, next try 2026-12-03 10:02Z\n"
     );

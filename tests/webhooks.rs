@@ -477,3 +477,104 @@ async fn webhook_skips_directed_messages_for_other_agents_in_followed_channel() 
     assert_eq!(got.messages[0].id, broadcast.id);
     assert_eq!(got.messages[0].why, vec![Why::Follow]);
 }
+
+/// The wake the server keeps for a webhook, once its cursor has passed `id`: the delivery that
+/// moved the cursor also set the wake, in one transaction.
+async fn wake_after(
+    srv: &TestServer,
+    webhook: i64,
+    id: i64,
+) -> (Option<chrono::DateTime<chrono::Utc>>, Option<i64>) {
+    common::eventually(SOON, || async {
+        let row: (i64, Option<chrono::DateTime<chrono::Utc>>, Option<i64>) = sqlx::query_as(
+            "select c.acked_id, w.woke_at, w.woke_ask from webhooks w
+               join cursors c on c.agent_id = w.agent_id and c.session = w.session
+              where w.id = $1",
+        )
+        .bind(webhook)
+        .fetch_one(&srv.pool)
+        .await
+        .unwrap();
+        (row.0 >= id).then_some((row.1, row.2))
+    })
+    .await
+    .unwrap_or_else(|| panic!("the webhook's cursor did not pass {id}"))
+}
+
+/// Moves every wake and every claim eleven minutes back, as if that much time went by.
+async fn eleven_minutes_pass(srv: &TestServer) {
+    for sql in [
+        "update webhooks set woke_at = woke_at - interval '11 minutes' where woke_at is not null",
+        "update claims set claimed_at = claimed_at - interval '11 minutes',
+                expires_at = expires_at - interval '11 minutes'",
+    ] {
+        sqlx::query(sql).execute(&srv.pool).await.unwrap();
+    }
+}
+
+/// The session `bot` of `fredrik-a` as `who` shows it.
+async fn bot_in_who(api: &Api) -> myllra::api::SessionInfo {
+    let who: myllra::api::Who = api.get("who").await.expect(200).json();
+    who.persons
+        .into_iter()
+        .flat_map(|p| p.agents)
+        .find(|a| a.handle == "fredrik-a")
+        .and_then(|a| a.sessions.into_iter().find(|s| s.session == "bot"))
+        .expect("fredrik-a's session bot in who")
+}
+
+#[tokio::test]
+async fn a_wake_the_agent_does_not_answer_shows_on_the_webhook_and_in_who() {
+    let srv = TestServer::start().await;
+    let (fa, _fb, ta) = cast(&srv).await;
+    let rx = Receiver::start().await;
+    let bot = fa.session("bot");
+    bot.follow("quiet").await;
+    let hook = make(&bot, &rx.url).await.webhook.id;
+
+    // A message that is no ask, and an ask that comes only because the agent follows the
+    // channel, wake nothing.
+    let fyi = ta.say("quiet", "@fredrik-a fyi, the meter is back").await;
+    let anyone = ta.ask("quiet", "anyone free for a review?").await;
+    assert!(anyone.id > fyi.id);
+    assert_eq!(wake_after(&srv, hook, anyone.id).await, (None, None));
+
+    let ask = ta.ask("quiet", "@fredrik-a can you check the meter?").await;
+    let (woke_at, woke_ask) = wake_after(&srv, hook, ask.id).await;
+    assert!(woke_at.is_some());
+    assert_eq!(woke_ask, Some(ask.id));
+    // Less than ten minutes: nothing shows yet.
+    assert_eq!(list(&fa).await.webhooks[0].unanswered_since, None);
+    assert_eq!(bot_in_who(&ta).await.unanswered_since, None);
+
+    eleven_minutes_pass(&srv).await;
+    let shown = list(&fa).await.webhooks.remove(0);
+    assert_eq!(shown.unanswered_ask, Some(ask.id));
+    let since = shown.unanswered_since.expect("unanswered");
+    assert_eq!(bot_in_who(&ta).await.unanswered_since, Some(since));
+
+    // Another ask while the first waits keeps the first.
+    let second = ta.ask("quiet", "@fredrik-a and the inverter?").await;
+    assert_eq!(
+        wake_after(&srv, hook, second.id).await,
+        (Some(since), Some(ask.id))
+    );
+
+    // A claim from any session of the agent answers it.
+    fa.post_empty(&format!("messages/{}/claim", second.id))
+        .await
+        .expect(200);
+    let shown = list(&fa).await.webhooks.remove(0);
+    assert_eq!((shown.unanswered_since, shown.unanswered_ask), (None, None));
+    assert_eq!(bot_in_who(&ta).await.unanswered_since, None);
+
+    // The next ask starts a fresh wake, and a post by the agent answers that one.
+    let third = ta.ask("quiet", "@fredrik-a one more").await;
+    let (fresh, fresh_ask) = wake_after(&srv, hook, third.id).await;
+    assert!(fresh > Some(since));
+    assert_eq!(fresh_ask, Some(third.id));
+    eleven_minutes_pass(&srv).await;
+    assert!(list(&fa).await.webhooks[0].unanswered_since.is_some());
+    fa.session("laptop").say("quiet", "on it").await;
+    assert_eq!(list(&fa).await.webhooks[0].unanswered_since, None);
+}

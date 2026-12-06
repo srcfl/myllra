@@ -14,10 +14,40 @@ use super::delivery;
 pub const MAX_PER_AGENT: i64 = 10;
 const WEBHOOKS_LOCK_NAMESPACE: i32 = 7_586_004;
 
-const SELECT: &str = "
-select w.id, a.handle as agent, w.session, w.url, w.created_at, w.last_delivered_at,
-       w.failures, w.failing_since, w.last_error, w.next_try_at, w.allow_untrusted_external
-  from webhooks w join agents a on a.id = w.agent_id";
+/// SQL, true when the agent of the webhook row `w` has acted since its wake: posted a message after
+/// the ask, or claimed anything since. SPEC.md, "Webhooks".
+macro_rules! answered {
+    () => {
+        "(exists (select 1 from messages m where m.agent_id = w.agent_id and m.id > w.woke_ask)
+          or exists (select 1 from claims c where c.agent_id = w.agent_id
+                                               and c.claimed_at >= w.woke_at))"
+    };
+}
+pub(crate) use answered;
+
+/// SQL, true when the webhook row `w` woke its agent for an ask at least
+/// `UNANSWERED_AFTER_SECONDS` (600) ago and the agent has not answered.
+macro_rules! unanswered {
+    () => {
+        concat!(
+            "(w.woke_at is not null and w.woke_at <= now() - interval '600 seconds' and not ",
+            crate::server::ops::webhooks::answered!(),
+            ")"
+        )
+    };
+}
+pub(crate) use unanswered;
+
+const SELECT: &str = concat!(
+    "select w.id, a.handle as agent, w.session, w.url, w.created_at, w.last_delivered_at,
+       w.failures, w.failing_since, w.last_error, w.next_try_at, w.allow_untrusted_external,
+       case when u.yes then w.woke_at end as unanswered_since,
+       case when u.yes then w.woke_ask end as unanswered_ask
+  from webhooks w join agents a on a.id = w.agent_id
+  cross join lateral (select ",
+    unanswered!(),
+    " as yes) u"
+);
 
 #[derive(sqlx::FromRow)]
 struct Row {
@@ -32,6 +62,8 @@ struct Row {
     last_error: Option<String>,
     next_try_at: Option<DateTime<Utc>>,
     allow_untrusted_external: bool,
+    unanswered_since: Option<DateTime<Utc>>,
+    unanswered_ask: Option<i64>,
 }
 
 impl From<Row> for WebhookInfo {
@@ -48,6 +80,8 @@ impl From<Row> for WebhookInfo {
             last_error: r.last_error,
             next_try_at: r.next_try_at,
             allow_untrusted_external: r.allow_untrusted_external,
+            unanswered_since: r.unanswered_since,
+            unanswered_ask: r.unanswered_ask,
         }
     }
 }

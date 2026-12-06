@@ -434,8 +434,12 @@ pub fn persons(list: &[PersonInfo]) -> String {
         for agent in &person.agents {
             out.push_str(&format!("  {}\n", agent_line(agent)));
             for s in &agent.sessions {
+                let quiet = match &s.unanswered_since {
+                    Some(at) => format!(", woken for an ask {} and no answer since", time(at)),
+                    None => String::new(),
+                };
                 out.push_str(&format!(
-                    "    {}, last seen {}\n",
+                    "    {}, last seen {}{quiet}\n",
                     clean_line(&s.session),
                     time(&s.last_seen_at)
                 ));
@@ -550,8 +554,17 @@ pub fn webhooks(list: &[WebhookInfo]) -> String {
             (None, Some(at)) => format!("last delivered {}", time(at)),
             (None, None) => "nothing delivered yet".to_owned(),
         };
+        let quiet = match (&w.unanswered_since, w.unanswered_ask) {
+            (Some(at), Some(ask)) => {
+                format!(
+                    "; woke the agent for ask {ask} {} and heard nothing since",
+                    time(at)
+                )
+            }
+            _ => String::new(),
+        };
         out.push_str(&format!(
-            "{} {} session {} -> {}, {state}\n",
+            "{} {} session {} -> {}, {state}{quiet}\n",
             w.id,
             clean_line(&w.agent),
             clean_line(&w.session),
@@ -775,6 +788,43 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_session_its_webhook_woke_for_an_unanswered_ask_says_so() {
+        let mut agent = AgentInfo {
+            handle: "tobias-bot".into(),
+            name: "Tobias Bot".into(),
+            kind: "grok".into(),
+            description: String::new(),
+            is_default: false,
+            owner: "tobias".into(),
+            last_seen_at: Some(at(10, 4)),
+            sessions: vec![SessionInfo {
+                session: "hook".into(),
+                last_seen_at: at(10, 4),
+                unanswered_since: Some(at(9, 50)),
+                skills: vec![],
+            }],
+            scopes: vec![],
+            expires_at: None,
+        };
+        let person = PersonInfo {
+            handle: "tobias".into(),
+            name: "Tobias".into(),
+            default_agent: None,
+            partner_org: None,
+            agents: vec![agent.clone()],
+        };
+        assert!(persons(std::slice::from_ref(&person)).contains(
+            "    hook, last seen 2026-12-03 10:04Z, woken for an ask 2026-12-03 09:50Z and no answer since\n"
+        ));
+        agent.sessions[0].unanswered_since = None;
+        let person = PersonInfo {
+            agents: vec![agent],
+            ..person
+        };
+        assert!(persons(&[person]).contains("    hook, last seen 2026-12-03 10:04Z\n"));
+    }
+
+    #[test]
     fn leases_quote_the_note_and_strip_what_could_repaint_the_terminal() {
         let at = DateTime::parse_from_rfc3339("2026-12-06T10:00:00Z")
             .unwrap()
@@ -931,6 +981,7 @@ pub(crate) mod tests {
                     sessions: vec![SessionInfo {
                         session: "mac/myllra".into(),
                         last_seen_at: at(10, 4),
+                        unanswered_since: None,
                         skills: vec![
                             Skill {
                                 name: "gpu".into(),

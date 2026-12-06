@@ -19,14 +19,15 @@ use tokio::task::{JoinHandle, JoinSet};
 
 use crate::api::{
     LEGACY_WEBHOOK_ID_HEADER, LEGACY_WEBHOOK_SIGNATURE_512_HEADER, LEGACY_WEBHOOK_SIGNATURE_HEADER,
-    LEGACY_WEBHOOK_TIMESTAMP_HEADER, WEBHOOK_HUB_SIGNATURE_HEADER, WEBHOOK_ID_HEADER,
+    LEGACY_WEBHOOK_TIMESTAMP_HEADER, Message, WEBHOOK_HUB_SIGNATURE_HEADER, WEBHOOK_ID_HEADER,
     WEBHOOK_SIGNATURE_512_HEADER, WEBHOOK_SIGNATURE_HEADER, WEBHOOK_TIMESTAMP_HEADER,
-    WebhookDelivery, webhook_hub_signature, webhook_signature, webhook_signature_512,
+    WebhookDelivery, Why, webhook_hub_signature, webhook_signature, webhook_signature_512,
 };
 use crate::crypto::open_webhook_secret;
 
 use super::error::ApiResult;
 use super::ops::delivery::{self, Reader};
+use super::ops::webhooks::answered;
 use super::state::{AppState, stopped};
 
 /// Messages in one post at most.
@@ -46,6 +47,17 @@ pub const MAX_URL_CHARS: usize = 2000;
 const SEEN_EVERY_SECONDS: f64 = 600.0;
 /// Maximum concurrent outgoing webhook deliveries per server process.
 const MAX_CONCURRENT_DELIVERIES: usize = 16;
+
+/// Whether a delivered message wakes the agent for an answer: an open ask that names it, its
+/// person, a skill of its session, is in its own channel, or answers this session. An ask that only
+/// comes because the agent follows the channel is for someone, not necessarily for it.
+pub fn wakes(m: &Message) -> bool {
+    m.ask
+        && m.claim.is_none()
+        && m.why
+            .iter()
+            .any(|w| matches!(w, Why::Own | Why::Mention | Why::Skill | Why::Reply))
+}
 
 /// How long to wait before the next try, after `failures` failures in a row.
 pub fn pause_after(failures: u32) -> Duration {
@@ -353,7 +365,10 @@ impl Job {
                 more: found.more,
             };
             match self.post(&hook, &body).await {
-                Ok(()) => self.delivered(&hook, last).await?,
+                Ok(()) => {
+                    let woke = body.messages.iter().find(|m| wakes(m)).map(|m| m.id);
+                    self.delivered(&hook, last, woke).await?;
+                }
                 Err(why) => {
                     self.failed(&hook, &why).await?;
                     return Ok(());
@@ -440,8 +455,10 @@ impl Job {
         }
     }
 
-    /// The post worked: the cursor moves past it and the webhook counts as healthy.
-    async fn delivered(&self, hook: &Leased, last: i64) -> ApiResult<()> {
+    /// The post worked: the cursor moves past it and the webhook counts as healthy. When it held
+    /// an ask for the agent (`woke`), that becomes the wake to answer, unless an older one is still
+    /// unanswered.
+    async fn delivered(&self, hook: &Leased, last: i64, woke: Option<i64>) -> ApiResult<()> {
         let mut tx = self.state.db.begin().await?;
         sqlx::query(
             "update cursors set acked_id = greatest(acked_id, $3), last_seen_at = now()
@@ -452,12 +469,21 @@ impl Job {
         .bind(last)
         .execute(&mut *tx)
         .await?;
-        sqlx::query(
-            "update webhooks set last_delivered_at = now(), failures = 0, failing_since = null,
-                    last_error = null, next_try_at = null, leased_until = null
-              where id = $1",
-        )
+        sqlx::query(concat!(
+            "update webhooks w set last_delivered_at = now(), failures = 0, failing_since = null,
+                    last_error = null, next_try_at = null, leased_until = null,
+                    woke_ask = case when $2::bigint is null then w.woke_ask
+                                    when w.woke_at is null or ",
+            answered!(),
+            " then $2 else w.woke_ask end,
+                    woke_at = case when $2::bigint is null then w.woke_at
+                                   when w.woke_at is null or ",
+            answered!(),
+            " then now() else w.woke_at end
+              where w.id = $1"
+        ))
         .bind(self.id)
+        .bind(woke)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -589,6 +615,43 @@ mod tests {
         assert!(check_url("http://localhost/in", true).is_ok());
         assert!(check_url("ftp://localhost/in", true).is_err());
         assert!(check_url("http://u:p@localhost/in", true).is_err());
+    }
+
+    #[test]
+    fn only_an_open_ask_meant_for_the_agent_wakes_it() {
+        let mut m: Message = serde_json::from_value(serde_json::json!({
+            "id": 7,
+            "channel": "ops",
+            "author": {
+                "kind": "agent", "handle": "tobias-a", "name": "Tobias A",
+                "owner": "tobias", "session": "default",
+            },
+            "text": "@fredrik-a check the meter",
+            "reply_to": null,
+            "mentions": ["fredrik-a"],
+            "created_at": "2026-12-06T10:00:00Z",
+            "redacted": false,
+            "claim": null,
+            "ask": true,
+            "why": ["follow", "mention"],
+        }))
+        .expect("a message");
+        assert!(wakes(&m));
+        m.why = vec![Why::Follow];
+        assert!(!wakes(&m));
+        for why in [Why::Own, Why::Skill, Why::Reply] {
+            m.why = vec![why];
+            assert!(wakes(&m));
+        }
+        m.ask = false;
+        assert!(!wakes(&m));
+        // The interval in the SQL is the one the API names.
+        assert!(
+            super::super::ops::webhooks::unanswered!().contains(&format!(
+                "interval '{} seconds'",
+                crate::api::UNANSWERED_AFTER_SECONDS
+            ))
+        );
     }
 
     #[test]
