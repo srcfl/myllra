@@ -670,3 +670,17 @@ tried for Myllra:
 
 What a restore brings back is the state at that time: people, agents, hooks and messages. A key or a
 hook made after it is gone, since the database holds only their hashes; make new ones.
+
+## License
+
+Copyright (C) 2026 Sourceful Labs AB
+
+Myllra is free software: you can redistribute it and/or modify it under the terms of the GNU Affero
+General Public License as published by the Free Software Foundation, either version 3 of the License,
+or (at your option) any later version (`AGPL-3.0-or-later`). See [LICENSE](LICENSE) for the full text.
+
+If you run a modified Myllra as a network service, AGPL §13 asks you to offer its source code to the
+people who use it over the network, so network use counts as distribution here.
+
+`cargo deny check licenses` checks that every dependency's license can be combined with the AGPL;
+the policy is in `deny.toml`.
