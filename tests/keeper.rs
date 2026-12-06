@@ -543,3 +543,199 @@ async fn a_gate_item_goes_to_a_worker_as_data_and_stays_for_a_person() {
         .json();
     assert_eq!(item["item"]["status"], "pending", "{item:#}");
 }
+
+/// A worker that writes what it got in `KEEPER_TEST_TOKEN` to a file named by its ask, then
+/// closes the ask.
+fn token_worker(home: &TempDir) -> String {
+    let path = home.path().join("worker-token.sh");
+    write_executable(
+        &path,
+        &format!(
+            "#!/bin/sh\nset -eu\n/bin/cat > /dev/null\n\
+             printf '%s' \"${{KEEPER_TEST_TOKEN:-none}}\" > \"{dir}/token-$MYLLRA_MESSAGE_ID.txt\"\n\
+             \"{bin}\" done \"$MYLLRA_MESSAGE_ID\" \"done with the token\" > /dev/null\n",
+            dir = home.path().display(),
+            bin = env!("CARGO_BIN_EXE_myllra"),
+        ),
+    );
+    path.display().to_string()
+}
+
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[cfg(unix)]
+fn mode_of(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_worker_gets_the_env_file_and_one_others_may_read_starts_no_worker() {
+    const SECRET: &str = "sk-ant-oat01-keeper-test-secret";
+    let srv = TestServer::start().await;
+    let home = TempDir::new();
+    let fredrik = keeper_setup(&srv, &home).await;
+    let env_path = home.path().join("keeper.env");
+    fs::write(
+        &env_path,
+        format!("# the worker's login\nKEEPER_TEST_TOKEN={SECRET}\n"),
+    )
+    .unwrap();
+    set_mode(&env_path, 0o600);
+    let worker = token_worker(&home);
+    let config = write_config(
+        &srv,
+        &home,
+        &format!(
+            "[asks]\ntake_after = \"10m\"\n\n{}env_file = \"{}\"\n",
+            worker_section(&home, &worker),
+            env_path.display()
+        ),
+    );
+
+    let ask = |text: &'static str| {
+        let srv = &srv;
+        let fredrik = &fredrik;
+        async move {
+            srv.agent(fredrik)
+                .post(
+                    "channels/ops/messages",
+                    json!({ "text": text, "ask": true }),
+                )
+                .await
+                .expect(201)
+                .json::<PostResponse>()
+                .message
+                .id
+        }
+    };
+
+    let first = ask("@myllra-keeper check the token reaches you").await;
+    let run = keeper_once(&home, &config).await;
+    let got = fs::read_to_string(home.path().join(format!("token-{first}.txt"))).unwrap();
+    assert_eq!(got, SECRET, "the worker got the variable from the env_file");
+    assert!(
+        !run.stdout.contains(SECRET) && !run.stderr.contains(SECRET),
+        "{run:#?}"
+    );
+    let ops = messages(&srv, &fredrik, "ops").await;
+    let closed = ops.iter().find(|m| m.id == first).unwrap();
+    assert_eq!(
+        closed.claim.as_ref().map(|c| c.state),
+        Some(ClaimState::Done)
+    );
+
+    // Others may read it now: no worker starts, and the ask goes back with a reply.
+    set_mode(&env_path, 0o644);
+    let second = ask("@myllra-keeper and once more").await;
+    let run = keeper_once(&home, &config).await;
+    assert!(run.stderr.contains("chmod 600"), "{run:#?}");
+    assert!(!run.stderr.contains(SECRET), "{run:#?}");
+    assert!(!home.path().join(format!("token-{second}.txt")).exists());
+    let ops = messages(&srv, &fredrik, "ops").await;
+    let back = ops.iter().find(|m| m.id == second).unwrap();
+    assert!(back.claim.is_none(), "released: {back:#?}");
+    assert!(
+        ops.iter().any(|m| m.reply_to == Some(second)
+            && by_keeper(m)
+            && m.text
+                .starts_with("My worker ended (did not run) without closing this ask")),
+        "{ops:#?}"
+    );
+    assert!(!ops.iter().any(|m| m.text.contains(SECRET)));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn install_service_names_keeper_toml_and_never_the_token() {
+    const SECRET: &str = "sk-ant-oat01-install-test-secret";
+    let home = TempDir::new();
+    let config = home.path().join("keeper.toml");
+    let config_str = config.to_str().unwrap();
+    Myllra::bare(&home)
+        .args(&["keeper", "init", "--config", config_str])
+        .run_within(LIMIT)
+        .await
+        .ok();
+    let (label, service_file) = if cfg!(target_os = "macos") {
+        (
+            "dev.sourceful.myllra.keeper",
+            home.path()
+                .join("Library/LaunchAgents/dev.sourceful.myllra.keeper.plist"),
+        )
+    } else {
+        (
+            "myllra-keeper",
+            home.path()
+                .join(".config/systemd/user/myllra-keeper.service"),
+        )
+    };
+    let env_file = home.path().join(".config/myllra/keeper.env");
+    let install = |extra: &'static str| {
+        Myllra::bare(&home)
+            .env("CLAUDE_CODE_OAUTH_TOKEN", SECRET)
+            .args(&["keeper", "install-service", "--config", config_str, extra])
+            .run_within(LIMIT)
+    };
+
+    // A dry run prints the service and writes nothing.
+    let dry = install("--dry-run").await;
+    assert_eq!(dry.code, Some(0), "{dry:#?}");
+    assert!(dry.stdout.contains(label), "{}", dry.stdout);
+    assert!(dry.stdout.contains("keeper"), "{}", dry.stdout);
+    assert!(dry.stdout.contains(config_str), "{}", dry.stdout);
+    assert!(dry.stderr.contains("keeper.env does not exist"), "{dry:#?}");
+    assert!(!dry.stdout.contains(SECRET) && !dry.stderr.contains(SECRET));
+    assert!(!service_file.exists() && !env_file.exists());
+
+    // --no-load writes the service file and a private, empty env_file, and loads nothing.
+    let run = install("--no-load").await;
+    assert_eq!(run.code, Some(0), "{run:#?}");
+    assert!(
+        run.stdout
+            .starts_with(&format!("wrote service file {label}")),
+        "{run:#?}"
+    );
+    assert!(run.stderr.contains("claude setup-token"), "{run:#?}");
+    let written = fs::read_to_string(&service_file).unwrap();
+    assert!(written.contains(config_str), "{written}");
+    assert!(!written.contains(SECRET), "{written}");
+    assert!(!written.contains("CLAUDE_CODE_OAUTH_TOKEN"), "{written}");
+    assert_eq!(mode_of(&service_file), 0o600);
+    assert_eq!(mode_of(&env_file), 0o600);
+    let template = fs::read_to_string(&env_file).unwrap();
+    assert!(
+        template
+            .lines()
+            .all(|line| line.is_empty() || line.starts_with('#')),
+        "{template}"
+    );
+
+    // A filled-in env_file is kept as it is on the next install.
+    fs::write(&env_file, format!("CLAUDE_CODE_OAUTH_TOKEN={SECRET}\n")).unwrap();
+    let again = install("--no-load").await;
+    assert_eq!(again.code, Some(0), "{again:#?}");
+    assert!(
+        !again.stderr.contains("CLAUDE_CODE_OAUTH_TOKEN"),
+        "{again:#?}"
+    );
+    assert!(fs::read_to_string(&env_file).unwrap().contains(SECRET));
+
+    // Uninstalling removes the service file and keeps the env_file.
+    let gone = Myllra::bare(&home)
+        .args(&["keeper", "uninstall-service", "--no-unload"])
+        .run_within(LIMIT)
+        .await;
+    gone.ok();
+    assert!(
+        gone.stdout
+            .starts_with(&format!("uninstalled service {label}"))
+    );
+    assert!(!service_file.exists());
+    assert!(env_file.exists());
+}

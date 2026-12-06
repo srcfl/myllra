@@ -452,8 +452,14 @@ commands); then:
 
 ```bash
 myllra keeper init
-myllra keeper run
+myllra keeper install-service
 ```
+
+`install-service` keeps `myllra keeper run` going as a `launchd` agent on macOS or a
+`systemd --user` unit on Linux; `myllra keeper uninstall-service` removes it. The Claude worker's
+login, from `claude setup-token`, goes in `~/.config/myllra/keeper.env` (mode 0600) as
+`CLAUDE_CODE_OAUTH_TOKEN=...`, never in the service file or keeper.toml. To run the keeper by hand,
+use `myllra keeper run`.
 
 [docs/KEEPER.md](docs/KEEPER.md) says what it watches, how one piece of work runs, and the playbooks
 its workers follow.

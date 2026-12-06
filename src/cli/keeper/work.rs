@@ -1,15 +1,16 @@
 //! One piece of keeper work: a lease on what it touches, a claim on the ask, a worker process in a
 //! fresh worktree, and a clean end. The lease and the claim are what other agents see.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::api::{ClaimRequest, ClaimState, Message, PostRequest, TakeLeaseRequest, code};
-use crate::cli::bridge::adapters::{self, DispatchRequest, WorkerEnd};
+use crate::cli::bridge::adapters::{self, DispatchFailure, DispatchRequest, WorkerEnd};
 use crate::cli::bridge::config::RouteConfig;
 use crate::cli::bridge::runner::CLAIM_RENEW_EVERY;
 use crate::cli::bridge::state::new_uuid_v4;
 use crate::cli::client::Client;
+use crate::cli::env_file::{self, EnvVars};
 use crate::cli::{note, render};
 
 /// A lease runs this long and is renewed with the claim, so one the keeper lost hold of goes
@@ -109,6 +110,16 @@ pub struct Place {
     pub agent: String,
     pub state_dir: PathBuf,
     pub home: Option<String>,
+    /// The worker's `env_file`, read again for each piece of work.
+    pub env_file: Option<PathBuf>,
+}
+
+/// The variables of the worker's `env_file`, or none without one.
+pub fn worker_env(env_file: Option<&Path>) -> Result<EnvVars, String> {
+    match env_file {
+        Some(path) => env_file::read(path).map_err(|err| format!("the worker's env_file: {err}")),
+        None => Ok(EnvVars::default()),
+    }
 }
 
 /// Runs the worker for a begun job and settles it: the lease goes, and an ask the worker left
@@ -120,29 +131,19 @@ pub async fn run(begun: Begun, place: Place) -> Report {
         session,
         lease_id,
     } = begun;
-    let request = DispatchRequest {
-        route: place.route.clone(),
-        msg: job.ask.clone(),
-        listener_agent: place.agent.clone(),
-        listener_session: session.clone(),
-        thread_key: format!("{}-{}", job.kind, job.ask.id),
-        thread_id: new_uuid_v4(),
-        is_resume: false,
-        workdir: place.route.resolved_workdir(place.home.as_deref()),
-        state_dir: place.state_dir.clone(),
-        home: place.home.clone(),
-        env_antigravity_ls: None,
-        env_antigravity_csrf: None,
-        env_antigravity_project: None,
-        brief: Some(job.brief.clone()),
+    let result = match worker_env(place.env_file.as_deref()) {
+        Ok(env) => {
+            let request = dispatch_request(&place, &job, &session, env);
+            keep_up(
+                &client,
+                &job,
+                CLAIM_RENEW_EVERY,
+                adapters::dispatch(request),
+            )
+            .await
+        }
+        Err(err) => Err(DispatchFailure::from(err)),
     };
-    let result = keep_up(
-        &client,
-        &job,
-        CLAIM_RENEW_EVERY,
-        adapters::dispatch(request),
-    )
-    .await;
     let (end, kept) = match result {
         Ok(outcome) => (outcome.end, outcome.kept_worktree),
         Err(failure) => {
@@ -182,6 +183,26 @@ pub async fn run(begun: Begun, place: Place) -> Report {
         ask_id: job.ask.id,
         done,
         end,
+    }
+}
+
+fn dispatch_request(place: &Place, job: &Job, session: &str, env: EnvVars) -> DispatchRequest {
+    DispatchRequest {
+        route: place.route.clone(),
+        msg: job.ask.clone(),
+        listener_agent: place.agent.clone(),
+        listener_session: session.to_owned(),
+        thread_key: format!("{}-{}", job.kind, job.ask.id),
+        thread_id: new_uuid_v4(),
+        is_resume: false,
+        workdir: place.route.resolved_workdir(place.home.as_deref()),
+        state_dir: place.state_dir.clone(),
+        home: place.home.clone(),
+        env_antigravity_ls: None,
+        env_antigravity_csrf: None,
+        env_antigravity_project: None,
+        brief: Some(job.brief.clone()),
+        env,
     }
 }
 

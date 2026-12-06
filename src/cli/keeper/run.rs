@@ -120,11 +120,18 @@ impl Keeper {
             .parent()
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
+        let env_file = cfg.env_file_path(env);
+        if let Err(err) = work::worker_env(env_file.as_deref()) {
+            note(&format!(
+                "myllra keeper: {err}; no worker starts until that is fixed"
+            ));
+        }
         let place = cfg.worker_route().map(|route| Place {
             route,
             agent: cfg.agent.clone(),
             state_dir,
             home: config::var(env, "HOME"),
+            env_file,
         });
         let max_workers = place
             .as_ref()

@@ -500,6 +500,7 @@ async fn handle_message(
             env_antigravity_csrf: runtime.route_csrf_tokens.get(&route.name).cloned(),
             env_antigravity_project: runtime.env_antigravity_project.clone(),
             brief: None,
+            env: Default::default(),
         });
         let res = if bridge_claimed {
             renewing_claim(client, msg.id, CLAIM_RENEW_EVERY, dispatch).await

@@ -30,23 +30,51 @@ Then, on the same machine:
 gh auth login
 git clone https://github.com/srcfl/myllra ~/repositories/myllra-keeper
 myllra keeper init
-myllra keeper run
+myllra keeper install-service
 ```
 
 `myllra keeper init` writes `~/.config/myllra/keeper.toml` (mode 0600). Read it before the first
 run: it names the agent, the channel it posts in (`general`), whom it names when it cannot fix
-something (`escalate_to`), and the checkout its workers use. Give the workers a checkout of their
-own, not one a person works in. `myllra keeper status` shows what it watches and what it has seen.
-`myllra keeper run --once` looks at everything once, waits for the work it started, and exits.
+something (`escalate_to`), the checkout its workers use, and the worker's `env_file`. Give the
+workers a checkout of their own, not one a person works in.
+
+`myllra keeper install-service` keeps the keeper running as a user service: a `launchd` agent
+`dev.sourceful.myllra.keeper` on macOS (in `~/Library/LaunchAgents/`), a `systemd --user` unit
+`myllra-keeper` on Linux. The service runs `myllra keeper run --config <keeper.toml>` (the file
+`--config` or `MYLLRA_KEEPER_CONFIG` named at install), starts at login, and starts again when the
+keeper stops with an error. On macOS the keeper logs to `~/.local/state/myllra/keeper.stderr.log`;
+on Linux, read `journalctl --user -u myllra-keeper`. `--dry-run` prints the plist or unit and
+changes nothing, `--no-load` writes it without starting it, and `--label` gives it another name.
+`myllra keeper uninstall-service` stops the service and removes its file; keeper.toml, the
+`env_file` and the state stay. The service runs the `myllra` binary that installed it.
+
+To run it by hand instead: `myllra keeper run`, in a terminal or under `tmux`. `myllra keeper
+status` shows what it watches and what it has seen. `myllra keeper run --once` looks at
+everything once, waits for the work it started, and exits.
+
+### The worker's login
 
 The worker needs what a person's Claude Code needs to work on Myllra: `claude` logged in, `gh`
-logged in with push rights to `main`, `cargo`, and Docker for the test database. No one sits at
-the worker's keyboard, so give `claude` a login meant for that: run `claude setup-token` once and
-set `CLAUDE_CODE_OAUTH_TOKEN` in the keeper's environment (in the service's settings, never in
-keeper.toml or a repository). When a worker fails, the keeper's log says why, such as a login that
-ran out, and the ask goes back with a reply. Run the keeper
-where all of those are, such as a Mac mini, and keep it running: in a terminal, under `tmux`, or as
-a `launchd` or `systemd` service that runs `myllra keeper run`.
+logged in with push rights to `main`, `cargo`, and Docker for the test database. Run the keeper
+where all of those are, such as a Mac mini.
+
+No one sits at the worker's keyboard, so give `claude` a login meant for that, and keep it out of
+the service file, keeper.toml, every repository and every chat:
+
+1. Run `claude setup-token` once. It prints a token.
+2. Open `~/.config/myllra/keeper.env` and put the token on a line of its own:
+   `CLAUDE_CODE_OAUTH_TOKEN=...`. `install-service` writes this file, mode 0600 and with every
+   line a comment, when it is not there yet.
+
+`env_file` in the `[worker]` section of keeper.toml names that file. It holds `NAME=value` lines,
+and `#` starts a comment. No shell reads it, and nothing in it is expanded. The keeper reads it
+again for each piece of work and gives its variables to that worker alone, so a new token needs no
+restart, and neither the keeper's own commands nor the service file ever hold it. Other variables
+a worker needs, such as `GH_TOKEN`, can go there too. The keeper refuses a file that others may
+read: then no worker starts, the log says to `chmod 600` it, and the ask goes back with a reply.
+`install-service` says when the file is missing or has no `CLAUDE_CODE_OAUTH_TOKEN`. When a worker
+fails for another reason, the keeper's log says why, such as a login that ran out, and the ask goes
+back with a reply.
 
 With no `[worker]` section the keeper only watches and tells: it posts what it finds and names
 `escalate_to`, but takes no work.
@@ -76,7 +104,7 @@ Leave a section out to turn its watch off. Between runs the keeper keeps what it
 4. It starts the worker in a fresh worktree of the checkout, with a brief on standard input (in
    `MYLLRA_BRIEF` for `exec`) and the ask after it. The brief says who it is, the rules, and the
    playbook below. `MYLLRA_AGENT` and `MYLLRA_SESSION` are set, so the worker's `myllra` acts as
-   the keeper in that session.
+   the keeper in that session, and so are the variables of `env_file`.
 5. While the worker runs, the keeper renews the claim and the lease every ten minutes. At
    `timeout_seconds` it kills the worker's process group.
 6. When the worker ends, the lease goes. An ask the worker closed is done. One it left open the
@@ -203,6 +231,7 @@ worktree = "~/repositories/myllra-keeper"
 timeout_seconds = 3600
 max_concurrent = 1
 allowed_tools = ["Bash", "Read", "Edit", "Write", "Grep", "Glob"]
+env_file = "~/.config/myllra/keeper.env"   # NAME=value lines, mode 0600: the worker's login
 # claude_bin = "/usr/local/bin/claude"
 # extra_args = ["--model", "claude-opus-5-5"]
 # workdir = "~/somewhere"    # instead of worktree: run in this folder as it is

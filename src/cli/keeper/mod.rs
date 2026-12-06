@@ -11,6 +11,7 @@ mod brief;
 pub mod config;
 mod gh;
 mod run;
+pub mod service;
 mod state;
 mod work;
 
@@ -54,6 +55,31 @@ pub(crate) enum KeeperCommand {
         #[arg(long, value_name = "PATH")]
         config: Option<PathBuf>,
     },
+    /// Install and load a user background service that runs `myllra keeper run` (`launchd` on
+    /// macOS, `systemd --user` on Linux)
+    InstallService {
+        /// Path to keeper.toml [default: $MYLLRA_KEEPER_CONFIG or ~/.config/myllra/keeper.toml]
+        #[arg(long, value_name = "PATH")]
+        config: Option<PathBuf>,
+        /// Service label [default: dev.sourceful.myllra.keeper on macOS, myllra-keeper on Linux]
+        #[arg(long, value_name = "LABEL")]
+        label: Option<String>,
+        /// Print the generated plist/unit file without writing or loading anything
+        #[arg(long)]
+        dry_run: bool,
+        /// Write the service file without calling `launchctl bootstrap` or `systemctl enable`
+        #[arg(long)]
+        no_load: bool,
+    },
+    /// Unload and remove the keeper's user background service
+    UninstallService {
+        /// Service label [default: dev.sourceful.myllra.keeper on macOS, myllra-keeper on Linux]
+        #[arg(long, value_name = "LABEL")]
+        label: Option<String>,
+        /// Remove the service file without calling `launchctl bootout` or `systemctl disable`
+        #[arg(long)]
+        no_unload: bool,
+    },
 }
 
 pub(crate) async fn run_command(
@@ -76,6 +102,15 @@ pub(crate) async fn run_command(
             Ok(Outcome::Done)
         }
         KeeperCommand::Status { config } => status(global, env, config),
+        KeeperCommand::InstallService {
+            config,
+            label,
+            dry_run,
+            no_load,
+        } => service::install(global, env, config, label, dry_run, no_load),
+        KeeperCommand::UninstallService { label, no_unload } => {
+            service::uninstall(global, env, label, no_unload)
+        }
     }
 }
 

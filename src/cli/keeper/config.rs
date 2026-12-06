@@ -154,6 +154,11 @@ pub struct WorkerConfig {
     pub allowed_tools: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_args: Vec<String>,
+    /// A file of `NAME=value` lines (mode 0600) whose variables each worker gets, such as
+    /// `CLAUDE_CODE_OAUTH_TOKEN`. Read again for each piece of work, so a new token needs no
+    /// restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_file: Option<String>,
 }
 
 fn default_session() -> String {
@@ -336,6 +341,12 @@ impl KeeperConfig {
         Ok(base.join("myllra").join("keeper.json"))
     }
 
+    /// The worker's `env_file`, with `~` expanded.
+    pub fn env_file_path(&self, env: Env<'_>) -> Option<PathBuf> {
+        let raw = self.worker.as_ref()?.env_file.as_deref()?;
+        Some(expand_tilde(raw, config::var(env, "HOME").as_deref()))
+    }
+
     /// `@a @b` for the people the keeper names when it needs help, or an empty string.
     pub fn escalation(&self) -> String {
         self.escalate_to
@@ -437,6 +448,9 @@ worktree = "~/repositories/myllra-keeper"
 timeout_seconds = 3600
 max_concurrent = 1
 allowed_tools = ["Bash", "Read", "Edit", "Write", "Grep", "Glob"]
+# Each worker gets the NAME=value lines of this file (mode 0600) in its environment. Put the
+# login from `claude setup-token` there as CLAUDE_CODE_OAUTH_TOKEN=..., never in this file.
+env_file = "~/.config/myllra/keeper.env"
 "#
 }
 
@@ -457,6 +471,12 @@ mod tests {
         assert_eq!(route.lifecycle, Lifecycle::Ephemeral);
         assert!(route.runs_one_process_per_message());
         assert_eq!(route.timeout_seconds(), 3600);
+        let vars = HashMap::from([("HOME", "/home/k")]);
+        let env = |k: &str| vars.get(k).map(|v| (*v).to_owned());
+        assert_eq!(
+            cfg.env_file_path(&env),
+            Some(PathBuf::from("/home/k/.config/myllra/keeper.env"))
+        );
     }
 
     #[test]
@@ -466,6 +486,7 @@ mod tests {
         assert_eq!(cfg.session, "keeper");
         assert_eq!(cfg.channel, "general");
         assert!(cfg.ci.is_none() && cfg.worker_route().is_none());
+        assert_eq!(cfg.env_file_path(&|_: &str| None), None);
         assert_eq!(cfg.escalation(), "");
     }
 

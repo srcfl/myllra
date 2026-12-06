@@ -9,9 +9,11 @@ mod claude_channel;
 pub mod client;
 mod commands;
 mod config;
+mod env_file;
 mod keeper;
 mod oauth;
 mod render;
+mod service;
 mod wait;
 
 use std::io::Write;

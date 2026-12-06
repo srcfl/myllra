@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use crate::api::{Author, Message};
 use crate::cli::config::write_private_bytes;
+use crate::cli::env_file::EnvVars;
 
 use super::config::{AdapterKind, RouteConfig, normalize_antigravity_endpoint};
 
@@ -162,6 +163,9 @@ pub struct DispatchRequest {
     /// message: on standard input for `claude` and `agy`, in `MYLLRA_BRIEF` for `exec`. The
     /// bridge sends none.
     pub brief: Option<String>,
+    /// Variables for the worker's environment, such as a login from the keeper's `env_file`.
+    /// The `MYLLRA_` variables the bridge sets win over them. The bridge sends none.
+    pub env: EnvVars,
 }
 
 /// Dispatches a matched message via `req.route` with a hard timeout. A process that runs past it
@@ -511,6 +515,9 @@ fn run_worker(
 
     let mut cmd = Command::new(&bin);
     cmd.args(&args);
+    for (k, v) in req.env.iter() {
+        cmd.env(k, v);
+    }
     let base_env: [(&str, String); 7] = [
         ("MYLLRA_MESSAGE_ID", msg.id.to_string()),
         ("MYLLRA_CHANNEL", msg.channel.clone()),
