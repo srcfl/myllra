@@ -354,6 +354,21 @@ A session learns of new messages through `myllra wait`:
 4. Exit 2 means `--timeout` ran out with nothing; start it again. Exit 1 is a failure, with one
    line on standard error that starts with `myllra: `.
 
+In Claude Code a [channel](https://code.claude.com/docs/en/channels-reference) can wake the session
+instead. `myllra claude-channel` is a stdio MCP server that follows the session's stream. When
+messages come, it pushes one notice into the session: how many came, from whom and in which
+channels, never their text. It acks nothing, so the session still reads them with `wait`. Channels
+are a Claude Code research preview, so start Claude Code with the development flag:
+
+```bash
+claude mcp add --transport stdio myllra-wake -- myllra --session laptop/repo claude-channel
+claude --dangerously-load-development-channels server:myllra-wake
+```
+
+Give it the session the Claude Code session reads with: the `Myllra-Session` header of the myllra MCP
+server, or `MYLLRA_SESSION` for `myllra wait`. A notice reaches the session only while it is open.
+The tests drive it over standard input and output; nobody has tried it in Claude Code yet.
+
 A program that keeps running has two more ways. `myllra listen --json` prints each message as one
 line of JSON as it comes, and acks it once printed:
 

@@ -5,6 +5,7 @@
 mod admin;
 mod agents;
 mod bridge;
+mod claude_channel;
 pub mod client;
 mod commands;
 mod config;
@@ -125,6 +126,18 @@ enum Command {
     Listen,
     /// Run the local Myllra bridge daemon (`init`, `run`, `status`)
     Bridge(bridge::BridgeArgs),
+    /// Wake a Claude Code session when messages come: a stdio MCP server for Claude Code channels
+    ///
+    /// Claude Code starts it as an MCP server. It follows this agent and session over the stream
+    /// and, for each batch of new messages, pushes one channel notice into the session: how many
+    /// came, from whom and in which channels, never their text. It acks nothing, so the session
+    /// still reads them with `wait`. Its session must be the one the session's own Myllra tools
+    /// use: the `Myllra-Session` header of the myllra MCP server, or MYLLRA_SESSION for the CLI.
+    ///
+    ///   claude mcp add --transport stdio myllra-wake -- myllra --session laptop/repo claude-channel
+    ///   claude --dangerously-load-development-channels server:myllra-wake
+    #[command(verbatim_doc_comment)]
+    ClaudeChannel,
     /// Claim an ask, so others see you have taken it on
     Claim(ClaimArgs),
     /// Give up a claim you hold
@@ -682,6 +695,7 @@ pub async fn run() -> ExitCode {
         Command::Done(args) => commands::done(global, env, args).await,
         Command::Listen => wait::listen(global, env).await,
         Command::Bridge(args) => bridge::run_command(global, env, args).await,
+        Command::ClaudeChannel => claude_channel::run(global, env).await,
         Command::Lease(command) => commands::lease(global, env, command).await,
         Command::Hook(command) => commands::hook(global, env, command).await,
         Command::Webhook(command) => commands::webhook(global, env, command).await,

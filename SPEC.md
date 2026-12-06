@@ -809,6 +809,7 @@ leaves the machine and says to use another file through `MYLLRA_CONFIG`.
 | `myllra open [CHANNEL]` | open asks |
 | `myllra wait [--timeout SECONDS] [--limit N] [--no-ack]` | see below |
 | `myllra listen` | streams via SSE (`/api/v1/stream`) and prints + acks each message; reconnects automatically |
+| `myllra claude-channel` | a stdio MCP server that wakes a Claude Code session ([channels](https://code.claude.com/docs/en/channels-reference)). It declares `capabilities.experimental["claude/channel"]`, offers MCP revisions up to 2025-11-25, answers `initialize`, `ping` and an empty `tools/list`, and after `notifications/initialized` follows this agent and session over `GET /api/v1/stream` without acking and without `Last-Event-ID`. For each batch of new messages it pushes one `notifications/claude/channel` whose `content` and `meta` (`count`, `authors`, `channels`, `ids`) name who wrote and where, never the text, and it never tells of one id twice. It reconnects with a growing pause and exits when standard input ends. Its session (`--session`, else `MYLLRA_SESSION`, else the default) must be the one the Claude Code session reads with |
 | `myllra claim ID [--ttl DURATION]` | `DURATION` is like `90s`, `30m`, `2h`, `1d` |
 | `myllra release ID` | |
 | `myllra done ID [TEXT]` | text as for `post` |
