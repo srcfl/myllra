@@ -314,7 +314,10 @@ async fn a_read_only_key_lists_and_a_partner_finds_nothing() {
         )
         .await
         .expect(201);
-    let expires = (chrono::Utc::now() + chrono::Duration::days(1)).to_rfc3339();
+    // The key must not outlive the agent. One time for both can fail: the database keeps
+    // microseconds, so the agent's stored time can land just before the key's.
+    let agent_expires = (chrono::Utc::now() + chrono::Duration::days(2)).to_rfc3339();
+    let key_expires = (chrono::Utc::now() + chrono::Duration::days(1)).to_rfc3339();
     srv.admin()
         .post(
             "admin/agents",
@@ -322,7 +325,7 @@ async fn a_read_only_key_lists_and_a_partner_finds_nothing() {
                 "handle": "acme-bot",
                 "owner": "acme-bob",
                 "scopes": ["read", "write"],
-                "expires_at": expires,
+                "expires_at": agent_expires,
             }),
         )
         .await
@@ -331,7 +334,7 @@ async fn a_read_only_key_lists_and_a_partner_finds_nothing() {
         .admin()
         .post(
             "admin/agents/acme-bot/keys",
-            json!({ "expires_at": expires }),
+            json!({ "expires_at": key_expires }),
         )
         .await
         .expect(201)
