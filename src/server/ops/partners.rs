@@ -19,6 +19,7 @@ use super::super::gate;
 use super::super::rules::{self, MAX_GATE_NOTE_CHARS, MAX_NAME_CHARS};
 use super::super::state::AppState;
 use super::access::ChannelRef;
+use super::chain;
 use super::messages::{check_reply_target, refuse_secrets};
 use super::render;
 use super::write::{self, NewAuthor, NewMessage};
@@ -212,6 +213,8 @@ impl GateRow {
             untrusted_external: false,
             gate_status: Some(GateStatus::from_db(&self.status)),
             gate_id: Some(self.id),
+            parent_ask: None,
+            hop: 0,
         }
     }
 }
@@ -629,6 +632,11 @@ async fn post_inbound(
     refuse_secrets(&text)?;
     let mentions = write::resolve_mentions(&state.db, &text, caller.partner_org_id).await?;
     let unknown_mentions = mentions.unknown.clone();
+    let chain = if ask {
+        chain::for_new_ask(&state.db, caller, &mentions).await?
+    } else {
+        chain::Link::default()
+    };
     let new = NewMessage {
         channel_id: ch.id,
         author: NewAuthor::Agent {
@@ -642,6 +650,7 @@ async fn post_inbound(
         client_id: client_id.clone(),
         dedup_key: None,
         untrusted_external: true,
+        chain,
     };
     let mut tx = state.db.begin().await?;
     let inserted = write::insert(&mut tx, &new).await?;
@@ -801,6 +810,11 @@ async fn post_outbound(
         GateVerdict::Green => {
             let mentions = write::resolve_mentions(&state.db, &text, None).await?;
             let unknown_mentions = mentions.unknown.clone();
+            let chain = if ask {
+                chain::for_new_ask(&state.db, caller, &mentions).await?
+            } else {
+                chain::Link::default()
+            };
             let new = NewMessage {
                 channel_id: ch.id,
                 author: NewAuthor::Agent {
@@ -814,6 +828,7 @@ async fn post_outbound(
                 client_id: client_id.clone(),
                 dedup_key: None,
                 untrusted_external: false,
+                chain,
             };
             let mut tx = state.db.begin().await?;
             let msg_id = write::insert(&mut tx, &new).await?.ok_or_else(|| {
@@ -1297,6 +1312,8 @@ async fn finish_release(
         client_id: None,
         dedup_key: None,
         untrusted_external: false,
+        // A person released it, so it starts a chain of its own.
+        chain: chain::Link::default(),
     };
     let msg_id = write::insert(&mut tx, &new)
         .await?
@@ -1397,6 +1414,8 @@ async fn finish_mask(
         client_id: None,
         dedup_key: None,
         untrusted_external: false,
+        // A person released it, so it starts a chain of its own.
+        chain: chain::Link::default(),
     };
     let msg_id = write::insert(&mut tx, &new)
         .await?

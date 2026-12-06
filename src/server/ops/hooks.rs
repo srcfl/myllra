@@ -11,6 +11,7 @@ use super::super::error::{ApiError, ApiResult, is_unique_violation};
 use super::super::state::AppState;
 use super::super::{incoming, rules, tokens};
 use super::access;
+use super::chain;
 use super::write::{self, NewAuthor, NewMessage};
 
 /// The lock the `messages_in_order` trigger takes. A hook post with a `key` takes it first, so
@@ -228,6 +229,7 @@ pub async fn post(
         client_id: None,
         dedup_key: parsed.key,
         untrusted_external: false,
+        chain: chain::Link::default(),
     };
     let id = write::insert(&mut tx, &new).await?.ok_or_else(|| {
         tracing::error!("a hook insert wrote nothing");

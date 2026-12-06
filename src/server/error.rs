@@ -125,6 +125,14 @@ impl ApiError {
         )
     }
 
+    pub fn chain_refused(message: impl Into<String>) -> Self {
+        Self::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            code::CHAIN_REFUSED,
+            message,
+        )
+    }
+
     pub fn rate_limited(retry_after: u64) -> Self {
         let mut err = Self::new(
             StatusCode::TOO_MANY_REQUESTS,

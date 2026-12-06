@@ -179,6 +179,9 @@ pub fn head(m: &Message) -> String {
     if m.ask && !m.redacted {
         tail.push(format!("ask, {}", ask_state(m.claim.as_ref())));
     }
+    if let Some(parent) = m.parent_ask {
+        tail.push(format!("hop {} after {parent}", m.hop));
+    }
     if !tail.is_empty() {
         line.push(' ');
         line.push_str(&tail.join(", "));
@@ -638,6 +641,8 @@ pub(crate) mod tests {
             untrusted_external: false,
             gate_status: None,
             gate_id: None,
+            parent_ask: None,
+            hop: 0,
         }
     }
 
@@ -711,6 +716,14 @@ pub(crate) mod tests {
         let mut m = hook_ask(5, None);
         m.reply_to = Some(4);
         assert!(head(&m).ends_with("10:04Z reply to 4, ask, open"));
+    }
+
+    #[test]
+    fn an_ask_in_a_chain_names_the_ask_it_continues() {
+        let mut m = hook_ask(7, None);
+        m.parent_ask = Some(5);
+        m.hop = 2;
+        assert!(head(&m).ends_with("10:04Z ask, open, hop 2 after 5"));
     }
 
     #[test]

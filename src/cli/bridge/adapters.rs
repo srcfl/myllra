@@ -533,6 +533,8 @@ mod tests {
             untrusted_external: true,
             gate_status: None,
             gate_id: None,
+            parent_ask: None,
+            hop: 0,
         };
         let env = format_prompt_envelope(&msg, "fredrik-claude", "macmini-bridge");
         assert!(env.contains("message_id: 42"));

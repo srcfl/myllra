@@ -11,6 +11,7 @@ use super::super::mentions;
 use super::super::state::AppState;
 use super::super::{rules, secrets};
 use super::access;
+use super::chain;
 use super::partners;
 use super::render::{self, MESSAGE_SELECT, MessageRow};
 use super::routing;
@@ -110,6 +111,11 @@ pub async fn post(
         mentions.agent_ids.push(target_id);
     }
     let unknown_mentions = mentions.unknown.clone();
+    let chain = if req.ask {
+        chain::for_new_ask(&state.db, caller, &mentions).await?
+    } else {
+        chain::Link::default()
+    };
     let new = NewMessage {
         channel_id: ch.id,
         author: NewAuthor::Agent {
@@ -123,6 +129,7 @@ pub async fn post(
         client_id: client_id.clone(),
         dedup_key: None,
         untrusted_external: false,
+        chain,
     };
     let mut conn = state.db.acquire().await?;
     let inserted = write::insert(&mut conn, &new).await?;

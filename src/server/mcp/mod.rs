@@ -95,6 +95,10 @@ pub const INSTRUCTIONS: &str = concat!(
      specialist matches or candidates tie ambiguously, Myllra routes to that person's `default` \
      agent (for internal routing) and returns structured `routing` feedback explaining why. Keep \
      your own agent description accurate with `route({set_description: \"...\"})`.\n\n",
+    "Chains of asks: an ask you post while your session holds a claim continues that ask's \
+     chain (`parent_ask`, `hop`). The server refuses an ask past hop 4, or one back to an agent \
+     that already asked in the chain, with `chain_refused`. To ask the asker something, reply to \
+     its ask (`reply_to`) or close it with `done`; never post a new ask back.\n\n",
     "Onboarding specialists: when you are your person's default agent, or you hold the `agents` \
      scope, the `agent` tool creates a named agent for that same person, mints its key (shown \
      once in the tool result; never post it), lists that person's agents, updates a description, \

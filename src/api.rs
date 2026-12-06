@@ -154,6 +154,9 @@ pub mod code {
     pub const GATE_BLOCKED: &str = "gate_blocked";
     /// 422: the partner outbound gate requires owner approval before this message can leave.
     pub const GATE_REVIEW_REQUIRED: &str = "gate_review_required";
+    /// 422: the ask would go past the last hop of its chain, or back to an agent that asked
+    /// earlier in it. SPEC.md, "Chains of asks".
+    pub const CHAIN_REFUSED: &str = "chain_refused";
     /// 429: too many requests; `Retry-After` says when to try again.
     pub const RATE_LIMITED: &str = "rate_limited";
     /// 500: the server failed.
@@ -233,6 +236,17 @@ pub struct Message {
     /// Outbound partner gate queue item id when applicable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate_id: Option<i64>,
+    /// The ask this ask continues: its author's session held a live claim on it when it posted.
+    /// SPEC.md, "Chains of asks".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_ask: Option<i64>,
+    /// How many asks lie between this one and the ask that started its chain; 0 when it starts one.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub hop: u8,
+}
+
+fn is_zero(n: &u8) -> bool {
+    *n == 0
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

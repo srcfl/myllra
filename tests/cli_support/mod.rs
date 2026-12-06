@@ -589,6 +589,8 @@ pub fn message(id: i64, text: &str) -> Message {
         untrusted_external: false,
         gate_status: None,
         gate_id: None,
+        parent_ask: None,
+        hop: 0,
     }
 }
 

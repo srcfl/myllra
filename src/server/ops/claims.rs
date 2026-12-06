@@ -9,6 +9,7 @@ use super::super::error::{ApiError, ApiResult};
 use super::super::rules;
 use super::super::state::AppState;
 use super::access;
+use super::chain;
 use super::messages::refuse_secrets;
 use super::partners;
 use super::render::{self, MESSAGE_SELECT, MessageRow};
@@ -198,6 +199,7 @@ pub async fn done(
         client_id: None,
         dedup_key: None,
         untrusted_external,
+        chain: chain::Link::default(),
     };
     let outcome_id = write::insert(&mut tx, &new).await?.ok_or_else(|| {
         tracing::error!(id, "the outcome insert wrote nothing");

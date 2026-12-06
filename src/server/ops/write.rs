@@ -6,6 +6,7 @@ use sqlx::{PgConnection, PgPool};
 
 use super::super::error::ApiResult;
 use super::super::mentions;
+use super::chain;
 
 /// Who writes a message.
 #[derive(Debug, Clone)]
@@ -37,6 +38,8 @@ pub struct NewMessage {
     pub dedup_key: Option<String>,
     /// True when this message arrived inbound from a partner organisation's agent.
     pub untrusted_external: bool,
+    /// Where an ask sits in its chain; the default starts none.
+    pub chain: chain::Link,
 }
 
 #[derive(sqlx::FromRow)]
@@ -131,8 +134,8 @@ pub async fn insert(conn: &mut PgConnection, msg: &NewMessage) -> ApiResult<Opti
         "insert into messages
              (channel_id, agent_id, hook_id, session, text, reply_to, ask,
               mention_agents, mention_persons, mention_skills, client_id, dedup_key,
-              untrusted_external)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+              untrusted_external, parent_ask, hop)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
          on conflict (agent_id, client_id) where client_id is not null do nothing
          returning id",
     )
@@ -149,6 +152,8 @@ pub async fn insert(conn: &mut PgConnection, msg: &NewMessage) -> ApiResult<Opti
     .bind(&msg.client_id)
     .bind(&msg.dedup_key)
     .bind(msg.untrusted_external)
+    .bind(msg.chain.parent_ask)
+    .bind(msg.chain.hop)
     .fetch_optional(&mut *conn)
     .await?;
     Ok(id)

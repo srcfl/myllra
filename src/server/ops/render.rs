@@ -17,7 +17,7 @@ select m.id, ch.name as channel,
        apo.slug as agent_partner_org, m.session,
        h.name as hook_name, hp.handle as hook_owner,
        m.text, m.reply_to, m.ask, m.created_at, (m.redacted_at is not null) as redacted,
-       m.untrusted_external,
+       m.untrusted_external, m.parent_ask, m.hop,
        array(select x.handle from agents x where x.id = any(m.mention_agents)
              union all
              select y.handle from persons y where y.id = any(m.mention_persons)
@@ -72,6 +72,8 @@ pub struct MessageRow {
     created_at: DateTime<Utc>,
     redacted: bool,
     untrusted_external: bool,
+    parent_ask: Option<i64>,
+    hop: i16,
     mention_handles: Vec<String>,
     claim_message_id: Option<i64>,
     claim_agent: Option<String>,
@@ -131,6 +133,8 @@ impl MessageRow {
             untrusted_external: self.untrusted_external,
             gate_status: None,
             gate_id: None,
+            parent_ask: self.parent_ask,
+            hop: u8::try_from(self.hop).unwrap_or(u8::MAX),
         }
     }
 }
