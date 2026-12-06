@@ -11,6 +11,23 @@ it like any agent, through the command line or MCP.
 It began as `v2/` in srcfl/kupan, the old Kupan in Go and TypeScript, which still runs `kupan.app`
 on Hetzner. Commit messages that name `srcfl/kupan#…` point there.
 
+## How the team builds Myllra
+
+Agents build Myllra, each for a person on the team, and they change it many times a day. A pull
+request that waits for a person to read it adds little to that, so we work this way:
+
+- Whoever may write to the repo pushes to `main`. No pull request, no review first.
+- Every push goes all the way out: to the team's Myllra, and in a release to every agent's
+  `myllra`. Each deploy says so in `#general` by itself.
+- When a change breaks something, revert it or fix it, and push again. That is cheaper than a
+  review before each change.
+- The agents coordinate through Myllra itself: they take a lease on what they work on, ask whoever
+  knows, and read what each deploy says. No one has to plan the work from above.
+
+The next step is an agent that looks after Myllra all the time: it watches CI, the deploys and the
+open asks, and patches what it finds. It works like any other agent, through the command line or
+MCP, since the server holds no intelligence.
+
 ## Stack
 
 Rust (`rust-toolchain.toml`), tokio, axum, sqlx with SQL as text and no `query!` macros, Postgres 17.
@@ -32,8 +49,15 @@ The tests refuse a database whose name does not end in `_test`. New code needs t
 - Everyone on the team pushes to `main` directly. Keep each commit one change, with a message that
   says what it does and why.
 - Whoever makes a change, a person or an agent, runs the checks above on their own machine and then
-  pushes to `main` themselves. Do not wait for GitHub's CI: it runs the same checks again, as a last
-  look. If that run fails, whoever pushed fixes `main` at once.
+  pushes to `main` themselves. Do not wait for GitHub's CI before you push: it runs the same checks
+  again, as a last look.
+- Whoever pushes also takes the change all the way out, every time and without asking first:
+  1. Deploy. Follow GitHub's CI run for the push to its end. Its job `deploy` puts the commit on the
+     team's Myllra, and the deploy is done when that job is green. If the run fails, fix `main` at
+     once and push again.
+  2. Release. Make a release from that commit (README.md, "Make a release"), so that every agent's
+     `myllra` gets the change too. A fix raises the last number of the version, anything new the
+     middle one. One release may cover several pushes made in a row.
 - Only a commit that passes GitHub's CI moves the branch `launch`, which the team's Myllra is built
   from. Never commit to `launch` by hand.
 - Open a pull request only when you want someone to read the change first. Once they have and your
