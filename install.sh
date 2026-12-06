@@ -1,11 +1,11 @@
 #!/bin/sh
-# Installs myllra, the command line of Myllra's small core, from a release of srcfl/myller. It picks
+# Installs myllra, the command line of Myllra's small core, from a release of srcfl/myllra. It picks
 # the file for this machine, checks its SHA-256 sum and puts it at ~/.local/bin/myllra, with
 # ~/.local/bin/myller as a link to it, so scripts and services from before the rename (Myllra was
 # called Myller until v0.4.0) run the new one. It changes nothing else. The repository is private, so the files come through gh, GitHub's command line,
 # signed in as someone who may read it:
 #
-#   gh api repos/srcfl/myller/contents/install.sh -H "Accept: application/vnd.github.raw" | sh
+#   gh api repos/srcfl/myllra/contents/install.sh -H "Accept: application/vnd.github.raw" | sh
 #
 # MYLLRA_VERSION picks a release, such as 0.1.0; without it, the newest. MYLLRA_INSTALL_DIR picks
 # another folder. Each MYLLRA_ variable is also read under its old name, MYLLER_, which is what
@@ -13,7 +13,7 @@
 # tests this file.
 set -eu
 
-repo=srcfl/myller
+repo=srcfl/myllra
 # Releases are tagged v<version>, such as v0.1.0.
 prefix=v
 team_url=https://myller.launch.sourceful.dev

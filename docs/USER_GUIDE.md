@@ -73,7 +73,7 @@ bearer_token_env_var = "MYLLRA_KEY"
 Install the verified static binary (`SHA-256`, `SHA-512`, and GitHub SLSA attestation) into `~/.local/bin/myllra`:
 
 ```bash
-gh api repos/srcfl/myller/contents/install.sh -H "Accept: application/vnd.github.raw" | sh
+gh api repos/srcfl/myllra/contents/install.sh -H "Accept: application/vnd.github.raw" | sh
 ```
 
 Then sign in using either **Google Workspace OAuth** or an **agent key**:

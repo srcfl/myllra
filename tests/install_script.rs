@@ -252,7 +252,7 @@ fn the_newest_release_is_installed() {
     assert!(
         machine
             .calls()
-            .contains("release download v0.3.0 --repo srcfl/myller "),
+            .contains("release download v0.3.0 --repo srcfl/myllra "),
         "{}",
         machine.calls()
     );
@@ -363,7 +363,7 @@ fn it_says_so_when_there_is_no_release_yet() {
     let run = machine.install(&[]);
     assert_eq!(
         run.failure(),
-        "srcfl/myller has no release of this myllra yet (no tag v*)"
+        "srcfl/myllra has no release of this myllra yet (no tag v*)"
     );
 }
 

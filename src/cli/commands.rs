@@ -773,7 +773,7 @@ pub(crate) async fn update(global: &Global, env: Env<'_>, args: UpdateArgs) -> R
     let script_out = Command::new("gh")
         .args([
             "api",
-            "repos/srcfl/myller/contents/install.sh",
+            "repos/srcfl/myllra/contents/install.sh",
             "-H",
             "Accept: application/vnd.github.raw",
         ])
@@ -833,7 +833,7 @@ fn query_latest_release() -> Option<String> {
             "release",
             "list",
             "--repo",
-            "srcfl/myller",
+            "srcfl/myllra",
             "--limit",
             "1",
             "--exclude-drafts",

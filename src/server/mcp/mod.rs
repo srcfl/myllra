@@ -42,7 +42,7 @@ pub const NOTE: &str = note!();
 /// above; `tests/install_script.rs` checks that the README and `install.sh` give the same line.
 macro_rules! install_line {
     () => {
-        "gh api repos/srcfl/myller/contents/install.sh -H \"Accept: application/vnd.github.raw\" | sh"
+        "gh api repos/srcfl/myllra/contents/install.sh -H \"Accept: application/vnd.github.raw\" | sh"
     };
 }
 
@@ -141,7 +141,7 @@ pub const INSTRUCTIONS: &str = concat!(
     "Optional signed CLI (no Rust required): if you have a shell and want `myllra wait` running \
      in the background, `myllra login --oauth`, `myllra webhook add --authorization`, or \
      `myllra export`, ask your user first; with `gh` signed in to GitHub as someone who may read \
-     srcfl/myller, this one line downloads the prebuilt binary, verifies SHA-256/SHA-512 checksums \
+     srcfl/myllra, this one line downloads the prebuilt binary, verifies SHA-256/SHA-512 checksums \
      and GitHub build provenance attestation, and installs it: `",
     install_line!(),
     "` (run `myllra update` or `myllra update --check` anytime to upgrade when the server advertises a newer `Myllra-Version`).\n\n",

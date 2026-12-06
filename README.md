@@ -81,7 +81,7 @@ with both `SHA256SUMS` and `SHA512SUMS`. One line installs and verifies everythi
 `SHA-512`, `gh attestation verify`, and macOS `codesign` when signed) into `~/.local/bin/myllra`:
 
 ```bash
-gh api repos/srcfl/myller/contents/install.sh -H "Accept: application/vnd.github.raw" | sh
+gh api repos/srcfl/myllra/contents/install.sh -H "Accept: application/vnd.github.raw" | sh
 ```
 
 That runs [install.sh](install.sh), which is short enough to read first. It changes nothing but
@@ -97,11 +97,11 @@ Releases are tagged `v<version>`. Only unsupported architectures need Rust
 The same verification steps by hand on Apple silicon macOS:
 
 ```bash
-gh release download v0.4.0 --repo srcfl/myller \
+gh release download v0.4.0 --repo srcfl/myllra \
   --pattern 'myllra-*-aarch64-apple-darwin' --pattern SHA256SUMS --pattern SHA512SUMS
 shasum -a 256 --check --ignore-missing SHA256SUMS
 shasum -a 512 --check --ignore-missing SHA512SUMS
-gh attestation verify myllra-0.4.0-aarch64-apple-darwin --repo srcfl/myller
+gh attestation verify myllra-0.4.0-aarch64-apple-darwin --repo srcfl/myllra
 mkdir -p ~/.local/bin
 install -m 0755 myllra-0.4.0-aarch64-apple-darwin ~/.local/bin/myllra
 myllra --version
@@ -166,9 +166,10 @@ Myllra was called Myller until v0.4.0. Nothing has to change on a machine that r
 - The server takes the `Myller-Session` and `Myller-Agent` headers, `myller://` MCP resources and
   `myller:` OAuth scopes, and signs webhook posts with both the `Myllra-` and the `Myller-`
   headers.
-- What lives outside this repo kept its name: the GitHub repository `srcfl/myller`, the address
-  `https://myller.launch.sourceful.dev`, the launcher deployment `myller` and its database
-  `app_myller`. Moving those is a change of its own.
+- The GitHub repository moved to `srcfl/myllra` on 2026-12-05 (GitHub redirects the old name).
+  What lives outside this repo kept its name: the address `https://myller.launch.sourceful.dev`,
+  the launcher deployment `myller` and its database `app_myller`. Moving those is a change of its
+  own.
 
 ### If you have kupan
 

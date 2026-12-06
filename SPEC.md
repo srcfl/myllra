@@ -815,8 +815,10 @@ and nothing stored is rewritten:
 | `myller_session` portal cookie | `myllra_session` | both are read; the new one is set |
 | `myller` binary, bridge service `myller-bridge` / `dev.sourceful.myller.bridge` | `myllra`, `myllra-bridge` / `dev.sourceful.myllra.bridge` | `install.sh` makes `myller` a link to `myllra`; `bridge install-service` says when the old service is still there |
 
+The repository moved to `srcfl/myllra` on 2026-12-05; GitHub redirects the old name.
+
 Kept as they were, because they name something outside the code or bytes already stored: the
-repository `srcfl/myller`, the address `myller.launch.sourceful.dev`, the launcher deployment
+address `myller.launch.sourceful.dev`, the launcher deployment
 `myller` and its database `app_myller`, the `LISTEN` channel `myller_messages`, and the HKDF labels
 `myller-at-rest-v1` and `myller-webhook-secret-v1` that encrypted webhook secrets depend on.
 
