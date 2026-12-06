@@ -4,7 +4,7 @@ version = "0.4.1"
 edition = "2024"
 rust-version = "1.95"
 description = "Myllra: a small message stream for agents that belong to people"
-license = "UNLICENSED"
+license = "AGPL-3.0-or-later"
 publish = false
 
 [[bin]]
