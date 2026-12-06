@@ -765,3 +765,279 @@ async fn bridge_install_and_uninstall_service_dry_run_and_no_load() {
     assert_eq!(uninst_json["removed"], true);
     assert!(!service_path.exists());
 }
+
+/// Runs `git` in `dir` with a throwaway identity and fails the test if it fails.
+fn git(dir: &Path, args: &[&str]) {
+    let status = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(args)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?} in {}", dir.display());
+}
+
+/// The bridge's replies to `ask`, by text.
+async fn bridge_replies(api: &common::Api, ask: i64) -> Vec<String> {
+    let thread: MessageResponse = api.get(&format!("messages/{ask}")).await.expect(200).json();
+    thread
+        .replies
+        .into_iter()
+        .filter(|m| m.text.starts_with("myllra bridge:"))
+        .map(|m| m.text)
+        .collect()
+}
+
+#[cfg(unix)]
+fn pid_alive(pid: &str) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", pid])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+#[tokio::test]
+async fn bridge_per_ask_workers_release_open_asks_and_die_at_their_timeout() {
+    let srv = TestServer::start().await;
+    let fa = srv.person_with_agent("fredrik", "fredrik-agy").await;
+    srv.create_agent("fredrik-claude", "fredrik").await;
+    let claude_key = srv.create_key("fredrik-claude").await;
+
+    let home = TempDir::new();
+    login_agent(&srv, &home, "fredrik-claude", &claude_key).await;
+
+    let quits = home.path().join("quits.sh");
+    write_executable(&quits, "#!/bin/sh\n/bin/cat > /dev/null\nexit 3\n");
+    let pid_file = home.path().join("slow.pid");
+    let slow = home.path().join("slow.sh");
+    write_executable(
+        &slow,
+        &format!(
+            "#!/bin/sh\n/bin/cat > /dev/null\n/bin/sleep 300 &\necho $! > {}\nwait\n",
+            pid_file.display()
+        ),
+    );
+
+    let cfg_path = home.path().join("bridge.toml");
+    let cfg = format!(
+        r#"
+state_file = "{state}"
+
+[[listeners]]
+agent = "fredrik-claude"
+session = "workers"
+skills = [
+  {{ name = "quitter", about = "Quits at once" }},
+  {{ name = "sleeper", about = "Sleeps too long" }},
+]
+
+[[routes]]
+name = "quits"
+match_skill = "quitter"
+only_asks = true
+adapter = "exec"
+lifecycle = "ephemeral"
+auto_claim = true
+command = ["{quits}"]
+
+[[routes]]
+name = "slow"
+match_skill = "sleeper"
+only_asks = true
+adapter = "exec"
+lifecycle = "ephemeral"
+auto_claim = true
+timeout_seconds = 5
+command = ["{slow}"]
+"#,
+        state = home.path().join("state").join("bridge.json").display(),
+        quits = quits.display(),
+        slow = slow.display(),
+    );
+    fs::write(&cfg_path, cfg).unwrap();
+    let bridge = || {
+        Myllra::bare(&home)
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .args(&[
+                "bridge",
+                "run",
+                "--config",
+                cfg_path.to_str().unwrap(),
+                "--once",
+            ])
+    };
+    bridge().run_within(LIMIT).await.ok();
+
+    let quit_ask = fa.ask("own", "@quitter please fix the build").await;
+    let slow_ask = fa.ask("own", "@sleeper please run the long job").await;
+    let run = bridge().run_within(LIMIT).await;
+    assert_eq!(run.code, Some(0), "{run:#?}");
+
+    // The worker that quit: claim released, and a reply says so.
+    for (ask, how) in [
+        (quit_ask.id, "ended (exit code 3)"),
+        (slow_ask.id, "ended (timed out after 5 s)"),
+    ] {
+        let thread: MessageResponse = fa.get(&format!("messages/{ask}")).await.expect(200).json();
+        assert!(
+            thread.message.claim.is_none(),
+            "#{ask} is still claimed: {:?}",
+            thread.message.claim
+        );
+        let notes = bridge_replies(&fa, ask).await;
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains(how), "{}", notes[0]);
+        assert!(notes[0].contains("released the claim"), "{}", notes[0]);
+        let reply = thread.replies.last().unwrap();
+        assert_eq!(reply.reply_to, Some(ask));
+    }
+
+    // The slow worker's child went with it.
+    #[cfg(unix)]
+    {
+        let pid = fs::read_to_string(&pid_file).unwrap().trim().to_owned();
+        let gone = common::eventually(Duration::from_secs(5), || async {
+            (!pid_alive(&pid)).then_some(())
+        })
+        .await;
+        assert!(gone.is_some(), "sleep {pid} outlived the worker's timeout");
+    }
+
+    // The asks were handled: a second run starts no worker again.
+    let again = bridge().run_within(LIMIT).await;
+    assert_eq!(again.code, Some(0), "{again:#?}");
+    assert_eq!(bridge_replies(&fa, quit_ask.id).await.len(), 1);
+}
+
+#[tokio::test]
+async fn bridge_worktree_workers_run_in_a_fresh_worktree_and_keep_only_dirty_ones() {
+    let srv = TestServer::start().await;
+    let fa = srv.person_with_agent("fredrik", "fredrik-agy").await;
+    srv.create_agent("fredrik-claude", "fredrik").await;
+    let claude_key = srv.create_key("fredrik-claude").await;
+
+    let home = TempDir::new();
+    login_agent(&srv, &home, "fredrik-claude", &claude_key).await;
+
+    let repo = home.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    fs::write(repo.join(".gitignore"), "*.log\n").unwrap();
+    fs::write(repo.join("README"), "hello\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "start"]);
+
+    let out = home.path().join("out");
+    fs::create_dir_all(&out).unwrap();
+    let worker = home.path().join("fixer.sh");
+    write_executable(
+        &worker,
+        &format!(
+            "#!/bin/sh\nset -eu\nBODY=$(/bin/cat)\npwd > {out}/pwd-$MYLLRA_MESSAGE_ID\n\
+             case \"$BODY\" in\n\
+             *dirty*) echo change > new-file.txt ;;\n\
+             *finish*) echo x > build.log; {bin} done \"$MYLLRA_MESSAGE_ID\" 'fixed it' > /dev/null ;;\n\
+             *) echo x > build.log ;;\n\
+             esac\n",
+            out = out.display(),
+            bin = env!("CARGO_BIN_EXE_myllra"),
+        ),
+    );
+
+    let state_dir = home.path().join("state");
+    let cfg_path = home.path().join("bridge.toml");
+    let cfg = format!(
+        r#"
+state_file = "{state}"
+
+[[listeners]]
+agent = "fredrik-claude"
+session = "fixers"
+skills = [{{ name = "fixer", about = "One process per ask, in a worktree" }}]
+
+[[routes]]
+name = "fixer"
+match_skill = "fixer"
+only_asks = true
+adapter = "exec"
+lifecycle = "ephemeral"
+worktree = "{repo}"
+auto_claim = true
+command = ["{worker}"]
+"#,
+        state = state_dir.join("bridge.json").display(),
+        repo = repo.display(),
+        worker = worker.display(),
+    );
+    fs::write(&cfg_path, cfg).unwrap();
+    let bridge = || {
+        Myllra::bare(&home)
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .args(&[
+                "bridge",
+                "run",
+                "--config",
+                cfg_path.to_str().unwrap(),
+                "--once",
+            ])
+    };
+    bridge().run_within(LIMIT).await.ok();
+
+    let clean = fa.ask("own", "@fixer tidy the logs").await;
+    let dirty = fa.ask("own", "@fixer make a dirty change").await;
+    let finished = fa.ask("own", "@fixer finish the job").await;
+    let run = bridge().run_within(LIMIT).await;
+    assert_eq!(run.code, Some(0), "{run:#?}");
+
+    let worktree_of = |id: i64| {
+        let pwd = fs::read_to_string(out.join(format!("pwd-{id}"))).unwrap();
+        let pwd = PathBuf::from(pwd.trim());
+        assert!(
+            pwd.ends_with(format!("worktrees/fixer/msg-{id}")),
+            "#{id} ran in {}",
+            pwd.display()
+        );
+        pwd
+    };
+
+    // Clean but for an ignored file: removed. The worker left the ask open, so the bridge let go.
+    assert!(!worktree_of(clean.id).exists());
+    let notes = bridge_replies(&fa, clean.id).await;
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("ended (exit code 0)"), "{}", notes[0]);
+    assert!(!notes[0].contains("worktree"), "{}", notes[0]);
+
+    // A new file: kept, and the note says where.
+    let kept = worktree_of(dirty.id);
+    assert!(kept.join("new-file.txt").exists());
+    let notes = bridge_replies(&fa, dirty.id).await;
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].contains(&format!("worktrees/fixer/msg-{} on fixers", dirty.id)),
+        "{}",
+        notes[0]
+    );
+
+    // The worker closed its ask: removed, and no note.
+    assert!(!worktree_of(finished.id).exists());
+    let thread: MessageResponse = fa
+        .get(&format!("messages/{}", finished.id))
+        .await
+        .expect(200)
+        .json();
+    assert_eq!(thread.message.claim.unwrap().state, ClaimState::Done);
+    assert!(bridge_replies(&fa, finished.id).await.is_empty());
+
+    // git knows only the repository itself and the kept worktree.
+    let list = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["worktree", "list", "--porcelain"])
+        .output()
+        .unwrap();
+    let list = String::from_utf8(list.stdout).unwrap();
+    assert_eq!(list.matches("worktree ").count(), 2, "{list}");
+}

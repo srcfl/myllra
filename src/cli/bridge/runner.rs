@@ -10,7 +10,9 @@ use futures_util::StreamExt;
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, watch};
 use tokio::task::JoinSet;
 
-use crate::api::{Author, ClaimRequest, Message, SetSkillRequest, WaitQuery, code};
+use crate::api::{
+    Author, ClaimRequest, ClaimState, Message, PostRequest, SetSkillRequest, WaitQuery, code,
+};
 use crate::cli::client::Client;
 use crate::cli::config::{self, Env};
 use crate::cli::wait::parse_sse_message;
@@ -448,12 +450,13 @@ async fn handle_message(
             .await
             .map_err(|_| format!("route {:?} semaphore closed", route.name))?;
 
+        let mut bridge_claimed = false;
         if route.auto_claim && msg.ask {
             if msg.claim.is_some() {
                 continue;
             }
             match client.claim(msg.id, &ClaimRequest::default()).await {
-                Ok(_) => {}
+                Ok(_) => bridge_claimed = true,
                 Err(err)
                     if matches!(err.code(), Some(code::CLAIMED) | Some(code::ALREADY_DONE)) =>
                 {
@@ -482,7 +485,7 @@ async fn handle_message(
             (tkey, tid, resume)
         };
 
-        let res = adapters::dispatch(adapters::DispatchRequest {
+        let dispatch = adapters::dispatch(adapters::DispatchRequest {
             route: route.clone(),
             msg: msg.clone(),
             listener_agent: listener.agent.clone(),
@@ -492,11 +495,44 @@ async fn handle_message(
             is_resume,
             workdir: route.resolved_workdir(runtime.home.as_deref()),
             state_dir: runtime.state_dir.clone(),
+            home: runtime.home.clone(),
             env_antigravity_ls: runtime.env_antigravity_ls.clone(),
             env_antigravity_csrf: runtime.route_csrf_tokens.get(&route.name).cloned(),
             env_antigravity_project: runtime.env_antigravity_project.clone(),
-        })
-        .await;
+        });
+        let res = if bridge_claimed {
+            renewing_claim(client, msg.id, CLAIM_RENEW_EVERY, dispatch).await
+        } else {
+            dispatch.await
+        };
+
+        let (end, kept_worktree) = match &res {
+            Ok(outcome) => (outcome.end.clone(), outcome.kept_worktree.clone()),
+            Err(failure) => (failure.end.clone(), failure.kept_worktree.clone()),
+        };
+        if let Some(path) = &kept_worktree {
+            note(&format!(
+                "myllra bridge: route {} kept the worktree for #{} at {}: it has changes or commits",
+                route.name,
+                msg.id,
+                path.display()
+            ));
+        }
+        // The process was the whole worker and it is gone. If it left the ask open, let go of
+        // it, so it does not sit claimed by no one, and treat the message as handled: sending
+        // it again would start the same worker on the same ask.
+        let settles = bridge_claimed && route.runs_one_process_per_message();
+        if settles {
+            settle_ended_worker(
+                client,
+                listener,
+                &route,
+                msg,
+                &end,
+                kept_worktree.as_deref(),
+            )
+            .await;
+        }
 
         let mut st = runtime.state.lock().await;
         if route.lifecycle == Lifecycle::Ephemeral {
@@ -521,13 +557,127 @@ async fn handle_message(
                     ));
                 }
             }
-            Err(err) => {
+            Err(failure) if settles => {
+                let entry = st.listeners.entry(listener_key.clone()).or_default();
+                entry.dispatched = entry.dispatched.saturating_add(1);
+                entry.errors = entry.errors.saturating_add(1);
+                entry.last_event_at = Some(Utc::now());
                 state::save(&runtime.state_path, &st)?;
-                return Err(err);
+                note(&format!(
+                    "myllra bridge: route {} worker for #{} failed: {}",
+                    route.name,
+                    msg.id,
+                    render::clean_line(&failure.message)
+                ));
+            }
+            Err(failure) => {
+                state::save(&runtime.state_path, &st)?;
+                return Err(failure.message);
             }
         }
     }
     Ok(())
+}
+
+/// How often the bridge renews a claim it holds while a worker runs. A claim lasts 30 minutes.
+const CLAIM_RENEW_EVERY: Duration = Duration::from_secs(10 * 60);
+
+/// Awaits `work` and, every `every` until it is done, claims ask `id` again, which renews a claim
+/// this agent holds.
+async fn renewing_claim<F: std::future::Future>(
+    client: &Client,
+    id: i64,
+    every: Duration,
+    work: F,
+) -> F::Output {
+    tokio::pin!(work);
+    let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+    loop {
+        tokio::select! {
+            out = &mut work => return out,
+            _ = ticks.tick() => {
+                if let Err(err) = client.claim(id, &ClaimRequest::default()).await {
+                    note(&format!(
+                        "myllra bridge: could not renew the claim on #{id}: {}",
+                        render::clean_line(&err.to_string())
+                    ));
+                }
+            }
+        }
+    }
+}
+
+/// After a one-process worker on an ask the bridge claimed has ended: when the ask is not done
+/// and this agent still holds it, release the claim and say so in a reply to the ask.
+async fn settle_ended_worker(
+    client: &Client,
+    listener: &ListenerConfig,
+    route: &RouteConfig,
+    msg: &Message,
+    end: &adapters::WorkerEnd,
+    kept_worktree: Option<&std::path::Path>,
+) {
+    let claim = match client.message(msg.id).await {
+        Ok(reply) => reply.value.message.claim,
+        Err(err) => {
+            note(&format!(
+                "myllra bridge: could not look at #{} after its worker ended: {}",
+                msg.id,
+                render::clean_line(&err.to_string())
+            ));
+            return;
+        }
+    };
+    // Done, released by the worker itself, or taken over by another agent: nothing to do.
+    let ours = claim.is_some_and(|c| {
+        c.state != ClaimState::Done && c.agent.eq_ignore_ascii_case(&listener.agent)
+    });
+    if !ours {
+        return;
+    }
+    if let Err(err) = client.release(msg.id).await {
+        note(&format!(
+            "myllra bridge: could not release #{}: {}",
+            msg.id,
+            render::clean_line(&err.to_string())
+        ));
+        return;
+    }
+    let text = ended_worker_note(&route.name, end, kept_worktree, &listener.session);
+    let request = PostRequest {
+        text,
+        reply_to: Some(msg.id),
+        client_id: Some(format!("bridge-end-{}-{}", msg.id, state::new_uuid_v4())),
+        ..PostRequest::default()
+    };
+    if let Err(err) = client.post(&msg.channel, &request).await {
+        note(&format!(
+            "myllra bridge: released #{} but could not say so: {}",
+            msg.id,
+            render::clean_line(&err.to_string())
+        ));
+    }
+}
+
+/// The reply the bridge posts when a worker ended and left its ask open.
+fn ended_worker_note(
+    route: &str,
+    end: &adapters::WorkerEnd,
+    kept_worktree: Option<&std::path::Path>,
+    session: &str,
+) -> String {
+    let mut text = format!(
+        "myllra bridge: the worker for route {route} ended ({}) without closing this ask. \
+         I released the claim, so another agent can take it.",
+        end.describe()
+    );
+    if let Some(path) = kept_worktree {
+        text.push_str(&format!(
+            " It left changes; its worktree is kept at {} on {session}.",
+            path.display()
+        ));
+    }
+    text
 }
 
 async fn record_listener_ack(
@@ -637,6 +787,7 @@ mod tests {
             lifecycle: Lifecycle::Warm,
             idle_ttl: None,
             workdir: None,
+            worktree: None,
             auto_claim: false,
             max_concurrent: None,
             max_dispatches_per_minute: Some(2),
@@ -761,5 +912,82 @@ mod tests {
             ..config
         };
         assert!(listener_adapters(&none, &listener).is_empty());
+    }
+
+    #[test]
+    fn the_ended_worker_note_says_how_and_where() {
+        let text = ended_worker_note(
+            "fixer",
+            &adapters::WorkerEnd::Exited(Some(3)),
+            None,
+            "mac/bridge",
+        );
+        assert!(text.contains("route fixer ended (exit code 3)"), "{text}");
+        assert!(text.contains("released the claim"), "{text}");
+        assert!(!text.contains("worktree"), "{text}");
+
+        let kept = PathBuf::from("/state/worktrees/fixer/msg-9");
+        let text = ended_worker_note(
+            "fixer",
+            &adapters::WorkerEnd::TimedOut(300),
+            Some(&kept),
+            "mac/bridge",
+        );
+        assert!(text.contains("timed out after 300 s"), "{text}");
+        assert!(
+            text.contains("kept at /state/worktrees/fixer/msg-9 on mac/bridge"),
+            "{text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_claim_is_renewed_while_the_work_runs() {
+        use axum::Router;
+        use axum::extract::{Path as UrlPath, State};
+        use axum::routing::post;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        async fn claim(
+            State(count): State<Arc<AtomicUsize>>,
+            UrlPath(id): UrlPath<i64>,
+        ) -> axum::Json<serde_json::Value> {
+            count.fetch_add(1, Ordering::SeqCst);
+            let now = Utc::now();
+            axum::Json(serde_json::json!({ "claim": {
+                "message_id": id, "agent": "fredrik-claude", "owner": "fredrik",
+                "session": "macmini-bridge", "state": "held", "claimed_at": now,
+                "expires_at": now, "done_at": null, "outcome_id": null,
+            }}))
+        }
+
+        let count = Arc::new(AtomicUsize::new(0));
+        let app = Router::new()
+            .route("/api/v1/messages/{id}/claim", post(claim))
+            .with_state(count.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = Client::new(
+            &format!("http://{addr}"),
+            "myllra_sk_test-key-for-renewal",
+            "macmini-bridge",
+        )
+        .unwrap();
+
+        let out = renewing_claim(
+            &client,
+            12,
+            Duration::from_millis(100),
+            tokio::time::sleep(Duration::from_millis(550)),
+        )
+        .await;
+        assert_eq!(out, ());
+        let renewed = count.load(Ordering::SeqCst);
+        assert!((4..=6).contains(&renewed), "renewed {renewed} times");
+
+        // Work done before the first tick claims nothing.
+        count.store(0, Ordering::SeqCst);
+        renewing_claim(&client, 12, Duration::from_secs(60), async {}).await;
+        assert_eq!(count.load(Ordering::SeqCst), 0);
     }
 }

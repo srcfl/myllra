@@ -99,6 +99,9 @@ pub struct RouteConfig {
     pub idle_ttl: Option<String>,
     #[serde(default)]
     pub workdir: Option<String>,
+    /// A git repository. Each dispatch then runs in a fresh detached worktree of its `HEAD`.
+    #[serde(default)]
+    pub worktree: Option<String>,
     #[serde(default)]
     pub auto_claim: bool,
     #[serde(default)]
@@ -249,6 +252,9 @@ impl BridgeConfig {
                 normalize_antigravity_endpoint(raw_ep)
                     .map_err(|err| format!("route {name:?} antigravity_endpoint: {err}"))?;
             }
+            if let Some(repo) = route.worktree.as_deref() {
+                route.check_worktree(name, repo)?;
+            }
         }
         Ok(())
     }
@@ -277,6 +283,50 @@ impl RouteConfig {
 
     pub fn resolved_workdir(&self, home: Option<&str>) -> Option<PathBuf> {
         self.workdir.as_deref().map(|raw| expand_tilde(raw, home))
+    }
+
+    /// The repository `worktree` names, with `~` expanded.
+    pub fn resolved_worktree_repo(&self, home: Option<&str>) -> Option<PathBuf> {
+        self.worktree.as_deref().map(|raw| expand_tilde(raw, home))
+    }
+
+    /// True when each dispatch starts one process that is the whole worker: the process ends,
+    /// the work ends. `ephemeral` with `exec`, `claude`, or `antigravity` through the `agy` CLI.
+    /// `herdr` and Antigravity over HTTP hand the message to something that keeps running.
+    pub fn runs_one_process_per_message(&self) -> bool {
+        self.lifecycle == Lifecycle::Ephemeral
+            && match self.adapter {
+                AdapterKind::Exec | AdapterKind::Claude => true,
+                AdapterKind::Antigravity => self.antigravity_endpoint.is_none(),
+                AdapterKind::Herdr => false,
+            }
+    }
+
+    fn check_worktree(&self, name: &str, repo: &str) -> Result<(), String> {
+        if repo.trim().is_empty() {
+            return Err(format!(
+                "route {name:?} worktree must name a git repository"
+            ));
+        }
+        if self.workdir.is_some() {
+            return Err(format!(
+                "route {name:?} sets both worktree and workdir; the worktree is the working folder, so drop workdir"
+            ));
+        }
+        if self.lifecycle != Lifecycle::Ephemeral {
+            return Err(format!(
+                "route {name:?} worktree needs lifecycle = \"ephemeral\": each message gets a fresh worktree"
+            ));
+        }
+        match self.adapter {
+            AdapterKind::Herdr => Err(format!(
+                "route {name:?} worktree does not work with adapter = \"herdr\": the pane keeps its own folder"
+            )),
+            AdapterKind::Antigravity if self.antigravity_endpoint.is_some() => Err(format!(
+                "route {name:?} worktree needs the agy CLI; drop antigravity_endpoint"
+            )),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -441,6 +491,22 @@ allowed_tools = ["Bash", "Read", "Edit"]
 # adapter = "exec"
 # lifecycle = "ephemeral"
 # command = ["/usr/local/bin/handle-ops-event"]
+
+# Example: one fresh Claude Code process per ask, each in its own git worktree of the repo's HEAD.
+# The bridge claims the ask, renews the claim while the process runs, and kills the process group
+# at timeout_seconds. If the process ends without `myllra done`, the bridge releases the claim and
+# says so in a reply. A clean worktree is removed; one with changes or commits is kept.
+# [[routes]]
+# name = "claude-per-ask"
+# match_skill = "macmini-fixer"
+# only_asks = true
+# adapter = "claude"
+# lifecycle = "ephemeral"
+# worktree = "~/repositories/myllra"
+# auto_claim = true
+# max_concurrent = 2
+# timeout_seconds = 1800
+# allowed_tools = ["Bash", "Read", "Edit"]
 "#
 }
 
@@ -527,6 +593,58 @@ mod tests {
         assert_eq!(
             normalize_antigravity_endpoint("127.0.0.1:4242/").unwrap(),
             "http://127.0.0.1:4242"
+        );
+    }
+
+    #[test]
+    fn worktree_needs_an_ephemeral_one_process_route() {
+        let base: BridgeConfig = toml::from_str(starter_toml()).unwrap();
+        let with = |edit: &dyn Fn(&mut RouteConfig)| {
+            let mut cfg = base.clone();
+            let route = &mut cfg.routes[0];
+            route.lifecycle = Lifecycle::Ephemeral;
+            route.workdir = None;
+            route.worktree = Some("~/repositories/myllra".to_owned());
+            edit(route);
+            cfg.validate()
+        };
+
+        with(&|_| {}).expect("ephemeral claude with a worktree is fine");
+        with(&|r| {
+            r.adapter = AdapterKind::Exec;
+            r.command = vec!["/bin/true".to_owned()];
+        })
+        .expect("exec is fine");
+        with(&|r| r.adapter = AdapterKind::Antigravity).expect("agy CLI is fine");
+
+        let err = with(&|r| r.lifecycle = Lifecycle::Warm).unwrap_err();
+        assert!(err.contains("ephemeral"), "{err}");
+        let err = with(&|r| r.workdir = Some("/tmp".to_owned())).unwrap_err();
+        assert!(err.contains("workdir"), "{err}");
+        let err = with(&|r| r.adapter = AdapterKind::Herdr).unwrap_err();
+        assert!(err.contains("herdr"), "{err}");
+        let err = with(&|r| {
+            r.adapter = AdapterKind::Antigravity;
+            r.antigravity_endpoint = Some("127.0.0.1:4242".to_owned());
+        })
+        .unwrap_err();
+        assert!(err.contains("agy CLI"), "{err}");
+        let err = with(&|r| r.worktree = Some("  ".to_owned())).unwrap_err();
+        assert!(err.contains("git repository"), "{err}");
+
+        let mut route = base.routes[0].clone();
+        assert!(
+            !route.runs_one_process_per_message(),
+            "warm is not one process"
+        );
+        route.lifecycle = Lifecycle::Ephemeral;
+        assert!(route.runs_one_process_per_message());
+        route.adapter = AdapterKind::Herdr;
+        assert!(!route.runs_one_process_per_message());
+        route.worktree = Some("~/src/repo".to_owned());
+        assert_eq!(
+            route.resolved_worktree_repo(Some("/Users/fredde")),
+            Some(PathBuf::from("/Users/fredde/src/repo"))
         );
     }
 }

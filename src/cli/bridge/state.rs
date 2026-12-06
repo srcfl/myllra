@@ -277,6 +277,7 @@ mod tests {
             lifecycle,
             idle_ttl: None,
             workdir: None,
+            worktree: None,
             auto_claim: false,
             max_concurrent: None,
             max_dispatches_per_minute: None,

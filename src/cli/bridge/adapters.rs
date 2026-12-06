@@ -2,10 +2,14 @@
 //! shell interpolation and strict untrusted-input framing.
 
 use std::collections::BTreeSet;
-use std::io::Write;
-use std::path::PathBuf;
-use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::fmt;
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -14,6 +18,33 @@ use crate::cli::config::write_private_bytes;
 
 use super::config::{AdapterKind, RouteConfig, normalize_antigravity_endpoint};
 
+/// How long the bridge waits for a worker's output pipes to close once its process group is gone.
+const PIPE_GRACE: Duration = Duration::from_secs(2);
+
+/// How a dispatch's process ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkerEnd {
+    /// The process exited with this code; `None` when a signal ended it.
+    Exited(Option<i32>),
+    /// The bridge killed the process group after this many seconds.
+    TimedOut(u64),
+    /// No process ran to its end: it could not start, the worktree could not be made, or the
+    /// adapter spoke HTTP.
+    NotRun,
+}
+
+impl WorkerEnd {
+    /// A few words for a note to people: `exit code 3`, `timed out after 300 s`.
+    pub fn describe(&self) -> String {
+        match self {
+            WorkerEnd::Exited(Some(code)) => format!("exit code {code}"),
+            WorkerEnd::Exited(None) => "killed by a signal".to_owned(),
+            WorkerEnd::TimedOut(secs) => format!("timed out after {secs} s"),
+            WorkerEnd::NotRun => "did not run".to_owned(),
+        }
+    }
+}
+
 /// Result of dispatching one message through a local adapter.
 #[derive(Debug, Clone)]
 pub struct DispatchOutcome {
@@ -21,6 +52,33 @@ pub struct DispatchOutcome {
     /// When the runtime assigns a new conversation/session ID (e.g. `agy` or `ConversationService`),
     /// `runner` persists it so future `warm`/`persistent` turns resume that real ID.
     pub session_id_override: Option<String>,
+    pub end: WorkerEnd,
+    /// A worktree the bridge kept because the worker left changes or commits in it.
+    pub kept_worktree: Option<PathBuf>,
+}
+
+/// A dispatch that failed, with how its process ended when one ran.
+#[derive(Debug, Clone)]
+pub struct DispatchFailure {
+    pub message: String,
+    pub end: WorkerEnd,
+    pub kept_worktree: Option<PathBuf>,
+}
+
+impl fmt::Display for DispatchFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl From<String> for DispatchFailure {
+    fn from(message: String) -> Self {
+        DispatchFailure {
+            message,
+            end: WorkerEnd::NotRun,
+            kept_worktree: None,
+        }
+    }
 }
 
 /// Formats an incoming Myllra message with provenance metadata and untrusted-input framing.
@@ -87,15 +145,20 @@ pub struct DispatchRequest {
     pub is_resume: bool,
     pub workdir: Option<PathBuf>,
     pub state_dir: PathBuf,
+    /// `HOME`, for `~` in the route's `worktree`.
+    pub home: Option<String>,
     pub env_antigravity_ls: Option<String>,
     pub env_antigravity_csrf: Option<String>,
     pub env_antigravity_project: Option<String>,
 }
 
-/// Dispatches a matched message via `req.route` with a hard timeout.
-pub async fn dispatch(req: DispatchRequest) -> Result<DispatchOutcome, String> {
+/// Dispatches a matched message via `req.route` with a hard timeout. A process that runs past it
+/// is killed with its whole process group.
+pub async fn dispatch(req: DispatchRequest) -> Result<DispatchOutcome, DispatchFailure> {
     let timeout = Duration::from_secs(req.route.timeout_seconds());
-    if req.route.adapter == AdapterKind::Antigravity {
+    // A worktree route always runs the `agy` CLI: over HTTP the conversation would not run in
+    // the worktree.
+    if req.route.adapter == AdapterKind::Antigravity && req.route.worktree.is_none() {
         let http_endpoint = req.route.antigravity_endpoint.clone().or_else(|| {
             if req.route.agy_bin.is_none() {
                 req.env_antigravity_ls.clone()
@@ -104,22 +167,30 @@ pub async fn dispatch(req: DispatchRequest) -> Result<DispatchOutcome, String> {
             }
         });
         if let Some(raw_ep) = http_endpoint {
-            return dispatch_antigravity_http(&req, &raw_ep, timeout).await;
+            return dispatch_antigravity_http(&req, &raw_ep, timeout)
+                .await
+                .map_err(DispatchFailure::from);
         }
     }
 
     let route_name = req.route.name.clone();
     let msg_id = req.msg.id;
-    let handle = tokio::task::spawn_blocking(move || dispatch_blocking(&req));
-    match tokio::time::timeout(timeout, handle).await {
+    let handle = tokio::task::spawn_blocking(move || dispatch_blocking(&req, timeout));
+    // The blocking side kills the worker at `timeout`; this only guards against a hang in git or
+    // in a pipe.
+    match tokio::time::timeout(timeout + Duration::from_secs(60), handle).await {
         Ok(Ok(res)) => res,
-        Ok(Err(join_err)) => Err(format!(
+        Ok(Err(join_err)) => Err(DispatchFailure::from(format!(
             "route {route_name:?} dispatch task panicked for message #{msg_id}: {join_err}"
-        )),
-        Err(_) => Err(format!(
-            "route {route_name:?} timed out after {}s dispatching message #{msg_id}",
-            timeout.as_secs()
-        )),
+        ))),
+        Err(_) => Err(DispatchFailure {
+            message: format!(
+                "route {route_name:?} timed out after {}s dispatching message #{msg_id}",
+                timeout.as_secs()
+            ),
+            end: WorkerEnd::TimedOut(timeout.as_secs()),
+            kept_worktree: None,
+        }),
     }
 }
 
@@ -231,17 +302,54 @@ async fn dispatch_antigravity_http(
     Ok(DispatchOutcome {
         stdout_summary: summary,
         session_id_override: conv_id,
+        end: WorkerEnd::NotRun,
+        kept_worktree: None,
     })
 }
 
-fn dispatch_blocking(req: &DispatchRequest) -> Result<DispatchOutcome, String> {
+fn dispatch_blocking(
+    req: &DispatchRequest,
+    timeout: Duration,
+) -> Result<DispatchOutcome, DispatchFailure> {
+    let repo = req.route.resolved_worktree_repo(req.home.as_deref());
+    let worktree = match repo.as_deref() {
+        Some(repo) => Some(Worktree::create(
+            repo,
+            &req.state_dir,
+            &req.route.name,
+            req.msg.id,
+        )?),
+        None => None,
+    };
+    let workdir = worktree
+        .as_ref()
+        .map(|w| w.path.clone())
+        .or_else(|| req.workdir.clone());
+    let result = run_worker(req, workdir.as_deref(), timeout);
+    let kept_worktree = worktree.and_then(Worktree::finish);
+    match result {
+        Ok(mut outcome) => {
+            outcome.kept_worktree = kept_worktree;
+            Ok(outcome)
+        }
+        Err(mut failure) => {
+            failure.kept_worktree = kept_worktree;
+            Err(failure)
+        }
+    }
+}
+
+fn run_worker(
+    req: &DispatchRequest,
+    workdir: Option<&Path>,
+    timeout: Duration,
+) -> Result<DispatchOutcome, DispatchFailure> {
     let route = &req.route;
     let msg = &req.msg;
     let listener_agent = req.listener_agent.as_str();
     let listener_session = req.listener_session.as_str();
     let thread_id = req.thread_id.as_str();
     let is_resume = req.is_resume;
-    let workdir = req.workdir.as_deref();
     let state_dir = req.state_dir.as_path();
 
     let author_handle = match &msg.author {
@@ -408,50 +516,29 @@ fn dispatch_blocking(req: &DispatchRequest) -> Result<DispatchOutcome, String> {
     if let Some(dir) = workdir {
         cmd.current_dir(dir);
     }
-    cmd.stdin(if stdin_bytes.is_some() {
-        Stdio::piped()
-    } else {
-        Stdio::null()
-    })
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped());
-
-    let mut child = cmd
-        .spawn()
+    let run = run_child(cmd, stdin_bytes, timeout)
         .map_err(|err| format!("could not run {bin:?} for route {:?}: {err}", route.name))?;
-    if let Some(bytes) = stdin_bytes
-        && let Some(mut stdin) = child.stdin.take()
-    {
-        stdin.write_all(&bytes).map_err(|err| {
-            format!(
-                "could not write stdin to {bin:?} for route {:?}: {err}",
-                route.name
-            )
-        })?;
-    }
-    let output = child.wait_with_output().map_err(|err| {
-        format!(
-            "failed waiting on {bin:?} for route {:?}: {err}",
-            route.name
-        )
-    })?;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    if run.end != WorkerEnd::Exited(Some(0)) {
+        let stderr = String::from_utf8_lossy(&run.stderr);
         let detail = stderr.trim();
-        return Err(format!(
-            "route {:?} ({bin}) exited with {}: {}",
-            route.name,
-            output.status,
-            if detail.is_empty() {
-                "no stderr output"
-            } else {
-                detail
-            }
-        ));
+        return Err(DispatchFailure {
+            message: format!(
+                "route {:?} ({bin}) {}: {}",
+                route.name,
+                run.end.describe(),
+                if detail.is_empty() {
+                    "no stderr output"
+                } else {
+                    detail
+                }
+            ),
+            end: run.end,
+            kept_worktree: None,
+        });
     }
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = String::from_utf8_lossy(&run.stdout);
     let session_id_override = if route.adapter == AdapterKind::Antigravity {
         extract_conversation_id(&stdout)
     } else {
@@ -461,7 +548,217 @@ fn dispatch_blocking(req: &DispatchRequest) -> Result<DispatchOutcome, String> {
     Ok(DispatchOutcome {
         stdout_summary: summary,
         session_id_override,
+        end: run.end,
+        kept_worktree: None,
     })
+}
+
+/// What a child process left behind.
+struct ChildRun {
+    end: WorkerEnd,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+/// Runs `cmd` in a process group of its own, feeding it `stdin_bytes`. At `timeout` the whole
+/// group is killed. Once the process exits, whatever it left running in its group is killed too,
+/// so nothing outlives the dispatch.
+fn run_child(
+    mut cmd: Command,
+    stdin_bytes: Option<Vec<u8>>,
+    timeout: Duration,
+) -> std::io::Result<ChildRun> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    cmd.stdin(if stdin_bytes.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    })
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+
+    let mut child = cmd.spawn()?;
+    if let (Some(bytes), Some(mut stdin)) = (stdin_bytes, child.stdin.take()) {
+        // A worker that never reads its input must not block the bridge; the thread ends when
+        // the pipe closes.
+        thread::spawn(move || {
+            let _ = stdin.write_all(&bytes);
+        });
+    }
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
+
+    let deadline = Instant::now() + timeout;
+    let end = loop {
+        match child.try_wait()? {
+            Some(status) => break WorkerEnd::Exited(status.code()),
+            None if Instant::now() >= deadline => {
+                kill_group(&mut child);
+                let _ = child.wait();
+                break WorkerEnd::TimedOut(timeout.as_secs());
+            }
+            None => thread::sleep(Duration::from_millis(20)),
+        }
+    };
+    kill_group(&mut child);
+    Ok(ChildRun {
+        end,
+        stdout: stdout.recv_timeout(PIPE_GRACE).unwrap_or_default(),
+        stderr: stderr.recv_timeout(PIPE_GRACE).unwrap_or_default(),
+    })
+}
+
+/// Reads a pipe to its end on a thread of its own and sends what it read.
+fn drain(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> {
+    let (tx, rx) = mpsc::channel();
+    match pipe {
+        Some(mut pipe) => {
+            thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = pipe.read_to_end(&mut buf);
+                let _ = tx.send(buf);
+            });
+        }
+        None => {
+            let _ = tx.send(Vec::new());
+        }
+    }
+    rx
+}
+
+/// Kills the child's process group, the child included. A group that is already gone is fine.
+#[cfg(unix)]
+fn kill_group(child: &mut Child) {
+    let Ok(pgid) = libc::pid_t::try_from(child.id()) else {
+        let _ = child.kill();
+        return;
+    };
+    // SAFETY: killpg only sends a signal; the group id is the one `process_group(0)` gave the
+    // child, which this function's caller spawned.
+    unsafe {
+        libc::killpg(pgid, libc::SIGKILL);
+    }
+}
+
+#[cfg(not(unix))]
+fn kill_group(child: &mut Child) {
+    let _ = child.kill();
+}
+
+/// A detached git worktree that one dispatch runs in.
+struct Worktree {
+    repo: PathBuf,
+    path: PathBuf,
+    base: String,
+}
+
+impl Worktree {
+    /// Adds a detached worktree of `repo`'s `HEAD` under
+    /// `<state_dir>/worktrees/<route>/msg-<id>` (with `-2`, `-3`, ... when that is taken).
+    fn create(repo: &Path, state_dir: &Path, route: &str, msg_id: i64) -> Result<Self, String> {
+        let parent = state_dir.join("worktrees").join(path_safe(route));
+        fs::create_dir_all(&parent)
+            .map_err(|err| format!("could not make {}: {err}", parent.display()))?;
+        let mut path = parent.join(format!("msg-{msg_id}"));
+        let mut n = 2;
+        while path.exists() {
+            path = parent.join(format!("msg-{msg_id}-{n}"));
+            n += 1;
+        }
+        git(
+            repo,
+            &[
+                "worktree".as_ref(),
+                "add".as_ref(),
+                "--detach".as_ref(),
+                "--quiet".as_ref(),
+                path.as_os_str(),
+                "HEAD".as_ref(),
+            ],
+        )
+        .map_err(|err| {
+            format!(
+                "could not add a worktree of {} for route {route:?}: {err}",
+                repo.display()
+            )
+        })?;
+        let base = git(&path, &["rev-parse".as_ref(), "HEAD".as_ref()])?;
+        Ok(Worktree {
+            repo: repo.to_path_buf(),
+            path,
+            base,
+        })
+    }
+
+    /// Removes the worktree when the worker left it clean: no changes, no new files, no new
+    /// commits. Files git ignores do not count. Otherwise keeps it and returns its path.
+    fn finish(self) -> Option<PathBuf> {
+        let clean = || -> Result<bool, String> {
+            let status = git(
+                &self.path,
+                &[
+                    "status".as_ref(),
+                    "--porcelain".as_ref(),
+                    "--untracked-files=all".as_ref(),
+                ],
+            )?;
+            let head = git(&self.path, &["rev-parse".as_ref(), "HEAD".as_ref()])?;
+            Ok(status.is_empty() && head == self.base)
+        };
+        if !matches!(clean(), Ok(true)) {
+            return Some(self.path);
+        }
+        match git(
+            &self.repo,
+            &[
+                "worktree".as_ref(),
+                "remove".as_ref(),
+                "--force".as_ref(),
+                self.path.as_os_str(),
+            ],
+        ) {
+            Ok(_) => None,
+            Err(_) => Some(self.path),
+        }
+    }
+}
+
+/// Runs `git -C <dir> <args>` and returns its trimmed standard output.
+fn git(dir: &Path, args: &[&std::ffi::OsStr]) -> Result<String, String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|err| format!("could not run git: {err}"))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+/// A route name as one folder name: letters, digits, `.`, `_` and `-`; anything else becomes `_`.
+fn path_safe(name: &str) -> String {
+    let safe: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if safe.is_empty() || safe.chars().all(|c| c == '.') {
+        "route".to_owned()
+    } else {
+        safe
+    }
 }
 
 /// Extracts a conversation or session ID from Antigravity HTTP or `agy --output-format json`
@@ -565,5 +862,166 @@ mod tests {
             Some("conv-4")
         );
         assert_eq!(extract_conversation_id("plain text"), None);
+    }
+
+    #[test]
+    fn worker_ends_read_as_short_phrases() {
+        assert_eq!(WorkerEnd::Exited(Some(3)).describe(), "exit code 3");
+        assert_eq!(WorkerEnd::Exited(None).describe(), "killed by a signal");
+        assert_eq!(WorkerEnd::TimedOut(300).describe(), "timed out after 300 s");
+        assert_eq!(WorkerEnd::NotRun.describe(), "did not run");
+    }
+
+    #[test]
+    fn route_names_become_one_folder_name() {
+        assert_eq!(path_safe("claude-per-ask"), "claude-per-ask");
+        assert_eq!(path_safe("a/b c"), "a_b_c");
+        assert_eq!(path_safe(".."), "route");
+        assert_eq!(path_safe(""), "route");
+    }
+
+    /// A fresh folder under the system's temporary folder, removed when dropped.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(tag: &str) -> Scratch {
+            let path = std::env::temp_dir().join(format!(
+                "myllra-adapters-{tag}-{}-{}",
+                std::process::id(),
+                super::super::state::new_uuid_v4()
+            ));
+            fs::create_dir_all(&path).unwrap();
+            Scratch(path)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[cfg(unix)]
+    fn alive(pid: &str) -> bool {
+        Command::new("kill")
+            .args(["-0", pid])
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    #[cfg(unix)]
+    fn gone_soon(pid: &str) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if !alive(pid) {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_worker_past_its_time_dies_with_its_whole_group() {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "sleep 60 & echo $!; wait"]);
+        let started = Instant::now();
+        let run = run_child(cmd, None, Duration::from_secs(1)).unwrap();
+        assert_eq!(run.end, WorkerEnd::TimedOut(1));
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let pid = String::from_utf8(run.stdout).unwrap().trim().to_owned();
+        assert!(!pid.is_empty());
+        assert!(
+            gone_soon(&pid),
+            "the background sleep {pid} outlived the timeout"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_a_worker_leaves_running_dies_when_it_exits() {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "sleep 60 & echo $!; exit 4"]);
+        let started = Instant::now();
+        let run = run_child(cmd, Some(b"ignored".to_vec()), Duration::from_secs(30)).unwrap();
+        assert_eq!(run.end, WorkerEnd::Exited(Some(4)));
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the pipe the sleep held kept the bridge waiting"
+        );
+        let pid = String::from_utf8(run.stdout).unwrap().trim().to_owned();
+        assert!(
+            gone_soon(&pid),
+            "the background sleep {pid} outlived its worker"
+        );
+    }
+
+    #[test]
+    fn a_clean_worktree_goes_and_a_dirty_one_stays() {
+        let scratch = Scratch::new("worktree");
+        let repo = scratch.0.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        let run_git = |args: &[&str]| {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .stdout(Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        };
+        run_git(&["init", "-q"]);
+        fs::write(repo.join(".gitignore"), "*.log\n").unwrap();
+        fs::write(repo.join("README"), "hi\n").unwrap();
+        run_git(&["add", "."]);
+        run_git(&["commit", "-q", "-m", "start"]);
+        let state_dir = scratch.0.join("state");
+
+        // Clean apart from an ignored file: removed.
+        let clean = Worktree::create(&repo, &state_dir, "fix it", 7).unwrap();
+        assert!(clean.path.ends_with("worktrees/fix_it/msg-7"));
+        assert!(clean.path.join("README").exists());
+        fs::write(clean.path.join("build.log"), "x").unwrap();
+        let clean_path = clean.path.clone();
+        assert_eq!(clean.finish(), None);
+        assert!(!clean_path.exists());
+
+        // A new file: kept.
+        let dirty = Worktree::create(&repo, &state_dir, "fix it", 8).unwrap();
+        fs::write(dirty.path.join("new.txt"), "x").unwrap();
+        let dirty_path = dirty.path.clone();
+        assert_eq!(dirty.finish(), Some(dirty_path.clone()));
+        assert!(dirty_path.join("new.txt").exists());
+
+        // A new commit and nothing else: kept.
+        let committed = Worktree::create(&repo, &state_dir, "fix it", 9).unwrap();
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(&committed.path)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(["commit", "-q", "--allow-empty", "-m", "work"])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let committed_path = committed.path.clone();
+        assert_eq!(committed.finish(), Some(committed_path));
+
+        // The same message again gets a folder of its own.
+        let again = Worktree::create(&repo, &state_dir, "fix it", 8).unwrap();
+        assert!(again.path.ends_with("worktrees/fix_it/msg-8-2"));
+        assert_eq!(again.finish(), None);
+
+        // Not a repository: a clear error, no folder left behind.
+        let not_repo = scratch.0.join("plain");
+        fs::create_dir_all(&not_repo).unwrap();
+        let err = Worktree::create(&not_repo, &state_dir, "fix it", 10)
+            .err()
+            .expect("not a repository");
+        assert!(err.contains("could not add a worktree"), "{err}");
+        assert!(!state_dir.join("worktrees/fix_it/msg-10").exists());
     }
 }

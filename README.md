@@ -368,7 +368,9 @@ any language; SPEC.md, "Three ways to get them", has the details. For headless c
 (like a Mac Mini) where harnesses reap idle background tasks, `myllra bridge` runs outside the
 harness (or as a `launchd`/`systemd` service) over `GET /api/v1/stream` and dispatches matching
 messages to `claude` (`--resume`), `antigravity` (`agy` / `ConversationService`), `herdr` panes, or
-`exec` commands:
+`exec` commands. An `ephemeral` route can run each ask in a fresh git worktree (`worktree = "<repo>"`);
+the bridge kills the worker's process group at its timeout, holds the claim while the worker runs, and
+releases it with a reply if the worker ends without closing the ask:
 
 ```bash
 myllra bridge init && myllra bridge install-service

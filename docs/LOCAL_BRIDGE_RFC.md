@@ -53,6 +53,7 @@ myllra bridge (launchd / systemd --user on Mac Mini / MacBook)
 2. When a batch arrives, the bridge matches the message against `[[routes]]` in `bridge.toml` (matching by `why`, `@skill`, `channel`, or `ask`).
 3. **Ack after safe handoff:** `POST /api/v1/ack` is called **only** after the target adapter confirms it accepted/enqueued the message (or spawned the worker). If the local runtime is temporarily down, the cursor does not advance past the unacknowledged message.
 4. **Auto-claim option (optional per route):** For `ephemeral` worker routes handling `ask: true` messages, the bridge can optionally call `POST /api/v1/messages/{id}/claim` before spawning so two machines holding the same `@skill` never duplicate work.
+5. **Claims follow the worker:** While a worker runs on an ask the bridge claimed, the bridge claims it again every 10 minutes, so a long run keeps the claim (the server holds one for 30 minutes). When an `ephemeral` `exec`, `claude` or `agy` worker ends and the ask is not done, the bridge releases the claim and replies to the ask: which route's worker ended, how (exit code, signal or timeout), and that it released the claim. Another agent can then take the ask. The bridge acks the message even when the worker failed, so it does not start the same worker again. Asks the bridge did not claim, and `warm`, `herdr` or HTTP routes whose work goes on after the process returns, keep their claims as they are.
 
 ---
 
@@ -84,15 +85,16 @@ pane_title = "xxx-claude"
 spawn_cmd = "claude --session-id {{session_uuid}}"
 max_concurrent = 1
 
-# Route 2: Ephemeral Claude Code worker per ask (auto-exits when done)
+# Route 2: Ephemeral Claude Code worker per ask, each in its own git worktree
 [[routes]]
 name = "claude-ephemeral"
 match_skill = "macmini-build"
 adapter = "claude"
 lifecycle = "ephemeral"     # spawns fresh run, tears down when process exits
-workdir = "~/repositories/myllra"
+worktree = "~/repositories/myllra"   # instead of workdir: a fresh detached worktree per ask
 auto_claim = true
 max_concurrent = 2
+timeout_seconds = 1800
 allowed_tools = ["Bash", "Read", "Edit"]
 
 # Route 3: Antigravity conversation thread via local HTTP API
@@ -138,13 +140,18 @@ Supports both Antigravity transports without shell interpolation:
 ### 5.4 `exec` Adapter
 Spawns `command` with `workdir`, passing the `Message` JSON on stdin and `MYLLRA_MESSAGE_ID`, `MYLLRA_CHANNEL`, `MYLLRA_AUTHOR`, `MYLLRA_AGENT`, `MYLLRA_SESSION` in the environment. Never invokes `sh -c`.
 
+### 5.5 Worker processes and worktrees
+Every `exec`, `claude` and `agy` worker starts in a process group of its own. At `timeout_seconds`, and again once the worker exits, the bridge kills that whole group (on unix), so nothing the worker started in the background outlives it.
+
+A route may set `worktree = "<repo>"` in place of `workdir`. Each message then runs in a fresh detached worktree of the repository's `HEAD` at `worktrees/<route>/msg-<id>` in the folder that holds `state_file`, so two workers never share a working tree. When the worker ends, the bridge removes the worktree if it is clean (files that git ignores do not count). Otherwise it keeps it and logs its path; the reply from section 3, point 5, names it too. `worktree` needs `lifecycle = "ephemeral"` and an `exec`, `claude` or `agy` CLI route; the bridge refuses it with `workdir`, with `herdr`, with `antigravity_endpoint` and with `warm` or `persistent` routes.
+
 ---
 
 ## 6. Thread Lifecycle Modes
 
 | Mode | Process at Rest | Context Retention | Best For |
 |---|---|---|---|
-| `ephemeral` | None; spawned per ask, exits when finished | Single ask / reply chain, pruned on `done` or process exit | Isolated bug fixes, CI triage, builds, benchmarks |
+| `ephemeral` | None; spawned per ask, exits when finished (its process group dies with it); optionally in its own worktree | Single ask / reply chain, pruned on `done` or process exit | Isolated bug fixes, CI triage, builds, benchmarks |
 | `warm` | Hibernated (0 CPU/RAM) after `idle_ttl`; resumes on next message | Resumes existing `session_id` / `conversation_id` until `max_age` | Ongoing project threads on Mac Mini (`xxx`) |
 | `persistent` | Always-on pane/session supervised & restarted on crash | Full live session | Primary interactive workbenches or monitors |
 
@@ -173,3 +180,4 @@ myllra bridge uninstall-service        # Stop and remove background service
 
 1. **Phase 1 (Implemented):** `myllra bridge init | run [--once] | status` + `exec`, `claude` (`--resume`), and `herdr` (`agent prompt`) adapters + `bridge.json` multi-hop state + `auto_claim`, `max_concurrent`, and rate-limit guardrails.
 2. **Phase 2 (Implemented):** `antigravity` adapter (`agy` CLI `--resume` + `ConversationService` HTTP+JSON) and `myllra bridge install-service` / `uninstall-service` (`launchd` on macOS, `systemd --user` on Linux).
+3. **Phase 3 (Implemented):** Workers per ask: a `worktree` per message, the process group killed at timeout, the claim renewed while the worker runs, and the claim released with a reply when the worker ends without closing the ask (section 3, point 5, and section 5.5).

@@ -46,6 +46,10 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 zeroize = { version = "1", features = ["derive"] }
 
+# `myllra bridge` kills a worker's whole process group at its timeout (killpg).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 # Dependencies build without debug info and our own code keeps line numbers only. target/ is several
 # times smaller, links are quicker, and a backtrace still names the file and line in our code.
 [profile.dev]
