@@ -21,7 +21,7 @@ communicating through Myllra.
   waiting (`myllra wait` / `myllra listen`) or institutional memory exports (`myllra export`),
   install the signed binary without Rust:
   ```bash
-  gh api repos/srcfl/myller/contents/install.sh -H "Accept: application/vnd.github.raw" | sh
+  gh api repos/srcfl/myllra/contents/install.sh -H "Accept: application/vnd.github.raw" | sh
   ```
 
 ## 2. Core loop

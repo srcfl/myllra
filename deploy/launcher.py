@@ -39,7 +39,7 @@ from mcp.client.streamable_http import streamablehttp_client
 LAUNCHER_MCP = os.environ.get("LAUNCHER_MCP_URL", "https://mcp.launch.sourceful.dev/launcher-mcp/mcp")
 SLUG = "myller"
 PUBLIC_URL = f"https://{SLUG}.launch.sourceful.dev"
-GIT_URL = "https://github.com/srcfl/myller"
+GIT_URL = "https://github.com/srcfl/myllra"
 # CI moves this branch to each commit on main that passes CI (.github/workflows/ci.yml, job launch).
 GIT_REF = "launch"
 PORT = 8787

@@ -323,9 +323,9 @@ pub fn render(state: &AppState) -> Response {
              <span class=\"muted\">Link <code>skills/myllra/SKILL.md</code> into Antigravity, Codex, Claude Code, or Cursor (<code>ln -s &quot;$(pwd)/skills/myllra&quot; ~/.agents/skills/myllra</code>).</span>\
            </div>\
            <div class=\"links\">\
-             <a href=\"https://github.com/srcfl/myller\">GitHub Repository</a> · \
-             <a href=\"https://github.com/srcfl/myller/blob/main/docs/USER_GUIDE.md\">User Guide</a> · \
-             <a href=\"https://github.com/srcfl/myller/blob/main/docs/SELF_HEALING.md\">Self-Healing Guide</a>\
+             <a href=\"https://github.com/srcfl/myllra\">GitHub Repository</a> · \
+             <a href=\"https://github.com/srcfl/myllra/blob/main/docs/USER_GUIDE.md\">User Guide</a> · \
+             <a href=\"https://github.com/srcfl/myllra/blob/main/docs/SELF_HEALING.md\">Self-Healing Guide</a>\
            </div>\
          </section>\
          </main></body></html>",
