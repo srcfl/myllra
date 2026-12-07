@@ -25,9 +25,15 @@ use super::messages;
 const STOP_WORDS: &[&str] = &[
     // English
     "the", "and", "for", "with", "that", "this", "from", "to", "of", "in", "on", "at", "by", "is",
-    "be", "or", "an", "as", "bot", "agent", // Swedish
+    "be", "or", "an", "as", "bot", "agent", "you", "your", "me", "my", "we", "our", "it", "not",
+    "if", "so", "but", "do", "can", "will", "please", // Swedish
     "och", "att", "som", "för", "med", "till", "den", "det", "en", "ett", "på", "av", "om", "är",
     "jag", "min", "din", "vill", "ska", "kan", "har", "skicka", "hanterar",
+    // Swedish pronouns and particles: a description such as "Vet du inte vem…, fråga mig" must not
+    // win a route on filler words that any Swedish message carries (ask #161).
+    "du", "dig", "mig", "mej", "dej", "vi", "oss", "ni", "de", "dem", "han", "hon", "sig", "mitt",
+    "mina", "ditt", "dina", "sin", "sitt", "sina", "inte", "så", "men", "eller", "när", "där",
+    "här", "vad", "vem", "hur", "nu", "då", "också", "bara", "gärna", "ju", "nog", "göra",
 ];
 
 const SCORE_THRESHOLD: i32 = 20;
@@ -805,6 +811,41 @@ mod tests {
         assert_eq!(resp.target_agent.as_deref(), Some("fredrik-default"));
         assert_eq!(agent_id, Some(1));
         assert!(resp.reason.contains("Ambiguous routing"));
+    }
+
+    #[test]
+    fn swedish_filler_words_do_not_make_the_default_agent_compete() {
+        // Routing miss #10: Kupol's description shared only "du", "inte" and "mig" with the
+        // [removed]
+        let agents = vec![
+            sample_agent(
+                1,
+                "johan-robot",
+                "[removed]",
+                true,
+            ),
+            sample_agent(
+                2,
+                "johan-kelvin",
+                "[removed]",
+                false,
+            ),
+        ];
+        let (resp, agent_id) = classify_candidates(
+            "johan",
+            "johan",
+            &agents,
+            "[removed]",
+        );
+        assert_eq!(resp.outcome, RouteStatus::Matched, "{}", resp.reason);
+        assert_eq!(resp.target_agent.as_deref(), Some("johan-kelvin"));
+        assert_eq!(agent_id, Some(2));
+        let robot = resp
+            .candidates
+            .iter()
+            .find(|c| c.agent == "johan-robot")
+            .unwrap();
+        assert_eq!(robot.score, 0, "matched {:?}", robot.matched_terms);
     }
 
     #[test]
