@@ -1183,15 +1183,25 @@ async fn google_oauth_cli_callback_supports_headless_remote_pkce_and_escapes_htm
 
 /// Where claude.ai's custom connector comes back to.
 const CHOICE_REDIRECT: &str = "https://claude.ai/api/mcp/auth_callback";
+/// Where `myllra login --oauth` waits for its code on the person's own machine.
+const LOOPBACK_REDIRECT: &str = "http://127.0.0.1:47123/callback";
+
+/// The server's copy-code page, which `myllra login --oauth --no-browser` comes back to.
+fn cli_callback() -> String {
+    format!("{PUBLIC_URL}/oauth/cli-callback")
+}
 
 /// A server with the Google broker on against the mock, and one client registered as a
-/// connector that cannot send parameters of its own would be.
+/// connector that cannot send parameters of its own would be. The client may also come back to
+/// a loopback address or the copy-code page, as the CLI does; `redirect` says where this sign-in
+/// goes back to.
 struct Broker {
     google: MockGoogle,
     srv: TestServer,
     http: reqwest::Client,
     client_id: String,
     verifier: String,
+    redirect: String,
 }
 
 impl Broker {
@@ -1212,7 +1222,10 @@ impl Broker {
             .anon()
             .post(
                 "/oauth/register",
-                json!({ "client_name": "Claude", "redirect_uris": [CHOICE_REDIRECT] }),
+                json!({
+                    "client_name": "Claude",
+                    "redirect_uris": [CHOICE_REDIRECT, LOOPBACK_REDIRECT, cli_callback()],
+                }),
             )
             .await
             .expect(201)
@@ -1223,6 +1236,7 @@ impl Broker {
             srv,
             http: no_redirect_client(),
             verifier: "w".repeat(48),
+            redirect: CHOICE_REDIRECT.to_owned(),
         }
     }
 
@@ -1232,7 +1246,7 @@ impl Broker {
         let mut query: Vec<(&str, &str)> = vec![
             ("response_type", "code"),
             ("client_id", &self.client_id),
-            ("redirect_uri", CHOICE_REDIRECT),
+            ("redirect_uri", &self.redirect),
             ("code_challenge", &challenge),
             ("code_challenge_method", "S256"),
             ("state", "claude-state"),
@@ -1291,35 +1305,54 @@ impl Broker {
             .unwrap()
     }
 
-    /// Trades the code in a redirect back to the client for tokens.
-    async fn exchange(&self, back: &reqwest::Response) -> Value {
+    /// Posts a page's form (its id and CSRF token, from [`choice_form`]) with `agent` picked.
+    async fn pick(&self, (choice, csrf): &(String, String), agent: &str) -> reqwest::Response {
+        self.choose(&[
+            ("choice", choice.as_str()),
+            ("csrf_token", csrf.as_str()),
+            ("agent", agent),
+        ])
+        .await
+    }
+
+    /// The code in a redirect back to the client.
+    fn code_in(&self, back: &reqwest::Response) -> String {
         let to_client = location(back);
-        assert!(to_client.starts_with(CHOICE_REDIRECT), "{to_client}");
+        assert!(to_client.starts_with(&self.redirect), "{to_client}");
         assert_eq!(
             extract_query_param(&to_client, "state").as_deref(),
             Some("claude-state")
         );
-        let code = extract_query_param(&to_client, "code").unwrap();
-        let resp = self
-            .http
+        extract_query_param(&to_client, "code").unwrap()
+    }
+
+    /// `/oauth/token` for the code in a redirect back to the client: the answer as it is.
+    async fn try_exchange(&self, back: &reqwest::Response) -> reqwest::Response {
+        let code = self.code_in(back);
+        self.http
             .post(format!("{}/oauth/token", self.srv.url))
             .form(&[
                 ("grant_type", "authorization_code"),
                 ("code", code.as_str()),
                 ("client_id", self.client_id.as_str()),
-                ("redirect_uri", CHOICE_REDIRECT),
+                ("redirect_uri", self.redirect.as_str()),
                 ("code_verifier", self.verifier.as_str()),
             ])
             .send()
             .await
-            .unwrap();
+            .unwrap()
+    }
+
+    /// Trades the code in a redirect back to the client for tokens.
+    async fn exchange(&self, back: &reqwest::Response) -> Value {
+        let resp = self.try_exchange(back).await;
         assert_eq!(resp.status(), StatusCode::OK);
         resp.json().await.unwrap()
     }
 
-    async fn refresh(&self, tokens: &Value) -> Value {
-        let resp = self
-            .http
+    /// `/oauth/token` with the refresh token of these tokens: the answer as it is.
+    async fn try_refresh(&self, tokens: &Value) -> reqwest::Response {
+        self.http
             .post(format!("{}/oauth/token", self.srv.url))
             .form(&[
                 ("grant_type", "refresh_token"),
@@ -1328,7 +1361,11 @@ impl Broker {
             ])
             .send()
             .await
-            .unwrap();
+            .unwrap()
+    }
+
+    async fn refresh(&self, tokens: &Value) -> Value {
+        let resp = self.try_refresh(tokens).await;
         assert_eq!(resp.status(), StatusCode::OK);
         resp.json().await.unwrap()
     }
@@ -1379,6 +1416,24 @@ fn choice_form(html: &str) -> (String, String) {
     (choice, extract_csrf_token(html).unwrap())
 }
 
+/// An OAuth error sent back to the client's address (RFC 6749 §4.1.2.1): its `error` and
+/// `error_description`, after checking it went where the sign-in came from, with its state, and
+/// with no code.
+fn error_to_client(resp: &reqwest::Response, redirect: &str) -> (String, String) {
+    assert_eq!(resp.status(), StatusCode::FOUND);
+    let to_client = location(resp);
+    assert!(to_client.starts_with(redirect), "{to_client}");
+    assert_eq!(
+        extract_query_param(&to_client, "state").as_deref(),
+        Some("claude-state")
+    );
+    assert_eq!(extract_query_param(&to_client, "code"), None, "{to_client}");
+    (
+        extract_query_param(&to_client, "error").unwrap_or_default(),
+        extract_query_param(&to_client, "error_description").unwrap_or_default(),
+    )
+}
+
 /// An OAuth error answer: its status, `error` and `error_description`.
 async fn oauth_error(resp: reqwest::Response) -> (StatusCode, String, String) {
     let status = resp.status();
@@ -1395,7 +1450,9 @@ async fn oauth_error(resp: reqwest::Response) -> (StatusCode, String, String) {
 
 #[tokio::test]
 async fn a_requested_agent_must_be_ones_own_and_stays_through_refresh() {
-    let b = Broker::start().await;
+    // The CLI's way back: a named agent's code comes without a page.
+    let mut b = Broker::start().await;
+    b.redirect = LOOPBACK_REDIRECT.to_owned();
     b.srv.create_person("viktor").await;
     b.srv.create_agent("viktor-mcp", "viktor").await;
     b.srv.create_agent("viktor-claude-ai", "viktor").await;
@@ -1419,20 +1476,29 @@ async fn a_requested_agent_must_be_ones_own_and_stays_through_refresh() {
     assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
 
     // Another person's agent, one no one has, one removed, one that ran out: refused alike, with
-    // no code and no other agent in its place.
+    // no code and no other agent in its place. The refusal goes back to the client at once, with
+    // its state, so the CLI stops waiting; and so it does for any other client, before any page.
     let mut refusals = Vec::new();
-    for handle in ["carol-bot", "nobody-here", "viktor-old", "viktor-temp"] {
-        let resp = b
-            .sign_in("viktor@sourceful.energy", &[("requested_agent", handle)])
-            .await;
-        let (status, error, description) = oauth_error(resp).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{handle}: {description}");
-        assert_eq!(error, "access_denied");
-        assert!(description.contains(handle), "{description}");
-        refusals.push(description.replace(handle, "<handle>"));
+    for redirect in [LOOPBACK_REDIRECT, CHOICE_REDIRECT] {
+        b.redirect = redirect.to_owned();
+        for handle in ["carol-bot", "nobody-here", "viktor-old", "viktor-temp"] {
+            let resp = b
+                .sign_in("viktor@sourceful.energy", &[("requested_agent", handle)])
+                .await;
+            let (error, description) = error_to_client(&resp, redirect);
+            assert_eq!(error, "access_denied", "{handle}: {description}");
+            assert!(description.contains(handle), "{description}");
+            refusals.push(description.replace(handle, "<handle>"));
+        }
     }
     assert!(refusals.windows(2).all(|w| w[0] == w[1]), "{refusals:?}");
     assert_eq!(b.codes_issued().await, 0);
+    let pages: i64 = sqlx::query_scalar("select count(*) from oauth_agent_choices")
+        .fetch_one(&b.srv.pool)
+        .await
+        .unwrap();
+    assert_eq!(pages, 0);
+    b.redirect = LOOPBACK_REDIRECT.to_owned();
     // A refused sign-in leaves nothing behind: the e-mail is not even claimed yet.
     let email: Option<String> = sqlx::query_scalar("select email from persons where handle = $1")
         .bind("viktor")
@@ -1477,7 +1543,9 @@ async fn a_requested_agent_must_be_ones_own_and_stays_through_refresh() {
 
 #[tokio::test]
 async fn a_new_person_may_name_their_mcp_agent_before_it_exists() {
-    let b = Broker::start().await;
+    // The copy-code page is the CLI's too: the code comes without a page.
+    let mut b = Broker::start().await;
+    b.redirect = cli_callback();
     let back = b
         .sign_in(
             "frida@sourceful.energy",
@@ -1487,6 +1555,128 @@ async fn a_new_person_may_name_their_mcp_agent_before_it_exists() {
     assert_eq!(back.status(), StatusCode::FOUND);
     let tokens = b.exchange(&back).await;
     assert_eq!(b.agent_of(&tokens).await, "frida-mcp");
+    let logged = b.choices_logged().await;
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert_eq!(logged[0].detail["via"], json!("requested_agent"));
+}
+
+#[tokio::test]
+async fn a_named_agent_goes_to_any_other_client_only_once_the_person_confirms_it() {
+    let mut b = Broker::start().await;
+    b.srv.create_person("viktor").await;
+    b.srv.create_agent("viktor-admin", "viktor").await;
+    let email = "viktor@sourceful.energy";
+
+    // A client anyone could have registered names viktor's only agent: no code yet, but the
+    // page, with that agent picked, and the app and where it goes back to.
+    let page = b
+        .sign_in(email, &[("requested_agent", "Viktor-Admin")])
+        .await;
+    assert_eq!(page.status(), StatusCode::OK);
+    let html = page.text().await.unwrap();
+    assert!(html.contains("value=\"viktor-admin\" checked"), "{html}");
+    assert!(
+        html.contains("It asked for <strong>@viktor-admin</strong>"),
+        "{html}"
+    );
+    assert!(html.contains("<code>claude.ai</code>"), "{html}");
+    assert!(html.contains("Claude"), "{html}");
+    assert_eq!(b.codes_issued().await, 0);
+    assert!(b.choices_logged().await.is_empty());
+
+    // So too when the person has several, and the one named is not `-mcp`.
+    b.srv.create_agent("viktor-mcp", "viktor").await;
+    let html = b
+        .sign_in(email, &[("requested_agent", "viktor-admin")])
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(html.contains("value=\"viktor-admin\" checked"), "{html}");
+    assert!(!html.contains("value=\"viktor-mcp\" checked"), "{html}");
+    assert!(html.contains("value=\"viktor-mcp\""), "{html}");
+    assert_eq!(b.codes_issued().await, 0);
+
+    // Continue: only now is there a code, for that agent, written down as picked on the page.
+    let (choice, csrf) = choice_form(&html);
+    let picked = b
+        .choose(&[
+            ("choice", &choice),
+            ("csrf_token", &csrf),
+            ("agent", "viktor-admin"),
+        ])
+        .await;
+    assert_eq!(picked.status(), StatusCode::SEE_OTHER);
+    assert_eq!(b.codes_issued().await, 1);
+    let tokens = b.exchange(&picked).await;
+    assert_eq!(b.agent_of(&tokens).await, "viktor-admin");
+    let logged = b.choices_logged().await;
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert_eq!(logged[0].target, "viktor-admin");
+    assert_eq!(
+        logged[0].detail,
+        json!({ "client_id": b.client_id, "via": "picker" })
+    );
+
+    // The CLI's ways back get the same agent without a page, as before.
+    for redirect in [LOOPBACK_REDIRECT.to_owned(), cli_callback()] {
+        b.redirect = redirect;
+        let back = b
+            .sign_in(email, &[("requested_agent", "viktor-admin")])
+            .await;
+        assert_eq!(back.status(), StatusCode::FOUND);
+        let tokens = b.exchange(&back).await;
+        assert_eq!(b.agent_of(&tokens).await, "viktor-admin");
+    }
+    let vias: Vec<String> = b
+        .choices_logged()
+        .await
+        .iter()
+        .map(|e| e.detail["via"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(vias, ["requested_agent", "requested_agent", "picker"]);
+}
+
+#[tokio::test]
+async fn the_actor_of_a_sign_in_is_named_alike_however_the_agent_was_had() {
+    let mut b = Broker::start().await;
+    b.srv.create_person("viktor").await;
+    sqlx::query("update persons set name = 'Viktor in Myllra' where handle = 'viktor'")
+        .execute(&b.srv.pool)
+        .await
+        .unwrap();
+    b.srv.create_agent("viktor-mcp", "viktor").await;
+    let email = "viktor@sourceful.energy";
+
+    // Given (nothing to pick), named (the CLI), picked (the page).
+    let given = b.sign_in(email, &[]).await;
+    b.exchange(&given).await;
+    b.redirect = LOOPBACK_REDIRECT.to_owned();
+    let named = b.sign_in(email, &[("requested_agent", "viktor-mcp")]).await;
+    b.exchange(&named).await;
+    b.redirect = CHOICE_REDIRECT.to_owned();
+    b.srv.create_agent("viktor-lab", "viktor").await;
+    let (choice, csrf) = choice_form(&b.choice_page(email).await);
+    let picked = b
+        .choose(&[
+            ("choice", &choice),
+            ("csrf_token", &csrf),
+            ("agent", "viktor-lab"),
+        ])
+        .await;
+    b.exchange(&picked).await;
+
+    let logged = b.choices_logged().await;
+    assert_eq!(logged.len(), 3, "{logged:?}");
+    for entry in &logged {
+        assert_eq!(entry.actor_type, "person");
+        assert_eq!(entry.actor_id.as_deref(), Some("viktor"));
+        assert_eq!(
+            entry.actor_name.as_deref(),
+            Some("Viktor in Myllra"),
+            "{entry:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1667,4 +1857,164 @@ async fn a_person_with_several_agents_picks_one_and_the_pick_is_checked() {
     );
     let raw = serde_json::to_string(&logged).unwrap();
     assert!(!raw.contains(&csrf) && !raw.contains(&choice), "{raw}");
+}
+
+/// Makes `handle` run out a minute ago.
+async fn run_out(srv: &TestServer, handle: &str) {
+    sqlx::query("update agents set expires_at = now() - interval '1 minute' where handle = $1")
+        .bind(handle)
+        .execute(&srv.pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn an_agent_that_ran_out_gets_no_more_tokens() {
+    let mut b = Broker::start().await;
+    b.redirect = LOOPBACK_REDIRECT.to_owned();
+    b.srv.create_person("viktor").await;
+    b.srv.create_agent("viktor-claude-ai", "viktor").await;
+    let email = "viktor@sourceful.energy";
+    let named = [("requested_agent", "viktor-claude-ai")];
+
+    // A code not yet traded, and tokens already had, both for the agent.
+    let pending = b.sign_in(email, &named).await;
+    assert_eq!(pending.status(), StatusCode::FOUND);
+    let tokens = b.exchange(&b.sign_in(email, &named).await).await;
+    assert_eq!(b.agent_of(&tokens).await, "viktor-claude-ai");
+
+    run_out(&b.srv, "viktor-claude-ai").await;
+    for resp in [b.try_exchange(&pending).await, b.try_refresh(&tokens).await] {
+        let (status, error, description) = oauth_error(resp).await;
+        assert_eq!(
+            (status, error.as_str()),
+            (StatusCode::FORBIDDEN, "access_denied"),
+            "{description}"
+        );
+        assert!(description.contains("run out"), "{description}");
+    }
+}
+
+#[tokio::test]
+async fn an_agent_that_ran_out_is_neither_offered_nor_counted() {
+    let b = Broker::start().await;
+    b.srv.create_person("dana").await;
+    b.srv.create_agent("dana-mcp", "dana").await;
+    b.srv.create_agent("dana-old", "dana").await;
+    run_out(&b.srv, "dana-old").await;
+    let email = "dana@sourceful.energy";
+
+    // One live agent left: nothing to pick, so no page.
+    let back = b.sign_in(email, &[]).await;
+    assert_eq!(back.status(), StatusCode::FOUND);
+    let tokens = b.exchange(&back).await;
+    assert_eq!(b.agent_of(&tokens).await, "dana-mcp");
+
+    // With a second live one there is a page, and the one that ran out is not on it, nor can it
+    // be picked by hand.
+    b.srv.create_agent("dana-lab", "dana").await;
+    let html = b.choice_page(email).await;
+    assert!(html.contains("value=\"dana-mcp\" checked"), "{html}");
+    assert!(html.contains("value=\"dana-lab\""), "{html}");
+    assert!(!html.contains("dana-old"), "{html}");
+    let (choice, csrf) = choice_form(&html);
+    let resp = b
+        .choose(&[
+            ("choice", &choice),
+            ("csrf_token", &csrf),
+            ("agent", "dana-old"),
+        ])
+        .await;
+    let (status, error, _) = oauth_error(resp).await;
+    assert_eq!(
+        (status, error.as_str()),
+        (StatusCode::FORBIDDEN, "access_denied")
+    );
+    assert_eq!(b.codes_issued().await, 1);
+}
+
+#[tokio::test]
+async fn a_mcp_agent_that_ran_out_gives_way_to_the_oldest_live_agent() {
+    // `<handle>-mcp` that ran out keeps its handle, so it is not made again; a sign-in that names
+    // no agent and has nothing to pick gets the oldest live agent instead, as it does when `-mcp`
+    // was removed.
+    let b = Broker::start().await;
+    b.srv.create_person("erik").await;
+    b.srv.create_agent("erik-mcp", "erik").await;
+    b.srv.create_agent("erik-lab", "erik").await;
+    run_out(&b.srv, "erik-mcp").await;
+    let back = b.sign_in("erik@sourceful.energy", &[]).await;
+    assert_eq!(back.status(), StatusCode::FOUND);
+    let tokens = b.exchange(&back).await;
+    assert_eq!(b.agent_of(&tokens).await, "erik-lab");
+    let logged = b.choices_logged().await;
+    assert_eq!(logged[0].target, "erik-lab");
+    assert_eq!(logged[0].detail["via"], json!("default"));
+}
+
+#[tokio::test]
+async fn what_changed_while_the_page_was_open_is_checked_again() {
+    let b = Broker::start().await;
+    b.srv.create_person("viktor").await;
+    for handle in ["viktor-mcp", "viktor-lab", "viktor-temp", "viktor-codex"] {
+        b.srv.create_agent(handle, "viktor").await;
+    }
+    let email = "viktor@sourceful.energy";
+
+    // The agent was removed, or ran out, after the page was shown: refused, nothing swapped in.
+    let form = choice_form(&b.choice_page(email).await);
+    b.srv
+        .admin()
+        .delete("admin/agents/viktor-lab")
+        .await
+        .expect(204);
+    let (status, error, description) = oauth_error(b.pick(&form, "viktor-lab").await).await;
+    assert_eq!(
+        (status, error.as_str()),
+        (StatusCode::FORBIDDEN, "access_denied")
+    );
+    assert!(description.contains("viktor-lab"), "{description}");
+
+    let form = choice_form(&b.choice_page(email).await);
+    run_out(&b.srv, "viktor-temp").await;
+    let (status, _, description) = oauth_error(b.pick(&form, "viktor-temp").await).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(description.contains("viktor-temp"), "{description}");
+
+    // The person was removed after the page was shown.
+    let form = choice_form(&b.choice_page(email).await);
+    sqlx::query("update persons set removed_at = now() where handle = 'viktor'")
+        .execute(&b.srv.pool)
+        .await
+        .unwrap();
+    let (status, _, description) = oauth_error(b.pick(&form, "viktor-codex").await).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(description.contains("removed"), "{description}");
+
+    // A person moved to a partner organisation is told so, not that they were removed.
+    b.srv.create_person("petra").await;
+    b.srv.create_agent("petra-mcp", "petra").await;
+    b.srv.create_agent("petra-lab", "petra").await;
+    let form = choice_form(&b.choice_page("petra@sourceful.energy").await);
+    let org: i64 = sqlx::query_scalar(
+        "insert into partner_orgs (slug, name) values ('acme', 'Acme') returning id",
+    )
+    .fetch_one(&b.srv.pool)
+    .await
+    .unwrap();
+    sqlx::query("update persons set partner_org_id = $1 where handle = 'petra'")
+        .bind(org)
+        .execute(&b.srv.pool)
+        .await
+        .unwrap();
+    let (status, error, description) = oauth_error(b.pick(&form, "petra-lab").await).await;
+    assert_eq!(
+        (status, error.as_str()),
+        (StatusCode::FORBIDDEN, "access_denied")
+    );
+    assert!(!description.contains("removed"), "{description}");
+    assert!(description.contains("host-organisation"), "{description}");
+
+    assert_eq!(b.codes_issued().await, 0);
+    assert!(b.choices_logged().await.is_empty());
 }

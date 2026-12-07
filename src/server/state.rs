@@ -66,9 +66,10 @@ pub struct Inner {
     pub agent_management: RateLimiter<i64>,
     pub auth_failures: RateLimiter<IpAddr>,
     /// Refused agent-management changes the audit log hears of: for a 403, one entry a minute per
-    /// agent and change.
+    /// person and change. Every agent has one person, so that caps each agent too, and many
+    /// agents of one person cannot flood the log either.
     pub forbidden_audit: AuditSampler<(i64, AgentChange)>,
-    /// For a 429, one entry a minute per person, whose budget it is.
+    /// For a 429, one entry a minute per person, whatever the change, since the budget is theirs.
     pub rate_limited_audit: AuditSampler<i64>,
     pub streams: StreamTracker,
     pub metrics: Metrics,

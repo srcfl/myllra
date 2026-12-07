@@ -96,16 +96,19 @@ async fn charge(
 /// Makes a refused change seen, and hands back the error the caller gets either way.
 ///
 /// The metrics count every refused try (`myllra_agent_mgmt_denied_total`). The audit log gets at
-/// most one entry a minute for each agent and change refused with 403, and for each person whose
-/// budget ran out (429, since the budget is the person's), with `held_back` saying how many tries
-/// since the last entry it stands for. So an agent stuck in a loop costs the hash chain a handful
-/// of entries a minute however fast it loops, and the metrics still show how fast that is.
+/// most one entry a minute for each person and change refused with 403 (which caps each of the
+/// person's agents too), and for each person whose budget ran out (429, whatever the change, since
+/// the budget is the person's). The try that opens the minute writes the entry, as its actor and
+/// with its target; `held_back` says how many tries under the same key since the last entry were
+/// not written, whichever of the person's agents made them. So agents stuck in a loop, one or
+/// many, cost the hash chain at most five entries a minute for their person however fast they
+/// loop, and the metrics still show how fast that is.
 ///
 /// Nothing was changed when this runs: every caller refuses before it writes. The entry names the
 /// agent that tried (the actor), what it tried on (`target`, a handle, else `-`), why, and the
 /// person; no more than the answer told the caller, apart from its person's handle. It is written
-/// on a connection of its own; when that fails the caller still gets its error, and the server
-/// logs a warning.
+/// on a connection of its own; when that fails the caller still gets its error, the server logs a
+/// warning, and the tries the entry stood for are handed back so the next entry counts them.
 async fn refused(
     state: &AppState,
     caller: &Caller,
@@ -121,7 +124,7 @@ async fn refused(
     };
     state.metrics.agent_mgmt_denied.count(change, denial);
     let admitted = match denial {
-        Denial::Forbidden => state.forbidden_audit.admit((caller.agent_id, change)),
+        Denial::Forbidden => state.forbidden_audit.admit((caller.owner_id, change)),
         Denial::RateLimited => state.rate_limited_audit.admit(caller.owner_id),
     };
     let Some(held_back) = admitted else {
@@ -139,6 +142,14 @@ async fn refused(
     }
     let action = change.denied_action();
     if let Err(write_err) = write_refusal(state, caller, action, target, detail).await {
+        // This try and the ones it stood for are not lost: the next entry counts them.
+        let tries = held_back + 1;
+        match denial {
+            Denial::Forbidden => state
+                .forbidden_audit
+                .give_back((caller.owner_id, change), tries),
+            Denial::RateLimited => state.rate_limited_audit.give_back(caller.owner_id, tries),
+        }
         tracing::warn!(
             error = %write_err,
             action,
@@ -588,7 +599,7 @@ pub async fn revoke_key(state: &AppState, caller: &Caller, handle: &str, id: i64
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use sqlx::postgres::PgPoolOptions;
     use tokio::sync::watch;
@@ -654,5 +665,16 @@ mod tests {
         let denied = &state.metrics.agent_mgmt_denied;
         assert_eq!(denied.get(AgentChange::MintKey, Denial::Forbidden), 1);
         assert_eq!(denied.get(AgentChange::Create, Denial::RateLimited), 1);
+
+        // The entries that could not be written are not lost: the next ones, a minute on, stand
+        // for them. Both keys are the person's (3), not the agent's (7).
+        let later = Instant::now() + Duration::from_secs(61);
+        assert_eq!(
+            state
+                .forbidden_audit
+                .admit_at((3, AgentChange::MintKey), later),
+            Some(1)
+        );
+        assert_eq!(state.rate_limited_audit.admit_at(3, later), Some(1));
     }
 }

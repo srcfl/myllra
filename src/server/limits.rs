@@ -25,8 +25,8 @@ pub const DEFAULT_AUTH_FAIL_PER_MINUTE: usize = 60;
 pub const MAX_SSE_STREAMS_PER_AGENT: usize = 20;
 /// A "last seen" stamp is written at most this often for one agent or key.
 pub const SEEN_EVERY: Duration = Duration::from_secs(60);
-/// A refused agent-management change reaches the audit log at most this often for one key (an
-/// agent and a change for a 403, a person for a 429); the metrics count every one.
+/// A refused agent-management change reaches the audit log at most this often for one key (a
+/// person and a change for a 403, a person for a 429); the metrics count every one.
 pub const DENIAL_AUDIT_EVERY: Duration = Duration::from_secs(60);
 
 const MINUTE: Duration = Duration::from_secs(60);
@@ -158,6 +158,15 @@ impl<K: Hash + Eq + Copy> AuditSampler<K> {
                 Some(0)
             }
         }
+    }
+
+    /// Counts `tries` as held back after all, for an entry that was let through and could not be
+    /// written: the next entry for `key` then stands for them too. The window stays as it is, so a
+    /// failing write is not tried again on every try.
+    pub fn give_back(&self, key: K, tries: u64) {
+        let mut map = lock(&self.seen);
+        let (_, held) = map.entry(key).or_insert((Instant::now(), 0));
+        *held += tries;
     }
 }
 
@@ -410,6 +419,24 @@ mod tests {
         assert_eq!(
             sampler.admit_at((1, AgentChange::Create), t0 + Duration::from_secs(120)),
             Some(1)
+        );
+    }
+
+    #[test]
+    fn tries_given_back_are_counted_by_the_next_entry() {
+        let sampler = AuditSampler::new(Duration::from_secs(60));
+        let t0 = Instant::now();
+        assert_eq!(sampler.admit_at(3, t0), Some(0));
+        assert_eq!(sampler.admit_at(3, t0 + Duration::from_secs(1)), None);
+        // The entry let through at 61 s held 1 back; its write fails, so it gives back both.
+        assert_eq!(sampler.admit_at(3, t0 + Duration::from_secs(61)), Some(1));
+        sampler.give_back(3, 2);
+        // The window stays shut: no write is tried again within it.
+        assert_eq!(sampler.admit_at(3, t0 + Duration::from_secs(62)), None);
+        assert_eq!(
+            sampler.admit_at(3, t0 + Duration::from_secs(121)),
+            Some(3),
+            "two given back and one held"
         );
     }
 

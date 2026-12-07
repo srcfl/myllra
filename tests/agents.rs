@@ -516,7 +516,10 @@ async fn a_forbidden_change_is_audited_once_a_minute_and_counted_every_time() {
     srv.create_person("johan").await;
     let default = srv.new_agent("johan-rikke", "johan").await;
     let other = srv.new_agent("johan-lab", "johan").await;
-    let stray = srv.new_agent("johan-stray", "johan").await;
+    // Another person's, so its refusals are not held back by johan's.
+    srv.create_person("maria").await;
+    srv.new_agent("maria-main", "maria").await;
+    let stray = srv.new_agent("maria-stray", "maria").await;
     let agents_before = count(&srv, "select count(*) from agents").await;
     let keys_before = count(&srv, "select count(*) from agent_keys").await;
     let revoked_before = count(
@@ -574,9 +577,10 @@ async fn a_forbidden_change_is_audited_once_a_minute_and_counted_every_time() {
     );
     let by_stray = created
         .iter()
-        .find(|e| e.actor_id.as_deref() == Some("johan-stray"))
+        .find(|e| e.actor_id.as_deref() == Some("maria-stray"))
         .unwrap();
     assert_eq!(by_stray.target, "-");
+    assert_eq!(by_stray.detail["owner"], json!("maria"));
     let minted = logged(&srv, "key.create_denied").await;
     assert_eq!(minted.len(), 1, "{minted:?}");
     assert_eq!(minted[0].target, "johan-rikke");
@@ -707,4 +711,53 @@ async fn a_spent_budget_is_counted_and_audited_once_a_minute_per_person() {
     );
     let me = default.get("me").await.expect(200).json::<Me>();
     assert_eq!(me.agent.description, "watch");
+}
+
+#[tokio::test]
+async fn many_agents_of_one_person_cost_the_log_one_entry_a_minute_per_change() {
+    let srv = TestServer::start().await;
+    srv.create_person("johan").await;
+    srv.new_agent("johan-rikke", "johan").await;
+    let mut bots = Vec::new();
+    for i in 0..5 {
+        bots.push(srv.new_agent(&format!("johan-bot{i}"), "johan").await);
+    }
+
+    // Five agents of one person, each refused twice: every try is counted, and the person's
+    // agents share one entry a minute for the change, however many they are.
+    for bot in &bots {
+        for _ in 0..2 {
+            bot.post("agents/johan-rikke/keys", json!({}))
+                .await
+                .expect_error(403, "forbidden");
+        }
+    }
+    assert_eq!(denied_metric(&srv, "mint_key", "forbidden").await, 10);
+    let minted = logged(&srv, "key.create_denied").await;
+    assert_eq!(minted.len(), 1, "{minted:?}");
+    assert_eq!(minted[0].actor_id.as_deref(), Some("johan-bot0"));
+    assert_eq!(minted[0].detail["owner"], json!("johan"));
+    assert_eq!(minted[0].detail["held_back"], json!(0));
+
+    // Another change has an entry of its own.
+    bots[3]
+        .delete("agents/johan-rikke/keys/1")
+        .await
+        .expect_error(403, "forbidden");
+    let revoked = logged(&srv, "key.revoke_denied").await;
+    assert_eq!(revoked.len(), 1, "{revoked:?}");
+    assert_eq!(revoked[0].actor_id.as_deref(), Some("johan-bot3"));
+
+    // And so has another person.
+    srv.create_person("maria").await;
+    srv.new_agent("maria-main", "maria").await;
+    let maria_lab = srv.new_agent("maria-lab", "maria").await;
+    maria_lab
+        .post("agents/maria-main/keys", json!({}))
+        .await
+        .expect_error(403, "forbidden");
+    let minted = logged(&srv, "key.create_denied").await;
+    assert_eq!(minted.len(), 2, "{minted:?}");
+    assert_eq!(minted[0].actor_id.as_deref(), Some("maria-lab"));
+    assert_eq!(denied_metric(&srv, "mint_key", "forbidden").await, 11);
 }

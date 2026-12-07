@@ -164,7 +164,10 @@ pub struct AuthorizeQuery {
     #[serde(default)]
     pub resource: Option<String>,
     /// The handle of one of the signing-in person's own agents that the client wants to act as.
-    /// Without it, a person with more than one agent picks one on a page after Google.
+    /// A code goes straight to the CLI (a loopback `redirect_uri` or `/oauth/cli-callback`); any
+    /// other client gets it only once the person has confirmed it on a page after Google, since
+    /// anyone may register a client. Without it, a person with more than one agent picks one on
+    /// that page.
     #[serde(default)]
     pub requested_agent: Option<String>,
 }
@@ -215,39 +218,48 @@ pub struct OAuthError {
     status: StatusCode,
     error: &'static str,
     description: String,
+    /// The callback sends this one back to the client's `redirect_uri` (RFC 6749 §4.1.2.1)
+    /// rather than showing it as JSON in the browser, so the client hears of it at once.
+    to_client: bool,
 }
 
 impl OAuthError {
-    fn bad_request(error: &'static str, description: impl Into<String>) -> Self {
+    fn new(status: StatusCode, error: &'static str, description: impl Into<String>) -> Self {
         Self {
-            status: StatusCode::BAD_REQUEST,
+            status,
             error,
             description: description.into(),
+            to_client: false,
         }
+    }
+
+    fn bad_request(error: &'static str, description: impl Into<String>) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, error, description)
     }
 
     fn forbidden(error: &'static str, description: impl Into<String>) -> Self {
-        Self {
-            status: StatusCode::FORBIDDEN,
-            error,
-            description: description.into(),
-        }
+        Self::new(StatusCode::FORBIDDEN, error, description)
     }
 
     fn server_error(description: impl Into<String>) -> Self {
-        Self {
-            status: StatusCode::INTERNAL_SERVER_ERROR,
-            error: "server_error",
-            description: description.into(),
-        }
+        Self::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "server_error",
+            description,
+        )
     }
 
     fn unavailable(description: impl Into<String>) -> Self {
-        Self {
-            status: StatusCode::BAD_GATEWAY,
-            error: "temporarily_unavailable",
-            description: description.into(),
-        }
+        Self::new(
+            StatusCode::BAD_GATEWAY,
+            "temporarily_unavailable",
+            description,
+        )
+    }
+
+    fn for_client(mut self) -> Self {
+        self.to_client = true;
+        self
     }
 }
 
@@ -273,11 +285,7 @@ impl From<ApiError> for OAuthError {
             StatusCode::INTERNAL_SERVER_ERROR => "server_error",
             _ => "invalid_request",
         };
-        Self {
-            status: err.status,
-            error: code,
-            description: err.message,
-        }
+        Self::new(err.status, code, err.message)
     }
 }
 
@@ -348,8 +356,10 @@ enum Want {
     Nothing,
     /// The client named no agent.
     Any,
-    /// The client named this one (`requested_agent`).
-    Named(String),
+    /// The client named this one (`requested_agent`). With `confirm`, the person sees it picked
+    /// on the page and presses Continue before any code is issued: the code goes to a client that
+    /// is not the CLI, and anyone may register one ([`is_cli_redirect`]).
+    Named { handle: String, confirm: bool },
 }
 
 /// Which agent a sign-in got.
@@ -360,13 +370,19 @@ enum Resolved {
         handle: String,
         via: &'static str,
     },
-    /// More than one to pick from, and none named: the person picks on a page.
-    Choose(Vec<ChoiceAgentRow>),
+    /// The person picks on a page: more than one to pick from and none named, or one named that
+    /// they are to confirm (`named`, picked to begin with).
+    Choose {
+        agents: Vec<ChoiceAgentRow>,
+        named: Option<String>,
+    },
 }
 
 struct SignedIn {
     person_id: i64,
     person_handle: String,
+    /// The person's name as Myllra has it, which the audit log and the page use for them.
+    person_name: String,
     agent: Resolved,
 }
 
@@ -403,6 +419,7 @@ struct RefreshTokenRow {
 struct PersonRow {
     id: i64,
     handle: String,
+    name: String,
     removed_at: Option<DateTime<Utc>>,
     partner_org_id: Option<i64>,
 }
@@ -466,13 +483,18 @@ impl GoogleOAuthBroker {
         self.cfg.public_url.starts_with("https://")
     }
 
+    /// This server's copy-code page for `myllra login --oauth --no-browser`.
+    fn cli_callback_url(&self) -> String {
+        format!("{}/oauth/cli-callback", self.cfg.public_url)
+    }
+
     pub fn authorization_server_metadata(&self) -> AuthorizationServerMetadata {
         AuthorizationServerMetadata {
             issuer: self.cfg.public_url.clone(),
             authorization_endpoint: format!("{}/oauth/authorize", self.cfg.public_url),
             token_endpoint: format!("{}/oauth/token", self.cfg.public_url),
             registration_endpoint: format!("{}/oauth/register", self.cfg.public_url),
-            cli_callback_endpoint: Some(format!("{}/oauth/cli-callback", self.cfg.public_url)),
+            cli_callback_endpoint: Some(self.cli_callback_url()),
             response_types_supported: vec!["code".into()],
             grant_types_supported: vec!["authorization_code".into(), "refresh_token".into()],
             code_challenge_methods_supported: vec!["S256".into()],
@@ -627,7 +649,7 @@ pub async fn register_client(
     let Some(broker) = state.google_oauth.as_ref() else {
         return Err(ApiError::not_found("Google OAuth broker is not enabled.").into());
     };
-    let cli_callback = broker.authorization_server_metadata().cli_callback_endpoint;
+    let cli_callback = broker.cli_callback_url();
     let client_name = match req.client_name {
         Some(name) => {
             let trimmed = name.trim();
@@ -680,7 +702,7 @@ pub async fn register_client(
         ));
     }
     for uri in &req.redirect_uris {
-        if cli_callback.as_deref() != Some(uri.as_str()) {
+        if *uri != cli_callback {
             validate_redirect_uri(uri)?;
         }
     }
@@ -915,11 +937,34 @@ pub async fn callback(state: &AppState, query: CallbackQuery) -> Result<Response
     let identity = broker.verify_id_token(&id_token, &flow.nonce).await?;
 
     let want = match (flow.flow_kind.as_str(), flow.requested_agent.clone()) {
-        ("oauth", Some(handle)) => Want::Named(handle),
+        ("oauth", Some(handle)) => Want::Named {
+            handle,
+            confirm: !flow
+                .redirect_uri
+                .as_deref()
+                .is_some_and(|uri| is_cli_redirect(uri, &broker.cli_callback_url())),
+        },
         ("oauth", None) => Want::Any,
         _ => Want::Nothing,
     };
-    let signed_in = provision_person_and_agent(&state.db, broker, &identity, want).await?;
+    let signed_in = match provision_person_and_agent(&state.db, broker, &identity, want).await {
+        // A named agent that may not be had: the client hears it at once, as the OAuth error of
+        // RFC 6749 §4.1.2.1, so the CLI stops waiting instead of running out its time.
+        Err(err) if err.to_client => {
+            let redirect_uri = flow
+                .redirect_uri
+                .as_deref()
+                .ok_or_else(|| OAuthError::server_error("OAuth flow missing redirect_uri."))?;
+            let target = append_error_redirect(
+                redirect_uri,
+                err.error,
+                Some(err.description.as_str()),
+                flow.client_state.as_deref(),
+            )?;
+            return Ok(redirect_found(&target));
+        }
+        other => other?,
+    };
     let person_id = signed_in.person_id;
 
     if flow.flow_kind == "portal" {
@@ -967,7 +1012,7 @@ pub async fn callback(state: &AppState, query: CallbackQuery) -> Result<Response
         resource: flow.resource,
         scopes: flow.scopes,
     };
-    let actor = signer(&signed_in.person_handle, &identity);
+    let actor = Actor::person(&signed_in.person_handle, &signed_in.person_name);
     match signed_in.agent {
         Resolved::Agent { id, handle, via } => {
             finish_grant(
@@ -981,20 +1026,17 @@ pub async fn callback(state: &AppState, query: CallbackQuery) -> Result<Response
             )
             .await
         }
-        Resolved::Choose(agents) => {
-            let shown_name = identity
-                .name
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&signed_in.person_handle);
+        Resolved::Choose { agents, named } => {
             offer_choice(
                 &state.db,
                 &grant,
                 person_id,
-                &signed_in.person_handle,
-                shown_name,
+                (
+                    signed_in.person_handle.as_str(),
+                    signed_in.person_name.as_str(),
+                ),
                 &agents,
+                named.as_deref(),
             )
             .await
         }
@@ -1059,14 +1101,17 @@ async fn finish_grant(
 }
 
 /// Keeps what the client asked for under a new one-time id, and shows the person their agents
-/// to pick from. The id and a CSRF token go in the page's form; [`choose_agent`] takes them back.
+/// to pick from, `named` picked to begin with when the client named one. The id and a CSRF token
+/// go in the page's form; [`choose_agent`] takes them back. What guards the form is the id: it is
+/// secret (32 random bytes, kept here only as its SHA-256) and spent by the first try. The CSRF
+/// token sits on the same page, so it adds a second check rather than more protection.
 async fn offer_choice(
     db: &PgPool,
     grant: &Grant,
     person_id: i64,
-    person_handle: &str,
-    person_name: &str,
+    (person_handle, person_name): (&str, &str),
     agents: &[ChoiceAgentRow],
+    named: Option<&str>,
 ) -> Result<Response, OAuthError> {
     let choice = tokens::random_label(32).map_err(|_| OAuthError::server_error("RNG failed."))?;
     let csrf_token =
@@ -1110,14 +1155,17 @@ async fn offer_choice(
         choice: &choice,
         csrf_token: &csrf_token,
         agents,
+        named,
     }))
 }
 
 /// `POST /oauth/choose`: the agent the person picked on the page the callback showed. The form
 /// carries the page's one-time `choice` id, its `csrf_token`, and the `agent`. The id is spent by
-/// the first try, whatever comes of it. Only a live agent of the signed-in person that has not
-/// run out may be picked; any other handle, another person's or none at all, is refused with the
-/// same words, and never swapped for another agent.
+/// the first try, whatever comes of it; knowing it is what lets a post through (see
+/// [`offer_choice`]). Only a live agent of the signed-in person that has not run out may be
+/// picked; any other handle, another person's or none at all, is refused with the same words, and
+/// never swapped for another agent. Everything is checked again here, since the person or the
+/// agent may have been removed, or run out, while the page was open.
 pub async fn choose_agent(state: &AppState, body: Bytes) -> Result<Response, OAuthError> {
     if state.google_oauth.is_none() {
         return Err(ApiError::not_found("Google OAuth broker is not enabled.").into());
@@ -1171,18 +1219,21 @@ pub async fn choose_agent(state: &AppState, body: Bytes) -> Result<Response, OAu
         .map_err(|msg| OAuthError::bad_request("invalid_request", msg))?;
 
     let mut conn = state.db.acquire().await?;
-    let person: Option<(String, String)> = sqlx::query_as(
-        "select handle, name from persons
-          where id = $1 and removed_at is null and partner_org_id is null",
+    let person: Option<PersonRow> = sqlx::query_as(
+        "select id, handle, name, removed_at, partner_org_id from persons where id = $1",
     )
     .bind(row.person_id)
     .fetch_optional(&mut *conn)
     .await?;
-    let Some((person_handle, person_name)) = person else {
-        return Err(OAuthError::forbidden(
-            "access_denied",
-            "This person account has been removed.",
-        ));
+    let (person_handle, person_name) = match person {
+        Some(p) if p.removed_at.is_none() && p.partner_org_id.is_none() => (p.handle, p.name),
+        Some(p) if p.removed_at.is_none() => return Err(not_host_person()),
+        _ => {
+            return Err(OAuthError::forbidden(
+                "access_denied",
+                "This person account has been removed.",
+            ));
+        }
     };
     let Some((agent_id, agent_handle)) =
         owned_live_agent(&mut conn, row.person_id, &picked).await?
@@ -1967,7 +2018,8 @@ async fn provision_person_and_agent(
         .await?;
 
     let existing: Option<PersonRow> = sqlx::query_as(
-        "select id, handle, removed_at, partner_org_id from persons where lower(email) = lower($1)",
+        "select id, handle, name, removed_at, partner_org_id from persons
+          where lower(email) = lower($1)",
     )
     .bind(identity.email.trim())
     .fetch_optional(&mut *tx)
@@ -1978,7 +2030,7 @@ async fn provision_person_and_agent(
         None if !broker.cfg.allowed_domains.is_empty() => {
             let base = base_handle_from_email(&identity.email);
             let unclaimed: Option<PersonRow> = sqlx::query_as(
-                "select id, handle, removed_at, partner_org_id from persons
+                "select id, handle, name, removed_at, partner_org_id from persons
                   where handle = $1 and email is null and removed_at is null
                     and partner_org_id is null",
             )
@@ -1993,7 +2045,7 @@ async fn provision_person_and_agent(
                     .await?;
                 write_audit(
                     &mut tx,
-                    &signer(&p.handle, identity),
+                    &Actor::person(&p.handle, &p.name),
                     "person.claim_email",
                     &p.handle,
                     json!({
@@ -2008,7 +2060,7 @@ async fn provision_person_and_agent(
         None => None,
     };
 
-    let (person_id, person_handle) = match existing {
+    let (person_id, person_handle, person_name) = match existing {
         Some(p) => {
             if p.removed_at.is_some() {
                 return Err(OAuthError::forbidden(
@@ -2017,12 +2069,9 @@ async fn provision_person_and_agent(
                 ));
             }
             if p.partner_org_id.is_some() {
-                return Err(OAuthError::forbidden(
-                    "access_denied",
-                    "Google Workspace portal login is only available to host-organisation persons.",
-                ));
+                return Err(not_host_person());
             }
-            (p.id, p.handle)
+            (p.id, p.handle, p.name)
         }
         None => {
             if !broker.cfg.auto_provision {
@@ -2064,7 +2113,7 @@ async fn provision_person_and_agent(
                 .await?;
             write_audit(
                 &mut tx,
-                &signer(&handle, identity),
+                &Actor::person(&handle, &name),
                 "person.auto_provision",
                 &handle,
                 json!({
@@ -2074,15 +2123,20 @@ async fn provision_person_and_agent(
                 }),
             )
             .await?;
-            (pid, handle)
+            (pid, handle, name)
         }
     };
 
-    let actor = signer(&person_handle, identity);
+    // Every entry of a sign-in names the person as Myllra has them, as the portal does: the same
+    // name whether the agent was named, picked or given.
+    let actor = Actor::person(&person_handle, &person_name);
     let auto_provision = broker.cfg.auto_provision;
     let agent = match want {
         Want::Nothing => Resolved::Nothing,
-        Want::Named(requested) => {
+        Want::Named {
+            handle: requested,
+            confirm,
+        } => {
             let (id, handle) = requested_agent(
                 &mut tx,
                 &actor,
@@ -2092,16 +2146,28 @@ async fn provision_person_and_agent(
                 auto_provision,
             )
             .await?;
-            Resolved::Agent {
-                id,
-                handle,
-                via: VIA_REQUESTED,
+            if confirm {
+                // Shown even when it is the person's only agent: the page is where they see which
+                // app, going back where, is to act as it.
+                Resolved::Choose {
+                    agents: selectable_agents(&mut tx, person_id).await?,
+                    named: Some(handle),
+                }
+            } else {
+                Resolved::Agent {
+                    id,
+                    handle,
+                    via: VIA_REQUESTED,
+                }
             }
         }
         Want::Any => {
             let agents = selectable_agents(&mut tx, person_id).await?;
             if agents.len() > 1 {
-                Resolved::Choose(agents)
+                Resolved::Choose {
+                    agents,
+                    named: None,
+                }
             } else {
                 // Nothing to pick: the same agent as before there were picks.
                 let (id, handle) = resolve_or_provision_mcp_agent(
@@ -2125,8 +2191,17 @@ async fn provision_person_and_agent(
     Ok(SignedIn {
         person_id,
         person_handle,
+        person_name,
         agent,
     })
+}
+
+/// The refusal for a person of a partner organisation, at the callback and at the page alike.
+fn not_host_person() -> OAuthError {
+    OAuthError::forbidden(
+        "access_denied",
+        "Google Workspace sign-in is only available to host-organisation persons.",
+    )
 }
 
 /// The person's agents a sign-in may act as: live and not run out, oldest first.
@@ -2185,7 +2260,8 @@ fn no_such_agent(handle: &str) -> OAuthError {
 
 /// The agent a client named with `requested_agent`. The person's own `<handle>-mcp` is made
 /// first, as a sign-in without a choice would make it, when that is the one named and it is
-/// missing. Anything else the person does not have is refused, never swapped for another agent.
+/// missing. Anything else the person does not have is refused, never swapped for another agent,
+/// and the refusal goes back to the client ([`OAuthError::for_client`]) before any page is shown.
 async fn requested_agent(
     tx: &mut PgConnection,
     actor: &Actor,
@@ -2203,28 +2279,18 @@ async fn requested_agent(
     {
         return Ok(made);
     }
-    Err(no_such_agent(requested))
+    Err(no_such_agent(requested).for_client())
 }
 
 fn mcp_handle(person_handle: &str) -> String {
     format!("{person_handle}-mcp")
 }
 
-/// The person who signed in with Google, as the audit log names them: their handle, and the name
-/// Google gave (else the handle).
-fn signer(handle: &str, identity: &VerifiedGoogleId) -> Actor {
-    let name = identity
-        .name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(handle);
-    Actor::person(handle, name)
-}
-
 /// The agent a sign-in gets when it names none and there is nothing to pick: the person's
 /// `<handle>-mcp`, made when it is missing and auto-provisioning is on, else their oldest live
-/// agent. Its id and handle.
+/// agent. Its id and handle. A `-mcp` that was removed or has run out keeps its handle, so it is
+/// not made again: the sign-in then gets the oldest live agent, as it did for a removed one
+/// before there were picks.
 async fn resolve_or_provision_mcp_agent(
     tx: &mut PgConnection,
     actor: &Actor,
@@ -2512,26 +2578,37 @@ fn validate_redirect_uri(uri: &str) -> Result<(), OAuthError> {
     }
     match url.scheme() {
         "https" if url.host().is_some() => Ok(()),
-        "http" => {
-            let is_loopback = match url.host_str() {
-                Some("127.0.0.1" | "[::1]") => true,
-                Some(host) => host.eq_ignore_ascii_case("localhost"),
-                None => false,
-            };
-            if is_loopback {
-                Ok(())
-            } else {
-                Err(OAuthError::bad_request(
-                    "invalid_redirect_uri",
-                    "HTTP redirect_uris must use a loopback host (127.0.0.1, localhost, or [::1]).",
-                ))
-            }
-        }
+        "http" if is_loopback_http(&url) => Ok(()),
+        "http" => Err(OAuthError::bad_request(
+            "invalid_redirect_uri",
+            "HTTP redirect_uris must use a loopback host (127.0.0.1, localhost, or [::1]).",
+        )),
         _ => Err(OAuthError::bad_request(
             "invalid_redirect_uri",
             "redirect_uri must use https:// or a loopback http:// URL.",
         )),
     }
+}
+
+/// An `http` address on the machine of whoever opens it: 127.0.0.1, localhost or [::1].
+fn is_loopback_http(url: &reqwest::Url) -> bool {
+    url.scheme() == "http"
+        && match url.host_str() {
+            Some("127.0.0.1" | "[::1]") => true,
+            Some(host) => host.eq_ignore_ascii_case("localhost"),
+            None => false,
+        }
+}
+
+/// Whether a code sent to `redirect_uri` stays with the person who signs in: a loopback `http`
+/// address on their own machine, or this server's copy-code page `cli_callback`, which only shows
+/// it to them. Those are the two ways `myllra login --oauth` takes its code back. Any other
+/// address belongs to a client that anyone may have registered (`/oauth/register` takes any
+/// `https` address), so a code for an agent it named goes there only once the person has
+/// confirmed it on the page.
+fn is_cli_redirect(redirect_uri: &str, cli_callback: &str) -> bool {
+    redirect_uri == cli_callback
+        || reqwest::Url::parse(redirect_uri).is_ok_and(|url| is_loopback_http(&url))
 }
 
 fn validate_resource(resource: &str, public_url: &str) -> Result<(), OAuthError> {
@@ -2837,15 +2914,24 @@ struct ChoicePage<'a> {
     choice: &'a str,
     csrf_token: &'a str,
     agents: &'a [ChoiceAgentRow],
+    /// The agent the client named (`requested_agent`), for the person to confirm.
+    named: Option<&'a str>,
 }
 
-/// The agent the page picks to begin with: the person's `<handle>-mcp`, which a sign-in got
-/// before there were picks, else their default agent, else the oldest.
-fn preselected<'a>(person_handle: &str, agents: &'a [ChoiceAgentRow]) -> Option<&'a str> {
+/// The agent the page picks to begin with: the one the client named, else the person's
+/// `<handle>-mcp`, which a sign-in got before there were picks, else their default agent, else
+/// the oldest.
+fn preselected<'a>(
+    person_handle: &str,
+    named: Option<&str>,
+    agents: &'a [ChoiceAgentRow],
+) -> Option<&'a str> {
     let mcp = mcp_handle(person_handle);
-    agents
-        .iter()
-        .find(|a| a.handle == mcp)
+    let find =
+        |handle: &str| -> Option<&'a ChoiceAgentRow> { agents.iter().find(|a| a.handle == handle) };
+    named
+        .and_then(find)
+        .or_else(|| find(&mcp))
         .or_else(|| agents.iter().find(|a| a.is_default))
         .or_else(|| agents.first())
         .map(|a| a.handle.as_str())
@@ -2872,7 +2958,7 @@ padding: 0.5rem 0.6rem; border: 1px solid var(--border); border-radius: 6px; } \
 label.choice input { margin-top: 0.3rem; }";
 
 fn render_agent_choice(page: &ChoicePage<'_>) -> Response {
-    let picked = preselected(page.person_handle, page.agents);
+    let picked = preselected(page.person_handle, page.named, page.agents);
     let mut options = String::new();
     for agent in page.agents {
         let checked = if Some(agent.handle.as_str()) == picked {
@@ -2917,6 +3003,16 @@ fn render_agent_choice(page: &ChoicePage<'_>) -> Response {
             escape_html(page.client_name.trim())
         )
     };
+    // A client that named an agent gets no code for it until the person, who sees here which app
+    // it is and where it goes back to, presses Continue.
+    let asked = match page.named {
+        Some(named) => format!(
+            "<p>It asked for <strong>@{}</strong>. Continue only if you started this sign-in \
+             and know where it goes back to; otherwise close this page.</p>",
+            escape_html(named)
+        ),
+        None => String::new(),
+    };
     let html = format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
@@ -2927,7 +3023,7 @@ fn render_agent_choice(page: &ChoicePage<'_>) -> Response {
          </div></div></header>\
          <section class=\"card\">\
          <p>{client}, which goes back to <code>{returns_to}</code>, will act as the agent you pick. \
-         It can do what that agent may do, in its name, and nothing more.</p>\
+         It can do what that agent may do, in its name, and nothing more.</p>{asked}\
          <form method=\"post\" action=\"/oauth/choose\" class=\"stack\">\
          <input type=\"hidden\" name=\"choice\" value=\"{choice}\">\
          <input type=\"hidden\" name=\"csrf_token\" value=\"{csrf}\">\
@@ -3491,6 +3587,32 @@ mod tests {
     }
 
     #[test]
+    fn only_the_cli_gets_a_named_agent_without_the_page() {
+        let cli = "https://myllra.example.com/oauth/cli-callback";
+        for direct in [
+            "http://127.0.0.1:43210/callback",
+            "http://localhost:8080/cb",
+            "http://LOCALHOST:8080/cb",
+            "http://[::1]:9000/cb",
+            cli,
+        ] {
+            assert!(is_cli_redirect(direct, cli), "{direct}");
+        }
+        for confirmed in [
+            "https://claude.ai/api/mcp/auth_callback",
+            "https://127.0.0.1:43210/callback",
+            "https://localhost/cb",
+            "http://localhost.evil.example/cb",
+            "http://127.0.0.1.nip.io/cb",
+            "https://myllra.example.com/oauth/cli-callback/x",
+            "https://evil.example/oauth/cli-callback",
+            "not a url",
+        ] {
+            assert!(!is_cli_redirect(confirmed, cli), "{confirmed}");
+        }
+    }
+
+    #[test]
     fn resource_validation_checks_origin_and_base() {
         assert!(
             validate_resource("https://myllra.example.com", "https://myllra.example.com").is_ok()
@@ -3641,26 +3763,35 @@ mod tests {
     }
 
     #[test]
-    fn the_page_picks_the_mcp_agent_else_the_default_else_the_oldest() {
+    fn the_page_picks_the_named_agent_else_the_mcp_agent_else_the_default_else_the_oldest() {
         let with_mcp = [
             choice_agent("viktor-claude-ai", true),
             choice_agent("viktor-mcp", false),
         ];
-        assert_eq!(preselected("viktor", &with_mcp), Some("viktor-mcp"));
+        assert_eq!(preselected("viktor", None, &with_mcp), Some("viktor-mcp"));
+        assert_eq!(
+            preselected("viktor", Some("viktor-claude-ai"), &with_mcp),
+            Some("viktor-claude-ai")
+        );
+        // A name that is not on the page picks nothing of its own.
+        assert_eq!(
+            preselected("viktor", Some("viktor-gone"), &with_mcp),
+            Some("viktor-mcp")
+        );
         let with_default = [
             choice_agent("viktor-lab", false),
             choice_agent("viktor-claude-ai", true),
         ];
         assert_eq!(
-            preselected("viktor", &with_default),
+            preselected("viktor", None, &with_default),
             Some("viktor-claude-ai")
         );
         let neither = [
             choice_agent("viktor-lab", false),
             choice_agent("viktor-codex", false),
         ];
-        assert_eq!(preselected("viktor", &neither), Some("viktor-lab"));
-        assert_eq!(preselected("viktor", &[]), None);
+        assert_eq!(preselected("viktor", None, &neither), Some("viktor-lab"));
+        assert_eq!(preselected("viktor", None, &[]), None);
     }
 
     #[test]
@@ -3701,6 +3832,7 @@ mod tests {
             choice: "choice-id-1",
             csrf_token: "csrf-1",
             agents: &agents,
+            named: None,
         });
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(
@@ -3726,6 +3858,36 @@ mod tests {
         assert!(!html.contains("value=\"eve-lab\" checked"), "{html}");
         assert!(html.contains("<code>claude.ai</code>"));
         assert!(html.contains("action=\"/oauth/choose\""));
+        assert!(!html.contains("It asked for"), "{html}");
+    }
+
+    #[tokio::test]
+    async fn the_choice_page_shows_and_picks_the_named_agent() {
+        let agents = [
+            choice_agent("eve-lab", false),
+            choice_agent("eve-mcp", true),
+        ];
+        let resp = render_agent_choice(&ChoicePage {
+            person_handle: "eve",
+            person_name: "Eve",
+            client_name: "Some app",
+            redirect_uri: "https://app.example/cb",
+            choice: "choice-id-2",
+            csrf_token: "csrf-2",
+            agents: &agents,
+            named: Some("eve-lab"),
+        });
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let html = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(html.contains("value=\"eve-lab\" checked"), "{html}");
+        assert!(!html.contains("value=\"eve-mcp\" checked"), "{html}");
+        assert!(
+            html.contains("It asked for <strong>@eve-lab</strong>"),
+            "{html}"
+        );
+        assert!(html.contains("<code>app.example</code>"), "{html}");
     }
 
     #[test]
