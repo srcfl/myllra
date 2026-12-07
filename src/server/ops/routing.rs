@@ -314,25 +314,28 @@ fn classify_candidates(
 
     let candidates: Vec<RouteCandidate> = scored.iter().map(|(_, c)| c.clone()).collect();
 
+    // A person with one agent has nothing to choose between: whatever the intent, the route is
+    // a match, not a fallback the keeper would report as a miss (routing miss #12).
+    if agents.len() == 1 {
+        let only = &agents[0];
+        return (
+            RouteResponse {
+                outcome: RouteStatus::Matched,
+                target_query: target_query.to_owned(),
+                person: Some(person_handle.to_owned()),
+                target_agent: Some(only.handle.clone()),
+                reason: format!(
+                    "Routed to @{person_handle}'s sole active agent @{}.",
+                    only.handle
+                ),
+                candidates,
+                suggestion: None,
+            },
+            Some(only.id),
+        );
+    }
+
     if intent_tokens.is_empty() {
-        if agents.len() == 1 {
-            let only = &agents[0];
-            return (
-                RouteResponse {
-                    outcome: RouteStatus::Matched,
-                    target_query: target_query.to_owned(),
-                    person: Some(person_handle.to_owned()),
-                    target_agent: Some(only.handle.clone()),
-                    reason: format!(
-                        "Routed to @{person_handle}'s sole active agent @{}.",
-                        only.handle
-                    ),
-                    candidates,
-                    suggestion: None,
-                },
-                Some(only.id),
-            );
-        }
         return (
             RouteResponse {
                 outcome: RouteStatus::FallbackDefault,
@@ -846,6 +849,25 @@ mod tests {
             .find(|c| c.agent == "johan-robot")
             .unwrap();
         assert_eq!(robot.score, 0, "matched {:?}", robot.matched_terms);
+    }
+
+    #[test]
+    fn a_person_with_one_agent_is_a_match_whatever_the_intent() {
+        // Routing miss #12: @hampus has only @hampus-mcp, so "test" reached the one agent it
+        // could reach, yet was recorded as fallback_default and reported as a miss.
+        let agents = vec![sample_agent(
+            1,
+            "hampus-mcp",
+            "Default personal MCP agent",
+            true,
+        )];
+        for intent in ["test", ""] {
+            let (resp, agent_id) = classify_candidates("hampus", "hampus", &agents, intent);
+            assert_eq!(resp.outcome, RouteStatus::Matched, "{}", resp.reason);
+            assert_eq!(resp.target_agent.as_deref(), Some("hampus-mcp"));
+            assert_eq!(agent_id, Some(1));
+            assert!(resp.suggestion.is_none());
+        }
     }
 
     #[test]

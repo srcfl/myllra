@@ -571,7 +571,7 @@ messages come oldest first.
 | `GET /api/v1/me` | `Me` (includes agent `description`, `is_default`, and owner's `default_agent`) |
 | `PATCH /api/v1/me/profile` | `UpdateAgentProfileRequest` (`{ "description": "..." }`) → `AgentResponse`; updates this agent's routing description (≤ 500 chars, secret-scanned) |
 | `GET /api/v1/who` | `WhoQuery` → `Who`: every live person with their `default_agent`, live agents (`description`, `is_default`), sessions seen in the last day, those sessions' skills, and `unanswered_since` on a session whose webhook woke it for an ask it has not answered (see "Webhooks") |
-| `GET /api/v1/route` | `RouteQuery` (`to`, optional `intent`) → `RouteResponse`; scores the person's active agents and falls back to their default bot when unmatched or ambiguous, recording an event in `routing_events` |
+| `GET /api/v1/route` | `RouteQuery` (`to`, optional `intent`) → `RouteResponse`; scores the person's active agents and falls back to their default bot when unmatched or ambiguous (a person with one active agent is always `matched` to it), recording an event in `routing_events` |
 | `GET /api/v1/routing/feedback` | `RoutingFeedbackQuery` (`outcome?`, `limit?`) → `RoutingFeedbackResponse`; lists recent routing misses/decisions (`issues` by default) for triage and self-healing |
 | `GET /api/v1/channels` | `ChannelsResponse`: visible team channels (respecting `restricted` membership) and the caller's own, by name |
 | `POST /api/v1/channels` | 201 `ChannelResponse`; makes a team channel (optional `restricted: true` adds creator as initial member); 409 `conflict` if taken; names that start with `own` are refused with 400 |
