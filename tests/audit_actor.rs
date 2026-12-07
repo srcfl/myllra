@@ -126,11 +126,16 @@ async fn a_lease_that_runs_out_is_the_servers_doing() {
         .await
         .expect(201)
         .json();
-    sqlx::query("update leases set expires_at = now() - interval '1 second' where id = $1")
-        .bind(took.lease.id)
-        .execute(&srv.pool)
-        .await
-        .unwrap();
+    sqlx::query(
+        "update leases set taken_at = now() - interval '2 hours',
+                renewed_at = now() - interval '2 hours',
+                expires_at = now() - interval '1 second'
+          where id = $1",
+    )
+    .bind(took.lease.id)
+    .execute(&srv.pool)
+    .await
+    .unwrap();
     // Taking the same resource again sweeps the lease that ran out.
     let bob = srv.person_with_agent("bob", "bob-a").await;
     bob.post("leases", json!({ "resource": "bench:zap-7" }))
