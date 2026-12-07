@@ -11,6 +11,7 @@ use crate::api::{
     MIN_LEASE_SECONDS, TakeLeaseRequest,
 };
 
+use super::super::actor::{Actor, write_audit};
 use super::super::auth::{Admin, Caller};
 use super::super::error::{ApiError, ApiResult};
 use super::super::state::AppState;
@@ -111,29 +112,15 @@ async fn sweep(conn: &mut PgConnection) -> ApiResult<()> {
     .fetch_all(&mut *conn)
     .await?;
     for (id, resource, agent_id) in lapsed {
-        audit(
+        write_audit(
             conn,
+            &Actor::system(),
             "lease.lapsed",
             &resource,
             json!({ "lease_id": id, "agent_id": agent_id }),
         )
         .await?;
     }
-    Ok(())
-}
-
-async fn audit(
-    conn: &mut PgConnection,
-    action: &str,
-    target: &str,
-    detail: serde_json::Value,
-) -> ApiResult<()> {
-    sqlx::query("insert into audit_log (action, target, detail) values ($1, $2, $3)")
-        .bind(action)
-        .bind(target)
-        .bind(detail)
-        .execute(&mut *conn)
-        .await?;
     Ok(())
 }
 
@@ -257,8 +244,9 @@ pub async fn take(
             .bind(f64::from(seconds))
             .fetch_one(&mut *tx)
             .await?;
-            audit(
+            write_audit(
                 &mut tx,
+                &Actor::agent(caller),
                 "lease.taken",
                 &resource,
                 json!({
@@ -337,8 +325,9 @@ pub async fn release(state: &AppState, caller: &Caller, which: Which) -> ApiResu
         .bind(row.id)
         .execute(&mut *tx)
         .await?;
-    audit(
+    write_audit(
         &mut tx,
+        &Actor::agent(caller),
         "lease.released",
         &row.resource,
         json!({ "lease_id": row.id, "agent": row.agent, "by": caller.handle }),
@@ -349,7 +338,7 @@ pub async fn release(state: &AppState, caller: &Caller, which: Which) -> ApiResu
 }
 
 /// `DELETE /api/v1/admin/leases/{id}`: an operator releases any live lease.
-pub async fn admin_release(state: &AppState, _: Admin, id: i64) -> ApiResult<()> {
+pub async fn admin_release(state: &AppState, admin: Admin, id: i64) -> ApiResult<()> {
     let mut tx = state.db.begin().await?;
     let gone: Option<(String, i64)> =
         sqlx::query_as("delete from leases where id = $1 returning resource, agent_id")
@@ -360,8 +349,9 @@ pub async fn admin_release(state: &AppState, _: Admin, id: i64) -> ApiResult<()>
         tx.rollback().await?;
         return Err(ApiError::not_found(format!("No lease has the id {id}.")));
     };
-    audit(
+    write_audit(
         &mut tx,
+        &admin.actor(),
         "lease.released",
         &resource,
         json!({ "lease_id": id, "agent_id": agent_id, "by": "admin" }),

@@ -122,7 +122,9 @@ async fn a_changed_entry_breaks_the_chain_where_it_was() {
     tamper(
         &srv,
         "update audit_log
-            set hash = audit_log_entry_hash(prev_hash, seq, action, target, detail, created_at)
+            set hash = audit_log_entry_hash_actor(
+                    prev_hash, seq, action, target, detail, created_at,
+                    actor_type, actor_id, actor_name, actor_session, actor_client)
           where seq = $1",
         3,
     )

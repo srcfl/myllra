@@ -9,12 +9,13 @@ use sqlx::PgConnection;
 
 use crate::api::{
     AdminSession, AdminSessionsQuery, AdminSessionsResponse, AgentInfo, AgentResponse, AuditBreak,
-    AuditBreakReason, AuditChainLink, AuditEntry, AuditResponse, AuditVerifyResponse,
+    AuditBreakReason, AuditChainLink, AuditEntry, AuditQuery, AuditResponse, AuditVerifyResponse,
     CreateAgentRequest, CreateKeyRequest, CreatePersonRequest, KeyInfo, KeyResponse, KeysResponse,
     MergePersonRequest, MergePersonResponse, PersonInfo, PersonResponse, SetDefaultAgentRequest,
     SetScopesRequest, Who,
 };
 
+use super::super::actor::{self, write_audit};
 use super::super::auth::{self, Admin};
 use super::super::diagnostics;
 use super::super::error::{ApiError, ApiResult, is_unique_violation};
@@ -27,21 +28,6 @@ use super::{messages, people};
 
 /// Held while a handle is checked and taken, so persons and agents share one namespace.
 const HANDLES_LOCK: i64 = 7_586_002;
-
-async fn write_audit(
-    conn: &mut PgConnection,
-    action: &str,
-    target: &str,
-    detail: serde_json::Value,
-) -> ApiResult<()> {
-    sqlx::query("insert into audit_log (action, target, detail) values ($1, $2, $3)")
-        .bind(action)
-        .bind(target)
-        .bind(detail)
-        .execute(&mut *conn)
-        .await?;
-    Ok(())
-}
 
 /// `GET /api/v1/admin/persons`.
 pub async fn persons(state: &AppState, _: Admin) -> ApiResult<Who> {
@@ -72,7 +58,7 @@ async fn claim_handle(conn: &mut PgConnection, handle: &str) -> ApiResult<()> {
 /// `POST /api/v1/admin/persons`: the person and their own channel, together.
 pub async fn create_person(
     state: &AppState,
-    _: Admin,
+    admin: Admin,
     req: CreatePersonRequest,
 ) -> ApiResult<PersonResponse> {
     rules::handle(&req.handle, "person's handle")?;
@@ -122,6 +108,7 @@ pub async fn create_person(
         .await?;
     write_audit(
         &mut tx,
+        &admin.actor(),
         "person.create",
         &req.handle,
         json!({ "name": req.name, "partner_org": req.partner_org }),
@@ -142,7 +129,7 @@ pub async fn create_person(
 /// `POST /api/v1/admin/agents`.
 pub async fn create_agent(
     state: &AppState,
-    _: Admin,
+    admin: Admin,
     req: CreateAgentRequest,
 ) -> ApiResult<AgentResponse> {
     rules::handle(&req.handle, "agent's handle")?;
@@ -221,6 +208,7 @@ pub async fn create_agent(
     }
     write_audit(
         &mut tx,
+        &admin.actor(),
         "agent.create",
         &req.handle,
         json!({
@@ -252,7 +240,7 @@ pub async fn create_agent(
 
 /// `DELETE /api/v1/admin/agents/{handle}`: marks the agent removed, revokes its keys, and drops
 /// its claims that are not done, so another agent can take those asks at once.
-pub async fn remove_agent(state: &AppState, _: Admin, handle: &str) -> ApiResult<()> {
+pub async fn remove_agent(state: &AppState, admin: Admin, handle: &str) -> ApiResult<()> {
     rules::no_nul(handle, "The handle")?;
     let mut tx = state.db.begin().await?;
     let removed: Option<(i64, i64)> = sqlx::query_as(
@@ -289,7 +277,7 @@ pub async fn remove_agent(state: &AppState, _: Admin, handle: &str) -> ApiResult
         .bind(agent_id)
         .execute(&mut *tx)
         .await?;
-    write_audit(&mut tx, "agent.remove", handle, json!({})).await?;
+    write_audit(&mut tx, &admin.actor(), "agent.remove", handle, json!({})).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -297,7 +285,7 @@ pub async fn remove_agent(state: &AppState, _: Admin, handle: &str) -> ApiResult
 /// `PUT /api/v1/admin/persons/{handle}/default-agent`: selects a person's default fallback bot.
 pub async fn set_default_agent(
     state: &AppState,
-    _: Admin,
+    admin: Admin,
     person_handle: &str,
     req: SetDefaultAgentRequest,
 ) -> ApiResult<PersonResponse> {
@@ -334,6 +322,7 @@ pub async fn set_default_agent(
         .await?;
     write_audit(
         &mut tx,
+        &admin.actor(),
         "person.set_default_agent",
         person_handle,
         json!({ "default_agent": req.agent }),
@@ -348,7 +337,7 @@ pub async fn set_default_agent(
 /// `POST /api/v1/admin/persons/{handle}/merge`: merges `from_handle` into `req.into`.
 pub async fn merge_person(
     state: &AppState,
-    _: Admin,
+    admin: Admin,
     from_handle: &str,
     req: MergePersonRequest,
 ) -> ApiResult<MergePersonResponse> {
@@ -520,6 +509,7 @@ pub async fn merge_person(
 
     write_audit(
         &mut tx,
+        &admin.actor(),
         "person.merge",
         &req.into,
         json!({
@@ -591,7 +581,7 @@ pub async fn list_keys(state: &AppState, _: Admin, handle: &str) -> ApiResult<Ke
 /// `POST /api/v1/admin/agents/{handle}/keys`: the answer holds the key, this one time.
 pub async fn create_key(
     state: &AppState,
-    _: Admin,
+    admin: Admin,
     handle: &str,
     req: CreateKeyRequest,
 ) -> ApiResult<KeyResponse> {
@@ -658,7 +648,7 @@ pub async fn create_key(
     .fetch_one(&mut *tx)
     .await?;
     write_audit(
-        &mut tx,
+        &mut tx, &admin.actor(),
         "key.create",
         handle,
         json!({ "key_id": row.id, "prefix": row.prefix, "label": label, "expires_at": effective_expires_at }),
@@ -672,7 +662,7 @@ pub async fn create_key(
 }
 
 /// `DELETE /api/v1/admin/keys/{id}`. Revoking a revoked key again is fine.
-pub async fn revoke_key(state: &AppState, _: Admin, id: i64) -> ApiResult<()> {
+pub async fn revoke_key(state: &AppState, admin: Admin, id: i64) -> ApiResult<()> {
     let mut tx = state.db.begin().await?;
     let done =
         sqlx::query("update agent_keys set revoked_at = coalesce(revoked_at, now()) where id = $1")
@@ -682,14 +672,21 @@ pub async fn revoke_key(state: &AppState, _: Admin, id: i64) -> ApiResult<()> {
     if done.rows_affected() == 0 {
         return Err(ApiError::not_found(format!("No key has the id {id}.")));
     }
-    write_audit(&mut tx, "key.revoke", &id.to_string(), json!({})).await?;
+    write_audit(
+        &mut tx,
+        &admin.actor(),
+        "key.revoke",
+        &id.to_string(),
+        json!({}),
+    )
+    .await?;
     tx.commit().await?;
     Ok(())
 }
 
 /// `POST /api/v1/admin/messages/{id}/redact`: empties the text for good; the row stays.
 /// Redacting twice is fine.
-pub async fn redact(state: &AppState, _: Admin, id: i64) -> ApiResult<()> {
+pub async fn redact(state: &AppState, admin: Admin, id: i64) -> ApiResult<()> {
     let redacted: Option<bool> =
         sqlx::query_scalar("select redacted_at is not null from messages where id = $1")
             .bind(id)
@@ -707,7 +704,14 @@ pub async fn redact(state: &AppState, _: Admin, id: i64) -> ApiResult<()> {
             .bind(id)
             .execute(&mut *tx)
             .await?;
-            write_audit(&mut tx, "message.redact", &id.to_string(), json!({})).await?;
+            write_audit(
+                &mut tx,
+                &admin.actor(),
+                "message.redact",
+                &id.to_string(),
+                json!({}),
+            )
+            .await?;
             tx.commit().await?;
             Ok(())
         }
@@ -717,7 +721,7 @@ pub async fn redact(state: &AppState, _: Admin, id: i64) -> ApiResult<()> {
 /// `PUT /api/v1/admin/agents/{handle}/scopes`.
 pub async fn set_agent_scopes(
     state: &AppState,
-    _: Admin,
+    admin: Admin,
     handle: &str,
     req: SetScopesRequest,
 ) -> ApiResult<()> {
@@ -746,6 +750,7 @@ pub async fn set_agent_scopes(
         .await?;
     write_audit(
         &mut tx,
+        &admin.actor(),
         "agent.scopes",
         handle,
         json!({ "scopes": req.scopes }),
@@ -758,7 +763,7 @@ pub async fn set_agent_scopes(
 /// `PUT` (`add = true`) or `DELETE` (`add = false`) `/api/v1/admin/channels/{channel}/members/{agent}`.
 pub async fn set_channel_member(
     state: &AppState,
-    _: Admin,
+    admin: Admin,
     channel: &str,
     agent: &str,
     add: bool,
@@ -812,6 +817,7 @@ pub async fn set_channel_member(
         .await?;
         write_audit(
             &mut tx,
+            &admin.actor(),
             "channel.member.add",
             channel,
             json!({ "agent": agent }),
@@ -825,6 +831,7 @@ pub async fn set_channel_member(
             .await?;
         write_audit(
             &mut tx,
+            &admin.actor(),
             "channel.member.remove",
             channel,
             json!({ "agent": agent }),
@@ -844,16 +851,35 @@ struct AuditRow {
     created_at: DateTime<Utc>,
     seq: i64,
     hash: String,
+    actor_type: Option<String>,
+    actor_id: Option<String>,
+    actor_name: Option<String>,
+    actor_session: Option<String>,
+    actor_client: Option<String>,
 }
 
-/// `GET /api/v1/admin/audit`: the newest 100 audit log entries, newest first.
-pub async fn audit(state: &AppState, _: Admin) -> ApiResult<AuditResponse> {
+/// `GET /api/v1/admin/audit`: the newest 100 audit log entries, newest first. With `actor`, the
+/// newest 100 that actor did.
+pub async fn audit(state: &AppState, _: Admin, query: AuditQuery) -> ApiResult<AuditResponse> {
+    let actor = match query.actor.as_deref().map(str::trim) {
+        Some("") | None => None,
+        Some(actor) => {
+            rules::no_nul(actor, "actor")?;
+            Some(actor.to_owned())
+        }
+    };
     let rows: Vec<AuditRow> = sqlx::query_as(
-        "select id, action, target, detail, created_at, seq, hash
+        "select id, action, target, detail, created_at, seq, hash,
+                actor_type, actor_id, actor_name, actor_session, actor_client
            from audit_log
+          where $1::text is null
+             or lower(actor_id) = lower($1)
+             or lower(actor_name) = lower($1)
+             or coalesce(actor_type, 'unknown') = lower($1)
           order by seq desc
           limit 100",
     )
+    .bind(actor)
     .fetch_all(&state.db)
     .await?;
     Ok(AuditResponse {
@@ -867,6 +893,11 @@ pub async fn audit(state: &AppState, _: Admin) -> ApiResult<AuditResponse> {
                 created_at: r.created_at,
                 seq: r.seq,
                 hash: r.hash,
+                actor_type: r.actor_type.unwrap_or_else(|| actor::UNKNOWN.to_owned()),
+                actor_id: r.actor_id,
+                actor_name: r.actor_name,
+                actor_session: r.actor_session,
+                actor_client: r.actor_client,
             })
             .collect(),
     })
@@ -884,14 +915,16 @@ struct AuditVerifyRow {
 }
 
 /// `GET /api/v1/admin/audit/verify`: walks the audit log's hash chain in the database, which
-/// computes each hash the same way its trigger did (migration 0013), and names the first entry
+/// computes each hash the same way its trigger did (migrations 0013 and 0016), and names the first entry
 /// where the chain breaks.
 pub async fn audit_verify(state: &AppState, _: Admin) -> ApiResult<AuditVerifyResponse> {
     let row: AuditVerifyRow = sqlx::query_as(
         "with walk as (
              select id, seq, hash,
-                    hash = audit_log_entry_hash(prev_hash, seq, action, target, detail,
-                                                created_at) as holds,
+                    hash = audit_log_entry_hash_actor(
+                               prev_hash, seq, action, target, detail, created_at,
+                               actor_type, actor_id, actor_name, actor_session,
+                               actor_client) as holds,
                     prev_hash = coalesce(lag(hash) over w, repeat('0', 64)) as linked,
                     seq = coalesce(lag(seq) over w, 0) + 1 as in_place
                from audit_log

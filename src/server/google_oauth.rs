@@ -22,6 +22,7 @@ use sqlx::{PgConnection, PgPool};
 use subtle::ConstantTimeEq;
 use tokio::sync::Mutex;
 
+use super::actor::{Actor, write_audit};
 use super::auth;
 use super::error::{ApiError, ApiResult, is_unique_violation};
 use super::mentions::is_handle;
@@ -1388,6 +1389,7 @@ pub async fn portal_create_agent(
     .await?;
     write_audit(
         &mut tx,
+        &Actor::person(&session.person_handle, &session.person_name),
         "agent.portal_create",
         &handle,
         json!({
@@ -1457,6 +1459,7 @@ pub async fn portal_create_key(
     .await?;
     write_audit(
         &mut tx,
+        &Actor::person(&session.person_handle, &session.person_name),
         "key.portal_create",
         handle,
         json!({
@@ -1534,6 +1537,7 @@ pub async fn portal_remove_agent(
         .await?;
     write_audit(
         &mut tx,
+        &Actor::person(&session.person_handle, &session.person_name),
         "agent.portal_remove",
         handle,
         json!({ "owner": session.person_handle }),
@@ -1578,6 +1582,7 @@ pub async fn portal_update_description(
     })?;
     write_audit(
         &mut tx,
+        &Actor::person(&session.person_handle, &session.person_name),
         "agent.portal_update_description",
         handle,
         json!({ "owner": session.person_handle, "description": description }),
@@ -1618,6 +1623,7 @@ pub async fn portal_set_default_agent(
         .await?;
     write_audit(
         &mut tx,
+        &Actor::person(&session.person_handle, &session.person_name),
         "person.portal_set_default_agent",
         &session.person_handle,
         json!({ "default_agent": handle }),
@@ -1669,6 +1675,7 @@ async fn provision_person_and_agent(
                     .await?;
                 write_audit(
                     &mut tx,
+                    &signer(&p.handle, identity),
                     "person.claim_email",
                     &p.handle,
                     json!({
@@ -1739,6 +1746,7 @@ async fn provision_person_and_agent(
                 .await?;
             write_audit(
                 &mut tx,
+                &signer(&handle, identity),
                 "person.auto_provision",
                 &handle,
                 json!({
@@ -1756,6 +1764,7 @@ async fn provision_person_and_agent(
         Some(
             resolve_or_provision_mcp_agent(
                 &mut tx,
+                &signer(&person_handle, identity),
                 person_id,
                 &person_handle,
                 broker.cfg.auto_provision,
@@ -1770,8 +1779,21 @@ async fn provision_person_and_agent(
     Ok((person_id, agent_id))
 }
 
+/// The person who signed in with Google, as the audit log names them: their handle, and the name
+/// Google gave (else the handle).
+fn signer(handle: &str, identity: &VerifiedGoogleId) -> Actor {
+    let name = identity
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(handle);
+    Actor::person(handle, name)
+}
+
 async fn resolve_or_provision_mcp_agent(
     tx: &mut PgConnection,
+    actor: &Actor,
     person_id: i64,
     person_handle: &str,
     auto_provision: bool,
@@ -1822,6 +1844,7 @@ async fn resolve_or_provision_mcp_agent(
             .await?;
             write_audit(
                 tx,
+                actor,
                 "agent.auto_provision",
                 &default_handle,
                 json!({
@@ -2251,21 +2274,6 @@ fn append_error_redirect(
         }
     }
     Ok(url.to_string())
-}
-
-async fn write_audit(
-    conn: &mut PgConnection,
-    action: &str,
-    target: &str,
-    detail: Value,
-) -> Result<(), sqlx::Error> {
-    sqlx::query("insert into audit_log (action, target, detail) values ($1, $2, $3)")
-        .bind(action)
-        .bind(target)
-        .bind(detail)
-        .execute(&mut *conn)
-        .await?;
-    Ok(())
 }
 
 // ---- Session cookie, CSRF, and HTML rendering -----------------------------------------------

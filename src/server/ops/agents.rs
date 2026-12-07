@@ -11,6 +11,7 @@ use crate::api::{
     CreatedOwnedAgentResponse, KeyInfo, KeyResponse, KeysResponse, UpdateAgentProfileRequest,
 };
 
+use super::super::actor::{Actor, write_audit};
 use super::super::auth::{self, Caller};
 use super::super::error::{ApiError, ApiResult, is_unique_violation};
 use super::super::rules::{
@@ -23,21 +24,6 @@ use super::{messages, people};
 /// Same lock as admin, the portal and OAuth provisioning (`7_586_002`): persons and agents share
 /// one namespace of handles.
 const HANDLES_LOCK: i64 = 7_586_002;
-
-async fn write_audit(
-    conn: &mut PgConnection,
-    action: &str,
-    target: &str,
-    detail: serde_json::Value,
-) -> ApiResult<()> {
-    sqlx::query("insert into audit_log (action, target, detail) values ($1, $2, $3)")
-        .bind(action)
-        .bind(target)
-        .bind(detail)
-        .execute(&mut *conn)
-        .await?;
-    Ok(())
-}
 
 /// The caller may manage its person's agents when it is that person's default, or when its
 /// effective scopes include `agents`. `agents` is not a default scope.
@@ -262,6 +248,7 @@ pub async fn create(
     .await?;
     write_audit(
         &mut tx,
+        &Actor::agent(caller),
         "agent.delegate_create",
         &req.handle,
         json!({
@@ -309,6 +296,7 @@ pub async fn update_description(
         .await?;
     write_audit(
         &mut tx,
+        &Actor::agent(caller),
         "agent.delegate_description",
         handle,
         json!({
@@ -425,6 +413,7 @@ pub async fn create_key(
     .await?;
     write_audit(
         &mut tx,
+        &Actor::agent(caller),
         "key.delegate_create",
         handle,
         json!({
@@ -474,6 +463,7 @@ pub async fn revoke_key(state: &AppState, caller: &Caller, handle: &str, id: i64
     }
     write_audit(
         &mut tx,
+        &Actor::agent(caller),
         "key.delegate_revoke",
         handle,
         json!({

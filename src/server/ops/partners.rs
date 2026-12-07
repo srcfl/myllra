@@ -13,6 +13,7 @@ use crate::api::{
     UpdatePartnerSideRequest,
 };
 
+use super::super::actor::{Actor, write_audit};
 use super::super::auth::{Admin, Caller};
 use super::super::error::{ApiError, ApiResult, is_unique_violation};
 use super::super::gate;
@@ -23,21 +24,6 @@ use super::chain;
 use super::messages::{check_reply_target, refuse_secrets};
 use super::render;
 use super::write::{self, NewAuthor, NewMessage};
-
-async fn write_audit(
-    conn: &mut PgConnection,
-    action: &str,
-    target: &str,
-    detail: serde_json::Value,
-) -> ApiResult<()> {
-    sqlx::query("insert into audit_log (action, target, detail) values ($1, $2, $3)")
-        .bind(action)
-        .bind(target)
-        .bind(detail)
-        .execute(&mut *conn)
-        .await?;
-    Ok(())
-}
 
 #[derive(sqlx::FromRow)]
 struct PartnerRow {
@@ -232,7 +218,7 @@ async fn gate_row_by_id(conn: &mut PgConnection, id: i64) -> ApiResult<Option<Ga
 /// `POST /api/v1/admin/partners`: creates a partner org and its `partner:<org>` shared channel.
 pub async fn admin_create(
     state: &AppState,
-    _: Admin,
+    admin: Admin,
     req: CreatePartnerRequest,
 ) -> ApiResult<PartnerResponse> {
     rules::handle(&req.org, "partner org slug")?;
@@ -307,6 +293,7 @@ pub async fn admin_create(
 
     write_audit(
         &mut tx,
+        &admin.actor(),
         "partner.create",
         &channel_name,
         json!({
@@ -349,7 +336,7 @@ pub async fn admin_list(state: &AppState, _: Admin) -> ApiResult<PartnersRespons
 /// `PUT /api/v1/admin/partners/{org}/allowlist`: updates the per-partner Layer 1 allowlist.
 pub async fn admin_update_allowlist(
     state: &AppState,
-    _: Admin,
+    admin: Admin,
     org: &str,
     allowlist: PartnerAllowlist,
 ) -> ApiResult<PartnerResponse> {
@@ -366,6 +353,7 @@ pub async fn admin_update_allowlist(
         .await?;
     write_audit(
         &mut tx,
+        &admin.actor(),
         "partner.allowlist_updated",
         &format!("{PARTNER_CHANNEL_PREFIX}{org}"),
         json!({ "org": org, "allowlist": allowlist }),
@@ -382,7 +370,7 @@ pub async fn admin_update_allowlist(
 /// `PUT /api/v1/admin/partners/{org}/local`: admin enables/disables the local (host) side.
 pub async fn admin_set_local_enabled(
     state: &AppState,
-    _: Admin,
+    admin: Admin,
     org: &str,
     req: UpdatePartnerSideRequest,
 ) -> ApiResult<PartnerResponse> {
@@ -397,6 +385,7 @@ pub async fn admin_set_local_enabled(
         .await?;
     write_audit(
         &mut tx,
+        &admin.actor(),
         "partner.side_updated",
         &format!("{PARTNER_CHANNEL_PREFIX}{org}"),
         json!({ "org": org, "side": "local", "enabled": req.enabled, "actor": "admin" }),
@@ -508,6 +497,7 @@ pub async fn set_own_side(
 
     write_audit(
         &mut tx,
+        &Actor::agent(caller),
         "partner.side_updated",
         &format!("{PARTNER_CHANNEL_PREFIX}{org}"),
         json!({
@@ -572,6 +562,7 @@ pub async fn post_message(
         let mut tx = state.db.begin().await?;
         write_audit(
             &mut tx,
+            &Actor::agent(caller),
             "partner.post_rejected_disabled",
             &ch.name,
             json!({
@@ -658,6 +649,7 @@ async fn post_inbound(
         (Some(id), _) => {
             write_audit(
                 &mut tx,
+                &Actor::agent(caller),
                 "partner.inbound_message",
                 &ch.name,
                 json!({
@@ -790,6 +782,7 @@ async fn post_outbound(
             .await?;
             write_audit(
                 &mut tx,
+                &Actor::agent(caller),
                 "gate.blocked",
                 &ch.name,
                 json!({
@@ -859,6 +852,7 @@ async fn post_outbound(
             .await?;
             write_audit(
                 &mut tx,
+                &Actor::agent(caller),
                 "gate.auto_released",
                 &ch.name,
                 json!({
@@ -923,6 +917,7 @@ async fn post_outbound(
             .await?;
             write_audit(
                 &mut tx,
+                &Actor::agent(caller),
                 "gate.pending",
                 &ch.name,
                 json!({
@@ -1007,6 +1002,7 @@ pub async fn check_partner_done_reply(
             let mut tx = state.db.begin().await?;
             write_audit(
                 &mut tx,
+                &Actor::agent(caller),
                 "gate.blocked",
                 &channel_name,
                 json!({
@@ -1134,6 +1130,7 @@ pub async fn release_item(
         &state.db,
         tx,
         locked,
+        &Actor::agent(caller),
         Some((caller.agent_id, &caller.handle, &caller.owner_handle)),
         note,
     )
@@ -1159,6 +1156,7 @@ pub async fn mask_item(
         &state.db,
         tx,
         locked,
+        &Actor::agent(caller),
         req.text,
         Some((caller.agent_id, &caller.handle, &caller.owner_handle)),
         note,
@@ -1184,6 +1182,7 @@ pub async fn stop_item(
     finish_stop(
         tx,
         locked,
+        &Actor::agent(caller),
         Some((caller.agent_id, &caller.handle, &caller.owner_handle)),
         note,
     )
@@ -1239,7 +1238,7 @@ pub async fn admin_list_queue(
 /// `POST /api/v1/admin/gate/queue/{id}/release`: break-glass admin release.
 pub async fn admin_release_item(
     state: &AppState,
-    _: Admin,
+    admin: Admin,
     gate_id: i64,
     req: GateReleaseRequest,
 ) -> ApiResult<GateActionResponse> {
@@ -1249,13 +1248,13 @@ pub async fn admin_release_item(
 
     let mut tx = state.db.begin().await?;
     let locked = lock_pending_for_admin(&mut tx, gate_id).await?;
-    finish_release(&state.db, tx, locked, None, note).await
+    finish_release(&state.db, tx, locked, &admin.actor(), None, note).await
 }
 
 /// `POST /api/v1/admin/gate/queue/{id}/mask`: break-glass admin mask-and-release.
 pub async fn admin_mask_item(
     state: &AppState,
-    _: Admin,
+    admin: Admin,
     gate_id: i64,
     req: GateMaskRequest,
 ) -> ApiResult<GateActionResponse> {
@@ -1265,13 +1264,13 @@ pub async fn admin_mask_item(
 
     let mut tx = state.db.begin().await?;
     let locked = lock_pending_for_admin(&mut tx, gate_id).await?;
-    finish_mask(&state.db, tx, locked, req.text, None, note).await
+    finish_mask(&state.db, tx, locked, &admin.actor(), req.text, None, note).await
 }
 
 /// `POST /api/v1/admin/gate/queue/{id}/stop`: break-glass admin stop.
 pub async fn admin_stop_item(
     state: &AppState,
-    _: Admin,
+    admin: Admin,
     gate_id: i64,
     req: GateStopRequest,
 ) -> ApiResult<GateActionResponse> {
@@ -1281,13 +1280,14 @@ pub async fn admin_stop_item(
 
     let mut tx = state.db.begin().await?;
     let locked = lock_pending_for_admin(&mut tx, gate_id).await?;
-    finish_stop(tx, locked, None, note).await
+    finish_stop(tx, locked, &admin.actor(), None, note).await
 }
 
 async fn finish_release(
     pool: &sqlx::PgPool,
     mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
     locked: GateRow,
+    actor: &Actor,
     decider: Option<(i64, &str, &str)>,
     note: String,
 ) -> ApiResult<GateActionResponse> {
@@ -1342,6 +1342,7 @@ async fn finish_release(
     };
     write_audit(
         &mut tx,
+        actor,
         "gate.released",
         &locked.channel,
         json!({
@@ -1374,6 +1375,7 @@ async fn finish_mask(
     pool: &sqlx::PgPool,
     mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
     locked: GateRow,
+    actor: &Actor,
     override_text: Option<String>,
     decider: Option<(i64, &str, &str)>,
     note: String,
@@ -1445,6 +1447,7 @@ async fn finish_mask(
     };
     write_audit(
         &mut tx,
+        actor,
         "gate.masked",
         &locked.channel,
         json!({
@@ -1477,6 +1480,7 @@ async fn finish_mask(
 async fn finish_stop(
     mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
     locked: GateRow,
+    actor: &Actor,
     decider: Option<(i64, &str, &str)>,
     note: String,
 ) -> ApiResult<GateActionResponse> {
@@ -1501,6 +1505,7 @@ async fn finish_stop(
     };
     write_audit(
         &mut tx,
+        actor,
         "gate.stopped",
         &locked.channel,
         json!({

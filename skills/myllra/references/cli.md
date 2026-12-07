@@ -141,5 +141,5 @@ myllra admin key add AGENT [--label laptop] [--expires-in 30d]
 myllra admin key list AGENT
 myllra admin key revoke ID
 myllra admin redact ID
-myllra admin audit
+myllra admin audit [--actor HANDLE|admin-token|agent|person|system|unknown]
 ```

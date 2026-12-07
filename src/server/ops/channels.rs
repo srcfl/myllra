@@ -7,6 +7,7 @@ use crate::api::{
     UpdateChannelRequest,
 };
 
+use super::super::actor::{Actor, write_audit};
 use super::super::auth::Caller;
 use super::super::error::{ApiError, ApiResult, is_unique_violation};
 use super::super::rules;
@@ -168,16 +169,18 @@ pub async fn update_topic(
     .bind(caller.agent_id)
     .fetch_one(&mut *tx)
     .await?;
-    sqlx::query("insert into audit_log (action, target, detail) values ($1, $2, $3)")
-        .bind("channel.topic_updated")
-        .bind(&row.name)
-        .bind(serde_json::json!({
+    write_audit(
+        &mut tx,
+        &Actor::agent(caller),
+        "channel.topic_updated",
+        &row.name,
+        serde_json::json!({
             "agent": caller.handle,
             "owner": caller.owner_handle,
             "topic": &req.topic,
-        }))
-        .execute(&mut *tx)
-        .await?;
+        }),
+    )
+    .await?;
     tx.commit().await?;
 
     Ok(ChannelResponse {
