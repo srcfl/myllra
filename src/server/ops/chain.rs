@@ -40,7 +40,7 @@ pub async fn for_new_ask(db: &PgPool, caller: &Caller, mentions: &Mentions) -> A
            from claims c
            join messages m on m.id = c.message_id
           where c.agent_id = $1 and c.session = $2
-            and c.done_at is null and c.expires_at > now()
+            and c.done_at is null and c.answered_at is null and c.expires_at > now()
             and m.ask and m.redacted_at is null
           order by c.claimed_at desc, c.message_id desc
           limit 1",

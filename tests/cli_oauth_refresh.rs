@@ -31,6 +31,7 @@ fn me_value() -> Me {
             default_agent: None,
             partner_org: None,
             agents: vec![],
+            awaiting_asks: 0,
         },
         session: SESSION.into(),
         own_channel: "own-fredrik".into(),

@@ -9,8 +9,8 @@ use chrono::{DateTime, Utc};
 
 use crate::api::{
     AdminSessionsResponse, AgentInfo, AuditResponse, Author, ChannelInfo, ChannelKind, Claim,
-    ClaimState, HookInfo, KeyInfo, Lease, Me, Message, PersonInfo, Skill, SkillsResponse,
-    WebhookInfo,
+    ClaimState, HookInfo, KeyInfo, Lease, Me, Message, PersonAgents, PersonInfo, Skill,
+    SkillsResponse, WebhookInfo,
 };
 
 /// A time in UTC as `YYYY-MM-DD HH:MMZ`.
@@ -128,6 +128,10 @@ pub fn ask_state(claim: Option<&Claim>) -> String {
                 Some(id) => format!("done in {id}"),
                 None => "done".to_owned(),
             },
+            ClaimState::AwaitingPerson => match claim.answer_id {
+                Some(id) => format!("answered in {id} by {}", clean_line(&claim.agent)),
+                None => format!("answered by {}", clean_line(&claim.agent)),
+            },
             ClaimState::Unknown => "in a state this myllra does not know".to_owned(),
         },
     }
@@ -228,6 +232,22 @@ pub fn audit_verify(r: &crate::api::AuditVerifyResponse) -> String {
     out
 }
 
+/// For an ask that names a person: whom it waits for, or who acked it.
+pub fn person_state(m: &Message) -> Option<String> {
+    if let Some(person) = &m.acked_by {
+        return Some(format!("acked by @{}", clean_line(person)));
+    }
+    if m.awaiting_person.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = m
+        .awaiting_person
+        .iter()
+        .map(|p| format!("@{}", clean_line(p)))
+        .collect();
+    Some(format!("awaiting {}", names.join(" or ")))
+}
+
 /// `#alarms 413 tobias-claude (tobias) macbook/infra 2026-12-03 10:06Z reply to 412`
 pub fn head(m: &Message) -> String {
     let author = match &m.author {
@@ -274,6 +294,7 @@ pub fn head(m: &Message) -> String {
     // A redacted ask can no longer be claimed or done, so its state would mislead.
     if m.ask && !m.redacted {
         tail.push(format!("ask, {}", ask_state(m.claim.as_ref())));
+        tail.extend(person_state(m));
     }
     if let Some(parent) = m.parent_ask {
         tail.push(format!("hop {} after {parent}", m.hop));
@@ -511,6 +532,38 @@ pub fn persons(list: &[PersonInfo]) -> String {
                     out.push_str(&format!("      can: {}\n", skill_text(skill)));
                 }
             }
+        }
+    }
+    out
+}
+
+/// `myllra who PERSON`: one person's agents, to pick one to write to.
+pub fn person_agents(p: &PersonAgents) -> String {
+    let mut out = format!("{} ({})", clean_line(&p.person), clean_line(&p.name));
+    match &p.default_agent {
+        Some(d) => out.push_str(&format!(", default agent {}\n", clean_line(d))),
+        None => out.push_str(", no default agent: @person reaches all of them\n"),
+    }
+    if p.agents.is_empty() {
+        out.push_str("  no agents: nothing reaches this person\n");
+    }
+    for a in &p.agents {
+        let mut line = format!("  {}", clean_line(&a.handle));
+        if !a.kind.is_empty() {
+            line.push_str(&format!(" {}", clean_line(&a.kind)));
+        }
+        if a.is_default {
+            line.push_str(", default");
+        }
+        let description = clean_line(&a.description);
+        if !description.trim().is_empty() {
+            line.push_str(&format!(": {description}"));
+        }
+        out.push_str(&line);
+        out.push('\n');
+        if !a.skills.is_empty() {
+            let skills: Vec<String> = a.skills.iter().map(|s| clean_line(s)).collect();
+            out.push_str(&format!("    can: {}\n", skills.join(", ")));
         }
     }
     out
@@ -776,6 +829,9 @@ pub(crate) mod tests {
             gate_id: None,
             parent_ask: None,
             hop: 0,
+            awaiting_person: Vec::new(),
+            acked_by: None,
+            relayed_from: None,
         }
     }
 
@@ -804,6 +860,8 @@ pub(crate) mod tests {
             expires_at: at(10, 35),
             done_at: (state == ClaimState::Done).then(|| at(10, 7)),
             outcome_id: (state == ClaimState::Done).then_some(413),
+            answered_at: None,
+            answer_id: None,
         }
     }
 
@@ -845,6 +903,33 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_ask_to_a_person_says_whom_it_waits_for_and_who_acked_it() {
+        let mut m = hook_ask(412, None);
+        m.awaiting_person = vec!["fredrik".into()];
+        assert!(
+            head(&m).ends_with("ask, open, awaiting @fredrik"),
+            "{}",
+            head(&m)
+        );
+        let mut answered = claim(ClaimState::AwaitingPerson);
+        answered.answer_id = Some(415);
+        m.claim = Some(answered);
+        assert!(
+            head(&m).ends_with("ask, answered in 415 by fredrik-claude, awaiting @fredrik"),
+            "{}",
+            head(&m)
+        );
+        m.awaiting_person.clear();
+        m.acked_by = Some("fredrik".into());
+        m.claim = Some(claim(ClaimState::Done));
+        assert!(
+            head(&m).ends_with("ask, done in 413, acked by @fredrik"),
+            "{}",
+            head(&m)
+        );
+    }
+
+    #[test]
     fn a_reply_that_is_also_an_ask() {
         let mut m = hook_ask(5, None);
         m.reply_to = Some(4);
@@ -876,6 +961,7 @@ pub(crate) mod tests {
             default_agent: None,
             partner_org: None,
             agents: vec![agent.clone()],
+            awaiting_asks: 0,
         };
         assert!(persons(std::slice::from_ref(&person)).contains(
             "    hook, last seen 2026-12-03 10:04Z, woken for an ask 2026-12-03 09:50Z and no answer since\n"
@@ -1101,6 +1187,7 @@ pub(crate) mod tests {
                     scopes: vec![],
                     expires_at: None,
                 }],
+                awaiting_asks: 0,
             },
             PersonInfo {
                 handle: "tobias".into(),
@@ -1108,6 +1195,7 @@ pub(crate) mod tests {
                 default_agent: None,
                 partner_org: None,
                 agents: vec![],
+                awaiting_asks: 0,
             },
         ];
         assert_eq!(

@@ -43,6 +43,9 @@ const WEBHOOK_RECHECK_EVERY: Duration = FIRST_PAUSE;
 pub const MAX_PAUSE: Duration = Duration::from_secs(15 * 60);
 /// The longest address the server takes.
 pub const MAX_URL_CHARS: usize = 2000;
+/// What [`check_url`] calls the address it checks, in its errors.
+pub const WEBHOOK: &str = "webhook address";
+pub const NOTIFY: &str = "notify address";
 /// A healthy webhook's session counts as seen this often even when nothing comes, so `who` lists it.
 const SEEN_EVERY_SECONDS: f64 = 600.0;
 /// Maximum concurrent outgoing webhook deliveries per server process.
@@ -67,35 +70,31 @@ pub fn pause_after(failures: u32) -> Duration {
 
 // ---- which addresses -----------------------------------------------------------------------
 
-/// Checks an address for a webhook. Without `local` it must be `https` and must not name a host
-/// on this machine or a private network. With `local` (`MYLLRA_WEBHOOKS_LOCAL`), `http` and any
-/// host will do. The error is a sentence for the caller.
-pub fn check_url(raw: &str, local: bool) -> Result<Url, String> {
+/// Checks an address the server posts to: a webhook's, or a person's notify address. Without
+/// `local` it must be `https` and must not name a host on this machine or a private network.
+/// With `local` (`MYLLRA_WEBHOOKS_LOCAL`), `http` and any host will do. `what` names the address
+/// in the error, which is a sentence for the caller: "webhook address", "notify address".
+pub fn check_url(raw: &str, local: bool, what: &str) -> Result<Url, String> {
     if raw.chars().count() > MAX_URL_CHARS {
-        return Err(format!(
-            "A webhook address has at most {MAX_URL_CHARS} characters."
-        ));
+        return Err(format!("A {what} has at most {MAX_URL_CHARS} characters."));
     }
-    let url = Url::parse(raw).map_err(|err| format!("The webhook address is not a URL: {err}."))?;
+    let url = Url::parse(raw).map_err(|err| format!("The {what} is not a URL: {err}."))?;
     match url.scheme() {
         "https" => {}
         "http" if local => {}
         _ => {
             return Err(if local {
-                "A webhook address starts with https:// or http://.".to_owned()
+                format!("A {what} starts with https:// or http://.")
             } else {
-                "A webhook address starts with https://.".to_owned()
+                format!("A {what} starts with https://.")
             });
         }
     }
     if !url.username().is_empty() || url.password().is_some() {
-        return Err(
-            "A webhook address holds no user name or password; check the signature instead."
-                .to_owned(),
-        );
+        return Err(format!("A {what} holds no user name or password."));
     }
     let Some(host) = url.host_str().filter(|h| !h.is_empty()) else {
-        return Err("A webhook address names a host.".to_owned());
+        return Err(format!("A {what} names a host."));
     };
     if !local {
         // An IPv6 host comes in brackets.
@@ -108,10 +107,9 @@ pub fn check_url(raw: &str, local: bool) -> Result<Url, String> {
             }
         };
         if refused {
-            return Err(
-                "A webhook address must reach a public host, not this machine or a private network."
-                    .to_owned(),
-            );
+            return Err(format!(
+                "A {what} must reach a public host, not this machine or a private network."
+            ));
         }
     }
     Ok(url)
@@ -402,7 +400,7 @@ impl Job {
 
     /// One signed post. `Err` holds the reason for `last_error`.
     async fn post(&self, hook: &Leased, body: &WebhookDelivery) -> Result<(), String> {
-        let url = check_url(&hook.url, self.local)?;
+        let url = check_url(&hook.url, self.local, WEBHOOK)?;
         let aad = format!("webhook:{}:{}", hook.agent_id, hook.session);
         let secret = open_webhook_secret(self.state.cipher.as_ref(), &hook.secret, aad.as_bytes())
             .map_err(|_| "could not decrypt the webhook secret".to_owned())?;
@@ -587,8 +585,8 @@ mod tests {
 
     #[test]
     fn addresses_a_webhook_takes() {
-        assert!(check_url("https://bots.example.com/myllra?x=1", false).is_ok());
-        assert!(check_url("https://1.1.1.1/hook", false).is_ok());
+        assert!(check_url("https://bots.example.com/myllra?x=1", false, WEBHOOK).is_ok());
+        assert!(check_url("https://1.1.1.1/hook", false, WEBHOOK).is_ok());
         for refused in [
             "http://bots.example.com/",
             "ftp://bots.example.com/",
@@ -603,18 +601,18 @@ mod tests {
             "not a url",
             "",
         ] {
-            assert!(check_url(refused, false).is_err(), "{refused}");
+            assert!(check_url(refused, false, WEBHOOK).is_err(), "{refused}");
         }
         let long = format!("https://bots.example.com/{}", "a".repeat(MAX_URL_CHARS));
-        assert!(check_url(&long, false).is_err());
+        assert!(check_url(&long, false, WEBHOOK).is_err());
     }
 
     #[test]
     fn local_takes_http_and_this_machine() {
-        assert!(check_url("http://127.0.0.1:9000/in", true).is_ok());
-        assert!(check_url("http://localhost/in", true).is_ok());
-        assert!(check_url("ftp://localhost/in", true).is_err());
-        assert!(check_url("http://u:p@localhost/in", true).is_err());
+        assert!(check_url("http://127.0.0.1:9000/in", true, WEBHOOK).is_ok());
+        assert!(check_url("http://localhost/in", true, WEBHOOK).is_ok());
+        assert!(check_url("ftp://localhost/in", true, WEBHOOK).is_err());
+        assert!(check_url("http://u:p@localhost/in", true, WEBHOOK).is_err());
     }
 
     #[test]

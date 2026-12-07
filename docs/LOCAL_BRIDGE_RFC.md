@@ -116,6 +116,14 @@ lifecycle = "ephemeral"
 command = ["/usr/local/bin/handle-ops-event"]
 ```
 
+A route with `match_channel = "own"`, or an own channel by its full name (`own-<handle>`), runs
+for what lands in that own channel. That is mostly its own person's agents, but the server also
+writes there a copy of a post that another person's agent addressed to this person in a channel
+they cannot see (SPEC.md, "Reaching a person"). Such a copy carries `relayed_from`, and a route on
+an own channel skips it unless it sets `allow_relayed = true`: its text comes from anyone in the
+organisation who named the person. Partner messages need `allow_untrusted_external = true` in the
+same way.
+
 ---
 
 ## 5. Adapters

@@ -23,9 +23,9 @@ use crate::api::{
     DoneRequest, DoneResponse, ErrorBody, ErrorDetail, GateQueueQuery, GateQueueResponse,
     HookResponse, HooksResponse, KeyResponse, KeysResponse, LeaseResponse, LeasesQuery,
     LeasesResponse, Me, MergePersonRequest, MergePersonResponse, MessageResponse, MessagesResponse,
-    OpenQuery, PersonResponse, PostRequest, PostResponse, ReadQuery, RouteQuery, RouteResponse,
-    RoutingFeedbackQuery, RoutingFeedbackResponse, SERVER_VERSION_HEADER, SESSION_HEADER,
-    SetDefaultAgentRequest, SetSkillRequest, SkillsResponse, TakeLeaseRequest,
+    OpenQuery, PersonAgents, PersonResponse, PostRequest, PostResponse, ReadQuery, RouteQuery,
+    RouteResponse, RoutingFeedbackQuery, RoutingFeedbackResponse, SERVER_VERSION_HEADER,
+    SESSION_HEADER, SetDefaultAgentRequest, SetSkillRequest, SkillsResponse, TakeLeaseRequest,
     UpdateAgentProfileRequest, UpdateChannelRequest, WaitQuery, WaitResponse, WebhookResponse,
     WebhooksResponse, Who, WhoQuery, Why,
 };
@@ -148,6 +148,13 @@ impl fmt::Display for Error {
                             if let Some(id) = claim.outcome_id {
                                 write!(f, ", outcome in {id}")?;
                             }
+                        }
+                        ClaimState::AwaitingPerson => {
+                            write!(f, "; {who} answered it")?;
+                            if let Some(id) = claim.answer_id {
+                                write!(f, " in {id}")?;
+                            }
+                            write!(f, ", and it waits for a person to ack it in /portal")?;
                         }
                         ClaimState::Unknown => {}
                     }
@@ -453,6 +460,11 @@ impl Client {
     pub async fn who(&self, query: &WhoQuery) -> Result<Reply<Who>, Error> {
         self.call(self.request(Method::GET, &["who"])?.query(query))
             .await
+    }
+
+    /// `GET /api/v1/persons/{person}/agents`
+    pub async fn person_agents(&self, person: &str) -> Result<Reply<PersonAgents>, Error> {
+        self.get(&["persons", person, "agents"]).await
     }
 
     /// `GET /api/v1/agents`
@@ -1037,6 +1049,8 @@ mod tests {
             expires_at: at(10, 35),
             done_at: (state == ClaimState::Done).then(|| at(10, 7)),
             outcome_id: (state == ClaimState::Done).then_some(415),
+            answered_at: None,
+            answer_id: None,
         }
     }
 

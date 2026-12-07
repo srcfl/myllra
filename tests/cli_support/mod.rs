@@ -591,6 +591,9 @@ pub fn message(id: i64, text: &str) -> Message {
         gate_id: None,
         parent_ask: None,
         hop: 0,
+        awaiting_person: Vec::new(),
+        acked_by: None,
+        relayed_from: None,
     }
 }
 
@@ -618,5 +621,7 @@ pub fn claim(message_id: i64, state: ClaimState) -> Claim {
         expires_at: at(10, 35),
         done_at: (state == ClaimState::Done).then(|| at(10, 7)),
         outcome_id: (state == ClaimState::Done).then_some(415),
+        answered_at: None,
+        answer_id: None,
     }
 }

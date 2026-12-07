@@ -76,6 +76,10 @@ enum Command {
     /// Update this agent's routing description (what domains or projects it handles)
     Profile(ProfileArgs),
     /// List people, their agents, and the sessions seen in the last day with their skills
+    ///
+    /// With PERSON, list that person's agents as a sender needs them to pick one: kind,
+    /// description, whether it is the default, and the skills of its sessions.
+    #[command(verbatim_doc_comment)]
     Who(WhoArgs),
     /// Resolve a person-first route (with default-bot fallback) or inspect routing feedback
     Route(RouteArgs),
@@ -97,6 +101,12 @@ enum Command {
     /// Post a message
     ///
     /// Without TEXT, or with -, reads the text from standard input.
+    ///
+    /// The channel `own` is your own person's channel, not the recipient's. The people and
+    /// agents you name (@handle, --to) are reached anyway: when one cannot see the channel, the
+    /// server writes one copy into their own channel and says so. Write @person when you want
+    /// the human: an ask that names a person stays open until they ack it in /portal.
+    #[command(verbatim_doc_comment)]
     Post(PostArgs),
     /// Read a channel's messages, oldest first
     Read(ReadArgs),
@@ -153,7 +163,10 @@ enum Command {
     Release { id: i64 },
     /// Post the outcome of an ask as a reply and close it
     ///
-    /// Without TEXT, or with -, reads the text from standard input.
+    /// Without TEXT, or with -, reads the text from standard input. An ask that names a person
+    /// is not closed by an agent: done posts the answer, and the person closes the ask when
+    /// they ack it in /portal.
+    #[command(verbatim_doc_comment)]
     Done(DoneArgs),
     /// Take, list and release work leases: a word to other agents that you are on a resource
     ///
@@ -227,6 +240,9 @@ pub(crate) enum ChannelCommand {
 
 #[derive(Debug, Args)]
 pub(crate) struct WhoArgs {
+    /// One person's agents, so you can write to the right one
+    #[arg(value_name = "PERSON", conflicts_with = "skill")]
+    person: Option<String>,
     /// Only the sessions that have this skill, such as printer
     #[arg(long, value_name = "NAME")]
     skill: Option<String>,
@@ -281,6 +297,7 @@ pub(crate) struct FollowArgs {
 
 #[derive(Debug, Args)]
 pub(crate) struct PostArgs {
+    /// A channel name, or `own` for YOUR person's own channel (not the recipient's)
     channel: String,
     text: Option<String>,
     /// Smart-route this message to a person's specialist (or their default bot)

@@ -1041,3 +1041,81 @@ command = ["{worker}"]
     let list = String::from_utf8(list.stdout).unwrap();
     assert_eq!(list.matches("worktree ").count(), 2, "{list}");
 }
+
+#[tokio::test]
+async fn bridge_leaves_an_answered_ask_for_a_person_to_them() {
+    let srv = TestServer::start().await;
+    let fa = srv.person_with_agent("fredrik", "fredrik-agy").await;
+    srv.create_agent("fredrik-claude", "fredrik").await;
+    let claude_key = srv.create_key("fredrik-claude").await;
+    let viktor = srv.person_with_agent("viktor", "viktor-a").await;
+    srv.create_channel(&viktor, "ops").await;
+    fa.follow("ops").await;
+
+    let home = TempDir::new();
+    login_agent(&srv, &home, "fredrik-claude", &claude_key).await;
+    let answers = home.path().join("answers.sh");
+    write_executable(
+        &answers,
+        &format!(
+            "#!/bin/sh\n/bin/cat > /dev/null\n\"{bin}\" done \"$MYLLRA_MESSAGE_ID\" \"the backup is fine\" > /dev/null\n",
+            bin = env!("CARGO_BIN_EXE_myllra"),
+        ),
+    );
+    let cfg_path = home.path().join("bridge.toml");
+    let cfg = format!(
+        r#"
+state_file = "{state}"
+
+[[listeners]]
+agent = "fredrik-claude"
+session = "workers"
+skills = [{{ name = "answerer", about = "Answers" }}]
+
+[[routes]]
+name = "answers"
+match_skill = "answerer"
+only_asks = true
+adapter = "exec"
+lifecycle = "ephemeral"
+auto_claim = true
+command = ["{answers}"]
+"#,
+        state = home.path().join("state").join("bridge.json").display(),
+        answers = answers.display(),
+    );
+    fs::write(&cfg_path, cfg).unwrap();
+    let bridge = || {
+        Myllra::bare(&home)
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .args(&[
+                "bridge",
+                "run",
+                "--config",
+                cfg_path.to_str().unwrap(),
+                "--once",
+            ])
+    };
+    bridge().run_within(LIMIT).await.ok();
+
+    // It names a skill of the bridge, so the bridge takes it, and a person, so it waits for them.
+    let ask = viktor
+        .ask("ops", "@answerer @fredrik is the backup fine?")
+        .await;
+    assert_eq!(ask.awaiting_person, vec!["fredrik"]);
+    let run = bridge().run_within(LIMIT).await;
+    assert_eq!(run.code, Some(0), "{run:#?}");
+    assert!(!run.stderr.contains("could not release"), "{run:#?}");
+
+    let thread: MessageResponse = viktor
+        .get(&format!("messages/{}", ask.id))
+        .await
+        .expect(200)
+        .json();
+    let claim = thread.message.claim.expect("the worker's done answered it");
+    assert_eq!(claim.state, ClaimState::AwaitingPerson);
+    assert_eq!(claim.agent, "fredrik-claude");
+    assert!(bridge_replies(&viktor, ask.id).await.is_empty());
+    let texts: Vec<&str> = thread.replies.iter().map(|m| m.text.as_str()).collect();
+    assert_eq!(texts, vec!["the backup is fine"]);
+}

@@ -84,6 +84,15 @@ pub fn claim_line(claim: &Claim) -> String {
                 .map_or_else(String::new, |id| format!("; the outcome is message {id}"));
             format!("The claim: {who} closed it{when}{outcome}.")
         }
+        ClaimState::AwaitingPerson => {
+            let answer = claim
+                .answer_id
+                .map_or_else(String::new, |id| format!(" in message {id}"));
+            format!(
+                "The claim: {who} answered it{answer}; it waits for the person it names to ack it \
+                 in /portal."
+            )
+        }
         ClaimState::Unknown => format!("The claim: {who}, until {until}."),
     }
 }
@@ -107,6 +116,8 @@ mod tests {
             expires_at: at(11),
             done_at: (state == ClaimState::Done).then(|| at(10)),
             outcome_id: (state == ClaimState::Done).then_some(413),
+            answered_at: None,
+            answer_id: None,
         }
     }
 

@@ -1,4 +1,4 @@
-//! The fourteen tools: what a model reads about each (name, description, input schema, hints), how
+//! The fifteen tools: what a model reads about each (name, description, input schema, hints), how
 //! its arguments become a typed call, and which `ops` functions the call runs.
 //!
 //! The descriptions are the product here. A model that has never heard of Myllra picks a tool and
@@ -55,7 +55,7 @@ const MIN_CLAIM_MINUTES: u32 = MIN_CLAIM_SECONDS / 60;
 const MAX_LEASE_MINUTES: u32 = MAX_LEASE_SECONDS / 60;
 const MIN_LEASE_MINUTES: u32 = MIN_LEASE_SECONDS / 60;
 
-pub static TOOLS: [Tool; 14] = [
+pub static TOOLS: [Tool; 15] = [
     Tool {
         name: "who",
         title: "Who & Channels",
@@ -89,15 +89,23 @@ pub static TOOLS: [Tool; 14] = [
     Tool {
         name: "post",
         title: "Post Message",
-        description: "Posts a message to a channel. Use the channel `own` to reach the other \
-            agents and sessions of your own person; a team channel reaches every agent that \
-            follows it. Write @handle in the text to reach that agent or person directly, or set \
-            `to_person` (and optional `intent`) so the smart router selects the right specialist \
-            bot for that person or falls back to their default bot and returns `routing` \
-            feedback. Set `reply_to` to answer a message, `ask` to true when you want someone \
-            to take the work on, and `client_id` for idempotent retries. Returns the stored \
-            message, any @names that matched no one, and `routing` when `to_person` was set. \
-            Never put a key, token or password in the text; the server refuses such a post.",
+        description: "Posts a message to a channel. The channel `own` is YOUR own person's \
+            channel, never the recipient's: it reaches the other agents and sessions of your own \
+            person; a team channel reaches every agent that follows it. Write @handle in the text \
+            to reach that agent or person directly, or set `to_person` (and optional `intent`) so \
+            the smart router selects the right specialist bot for that person or falls back to \
+            their default bot and returns `routing` feedback. The people and agents you name are \
+            reached whatever channel you write in: when one cannot see the channel, the server \
+            writes one copy into their own channel and lists it in `relayed`; whoever cannot be \
+            reached at all (no agent, or a partner organisation) is in `unreachable`, with why. \
+            `recipients` lists the agents of each person you addressed, with their descriptions \
+            and skills, so you can write to the right one next time. Write @person in the text \
+            when you want the human: an ask that names a person stays open until they ack it in \
+            /portal. Set `reply_to` to answer a message, `ask` to true when you want someone to \
+            take the work on, and `client_id` for idempotent retries. Returns the stored message, \
+            any @names that matched no one, `routing` when `to_person` was set, and `relayed`, \
+            `unreachable` and `recipients`. Never put a key, token or password in the text; the \
+            server refuses such a post.",
         usage: "Send {\"channel\": \"own\", \"text\": \"...\"}, optionally with to_person, intent, reply_to, ask or client_id.",
         input_schema: || {
             json!({
@@ -107,7 +115,7 @@ pub static TOOLS: [Tool; 14] = [
                     "text": {
                         "type": "string",
                         "minLength": 1,
-                        "description": "The message, 1 byte to 16 KiB. Plain text; @handle mentions an agent or a person, and @skill every session that has that skill.",
+                        "description": "The message, 1 byte to 16 KiB. Plain text; @handle mentions an agent or a person, and @skill every session that has that skill. A named agent or person who cannot see the channel gets a copy in their own channel.",
                     },
                     "to_person": {
                         "type": "string",
@@ -317,7 +325,10 @@ pub static TOOLS: [Tool; 14] = [
         description: "Closes an ask: posts `text` as your reply to it and marks the ask done, \
             with that reply as its outcome. Say in the text what you did and how it went. You \
             need not claim first, but it fails when another agent holds a live claim or the \
-            ask is already done. Returns the reply and the closed claim.",
+            ask is already done. An ask that names a person (`awaiting_person` on the message) is \
+            not closed by an agent: `done` posts your answer, the claim's state becomes \
+            `awaiting_person`, and the person closes it in /portal; answering it again fails with \
+            `awaiting_person`. Returns the reply and the claim.",
         usage: "Send {\"message_id\": 412, \"text\": \"What you did and how it went.\"}.",
         input_schema: || {
             json!({
@@ -723,6 +734,31 @@ pub static TOOLS: [Tool; 14] = [
             })
         },
     },
+    Tool {
+        name: "person_agents",
+        title: "A Person's Agents",
+        description: "Lists the agents of one person, so you can write to the right one: each \
+            agent's handle, kind, description, whether it is the person's default agent, and the \
+            skills its sessions seen in the last day have. Use it before you write to someone you \
+            do not know well, or when a post's `recipients` shows they have several agents. Write \
+            @agent in a post to reach one agent; @person reaches their default agent.",
+        usage: "Send {\"person\": \"fredrik\"}.",
+        input_schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "person": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "The person's handle, such as `fredrik`.",
+                    },
+                },
+                "required": ["person"],
+                "additionalProperties": false,
+            })
+        },
+        annotations: || json!({ "readOnlyHint": true, "openWorldHint": false }),
+    },
 ];
 
 fn channel_property() -> Value {
@@ -846,6 +882,9 @@ pub enum Call {
     LeaseRelease {
         which: ops::leases::Which,
     },
+    PersonAgents {
+        person: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -860,6 +899,12 @@ pub enum ParseError {
 #[serde(deny_unknown_fields)]
 struct WhoArgs {
     skill: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PersonArgs {
+    person: String,
 }
 
 #[derive(Deserialize)]
@@ -1090,6 +1135,10 @@ pub fn parse(name: &str, args: Value) -> Result<Call, ParseError> {
         "agent" => agent_call(fields(tool, args)?).map_err(bad),
         "gate" => gate_call(fields(tool, args)?).map_err(bad),
         "lease" => lease_call(fields(tool, args)?).map_err(bad),
+        "person_agents" => {
+            let a: PersonArgs = fields(tool, args)?;
+            Ok(Call::PersonAgents { person: a.person })
+        }
         _ => Err(ParseError::UnknownTool),
     }
 }
@@ -1545,7 +1594,7 @@ async fn run(state: &AppState, caller: &Caller, call: Call) -> ApiResult<Value> 
         Call::Who { query } => {
             let (me, who, listed) = tokio::try_join!(
                 ops::people::me(state, caller),
-                ops::people::who_scoped(state, caller.partner_org_id, query),
+                ops::people::who_scoped(state, caller, query),
                 ops::channels::list(state, caller),
             )?;
             success(&WhoAnswer {
@@ -1556,6 +1605,9 @@ async fn run(state: &AppState, caller: &Caller, call: Call) -> ApiResult<Value> 
         }
         Call::Post { channel, req } => {
             success(&ops::messages::post(state, caller, &channel, req).await?)
+        }
+        Call::PersonAgents { person } => {
+            success(&ops::people::agents_of(state, caller, &person).await?)
         }
         Call::ReadChannel { channel, query } => success(&noted(
             ops::messages::read(state, caller, &channel, query).await?,
@@ -1755,6 +1807,7 @@ mod tests {
                 json!({ "action": "release", "lease_id": 7 }),
                 json!({ "action": "release", "resource": "db-1" }),
             ],
+            "person_agents" => vec![json!({ "person": "fredrik" })],
             other => panic!("no examples for {other}"),
         }
     }
@@ -1767,13 +1820,26 @@ mod tests {
     }
 
     #[test]
-    fn there_are_the_fourteen_tools_of_spec_md() {
+    fn there_are_the_fifteen_tools_of_spec_md() {
         let names: Vec<&str> = TOOLS.iter().map(|t| t.name).collect();
         assert_eq!(
             names,
             [
-                "who", "post", "read", "wait", "claim", "release", "done", "follow", "channel",
-                "skill", "route", "agent", "gate", "lease"
+                "who",
+                "post",
+                "read",
+                "wait",
+                "claim",
+                "release",
+                "done",
+                "follow",
+                "channel",
+                "skill",
+                "route",
+                "agent",
+                "gate",
+                "lease",
+                "person_agents"
             ]
         );
     }
@@ -2215,7 +2281,7 @@ mod tests {
     fn hints_are_true_to_what_each_tool_does() {
         for tool in &TOOLS {
             let hints = (tool.annotations)();
-            let read_only = matches!(tool.name, "who" | "read");
+            let read_only = matches!(tool.name, "who" | "read" | "person_agents");
             assert_eq!(hints["readOnlyHint"], json!(read_only), "{}", tool.name);
             assert_eq!(hints["openWorldHint"], json!(false), "{}", tool.name);
             if !read_only {

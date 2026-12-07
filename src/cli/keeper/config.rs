@@ -297,6 +297,7 @@ impl KeeperConfig {
             match_channel: None,
             only_asks: true,
             allow_untrusted_external: false,
+            allow_relayed: false,
             adapter: w.adapter,
             lifecycle: Lifecycle::Ephemeral,
             idle_ttl: None,
