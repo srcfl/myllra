@@ -533,8 +533,9 @@ API says `actor_type: "unknown"` for it and leaves the rest out. No IP address a
 into an actor field: for the admin token only the label above, and every text is cleaned and cut
 like the client diagnostics are, a text that looks like a key or token being dropped whole. The
 hash covers the actor's fields when there is an actor (the same JSON array with the five fields
-appended), and an entry without one is hashed as before, so changing or taking away the actor
-of an entry breaks the chain at that entry like any other change.
+appended); an entry whose five actor fields are all empty is hashed as before. So changing, adding
+or taking away the actor of an entry breaks the chain at that entry like any other change. A check
+(`audit_log_actor_whole`) also refuses any actor field on an entry without an `actor_type`.
 
 `GET /api/v1/admin/audit/verify` walks the chain and answers `AuditVerifyResponse`: `ok`, how many
 `entries` there are, the `head` (the newest entry's `seq`, `id` and `hash`), and `broken`, the first

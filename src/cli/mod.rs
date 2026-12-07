@@ -509,6 +509,7 @@ pub(crate) enum AdminCommand {
     /// Release any agent's work lease
     ReleaseLease { id: i64 },
     /// List recent admin audit log entries, with who did each; `verify` checks their hash chain
+    #[command(args_conflicts_with_subcommands = true)]
     Audit {
         /// Only what this actor did: an agent or person handle, `admin-token`, or an actor type
         /// (agent, admin_token, person, system, unknown)
