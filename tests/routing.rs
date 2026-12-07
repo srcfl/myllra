@@ -404,7 +404,12 @@ async fn profile_update_admin_default_failover_and_mcp_route_tool() {
     assert_eq!(posted["isError"], json!(false), "{posted}");
     assert_eq!(
         posted["structuredContent"]["routing"]["outcome"],
-        json!("fallback_default")
+        json!("matched")
+    );
+    // viktor-a is Viktor's only agent now, so even an unknown intent is a match.
+    assert_eq!(
+        posted["structuredContent"]["routing"]["target_agent"],
+        json!("viktor-a")
     );
 
     // Also test a miss recorded via MCP -> visible via `route({feedback: true})`.
