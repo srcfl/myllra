@@ -103,7 +103,13 @@ impl OAuthTokens {
 }
 
 /// Runs the browser OAuth 2.1 PKCE flow against `server_url` and returns the issued tokens.
-pub(crate) async fn login(server_url: &str, mode: LoginMode) -> Result<OAuthTokens> {
+/// `requested_agent` (from `--agent` or `MYLLRA_AGENT`) asks the server for that one of the
+/// person's agents; without it a person with several agents picks one in the browser.
+pub(crate) async fn login(
+    server_url: &str,
+    mode: LoginMode,
+    requested_agent: Option<&str>,
+) -> Result<OAuthTokens> {
     crate::crypto::init_pqc_tls();
     let base = parse_base_url(server_url)?;
     let http = reqwest::Client::builder()
@@ -145,6 +151,7 @@ pub(crate) async fn login(server_url: &str, mode: LoginMode) -> Result<OAuthToke
                 &code_challenge,
                 &state,
                 resource,
+                requested_agent,
             )?;
 
             note("Open this URL in your browser (on any device) to sign in:");
@@ -164,6 +171,7 @@ pub(crate) async fn login(server_url: &str, mode: LoginMode) -> Result<OAuthToke
                 &code_challenge,
                 &state,
                 resource,
+                requested_agent,
             )?;
 
             note("Open this URL in your browser to sign in:");
@@ -187,6 +195,7 @@ pub(crate) async fn login(server_url: &str, mode: LoginMode) -> Result<OAuthToke
             &code_challenge,
             &state,
             resource,
+            requested_agent,
         )?;
 
         note("Open this URL in your browser to sign in:");
@@ -409,17 +418,24 @@ fn build_authorize_url(
     code_challenge: &str,
     state: &str,
     resource: &str,
+    requested_agent: Option<&str>,
 ) -> Result<Url> {
     let mut url = parse_endpoint_url(authorization_endpoint, "authorization_endpoint")?;
-    url.query_pairs_mut()
-        .append_pair("response_type", "code")
-        .append_pair("client_id", client_id)
-        .append_pair("redirect_uri", redirect_uri)
-        .append_pair("code_challenge", code_challenge)
-        .append_pair("code_challenge_method", "S256")
-        .append_pair("state", state)
-        .append_pair("scope", OAUTH_SCOPES)
-        .append_pair("resource", resource);
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs
+            .append_pair("response_type", "code")
+            .append_pair("client_id", client_id)
+            .append_pair("redirect_uri", redirect_uri)
+            .append_pair("code_challenge", code_challenge)
+            .append_pair("code_challenge_method", "S256")
+            .append_pair("state", state)
+            .append_pair("scope", OAUTH_SCOPES)
+            .append_pair("resource", resource);
+        if let Some(agent) = requested_agent {
+            pairs.append_pair("requested_agent", agent);
+        }
+    }
     Ok(url)
 }
 
@@ -949,6 +965,30 @@ fn escape_html(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_authorize_url_names_the_agent_only_when_the_run_does() {
+        let query = |agent: Option<&str>| -> Vec<(String, String)> {
+            build_authorize_url(
+                "https://myllra.example.com/oauth/authorize",
+                "myllra_cl_1",
+                "http://127.0.0.1:4444/callback",
+                "challenge",
+                "state-1",
+                "https://myllra.example.com",
+                agent,
+            )
+            .unwrap()
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect()
+        };
+        let named = query(Some("fredrik-claude"));
+        assert!(named.contains(&("requested_agent".into(), "fredrik-claude".into())));
+        assert!(named.contains(&("resource".into(), "https://myllra.example.com".into())));
+        let unnamed = query(None);
+        assert!(!unnamed.iter().any(|(k, _)| k == "requested_agent"));
+    }
 
     #[test]
     fn pkce_s256_matches_rfc_7636_example() {

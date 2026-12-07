@@ -2,6 +2,7 @@
 //! own agents: create, list, describe, mint a key, revoke a key. The admin API and the portal
 //! stay the ways to change who is default, remove an agent, or reach another person.
 
+use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
 use serde_json::json;
 use sqlx::PgConnection;
@@ -14,6 +15,8 @@ use crate::api::{
 use super::super::actor::{Actor, write_audit};
 use super::super::auth::{self, Caller};
 use super::super::error::{ApiError, ApiResult, is_unique_violation};
+use super::super::limits::{AgentChange, Denial};
+use super::super::mentions::is_handle;
 use super::super::rules::{
     self, MAX_DESCRIPTION_CHARS, MAX_KIND_CHARS, MAX_LABEL_CHARS, MAX_NAME_CHARS,
 };
@@ -54,11 +57,107 @@ async fn require_manager(state: &AppState, caller: &Caller) -> ApiResult<()> {
     }
 }
 
-fn charge(state: &AppState, caller: &Caller) -> ApiResult<()> {
-    state
-        .agent_management
-        .hit(caller.owner_id)
-        .map_err(ApiError::rate_limited)
+/// [`require_manager`] for a change; a 403 is written down (see [`refused`]).
+async fn require_manager_for(
+    state: &AppState,
+    caller: &Caller,
+    change: AgentChange,
+    target: &str,
+) -> ApiResult<()> {
+    match require_manager(state, caller).await {
+        Err(err) if err.status == StatusCode::FORBIDDEN => {
+            let reason = if caller.partner_org_id.is_some() {
+                "partner_org"
+            } else {
+                "not_manager"
+            };
+            Err(refused(state, caller, change, target, reason, err).await)
+        }
+        other => other,
+    }
+}
+
+/// Spends one of the person's changes for the minute; a 429 is written down (see [`refused`]).
+async fn charge(
+    state: &AppState,
+    caller: &Caller,
+    change: AgentChange,
+    target: &str,
+) -> ApiResult<()> {
+    match state.agent_management.hit(caller.owner_id) {
+        Ok(()) => Ok(()),
+        Err(retry_after) => {
+            let err = ApiError::rate_limited(retry_after);
+            Err(refused(state, caller, change, target, "rate_limited", err).await)
+        }
+    }
+}
+
+/// Makes a refused change seen, and hands back the error the caller gets either way.
+///
+/// The metrics count every refused try (`myllra_agent_mgmt_denied_total`). The audit log gets at
+/// most one entry a minute for each agent and change refused with 403, and for each person whose
+/// budget ran out (429, since the budget is the person's), with `held_back` saying how many tries
+/// since the last entry it stands for. So an agent stuck in a loop costs the hash chain a handful
+/// of entries a minute however fast it loops, and the metrics still show how fast that is.
+///
+/// Nothing was changed when this runs: every caller refuses before it writes. The entry names the
+/// agent that tried (the actor), what it tried on (`target`, a handle, else `-`), why, and the
+/// person; no more than the answer told the caller, apart from its person's handle. It is written
+/// on a connection of its own; when that fails the caller still gets its error, and the server
+/// logs a warning.
+async fn refused(
+    state: &AppState,
+    caller: &Caller,
+    change: AgentChange,
+    target: &str,
+    reason: &'static str,
+    err: ApiError,
+) -> ApiError {
+    let denial = if err.status == StatusCode::TOO_MANY_REQUESTS {
+        Denial::RateLimited
+    } else {
+        Denial::Forbidden
+    };
+    state.metrics.agent_mgmt_denied.count(change, denial);
+    let admitted = match denial {
+        Denial::Forbidden => state.forbidden_audit.admit((caller.agent_id, change)),
+        Denial::RateLimited => state.rate_limited_audit.admit(caller.owner_id),
+    };
+    let Some(held_back) = admitted else {
+        return err;
+    };
+    // A handle cannot hold a secret or anything long; whatever else the caller sent stays out.
+    let target = if is_handle(target) { target } else { "-" };
+    let mut detail = json!({
+        "reason": reason,
+        "owner": caller.owner_handle,
+        "held_back": held_back,
+    });
+    if let Some(secs) = err.retry_after {
+        detail["retry_after"] = json!(secs);
+    }
+    let action = change.denied_action();
+    if let Err(write_err) = write_refusal(state, caller, action, target, detail).await {
+        tracing::warn!(
+            error = %write_err,
+            action,
+            "could not write a refused agent change to the audit log"
+        );
+    }
+    err
+}
+
+async fn write_refusal(
+    state: &AppState,
+    caller: &Caller,
+    action: &str,
+    target: &str,
+    detail: serde_json::Value,
+) -> Result<(), sqlx::Error> {
+    let mut tx = state.db.begin().await?;
+    write_audit(&mut tx, &Actor::agent(caller), action, target, detail).await?;
+    tx.commit().await
 }
 
 /// A live agent of the caller's person, or 404. Another person's agent answers the same 404.
@@ -156,7 +255,8 @@ pub async fn create(
     caller: &Caller,
     req: CreateOwnedAgentRequest,
 ) -> ApiResult<CreatedOwnedAgentResponse> {
-    require_manager(state, caller).await?;
+    let change = AgentChange::Create;
+    require_manager_for(state, caller, change, &req.handle).await?;
     if req.is_default == Some(true) {
         return Err(ApiError::invalid(
             "This route never changes who is default. Leave is_default out, or send false.",
@@ -176,7 +276,13 @@ pub async fn create(
     let description = req.description.unwrap_or_default().trim().to_owned();
     rules::bounded_text(&description, MAX_DESCRIPTION_CHARS, "description", false)?;
     messages::refuse_secrets(&description)?;
-    let scopes = scopes_for_new_agent(caller, req.scopes)?;
+    // Asking for a scope the caller does not hold is a try to reach further than it may.
+    let scopes = match scopes_for_new_agent(caller, req.scopes) {
+        Err(err) if err.status == StatusCode::FORBIDDEN => {
+            return Err(refused(state, caller, change, &req.handle, "scope_not_held", err).await);
+        }
+        other => other?,
+    };
     let label = req.label.unwrap_or_else(|| "delegated".to_owned());
     rules::bounded_text(&label, MAX_LABEL_CHARS, "label", false)?;
     if let Some(exp) = req.expires_at
@@ -184,7 +290,7 @@ pub async fn create(
     {
         return Err(ApiError::invalid("expires_at must be in the future."));
     }
-    charge(state, caller)?;
+    charge(state, caller, change, &req.handle).await?;
 
     let key = tokens::new_agent_key().map_err(|err| {
         tracing::error!(error = %err, "the OS random source failed");
@@ -281,11 +387,12 @@ pub async fn update_description(
     handle: &str,
     req: UpdateAgentProfileRequest,
 ) -> ApiResult<AgentResponse> {
-    require_manager(state, caller).await?;
+    let change = AgentChange::Describe;
+    require_manager_for(state, caller, change, handle).await?;
     let description = req.description.trim().to_owned();
     rules::bounded_text(&description, MAX_DESCRIPTION_CHARS, "description", false)?;
     messages::refuse_secrets(&description)?;
-    charge(state, caller)?;
+    charge(state, caller, change, handle).await?;
 
     let mut tx = state.db.begin().await?;
     let agent_id = owned_agent_id(&mut tx, handle, caller.owner_id).await?;
@@ -346,7 +453,8 @@ pub async fn create_key(
     handle: &str,
     req: CreateKeyRequest,
 ) -> ApiResult<KeyResponse> {
-    require_manager(state, caller).await?;
+    let change = AgentChange::MintKey;
+    require_manager_for(state, caller, change, handle).await?;
     rules::no_nul(handle, "agent handle")?;
     let label = req.label.unwrap_or_default();
     rules::bounded_text(&label, MAX_LABEL_CHARS, "label", false)?;
@@ -355,7 +463,7 @@ pub async fn create_key(
     {
         return Err(ApiError::invalid("expires_at must be in the future."));
     }
-    charge(state, caller)?;
+    charge(state, caller, change, handle).await?;
 
     let mut tx = state.db.begin().await?;
     let agent_id = owned_agent_id(&mut tx, handle, caller.owner_id).await?;
@@ -435,9 +543,10 @@ pub async fn create_key(
 
 /// `DELETE /api/v1/agents/{handle}/keys/{id}`. Revoking a revoked key of that agent again is fine.
 pub async fn revoke_key(state: &AppState, caller: &Caller, handle: &str, id: i64) -> ApiResult<()> {
-    require_manager(state, caller).await?;
+    let change = AgentChange::RevokeKey;
+    require_manager_for(state, caller, change, handle).await?;
     rules::no_nul(handle, "agent handle")?;
-    charge(state, caller)?;
+    charge(state, caller, change, handle).await?;
 
     let mut tx = state.db.begin().await?;
     let revoked: Option<i64> = sqlx::query_scalar(
@@ -475,4 +584,75 @@ pub async fn revoke_key(state: &AppState, caller: &Caller, handle: &str, id: i64
     .await?;
     tx.commit().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use sqlx::postgres::PgPoolOptions;
+    use tokio::sync::watch;
+
+    use super::super::super::state::WakeSignal;
+    use super::*;
+
+    fn caller() -> Caller {
+        Caller {
+            agent_id: 7,
+            handle: "johan-lab".into(),
+            name: "Johan's lab".into(),
+            kind: "test".into(),
+            owner_id: 3,
+            owner_handle: "johan".into(),
+            owner_name: "Johan".into(),
+            own_channel_id: 1,
+            own_channel: "own-johan".into(),
+            key_id: 1,
+            session: "default".into(),
+            scopes: auth::default_scopes(),
+            partner_org_id: None,
+            partner_org: None,
+        }
+    }
+
+    /// A server whose database cannot be reached, so every audit write fails.
+    fn state_without_database() -> AppState {
+        let db = PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(200))
+            .connect_lazy("postgres://nobody:nothing@127.0.0.1:1/nowhere_test")
+            .expect("a lazy pool");
+        let (wake, _) = watch::channel(WakeSignal::default());
+        let (shutdown, _) = watch::channel(false);
+        AppState::new(db, None, "http://myllra.test".into(), false, wake, shutdown)
+    }
+
+    #[tokio::test]
+    async fn a_refusal_comes_back_even_when_the_audit_cannot_be_written() {
+        let state = state_without_database();
+        let err = refused(
+            &state,
+            &caller(),
+            AgentChange::MintKey,
+            "johan-rikke",
+            "not_manager",
+            ApiError::forbidden("Only this person's default agent may."),
+        )
+        .await;
+        assert_eq!(err.status, StatusCode::FORBIDDEN);
+        assert_eq!(err.message, "Only this person's default agent may.");
+        let limited = refused(
+            &state,
+            &caller(),
+            AgentChange::Create,
+            "johan-x",
+            "rate_limited",
+            ApiError::rate_limited(42),
+        )
+        .await;
+        assert_eq!(limited.status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(limited.retry_after, Some(42));
+        let denied = &state.metrics.agent_mgmt_denied;
+        assert_eq!(denied.get(AgentChange::MintKey, Denial::Forbidden), 1);
+        assert_eq!(denied.get(AgentChange::Create, Denial::RateLimited), 1);
+    }
 }

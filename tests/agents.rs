@@ -3,7 +3,7 @@
 mod common;
 
 use common::{Api, TestServer};
-use myllra::api::{CreatedOwnedAgentResponse, Me};
+use myllra::api::{AuditEntry, AuditResponse, AuditVerifyResponse, CreatedOwnedAgentResponse, Me};
 use serde_json::{Value, json};
 
 async fn mcp_call(api: &Api, name: &str, arguments: Value) -> Value {
@@ -473,4 +473,238 @@ async fn the_eleventh_change_in_a_minute_is_limited() {
         .await
         .expect_error(429, "rate_limited");
     assert!(limited.header("retry-after").is_some());
+}
+
+/// The audit entries for `action`, newest first.
+async fn logged(srv: &TestServer, action: &str) -> Vec<AuditEntry> {
+    srv.admin()
+        .get("admin/audit")
+        .await
+        .expect(200)
+        .json::<AuditResponse>()
+        .entries
+        .into_iter()
+        .filter(|e| e.action == action)
+        .collect()
+}
+
+/// `myllra_agent_mgmt_denied_total` for one change and reason.
+async fn denied_metric(srv: &TestServer, action: &str, reason: &str) -> u64 {
+    let text = srv
+        .admin()
+        .open("admin/metrics", &[])
+        .await
+        .text()
+        .await
+        .unwrap();
+    let series =
+        format!("myllra_agent_mgmt_denied_total{{action=\"{action}\",reason=\"{reason}\"}} ");
+    let line = text
+        .lines()
+        .find(|l| l.starts_with(&series))
+        .unwrap_or_else(|| panic!("no {series} in {text}"));
+    line[series.len()..].parse().unwrap()
+}
+
+async fn count(srv: &TestServer, sql: &str) -> i64 {
+    sqlx::query_scalar(sql).fetch_one(&srv.pool).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_forbidden_change_is_audited_once_a_minute_and_counted_every_time() {
+    let srv = TestServer::start().await;
+    srv.create_person("johan").await;
+    let default = srv.new_agent("johan-rikke", "johan").await;
+    let other = srv.new_agent("johan-lab", "johan").await;
+    let stray = srv.new_agent("johan-stray", "johan").await;
+    let agents_before = count(&srv, "select count(*) from agents").await;
+    let keys_before = count(&srv, "select count(*) from agent_keys").await;
+    let revoked_before = count(
+        &srv,
+        "select count(*) from agent_keys where revoked_at is not null",
+    )
+    .await;
+
+    // An agent in a loop: every try is refused and counted, one a minute reaches the log.
+    for _ in 0..12 {
+        other
+            .post("agents", json!({ "handle": "johan-x" }))
+            .await
+            .expect_error(403, "forbidden");
+    }
+    for _ in 0..3 {
+        other
+            .post("agents/johan-rikke/keys", json!({ "label": "mine now" }))
+            .await
+            .expect_error(403, "forbidden");
+    }
+    other
+        .delete("agents/johan-rikke/keys/1")
+        .await
+        .expect_error(403, "forbidden");
+    other
+        .patch("agents/johan-rikke", json!({ "description": "taken over" }))
+        .await
+        .expect_error(403, "forbidden");
+    // Over MCP it is the same function, so the same record.
+    let denied = mcp_call(
+        &other,
+        "agent",
+        json!({ "action": "mint_key", "handle": "johan-rikke" }),
+    )
+    .await;
+    assert_eq!(denied["isError"], json!(true), "{denied}");
+    // What is no handle never reaches the log as it was sent.
+    stray
+        .post("agents", json!({ "handle": "Not <a> handle" }))
+        .await
+        .expect_error(403, "forbidden");
+
+    let created = logged(&srv, "agent.create_denied").await;
+    assert_eq!(created.len(), 2, "{created:?}");
+    let by_lab = created
+        .iter()
+        .find(|e| e.actor_id.as_deref() == Some("johan-lab"))
+        .unwrap();
+    assert_eq!(by_lab.actor_type, "agent");
+    assert_eq!(by_lab.target, "johan-x");
+    assert_eq!(
+        by_lab.detail,
+        json!({ "reason": "not_manager", "owner": "johan", "held_back": 0 })
+    );
+    let by_stray = created
+        .iter()
+        .find(|e| e.actor_id.as_deref() == Some("johan-stray"))
+        .unwrap();
+    assert_eq!(by_stray.target, "-");
+    let minted = logged(&srv, "key.create_denied").await;
+    assert_eq!(minted.len(), 1, "{minted:?}");
+    assert_eq!(minted[0].target, "johan-rikke");
+    assert_eq!(minted[0].actor_id.as_deref(), Some("johan-lab"));
+    assert_eq!(logged(&srv, "key.revoke_denied").await.len(), 1);
+    assert_eq!(logged(&srv, "agent.describe_denied").await.len(), 1);
+
+    assert_eq!(denied_metric(&srv, "create", "forbidden").await, 13);
+    assert_eq!(denied_metric(&srv, "mint_key", "forbidden").await, 4);
+    assert_eq!(denied_metric(&srv, "revoke_key", "forbidden").await, 1);
+    assert_eq!(denied_metric(&srv, "describe", "forbidden").await, 1);
+    assert_eq!(denied_metric(&srv, "create", "rate_limited").await, 0);
+
+    // Nothing was changed, and the budget was not spent.
+    assert_eq!(
+        count(&srv, "select count(*) from agents").await,
+        agents_before
+    );
+    assert_eq!(
+        count(&srv, "select count(*) from agent_keys").await,
+        keys_before
+    );
+    assert_eq!(
+        count(
+            &srv,
+            "select count(*) from agent_keys where revoked_at is not null"
+        )
+        .await,
+        revoked_before
+    );
+    let me = default.get("me").await.expect(200).json::<Me>();
+    assert_eq!(me.agent.description, "");
+    default
+        .post("agents", json!({ "handle": "johan-codex" }))
+        .await
+        .expect(201);
+
+    // Nothing secret went into the log, and the chain holds.
+    // (A minted key logs its short prefix, as before; the refused rows carry no key at all.)
+    let log = srv.admin().get("admin/audit").await.expect(200).body;
+    let refused: String = log["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["action"].as_str().unwrap().ends_with("_denied"))
+        .map(ToString::to_string)
+        .collect();
+    assert!(!refused.is_empty());
+    assert!(!refused.contains("myllra_sk_"), "{refused}");
+    let verify = srv
+        .admin()
+        .get("admin/audit/verify")
+        .await
+        .expect(200)
+        .json::<AuditVerifyResponse>();
+    assert!(verify.ok);
+}
+
+#[tokio::test]
+async fn asking_for_a_scope_one_lacks_is_a_refused_change() {
+    let srv = TestServer::start().await;
+    srv.create_person("johan").await;
+    let default = srv.new_agent("johan-rikke", "johan").await;
+    default
+        .post(
+            "agents",
+            json!({ "handle": "johan-boss", "scopes": ["read", "agents"] }),
+        )
+        .await
+        .expect_error(403, "forbidden");
+    let created = logged(&srv, "agent.create_denied").await;
+    assert_eq!(created.len(), 1, "{created:?}");
+    assert_eq!(created[0].actor_id.as_deref(), Some("johan-rikke"));
+    assert_eq!(created[0].target, "johan-boss");
+    assert_eq!(created[0].detail["reason"], json!("scope_not_held"));
+    assert_eq!(denied_metric(&srv, "create", "forbidden").await, 1);
+    assert_eq!(
+        count(
+            &srv,
+            "select count(*) from agents where handle = 'johan-boss'"
+        )
+        .await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_spent_budget_is_counted_and_audited_once_a_minute_per_person() {
+    let srv = TestServer::start().await;
+    srv.create_person("johan").await;
+    let default = srv.new_agent("johan-rikke", "johan").await;
+    for _ in 0..10 {
+        default
+            .patch("agents/johan-rikke", json!({ "description": "watch" }))
+            .await
+            .expect(200);
+    }
+    let keys_before = count(&srv, "select count(*) from agent_keys").await;
+    for _ in 0..3 {
+        default
+            .patch("agents/johan-rikke", json!({ "description": "again" }))
+            .await
+            .expect_error(429, "rate_limited");
+    }
+    default
+        .post("agents/johan-rikke/keys", json!({}))
+        .await
+        .expect_error(429, "rate_limited");
+
+    assert_eq!(denied_metric(&srv, "describe", "rate_limited").await, 3);
+    assert_eq!(denied_metric(&srv, "mint_key", "rate_limited").await, 1);
+    assert_eq!(denied_metric(&srv, "describe", "forbidden").await, 0);
+
+    // One entry a minute for the person, whatever the change.
+    let described = logged(&srv, "agent.describe_denied").await;
+    assert_eq!(described.len(), 1, "{described:?}");
+    assert_eq!(described[0].actor_id.as_deref(), Some("johan-rikke"));
+    assert_eq!(described[0].target, "johan-rikke");
+    assert_eq!(described[0].detail["reason"], json!("rate_limited"));
+    assert_eq!(described[0].detail["owner"], json!("johan"));
+    assert!(described[0].detail["retry_after"].as_u64().unwrap() >= 1);
+    assert!(logged(&srv, "key.create_denied").await.is_empty());
+
+    // Nothing was changed by the refused tries.
+    assert_eq!(
+        count(&srv, "select count(*) from agent_keys").await,
+        keys_before
+    );
+    let me = default.get("me").await.expect(200).json::<Me>();
+    assert_eq!(me.agent.description, "watch");
 }

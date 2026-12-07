@@ -19,6 +19,7 @@ use super::super::actor::{self, write_audit};
 use super::super::auth::{self, Admin};
 use super::super::diagnostics;
 use super::super::error::{ApiError, ApiResult, is_unique_violation};
+use super::super::limits::{AgentChange, Denial};
 use super::super::rules::{
     self, MAX_DESCRIPTION_CHARS, MAX_EMAIL_CHARS, MAX_KIND_CHARS, MAX_LABEL_CHARS, MAX_NAME_CHARS,
 };
@@ -1075,6 +1076,20 @@ pub fn metrics(state: &AppState, _: Admin) -> String {
     let routing_unroutable = state.metrics.routing_unroutable.load(Ordering::Relaxed);
     let db_size = state.db.size();
     let db_idle = state.db.num_idle();
+    let mut denied = String::from(
+        "# HELP myllra_agent_mgmt_denied_total Agent-management changes refused, by change and reason.\n\
+         # TYPE myllra_agent_mgmt_denied_total counter\n",
+    );
+    for change in AgentChange::ALL {
+        for denial in Denial::ALL {
+            denied.push_str(&format!(
+                "myllra_agent_mgmt_denied_total{{action=\"{}\",reason=\"{}\"}} {}\n",
+                change.label(),
+                denial.label(),
+                state.metrics.agent_mgmt_denied.get(change, denial),
+            ));
+        }
+    }
     format!(
         "# HELP myllra_active_waiters Number of held wait calls.\n\
          # TYPE myllra_active_waiters gauge\n\
@@ -1103,6 +1118,7 @@ pub fn metrics(state: &AppState, _: Admin) -> String {
          # HELP myllra_routing_unroutable_total Person-first routes that could not be resolved.\n\
          # TYPE myllra_routing_unroutable_total counter\n\
          myllra_routing_unroutable_total {routing_unroutable}\n\
+         {denied}\
          # HELP myllra_db_pool_connections Open Postgres pool connections.\n\
          # TYPE myllra_db_pool_connections gauge\n\
          myllra_db_pool_connections {db_size}\n\

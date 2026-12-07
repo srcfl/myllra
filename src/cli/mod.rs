@@ -194,7 +194,7 @@ pub(crate) struct UpdateArgs {
 
 #[derive(Debug, Args)]
 pub(crate) struct LoginArgs {
-    /// Sign in via browser OAuth 2.1 PKCE (Google Workspace) instead of an API key
+    /// Sign in via browser OAuth 2.1 PKCE (Google Workspace) instead of an API key; with --agent, as that agent of yours
     #[arg(long, conflicts_with = "key")]
     oauth: bool,
     /// Use remote/SSH copy-code OAuth login instead of opening a local browser

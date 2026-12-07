@@ -98,6 +98,12 @@ pub async fn oauth_callback(
     google_oauth::callback(&state, query).await.into_response()
 }
 
+pub async fn oauth_choose(State(state): State<AppState>, Body(body): Body) -> Response {
+    google_oauth::choose_agent(&state, body)
+        .await
+        .into_response()
+}
+
 pub async fn oauth_cli_callback(Query(query): Query<google_oauth::CliCallbackQuery>) -> Response {
     google_oauth::cli_callback(query).await
 }
