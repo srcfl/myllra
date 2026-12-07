@@ -1543,9 +1543,8 @@ async fn a_requested_agent_must_be_ones_own_and_stays_through_refresh() {
 
 #[tokio::test]
 async fn a_new_person_may_name_their_mcp_agent_before_it_exists() {
-    // The copy-code page is the CLI's too: the code comes without a page.
     let mut b = Broker::start().await;
-    b.redirect = cli_callback();
+    b.redirect = LOOPBACK_REDIRECT.to_owned();
     let back = b
         .sign_in(
             "frida@sourceful.energy",
@@ -1618,23 +1617,31 @@ async fn a_named_agent_goes_to_any_other_client_only_once_the_person_confirms_it
         json!({ "client_id": b.client_id, "via": "picker" })
     );
 
-    // The CLI's ways back get the same agent without a page, as before.
-    for redirect in [LOOPBACK_REDIRECT.to_owned(), cli_callback()] {
-        b.redirect = redirect;
-        let back = b
-            .sign_in(email, &[("requested_agent", "viktor-admin")])
-            .await;
-        assert_eq!(back.status(), StatusCode::FOUND);
-        let tokens = b.exchange(&back).await;
-        assert_eq!(b.agent_of(&tokens).await, "viktor-admin");
-    }
+    // The CLI's loopback address gets the same agent without a page, as before.
+    b.redirect = LOOPBACK_REDIRECT.to_owned();
+    let back = b
+        .sign_in(email, &[("requested_agent", "viktor-admin")])
+        .await;
+    assert_eq!(back.status(), StatusCode::FOUND);
+    let tokens = b.exchange(&back).await;
+    assert_eq!(b.agent_of(&tokens).await, "viktor-admin");
+
+    // The copy-code page is not the CLI's own machine: anyone may register it, and its code
+    // can be pasted into another terminal. It shows the page too.
+    let issued = b.codes_issued().await;
+    b.redirect = cli_callback();
+    let page = b
+        .sign_in(email, &[("requested_agent", "viktor-admin")])
+        .await;
+    assert_eq!(page.status(), StatusCode::OK);
+    assert_eq!(b.codes_issued().await, issued);
     let vias: Vec<String> = b
         .choices_logged()
         .await
         .iter()
         .map(|e| e.detail["via"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(vias, ["requested_agent", "requested_agent", "picker"]);
+    assert_eq!(vias, ["requested_agent", "picker"]);
 }
 
 #[tokio::test]
@@ -1735,7 +1742,7 @@ async fn a_person_with_several_agents_picks_one_and_the_pick_is_checked() {
         .unwrap()
         .to_owned();
     assert!(
-        csp.ends_with("form-action 'self' https://claude.ai"),
+        csp.ends_with("form-action 'self' https://claude.ai; frame-ancestors 'none'"),
         "{csp}"
     );
     let html = page.text().await.unwrap();

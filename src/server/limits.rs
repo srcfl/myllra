@@ -404,7 +404,7 @@ mod tests {
                 None
             );
         }
-        // Another change, or another agent, has a window of its own.
+        // Another change, or another person, has a window of its own.
         assert_eq!(sampler.admit_at((1, AgentChange::MintKey), t0), Some(0));
         assert_eq!(sampler.admit_at((2, AgentChange::Create), t0), Some(0));
         // After the window the next entry says how many it stands for, and the count starts over.

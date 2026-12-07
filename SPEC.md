@@ -519,15 +519,15 @@ agents, and acts as it from then on. Which one is settled before the code is iss
   `access_denied` and the same words for each, so the answer never tells whether another person
   has an agent by that name. Nothing is swapped in: no other agent, not `<handle>-mcp`. That
   refusal goes back to the client as the OAuth error of RFC 6749 §4.1.2.1: 302 to its
-  `redirect_uri` with `error=access_denied`, `error_description` and its `state`, so a CLI that
-  waits for its code stops at once. The other refusals the callback makes after Google (a domain
+  `redirect_uri` with `error=access_denied`, `error_description` and its `state`, so a CLI
+  that waits on a loopback address stops at once. The other refusals the callback makes after Google (a domain
   or a person not allowed) stay the OAuth error as JSON in the browser. A refused sign-in leaves
   nothing behind (no person made, no e-mail claimed), and is refused before any page.
   Where the code goes decides whether the person sees the page first. When the `redirect_uri` is
-  the CLI's, a loopback `http` address (`127.0.0.1`, `localhost` or `[::1]`) or this server's
-  `/oauth/cli-callback`, the code is issued at once: it stays on the person's machine or before
-  their eyes. Any other `redirect_uri` belongs to a client anyone may have registered
-  (`/oauth/register` takes any `https` address), so the person always gets the page, even with a
+  the CLI's, a loopback `http` address (`127.0.0.1`, `localhost` or `[::1]`), the code is issued
+  at once: it stays on the person's machine. Any other `redirect_uri` belongs to a client anyone
+  may have registered (`/oauth/register` takes any `https` address, and this server's
+  `/oauth/cli-callback` copy-code page too, whose code can be pasted into another terminal), so the person always gets the page, even with a
   single agent, with the named agent picked to begin with, the app's name, where it goes back to
   and what it asked for; no code is issued until they press **Continue**. A client therefore
   cannot get a code for an agent it named without the person seeing it.
@@ -617,7 +617,7 @@ and is left out.
 - **Counted, every time**, in `myllra_agent_mgmt_denied_total{action, reason}` on
   `/api/v1/admin/metrics`: `action` is `create`, `describe`, `mint_key` or `revoke_key` (the MCP
   tool's words), `reason` is `forbidden` (403) or `rate_limited` (429).
-- **Written down, at most one entry a minute per agent and kind, and per person**, in this server
+- **Written down, at most one entry a minute per person and kind**, in this server
   process. For a 403 the key is the person and the change, which caps each of their agents too;
   for a 429 the key is the person alone, whatever the change, since the budget is theirs. The try
   that opens the minute writes the entry, so its action, actor and target are that try's: the

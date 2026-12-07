@@ -164,8 +164,8 @@ pub struct AuthorizeQuery {
     #[serde(default)]
     pub resource: Option<String>,
     /// The handle of one of the signing-in person's own agents that the client wants to act as.
-    /// A code goes straight to the CLI (a loopback `redirect_uri` or `/oauth/cli-callback`); any
-    /// other client gets it only once the person has confirmed it on a page after Google, since
+    /// A code goes straight to the CLI (a loopback `redirect_uri`); any other client, the
+    /// copy-code page `/oauth/cli-callback` included, gets it only once the person has confirmed it on a page after Google, since
     /// anyone may register a client. Without it, a person with more than one agent picks one on
     /// that page.
     #[serde(default)]
@@ -939,10 +939,7 @@ pub async fn callback(state: &AppState, query: CallbackQuery) -> Result<Response
     let want = match (flow.flow_kind.as_str(), flow.requested_agent.clone()) {
         ("oauth", Some(handle)) => Want::Named {
             handle,
-            confirm: !flow
-                .redirect_uri
-                .as_deref()
-                .is_some_and(|uri| is_cli_redirect(uri, &broker.cli_callback_url())),
+            confirm: !flow.redirect_uri.as_deref().is_some_and(is_cli_redirect),
         },
         ("oauth", None) => Want::Any,
         _ => Want::Nothing,
@@ -2601,14 +2598,12 @@ fn is_loopback_http(url: &reqwest::Url) -> bool {
 }
 
 /// Whether a code sent to `redirect_uri` stays with the person who signs in: a loopback `http`
-/// address on their own machine, or this server's copy-code page `cli_callback`, which only shows
-/// it to them. Those are the two ways `myllra login --oauth` takes its code back. Any other
-/// address belongs to a client that anyone may have registered (`/oauth/register` takes any
-/// `https` address), so a code for an agent it named goes there only once the person has
-/// confirmed it on the page.
-fn is_cli_redirect(redirect_uri: &str, cli_callback: &str) -> bool {
-    redirect_uri == cli_callback
-        || reqwest::Url::parse(redirect_uri).is_ok_and(|url| is_loopback_http(&url))
+/// address on their own machine. Any other address belongs to a client that anyone may have
+/// registered (`/oauth/register` takes any `https` address, and the copy-code page
+/// `/oauth/cli-callback` too, whose code can be pasted into someone else's terminal), so a code
+/// for an agent it named goes there only once the person has confirmed it on the page.
+fn is_cli_redirect(redirect_uri: &str) -> bool {
+    reqwest::Url::parse(redirect_uri).is_ok_and(|url| is_loopback_http(&url))
 }
 
 fn validate_resource(resource: &str, public_url: &str) -> Result<(), OAuthError> {
@@ -2949,6 +2944,8 @@ fn choice_csp(redirect_uri: &str) -> HeaderValue {
         Some(origin) => format!("{PORTAL_CSP} {origin}"),
         None => PORTAL_CSP.to_owned(),
     };
+    // The page is all that stands between a client and a code: no one may frame it.
+    let policy = format!("{policy}; frame-ancestors 'none'");
     HeaderValue::from_str(&policy).unwrap_or_else(|_| HeaderValue::from_static(PORTAL_CSP))
 }
 
@@ -3594,11 +3591,11 @@ mod tests {
             "http://localhost:8080/cb",
             "http://LOCALHOST:8080/cb",
             "http://[::1]:9000/cb",
-            cli,
         ] {
-            assert!(is_cli_redirect(direct, cli), "{direct}");
+            assert!(is_cli_redirect(direct), "{direct}");
         }
         for confirmed in [
+            cli,
             "https://claude.ai/api/mcp/auth_callback",
             "https://127.0.0.1:43210/callback",
             "https://localhost/cb",
@@ -3606,9 +3603,10 @@ mod tests {
             "http://127.0.0.1.nip.io/cb",
             "https://myllra.example.com/oauth/cli-callback/x",
             "https://evil.example/oauth/cli-callback",
+            "http://localhost@evil.example/cb",
             "not a url",
         ] {
-            assert!(!is_cli_redirect(confirmed, cli), "{confirmed}");
+            assert!(!is_cli_redirect(confirmed), "{confirmed}");
         }
     }
 
@@ -3801,15 +3799,18 @@ mod tests {
             choice_csp("https://claude.ai/api/mcp/auth_callback")
                 .to_str()
                 .unwrap(),
-            format!("{PORTAL_CSP} https://claude.ai")
+            format!("{PORTAL_CSP} https://claude.ai; frame-ancestors 'none'")
         );
         assert_eq!(
             choice_csp("http://127.0.0.1:44444/callback")
                 .to_str()
                 .unwrap(),
-            format!("{PORTAL_CSP} http://127.0.0.1:44444")
+            format!("{PORTAL_CSP} http://127.0.0.1:44444; frame-ancestors 'none'")
         );
-        assert_eq!(choice_csp("not a url").to_str().unwrap(), PORTAL_CSP);
+        assert_eq!(
+            choice_csp("not a url").to_str().unwrap(),
+            format!("{PORTAL_CSP}; frame-ancestors 'none'")
+        );
     }
 
     #[tokio::test]
@@ -3841,7 +3842,7 @@ mod tests {
                 .unwrap()
                 .to_str()
                 .unwrap(),
-            format!("{PORTAL_CSP} https://claude.ai")
+            format!("{PORTAL_CSP} https://claude.ai; frame-ancestors 'none'")
         );
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
             .await
