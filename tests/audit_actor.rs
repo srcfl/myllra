@@ -262,3 +262,40 @@ async fn changing_or_removing_the_actor_breaks_the_chain() {
     let broken = verify(&srv).await.broken.unwrap();
     assert_eq!((broken.seq, broken.reason), (2, AuditBreakReason::Changed));
 }
+
+#[tokio::test]
+async fn an_actor_cannot_be_put_on_an_entry_that_had_none() {
+    let srv = TestServer::start().await;
+    sqlx::query("insert into audit_log (action, target, detail) values ('old.thing', 'x', '{}')")
+        .execute(&srv.pool)
+        .await
+        .unwrap();
+    srv.create_person("fredrik").await;
+    assert!(verify(&srv).await.ok);
+
+    // The fields without a type are refused outright.
+    let mut tx = srv.pool.begin().await.unwrap();
+    sqlx::query("alter table audit_log disable trigger audit_log_append_only")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let refused = sqlx::query("update audit_log set actor_id = 'someone' where seq = 1")
+        .execute(&mut *tx)
+        .await;
+    assert!(refused.is_err(), "an actor id without a type was taken");
+    tx.rollback().await.unwrap();
+
+    // Without the check in the way, the hash still sees them.
+    let mut tx = srv.pool.begin().await.unwrap();
+    for sql in [
+        "alter table audit_log disable trigger audit_log_append_only",
+        "alter table audit_log drop constraint audit_log_actor_whole",
+        "update audit_log set actor_id = 'someone', actor_client = 'x' where seq = 1",
+        "alter table audit_log enable trigger audit_log_append_only",
+    ] {
+        sqlx::query(sql).execute(&mut *tx).await.unwrap();
+    }
+    tx.commit().await.unwrap();
+    let broken = verify(&srv).await.broken.unwrap();
+    assert_eq!((broken.seq, broken.reason), (1, AuditBreakReason::Changed));
+}

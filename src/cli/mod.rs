@@ -512,7 +512,7 @@ pub(crate) enum AdminCommand {
     Audit {
         /// Only what this actor did: an agent or person handle, `admin-token`, or an actor type
         /// (agent, admin_token, person, system, unknown)
-        #[arg(long, value_name = "ACTOR", global = true)]
+        #[arg(long, value_name = "ACTOR")]
         actor: Option<String>,
         #[command(subcommand)]
         command: Option<AuditCommand>,

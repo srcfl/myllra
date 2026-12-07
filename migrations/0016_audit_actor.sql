@@ -12,17 +12,25 @@ alter table audit_log add column actor_name text check (char_length(actor_name) 
 alter table audit_log add column actor_session text check (char_length(actor_session) <= 100);
 alter table audit_log add column actor_client text check (char_length(actor_client) <= 200);
 
-create index audit_log_actor on audit_log (actor_id) where actor_id is not null;
+-- An entry without an actor type holds no other actor field either, so the old hash below can only
+-- ever stand for an entry with no actor at all.
+alter table audit_log add constraint audit_log_actor_whole check (
+    actor_type is not null
+    or (actor_id is null and actor_name is null and actor_session is null
+        and actor_client is null));
 
--- The hash of an entry. One written without an actor (everything before this migration) is
--- hashed exactly as migration 0013 did, so the chain over the old entries still holds. One with an
+create index audit_log_actor on audit_log (lower(actor_id)) where actor_id is not null;
+
+-- The hash of an entry. One written without any actor field (everything before this migration)
+-- is hashed exactly as migration 0013 did, so the chain over the old entries still holds. One with an
 -- actor also covers the actor's fields, so that changing who did it breaks the chain like changing
 -- what was done; and an actor taken off an entry changes its hash too.
 create function audit_log_entry_hash_actor(
     prev_hash text, seq bigint, action text, target text, detail jsonb, created_at timestamptz,
     actor_type text, actor_id text, actor_name text, actor_session text, actor_client text
 ) returns text language sql stable
-return case when actor_type is null
+return case when actor_type is null and actor_id is null and actor_name is null
+                 and actor_session is null and actor_client is null
     then audit_log_entry_hash(prev_hash, seq, action, target, detail, created_at)
     else encode(sha256(convert_to(jsonb_build_array(
         prev_hash, seq, action, target, detail,

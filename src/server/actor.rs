@@ -43,6 +43,10 @@ const MAX_CLIENT_CHARS: usize = 200;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Actor {
     kind: &'static str,
+    /// The agent's row id, to find what its session reported; `None` for every other kind.
+    agent_id: Option<i64>,
+    /// The session label exactly as the agent sent it, for the same lookup.
+    raw_session: Option<String>,
     id: Option<String>,
     name: Option<String>,
     session: Option<String>,
@@ -55,6 +59,8 @@ impl Actor {
     pub fn admin_token(client: Option<String>) -> Self {
         Self {
             kind: ADMIN_TOKEN,
+            agent_id: None,
+            raw_session: None,
             id: Some(ADMIN_TOKEN_LABEL.to_owned()),
             name: None,
             session: None,
@@ -67,6 +73,8 @@ impl Actor {
     pub fn agent(caller: &Caller) -> Self {
         Self {
             kind: AGENT,
+            agent_id: Some(caller.agent_id),
+            raw_session: Some(caller.session.clone()),
             id: clean(&caller.handle, MAX_ID_CHARS),
             name: clean(&caller.name, MAX_NAME_CHARS),
             session: clean(&caller.session, MAX_SESSION_CHARS),
@@ -78,6 +86,8 @@ impl Actor {
     pub fn person(handle: &str, name: &str) -> Self {
         Self {
             kind: PERSON,
+            agent_id: None,
+            raw_session: None,
             id: clean(handle, MAX_ID_CHARS),
             name: clean(name, MAX_NAME_CHARS),
             session: None,
@@ -89,6 +99,8 @@ impl Actor {
     pub fn system() -> Self {
         Self {
             kind: SYSTEM,
+            agent_id: None,
+            raw_session: None,
             id: None,
             name: None,
             session: None,
@@ -151,28 +163,31 @@ struct SessionClient {
     bridge_version: Option<String>,
 }
 
-/// What the agent's session last said about its client; `None` when it has said nothing yet. A
-/// failure to read it never blocks the entry.
-async fn session_client(conn: &mut PgConnection, handle: &str, session: &str) -> Option<String> {
+/// What the agent's session has said about its client (`client_sessions`, merged over the
+/// session's calls); `None` when it has said nothing yet.
+async fn session_client(
+    conn: &mut PgConnection,
+    agent_id: i64,
+    session: &str,
+) -> Result<Option<String>, sqlx::Error> {
     let row: Option<SessionClient> = sqlx::query_as(
-        "select s.user_agent, s.mcp_client_name, s.mcp_client_version, s.bridge_version
-           from client_sessions s
-           join agents a on a.id = s.agent_id
-          where a.handle = $1 and s.session = $2",
+        "select user_agent, mcp_client_name, mcp_client_version, bridge_version
+           from client_sessions
+          where agent_id = $1 and session = $2",
     )
-    .bind(handle)
+    .bind(agent_id)
     .bind(session)
     .fetch_optional(&mut *conn)
-    .await
-    .ok()
-    .flatten();
-    let row = row?;
-    describe_client(
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    Ok(describe_client(
         row.user_agent.as_deref(),
         row.mcp_client_name.as_deref(),
         row.mcp_client_version.as_deref(),
         row.bridge_version.as_deref(),
-    )
+    ))
 }
 
 /// Appends one entry to the audit log, naming `actor`. The hash chain's trigger takes it from
@@ -184,10 +199,10 @@ pub async fn write_audit(
     target: &str,
     detail: serde_json::Value,
 ) -> Result<(), sqlx::Error> {
-    let client = match (&actor.client, actor.kind, &actor.id, &actor.session) {
+    let client = match (&actor.client, actor.agent_id, &actor.raw_session) {
         (Some(client), ..) => Some(client.clone()),
-        (None, AGENT, Some(handle), Some(session)) => {
-            session_client(&mut *conn, handle, session).await
+        (None, Some(agent_id), Some(session)) => {
+            session_client(&mut *conn, agent_id, session).await?
         }
         _ => None,
     };
