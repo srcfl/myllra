@@ -17,6 +17,10 @@ use super::super::rules;
 use super::chain;
 use super::write::{self, Mentions, NewAuthor, NewMessage};
 
+/// The most own channels one post is copied into. A post that names more reaches the rest only
+/// where they can see it; the sender hears who they are (`too_many`).
+pub const MAX_COPIES: usize = 8;
+
 #[derive(sqlx::FromRow)]
 struct PersonRow {
     id: i64,
@@ -79,6 +83,15 @@ impl Plan {
         if !self.unreachable.iter().any(|u| u.handle == entry.handle) {
             self.unreachable.push(entry);
         }
+    }
+
+    /// Whether a copy for this own channel is planned already, or one more may be.
+    fn has_room_for(&self, own_channel_id: i64) -> bool {
+        self.copies.len() < MAX_COPIES
+            || self
+                .copies
+                .iter()
+                .any(|c| c.own_channel_id == own_channel_id)
     }
 
     fn relay(&mut self, agent: &AgentRow, own_channel_id: i64, own_channel: &str) {
@@ -220,6 +233,8 @@ pub async fn plan(
     .fetch_all(db)
     .await?;
 
+    // The agent `to_person` picked comes first, so the cap on copies never refuses the post.
+    needs.sort_by_key(|n| !n.routed);
     for mut need in needs {
         let found: Vec<&AgentRow> = need
             .agent_ids
@@ -256,6 +271,17 @@ pub async fn plan(
             plan.unreachable(&need, UnreachableReason::PartnerOrg, detail);
             continue;
         }
+        if let Some(own) = first.own_channel_id
+            && !plan.has_room_for(own)
+        {
+            let detail = format!(
+                "The server copies one post into at most {MAX_COPIES} own channels, and this one \
+                 named more; @{} cannot see #{channel}, so write to them in a post of their own.",
+                need.named
+            );
+            plan.unreachable(&need, UnreachableReason::TooMany, detail);
+            continue;
+        }
         for agent in found {
             match (agent.own_channel_id, agent.own_channel.as_deref()) {
                 (Some(id), Some(name)) => plan.relay(agent, id, name),
@@ -288,7 +314,7 @@ pub async fn write_copies(
         let sender = &caller.handle;
         let body = rules::cut(format!(
             "{} [relayed from #{channel} message {original} by @{sender}; the original is not \
-             visible to you, answer here and name @{sender}] {text}",
+             visible to you; if you answer, name @{sender}] {text}",
             names.join(" ")
         ));
         let new = NewMessage {

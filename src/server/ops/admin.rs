@@ -730,12 +730,21 @@ pub async fn redact(state: &AppState, admin: Admin, id: i64) -> ApiResult<()> {
             .bind(id)
             .execute(&mut *tx)
             .await?;
+            // The copies the server relayed of it hold its text too: they go with it.
+            let copies = sqlx::query(
+                "update messages set text = '', redacted_at = now()
+                  where relayed_from = $1 and redacted_at is null",
+            )
+            .bind(id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
             write_audit(
                 &mut tx,
                 &admin.actor(),
                 "message.redact",
                 &id.to_string(),
-                json!({}),
+                json!({ "copies": copies }),
             )
             .await?;
             tx.commit().await?;

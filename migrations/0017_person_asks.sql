@@ -35,6 +35,8 @@ create index messages_waiting_persons on messages using gin (mention_persons)
 -- The message a relayed copy passes on: the server wrote it into the own channel of a person who
 -- cannot see the original. SPEC.md, "Reaching a person".
 alter table messages add column relayed_from bigint references messages (id);
+-- Redacting a message redacts its copies in the same transaction, so they are found by it.
+create index messages_relayed_from on messages (relayed_from) where relayed_from is not null;
 
 -- The new fields never change either. As in 0012, with `waits_for_person` and `relayed_from`, and
 -- with `mention_skills` and `untrusted_external` back, which 0010 had and 0012 left out.

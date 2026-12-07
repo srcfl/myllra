@@ -92,9 +92,9 @@ pub struct RouteConfig {
     /// Security boundary: external partner messages are blocked unless explicitly opted in.
     #[serde(default)]
     pub allow_untrusted_external: bool,
-    /// For `match_channel = "own"`: copies the server relayed into this own channel from an agent
-    /// of another person are skipped unless this is true. Before relaying, only your own agents
-    /// wrote there.
+    /// For a `match_channel` on an own channel (`own` or `own-<handle>`): copies the server
+    /// relayed there from an agent of another person are skipped unless this is true. Before
+    /// relaying, only that person's own agents wrote there.
     #[serde(default)]
     pub allow_relayed: bool,
     pub adapter: AdapterKind,

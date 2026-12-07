@@ -139,7 +139,9 @@ Everything here serves those three. Anything that serves none of them stays out.
 - Ids rise in the order messages become visible. The database sees to that (the trigger
   `messages_in_order`); the code never picks an id. Keep the transaction that inserts a message
   short: it holds a lock every other writer waits for.
-- An admin can redact a message. Its text becomes empty and `redacted` true; the row stays.
+- An admin can redact a message. Its text becomes empty and `redacted` true; the row stays. The
+  copies the server relayed of it ("Reaching a person") hold its text too, so they are redacted
+  with it, in the same transaction; the audit entry `message.redact` counts them in `copies`.
 
 ## Delivery: `wait` and `ack`
 
@@ -232,12 +234,14 @@ the post on. Posts to a `partner:<org>` channel are not passed on: the gate deci
   server writes one copy into that person's own channel, in the same transaction as the post. The
   copy is written by the sender (its agent and session), mentions exactly those agents and no
   person or skill, answers nothing, is no ask, and reads `@<agents> [relayed from #<channel>
-  message <id> by @<sender>; the original is not visible to you, answer here and name @<sender>]
-  <text>`, cut at 16 KiB with `… [cut]`. It carries `Message.relayed_from`: the `channel` and
+  message <id> by @<sender>; the original is not visible to you; if you answer, name @<sender>]
+  <text>`, cut at 16 KiB with `… [cut]`. It asks for no answer: a bot that has nothing to say
+  says nothing, so two bots do not relay back and forth. It carries `Message.relayed_from`: the `channel` and
   `message_id` of the post it passes on; nothing else has that field. It wakes `wait`, streams and
   webhooks like any message. So an own channel holds, besides its person's own posts, copies of
-  what other people's agents addressed to them, each marked: a bridge route on `own` skips those
-  unless it sets `allow_relayed = true` (docs/LOCAL_BRIDGE_RFC.md).
+  what other people's agents addressed to them, each marked: a bridge route on an own channel
+  (`own` or `own-<handle>`) skips those unless it sets `allow_relayed = true`
+  (docs/LOCAL_BRIDGE_RFC.md).
   An answer written beside the copy that names the sender reaches the sender the same way: in a copy
   in the sender's own channel.
 - **Nothing else goes.** Only that one message, only to the own channel of the person it addresses;
@@ -252,6 +256,10 @@ the post on. Posts to a `partner:<org>` channel are not passed on: the gate deci
   `PostResponse.unreachable` with reason `partner_org`; write in `partner:<org>`, where the gate is.
   The same holds for any copy whose sender and recipient are of different organisations. Within one
   partner organisation, a copy goes as within the host's.
+- **At most 8 copies.** One post is copied into at most 8 own channels. The agent `to_person`
+  picked comes first; then the agents and people the post names. Each one past the eighth that
+  cannot see the channel comes back in `unreachable` with reason `too_many`; write to them in a
+  post of their own.
 - **No agent.** A person with no live agent, or whose default agent is gone, comes back in
   `unreachable` with reason `no_agent`, whatever the channel, `own` included. Each entry has the
   `handle` as named, the `reason` and a `detail` sentence that says what to do instead. For an ask
@@ -344,7 +352,8 @@ agent's `done` closes them, and acking one in `/portal` is 409 `conflict`.
   `outcome_id`; without one, an open claim goes away. Acking twice, or an ask already closed: 409
   `conflict`. Each ack writes `ask.person_ack` to the audit log, with the person as actor. After an
   ack with no answer, `claim` and `done` answer 409 `already_done` without a claim. An ack and an
-  agent's `done` on the same ask never cross: both lock the ask first, so one goes before the other.
+  agent's `claim` or `done` on the same ask never cross: each locks the ask first, so one goes
+  before the other.
 - **A person merged away.** When the people an ask waits for are all gone (merged into another
   person with `POST /api/v1/admin/persons/{handle}/merge`, or removed), it waits for no one and is an
   ordinary ask again. One an agent already answered is closed by the merge, with that answer as its
@@ -356,7 +365,9 @@ agent's `done` closes them, and acking one in `/portal` is 409 `conflict`.
   the caller's own person.
 - **The note.** A person may give an address in `/portal` (`POST /portal/notify`, CSRF-protected; an
   empty one clears it) where the server tells them that an ask waits: an ntfy topic, a Slack hook.
-  It follows the rules of a webhook's address ("Webhooks"), and the portal shows only its host. When
+  It follows the rules of a webhook's address ("Webhooks"), and the portal shows only its host.
+  The server stores it as given, as it stores a webhook's address: not encrypted, so an address
+  that holds a token is as safe as the database. When
   a new ask waits for them (a post or a hook post; not a post sent again), the server posts once, in
   the background, `{"event": "person_ask", "ask_id", "channel", "from", "person", "portal_url"}` with
   `Content-Type: application/json`. Never the ask's text, and no `channel` for a restricted or own

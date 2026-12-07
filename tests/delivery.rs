@@ -344,7 +344,7 @@ async fn follow_all_brings_every_team_channel_and_later_ones() {
 }
 
 #[tokio::test]
-async fn messages_from_another_persons_own_channel_never_arrive() {
+async fn messages_from_another_persons_own_channel_arrive_only_as_a_relayed_copy() {
     let srv = TestServer::start().await;
     let (fa, _, ta) = cast(&srv).await;
     fa.start_cursor().await;

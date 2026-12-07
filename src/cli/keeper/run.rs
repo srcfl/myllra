@@ -1020,11 +1020,11 @@ impl Keeper {
                 .messages;
             for msg in asks {
                 open += 1;
-                let held = msg
-                    .claim
-                    .as_ref()
-                    .is_some_and(|c| c.state == ClaimState::Held);
-                if !held {
+                // Held, or answered and waiting for the person it names: someone has it.
+                let handled = msg.claim.as_ref().is_some_and(|c| {
+                    matches!(c.state, ClaimState::Held | ClaimState::AwaitingPerson)
+                });
+                if !handled {
                     unclaimed += 1;
                     if oldest
                         .as_ref()

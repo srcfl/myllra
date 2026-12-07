@@ -86,7 +86,11 @@ pub async fn begin(client: &Client, base_session: &str, job: Job) -> Result<Begu
         }),
         Err(err) => {
             let _ = client.release_lease(lease.id).await;
-            if matches!(err.code(), Some(code::CLAIMED) | Some(code::ALREADY_DONE)) {
+            // Someone holds it, closed it, or answered it for the person it names.
+            if matches!(
+                err.code(),
+                Some(code::CLAIMED) | Some(code::ALREADY_DONE) | Some(code::AWAITING_PERSON)
+            ) {
                 Err(Skip::Taken)
             } else {
                 Err(Skip::Failed(err.to_string()))

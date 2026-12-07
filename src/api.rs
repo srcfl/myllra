@@ -366,6 +366,9 @@ pub enum UnreachableReason {
     NoAgent,
     /// The agent belongs to a partner organisation; write in `partner:<org>`, where the gate is.
     PartnerOrg,
+    /// The post already went to as many own channels as one post may (8);
+    /// write to this one in a post of its own.
+    TooMany,
     /// A reason this build does not know.
     #[serde(other)]
     Unknown,

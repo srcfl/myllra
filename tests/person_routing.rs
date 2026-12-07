@@ -40,7 +40,7 @@ async fn post(api: &Api, channel: &str, body: Value) -> PostResponse {
 fn relay_text(channel: &str, original: i64, sender: &str, to: &str, text: &str) -> String {
     format!(
         "@{to} [relayed from #{channel} message {original} by @{sender}; the original is not \
-         visible to you, answer here and name @{sender}] {text}"
+         visible to you; if you answer, name @{sender}] {text}"
     )
 }
 
@@ -340,6 +340,69 @@ async fn a_partner_reaches_a_colleague_of_its_own_organisation_as_the_host_does(
         got.messages[0].relayed_from.as_ref().map(|r| r.message_id),
         Some(sent.message.id)
     );
+}
+
+#[tokio::test]
+async fn redacting_a_post_redacts_its_copies_with_it() {
+    let srv = TestServer::start().await;
+    let (va, fa, _ta) = cast(&srv).await;
+    let sent = post(&va, "own", json!({ "text": "@fredrik the code is 4711" })).await;
+    let copy = sent.relayed[0].message_id;
+    assert!(message(&fa, copy).await.text.contains("4711"));
+
+    srv.admin()
+        .post_empty(&format!("admin/messages/{}/redact", sent.message.id))
+        .await
+        .expect(204);
+    let m = message(&fa, copy).await;
+    assert!(m.redacted, "{m:?}");
+    assert_eq!(m.text, "");
+    assert!(message(&va, sent.message.id).await.redacted);
+    let copies: i64 = sqlx::query_scalar(
+        "select (detail->>'copies')::bigint from audit_log
+          where action = 'message.redact' and target = $1",
+    )
+    .bind(sent.message.id.to_string())
+    .fetch_one(&srv.pool)
+    .await
+    .unwrap();
+    assert_eq!(copies, 1);
+}
+
+#[tokio::test]
+async fn one_post_is_copied_into_at_most_eight_own_channels() {
+    let srv = TestServer::start().await;
+    let (va, _fa, _ta) = cast(&srv).await;
+    let mut named = Vec::new();
+    for i in 0..10 {
+        srv.person_with_agent(&format!("p{i}"), &format!("p{i}-a"))
+            .await;
+        if i < 9 {
+            named.push(format!("@p{i}"));
+        }
+    }
+    // Nine people named, and a tenth `to_person` picks: that one is copied first.
+    let sent = post(
+        &va,
+        "own",
+        json!({ "text": format!("{} hello", named.join(" ")), "to_person": "p9" }),
+    )
+    .await;
+    assert_eq!(sent.relayed.len(), 8, "{:?}", sent.relayed);
+    assert_eq!(sent.relayed[0].person, "p9");
+    let too_many: Vec<&str> = sent
+        .unreachable
+        .iter()
+        .filter(|u| u.reason == UnreachableReason::TooMany)
+        .map(|u| u.handle.as_str())
+        .collect();
+    assert_eq!(too_many.len(), 2, "{:?}", sent.unreachable);
+    assert_eq!(sent.unreachable.len(), 2);
+    assert!(sent.unreachable[0].detail.contains("at most 8"));
+    let relayed: Vec<&str> = sent.relayed.iter().map(|r| r.person.as_str()).collect();
+    for handle in too_many {
+        assert!(!relayed.contains(&handle), "{handle}");
+    }
 }
 
 // ---- 2. the sender hears who was not reached ------------------------------------------------
@@ -1123,6 +1186,28 @@ async fn an_ack_and_a_done_at_once_leave_the_ask_whole() {
                 assert!(c.outcome_id.is_some());
             }
         }
+    }
+}
+
+#[tokio::test]
+async fn a_claim_and_an_ack_at_once_leave_no_claim_on_the_closed_ask() {
+    let srv = TestServer::start().await;
+    let (va, fa, _ta) = cast(&srv).await;
+    let (cookie, csrf) = portal_session(&srv, "fredrik").await;
+    for round in 0..6 {
+        let ask = va.ask("general", &format!("@fredrik round {round}?")).await;
+        let claim_path = format!("messages/{}/claim", ask.id);
+        let ack_path = format!("/portal/asks/{}/ack", ask.id);
+        let claim = fa.post(&claim_path, json!({}));
+        let form = [("csrf_token", csrf.as_str())];
+        let ack = portal_form(&srv, &cookie, &ack_path, &form);
+        let (claim, ack) = tokio::join!(claim, ack);
+        assert!([200, 409].contains(&claim.status), "{}", claim.status);
+        assert_eq!(ack.status(), 303, "round {round}");
+        // Whichever came first, the person closed it and no claim is left on it.
+        let m = message(&va, ask.id).await;
+        assert_eq!(m.acked_by.as_deref(), Some("fredrik"));
+        assert!(m.claim.is_none(), "round {round}: {:?}", m.claim);
     }
 }
 

@@ -757,11 +757,16 @@ pub fn matches_route(route: &RouteConfig, listener: &ListenerConfig, msg: &Messa
     }
     if let Some(ref channel) = route.match_channel {
         let matched = if channel.eq_ignore_ascii_case("own") {
-            msg.channel.starts_with("own-") && (route.allow_relayed || !relayed_from_another(msg))
+            msg.channel.starts_with("own-")
         } else {
             msg.channel.eq_ignore_ascii_case(channel)
         };
         if !matched {
+            return false;
+        }
+        // An own channel, named as `own` or as `own-<handle>`: before relaying, only its person's
+        // agents wrote there, so a copy from anyone else needs the route to opt in.
+        if msg.channel.starts_with("own-") && !route.allow_relayed && relayed_from_another(msg) {
             return false;
         }
     }
@@ -905,7 +910,14 @@ mod tests {
         route.allow_relayed = true;
         assert!(matches_route(&route, &listener, &msg));
 
-        // A route on another channel, or none, is not affected.
+        // Naming the own channel by its full name is the same.
+        route.allow_relayed = false;
+        route.match_channel = Some("own-fredrik".to_owned());
+        assert!(!matches_route(&route, &listener, &msg));
+        route.allow_relayed = true;
+        assert!(matches_route(&route, &listener, &msg));
+
+        // A route on no channel is not affected.
         route.allow_relayed = false;
         route.match_channel = None;
         assert!(matches_route(&route, &listener, &msg));

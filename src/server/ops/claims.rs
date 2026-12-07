@@ -112,13 +112,18 @@ pub async fn claim(
         return Err(ApiError::not_an_ask());
     }
     for _ in 0..CLAIM_TRIES {
+        // The lock `done` and a person's ack take first: a claim never lands on an ask that a
+        // person acks at the same moment, and an ack always sees a claim made before it.
+        let mut tx = state.db.begin().await?;
+        lock_ask(&mut tx, id).await?;
         let won: Option<i64> = sqlx::query_scalar(CLAIM_UPSERT)
             .bind(id)
             .bind(caller.agent_id)
             .bind(&caller.session)
             .bind(f64::from(ttl))
-            .fetch_optional(&state.db)
+            .fetch_optional(&mut *tx)
             .await?;
+        tx.commit().await?;
         let current = render::claim_of(&state.db, id).await?;
         if won.is_some() {
             return current.map(|claim| ClaimResponse { claim }).ok_or_else(|| {
@@ -171,8 +176,8 @@ async fn acked_by(db: impl sqlx::PgExecutor<'_>, id: i64) -> ApiResult<Option<St
 }
 
 /// Locks ask `id` for the rest of the transaction and says whether it waits for a person, so
-/// that an agent's `done` answers it and leaves it open. `done` and a person's ack both take this
-/// lock first, so they never cross. It locks the message, not its key: replies to it can still
+/// that an agent's `done` answers it and leaves it open. `claim`, `done` and a person's ack all
+/// take this lock first, so they never cross. It locks the message, not its key: replies to it can still
 /// be written meanwhile.
 async fn lock_ask(conn: &mut sqlx::PgConnection, id: i64) -> ApiResult<bool> {
     let sql = format!("select {NAMES_A_PERSON} from messages m where m.id = $1 for no key update");

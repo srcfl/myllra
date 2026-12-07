@@ -583,6 +583,64 @@ async fn a_worker_that_answers_an_ask_for_a_person_has_done_its_part() {
 }
 
 #[tokio::test]
+async fn the_digest_counts_an_answered_ask_for_a_person_as_handled() {
+    let srv = TestServer::start().await;
+    let home = TempDir::new();
+    let fredrik = keeper_setup(&srv, &home).await;
+    let config = write_config(&srv, &home, "[digest]\nevery = \"1s\"\n");
+    // The first look only starts the digest's clock.
+    keeper_once(&home, &config).await;
+
+    let viktor = srv.agent(&srv.seed_agent("viktor", "viktor-agy").await);
+    let for_person = viktor
+        .post(
+            "channels/ops/messages",
+            json!({ "text": "@fredrik may we ship on Friday?", "ask": true }),
+        )
+        .await
+        .expect(201)
+        .json::<PostResponse>();
+    srv.agent(&fredrik)
+        .post(
+            &format!("messages/{}/done", for_person.message.id),
+            json!({ "text": "I think so; Fredrik decides." }),
+        )
+        .await
+        .expect(201);
+    let plain = viktor
+        .post(
+            "channels/ops/messages",
+            json!({ "text": "Anyone for the release notes?", "ask": true }),
+        )
+        .await
+        .expect(201)
+        .json::<PostResponse>();
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+
+    keeper_once(&home, &config).await;
+    let ops = messages(&srv, &fredrik, "ops").await;
+    let digest = ops
+        .iter()
+        .find(|m| by_keeper(m) && m.text.starts_with("How the team's Myllra ran"))
+        .expect("a digest");
+    assert!(
+        digest
+            .text
+            .contains("Open asks in team channels: 2, 1 unclaimed"),
+        "{}",
+        digest.text
+    );
+    assert!(
+        digest.text.contains(&format!(
+            "the oldest unclaimed is #{} in #ops",
+            plain.message.id
+        )),
+        "{}",
+        digest.text
+    );
+}
+
+#[tokio::test]
 async fn routing_misses_are_told_without_their_intents() {
     let srv = TestServer::start().await;
     let home = TempDir::new();
