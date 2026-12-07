@@ -1,0 +1,35 @@
+# gitleaks policy for Myllra. CI runs it over the whole history (.github/workflows/security.yml).
+# The default rules stay on. The entries below allow only the made-up keys that the secret scrubber's
+# tests need: one rule, one file and one exact value each, so a real secret in the same file still fails.
+title = "myllra"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Made-up Slack bot token in the scrubber's tests"
+condition = "AND"
+targetRules = ["slack-bot-token", "generic-api-key"]
+paths = ['''^(src/server/secrets\.rs|tests/hooks\.rs)$''']
+regexes = ['''xoxb-1234567890-1234567890123-AbCdEfGhIjKl[A-Za-z0-9]*''']
+
+[[allowlists]]
+description = "Made-up Google API key in the scrubber's tests"
+condition = "AND"
+targetRules = ["gcp-api-key"]
+paths = ['''^src/server/secrets\.rs$''']
+regexes = ['''AIzaSyA1234567890_abcdefghijklmnopqrstu[A-Za-z0-9_-]*''']
+
+[[allowlists]]
+description = "Made-up Stripe key in the scrubber's tests"
+condition = "AND"
+targetRules = ["stripe-access-token"]
+paths = ['''^src/server/secrets\.rs$''']
+regexes = ['''sk_live_51AbCdEfGhIjKlMnOpQr[A-Za-z0-9]*''']
+
+[[allowlists]]
+description = "Made-up PEM block (not a key) in the scrubber's tests"
+condition = "AND"
+targetRules = ["private-key"]
+paths = ['''^src/server/secrets\.rs$''']
+regexes = ['''-----BEGIN RSA PRIVATE KEY-----\\nMIIabc\\ndef\\n-----END RSA PRIVATE KEY-----''']

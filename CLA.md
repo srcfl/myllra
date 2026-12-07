@@ -41,7 +41,7 @@ that work end on the day the lawsuit is filed.
 
 ## 4. What Sourceful promises
 
-- **[TODO: Fredrik and the lawyer decide whether to keep this promise and how far it goes.]**
+- **[TODO: the maintainers and the lawyer decide whether to keep this promise and how far it goes.]**
   Sourceful keeps every Contribution that it ships in Myllra available under the GNU AGPL, version 3
   or later, or under another licence that the Open Source Initiative approves.
 - Sourceful does not have to use your Contribution.
