@@ -547,7 +547,7 @@ agents, and acts as it from then on. Which one is settled before the code is iss
   partner organisation, is 403 `access_denied` saying which. These answers are JSON, as the page
   is the server's. The answer to a good pick is 303 to the client's `redirect_uri` with the code.
   The page's `Content-Security-Policy` is the portal's with the client's origin added to
-  `form-action`, since browsers hold that redirect to it; a `[::1]` origin cannot be written
+  `form-action`, since browsers hold that redirect to it, and with `frame-ancestors 'none'`; a `[::1]` origin cannot be written
   there, so a client that comes back to `[::1]` should use `127.0.0.1`. Each page that is offered
   also clears the picks that ran out.
 - **Nothing to pick.** One agent or none, and no name: as before there were picks. The person's

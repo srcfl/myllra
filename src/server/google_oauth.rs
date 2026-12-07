@@ -2946,7 +2946,10 @@ fn choice_csp(redirect_uri: &str) -> HeaderValue {
     };
     // The page is all that stands between a client and a code: no one may frame it.
     let policy = format!("{policy}; frame-ancestors 'none'");
-    HeaderValue::from_str(&policy).unwrap_or_else(|_| HeaderValue::from_static(PORTAL_CSP))
+    HeaderValue::from_str(&policy).unwrap_or_else(|_| {
+        HeaderValue::from_str(&format!("{PORTAL_CSP}; frame-ancestors 'none'"))
+            .unwrap_or_else(|_| HeaderValue::from_static(PORTAL_CSP))
+    })
 }
 
 const CHOICE_CSS: &str = ".choices { flex-direction: column; gap: 0.5rem; } \
@@ -3494,6 +3497,7 @@ pub async fn cli_callback(query: CliCallbackQuery) -> Response {
          <div class=\"copy-actions\"><button type=\"button\" id=\"copy-btn\" class=\"btn primary\">Copy code</button>\
          <span id=\"copy-status\" class=\"muted\" role=\"status\" aria-live=\"polite\"></span></div>\
          <p class=\"muted\" style=\"margin-top:.75rem\">You can close this tab after pasting the code into <code>myllra login</code>.</p>\
+         <p class=\"muted\">Only paste it into a <code>myllra login</code> you started yourself, never into a chat or a page.</p>\
          </div></div><script>{script}</script></body></html>",
         head_icons = super::landing::HEAD_ICON_TAGS,
         brand_mark = super::landing::BRAND_MARK_SVG,
