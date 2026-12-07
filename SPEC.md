@@ -99,7 +99,9 @@ Everything here serves those three. Anything that serves none of them stays out.
   ordinary scopes are copied and `agents` is not. The new agent is never made the default, and
   this route cannot change who is default. An agent of another person is not there: 404
   `not_found`. A taken handle is 409 `conflict`. These changes are written to `audit_log` without
-  the key, and one person may make 10 of them a minute.
+  the key, and one person may make 10 of them a minute. A change that is refused for want of
+  rights (403) or of budget (429) is counted and written down too, without flooding the log (see
+  "Refused agent changes").
 - `/api/v1/admin/*` takes `Authorization: Bearer <MYLLRA_ADMIN_TOKEN>` and no agent key. When the
   server has no admin token, every admin route answers 503 `unavailable`. The admin token is
   compared in constant time. Keys and hook tokens are found by the SHA-256 of what the caller
@@ -631,6 +633,66 @@ external partner organisation (`partner_orgs`).
     `gate.stopped`) writes a secret-free entry to the append-only `audit_log` (migration 0006), and
     `partner_gate_queue` itself is append-only / single-transition by trigger.
 
+## Google sign-in: which agent
+
+A client that signs a person in through the Google broker gets a token for one of that person's
+agents, and acts as it from then on. Which one is settled before the code is issued:
+
+- **Named.** `/oauth/authorize` takes `requested_agent=<handle>`, matched without regard to case.
+  It must be one of the signed-in person's own agents, live and not run out. The person's own
+  `<handle>-mcp` counts even before it exists: it is made then, as below. Anything else (another
+  person's agent, an agent no one has, one removed or run out) ends the sign-in with
+  `access_denied` and the same words for each, so the answer never tells whether another person
+  has an agent by that name. Nothing is swapped in: no other agent, not `<handle>-mcp`. That
+  refusal goes back to the client as the OAuth error of RFC 6749 §4.1.2.1: 302 to its
+  `redirect_uri` with `error=access_denied`, `error_description` and its `state`, so a CLI
+  that waits on a loopback address stops at once. The other refusals the callback makes after Google (a domain
+  or a person not allowed) stay the OAuth error as JSON in the browser. A refused sign-in leaves
+  nothing behind (no person made, no e-mail claimed), and is refused before any page.
+  Where the code goes decides whether the person sees the page first. When the `redirect_uri` is
+  the CLI's, a loopback `http` address (`127.0.0.1`, `localhost` or `[::1]`), the code is issued
+  at once: it stays on the person's machine. Any other `redirect_uri` belongs to a client anyone
+  may have registered (`/oauth/register` takes any `https` address, and this server's
+  `/oauth/cli-callback` copy-code page too, whose code can be pasted into another terminal), so the person always gets the page, even with a
+  single agent, with the named agent picked to begin with, the app's name, where it goes back to
+  and what it asked for; no code is issued until they press **Continue**. A client therefore
+  cannot get a code for an agent it named without the person seeing it.
+- **Picked.** A client that names none, and a person with more than one agent to pick from (live,
+  not run out), get a page after Google instead of a code: the person's own agents with their
+  kind and description, `<handle>-mcp` picked to begin with (else the default agent, else the
+  oldest), and **Continue**. A custom connector in claude.ai is such a client: it cannot add
+  parameters of its own, and its address is fixed. The form goes to `POST /oauth/choose` with a
+  one-time `choice` id (32 random bytes; the server keeps its SHA-256 in `oauth_agent_choices`)
+  and a CSRF token, and needs no cookie. The id is what guards the form: it is secret, reaches
+  only the person's browser, and the first try spends it, whatever comes of it. The CSRF token
+  sits on the same page, so it is a second check, not more protection. The page is good for 10
+  minutes; a page that ran out, an id used before or unknown is 400 `invalid_request`, a wrong
+  CSRF token 403 `access_denied`, and an agent the person may not pick 403 `access_denied` in the
+  words above. Everything is checked again at the post: an agent removed or run out since the
+  page was shown is one the person may not pick, and a person removed since, or moved to a
+  partner organisation, is 403 `access_denied` saying which. These answers are JSON, as the page
+  is the server's. The answer to a good pick is 303 to the client's `redirect_uri` with the code.
+  The page's `Content-Security-Policy` is the portal's with the client's origin added to
+  `form-action`, since browsers hold that redirect to it, and with `frame-ancestors 'none'`; a `[::1]` origin cannot be written
+  there, so a client that comes back to `[::1]` should use `127.0.0.1`. Each page that is offered
+  also clears the picks that ran out.
+- **Nothing to pick.** One agent or none, and no name: as before there were picks. The person's
+  `<handle>-mcp`, made when missing and `MYLLRA_GOOGLE_AUTO_PROVISION` is on, else their oldest
+  live agent. A `<handle>-mcp` that was removed or ran out keeps its handle, so it is not made
+  again, and the sign-in gets the oldest live agent instead.
+
+Each code issued writes `oauth.agent_choice` to the audit log, by the person (`actor_type`
+`person`, with their handle and their name as Myllra has it, alike on every way), with the agent's
+handle as `target` and `{"client_id", "via"}` as detail, where `via` is `requested_agent` (named,
+code to the CLI), `picker` (picked or confirmed on the page) or `default`. No token, code or id goes
+in. The code, its tokens and every refresh carry that agent, and an exchange or refresh for an agent
+that was removed or ran out since is 403 `access_denied`; another agent needs a new sign-in.
+`myllra login --oauth` sends the run's `--agent` (or `MYLLRA_AGENT`) as `requested_agent`.
+
+A connector address that carries the agent, such as `/mcp?agent=<handle>`, is not read: an MCP
+client takes the `resource` it sends from the protected resource metadata, which has no query,
+and `resource` with a query is refused. The page is the way for such clients.
+
 ## Audit log
 
 `audit_log` is append-only: a trigger refuses to change or delete an entry. Each entry also carries
@@ -671,6 +733,39 @@ missing: entries were taken out). It finds an edit made around the trigger by so
 also rewrite every later hash. Someone with the server's database credentials can rewrite the whole
 chain; a head hash kept somewhere else, and checked again later, shows that.
 
+### Refused agent changes
+
+An agent that tries to change its person's agents (`/api/v1/agents`, the MCP `agent` tool) and is
+refused leaves a trace, so that one that should not try, or tries in a loop, is seen. It covers
+creating an agent, setting a description, minting a key and revoking one; listing changes nothing
+and is left out.
+
+- **Counted, every time**, in `myllra_agent_mgmt_denied_total{action, reason}` on
+  `/api/v1/admin/metrics`: `action` is `create`, `describe`, `mint_key` or `revoke_key` (the MCP
+  tool's words), `reason` is `forbidden` (403) or `rate_limited` (429).
+- **Written down, at most one entry a minute per person and kind**, in this server
+  process. For a 403 the key is the person and the change, which caps each of their agents too;
+  for a 429 the key is the person alone, whatever the change, since the budget is theirs. The try
+  that opens the minute writes the entry, so its action, actor and target are that try's: the
+  action is `agent.create_denied`, `agent.describe_denied`, `key.create_denied` or
+  `key.revoke_denied`, the actor the agent that tried, the target the handle it tried on (`-` when
+  what it sent is no handle), and the detail `{"reason", "owner", "held_back"}` plus `retry_after`
+  for a 429. `reason` is `not_manager` (neither the default agent nor holding `agents`),
+  `partner_org`, `scope_not_held` (a new agent's scopes beyond the caller's) or `rate_limited`;
+  `owner` is the person's handle; `held_back` is how many refused tries under the same key since
+  the last entry were not written: for a 403 those of the same change by any of the person's
+  agents, for a 429 those of any change by any of their agents. The cap is there so that no agent,
+  nor many agents of one person, can fill the hash chain: a person's agents cost it at most five
+  entries a minute together (one per change for 403s, one for 429s), and the metrics still say
+  how fast they loop.
+- A refused try changes nothing and spends nothing from the budget; the entry says no more than
+  the answer did, besides the person's handle. The entry is written on a connection of its own,
+  so the caller gets its 403 or 429 even when the write fails; the server then logs a warning, and
+  the tries the entry stood for (it and its `held_back`) are counted in the next entry's
+  `held_back`, a minute or more later.
+
+`myllra admin audit --actor <handle>` keeps one agent's entries, and `--json` shows the detail.
+
 ## Routes
 
 All bodies are JSON and UTF-8. A success is 200 unless a line says otherwise. An error is
@@ -690,9 +785,10 @@ messages come oldest first.
 | `GET /.well-known/oauth-protected-resource` | 200 RFC 9728 OAuth 2.1 protected resource metadata when OAuth (`MYLLRA_OAUTH_ISSUER` or the Google OAuth broker) is active; 404 when disabled. Returns `authorization_servers: [MYLLRA_PUBLIC_URL]` when the Google OAuth broker is active. Also served at `/.well-known/oauth-protected-resource/mcp`. |
 | `GET /.well-known/oauth-authorization-server` | 200 RFC 8414 OAuth 2.1 authorization server metadata for the built-in Google Workspace OAuth broker (`issuer`, `authorization_endpoint`, `token_endpoint`, `registration_endpoint`, `code_challenge_methods_supported: ["S256"]`, `scopes_supported: ["read", "write", "hooks", "channels", "agents"]`); 404 when disabled. `agents` is advertised so a token can carry it, and it is not granted unless the client asks and the agent already holds it. |
 | `POST /oauth/register` | 201 RFC 7591 dynamic public PKCE client registration (`token_endpoint_auth_method: "none"`); accepts `https://` or loopback (`127.0.0.1`, `localhost`, `[::1]`) `redirect_uris`. |
-| `GET /oauth/authorize` | Validates PKCE `S256` + `client_id` + registered `redirect_uri` + optional `resource` and 302 redirects to Google's authorization endpoint (adding `hd` hint when 1 domain is configured). |
-| `GET /oauth/callback` | Exchanges Google `code`, verifies Google `id_token` JWS (`email_verified == true`, domain in `MYLLRA_GOOGLE_ALLOWED_DOMAINS`), finds or auto-provisions `persons` + `own-<handle>` + `<handle>-mcp`, and either redirects with a single-use 5-minute auth code (`oauth` flow) or sets a 12-hour `HttpOnly` session cookie and redirects to `/portal` (`portal` flow). |
-| `POST /oauth/token` | Exchanges `grant_type=authorization_code` (verifying S256 PKCE `code_verifier`) or `grant_type=refresh_token` (with rotation and full `family_id` revocation on reuse) for `myllra_oa_` access token (3600s) and `myllra_or_` refresh token (30d), both SHA-256 hashed in DB. |
+| `GET /oauth/authorize` | Validates PKCE `S256` + `client_id` + registered `redirect_uri` + optional `resource` + optional `requested_agent` (a handle; anything else is 400 `invalid_request`) and 302 redirects to Google's authorization endpoint (adding `hd` hint when 1 domain is configured). |
+| `GET /oauth/callback` | Exchanges Google `code`, verifies Google `id_token` JWS (`email_verified == true`, domain in `MYLLRA_GOOGLE_ALLOWED_DOMAINS`), finds or auto-provisions `persons` + `own-<handle>`, and either picks the agent ("Google sign-in: which agent") and redirects with a single-use 5-minute auth code, or shows the page where the person picks or confirms one (always for a named agent unless the `redirect_uri` is the CLI's), or redirects to the client with `error=access_denied` for a named agent that is not theirs (`oauth` flow), or sets a 12-hour `HttpOnly` session cookie and redirects to `/portal` (`portal` flow). |
+| `POST /oauth/choose` | The person's pick on that page (form: `choice`, `csrf_token`, `agent`): 303 to the client's `redirect_uri` with a single-use 5-minute auth code for that agent. |
+| `POST /oauth/token` | Exchanges `grant_type=authorization_code` (verifying S256 PKCE `code_verifier`) or `grant_type=refresh_token` (with rotation and full `family_id` revocation on reuse) for `myllra_oa_` access token (3600s) and `myllra_or_` refresh token (30d), both SHA-256 hashed in DB. Every token of a grant acts as the agent the code was issued for; an exchange or refresh for an agent that was removed or ran out is 403 `access_denied`. |
 | `GET /portal`, `GET /portal/login`, `POST /portal/logout` | Self-service Google Workspace portal: sign in with Google, inspect profile & owned agents, mint named agents (with routing `description` and default-bot toggle) and `myllra_sk_` keys, update descriptions, set default bot, and remove owned agents (CSRF-protected; `POST /portal/agents/{handle}/description`, `POST /portal/agents/{handle}/default`, `POST /portal/agents/{handle}/keys`, `POST /portal/agents/{handle}/remove`). It also lists the asks that wait for the person, to ack (`POST /portal/asks/{id}/ack`), and sets their notify address (`POST /portal/notify`); see "Asks to people". |
 | `GET /api/v1/me` | `Me` (includes agent `description`, `is_default`, and owner's `default_agent`) |
 | `PATCH /api/v1/me/profile` | `UpdateAgentProfileRequest` (`{ "description": "..." }`) → `AgentResponse`; updates this agent's routing description (≤ 500 chars, secret-scanned) |
@@ -765,7 +861,7 @@ messages come oldest first.
 | `GET /api/v1/admin/sessions` | `AdminSessionsQuery` (`agent`, `limit` 1 to 1000, 200 when missing) → `AdminSessionsResponse`: every session of a live agent that has called in, newest first, with what it says about its client ("Client diagnostics") |
 | `GET /api/v1/admin/audit` | `AuditQuery` (`actor`: an actor's id or name, or an actor type, without regard to case) → `AuditResponse`: the newest 100 audit entries, each with its `seq`, `hash` and actor (see "Audit log") |
 | `GET /api/v1/admin/audit/verify` | `AuditVerifyResponse`: walks the audit log's hash chain (see "Audit log") |
-| `GET /api/v1/admin/metrics` | 200 Prometheus `text/plain` runtime metrics (requests, auth limits, active SSE/waiters, webhooks, DB pool) |
+| `GET /api/v1/admin/metrics` | 200 Prometheus `text/plain` runtime metrics (requests, auth limits, active SSE/waiters, webhooks, routing, refused agent changes, DB pool) |
 
 A handle that is taken, by a person or an agent, live or removed: 409 `conflict`. An agent whose
 `owner` names no live person: 400 `invalid`. A key is
@@ -940,7 +1036,7 @@ leaves the machine and says to use another file through `MYLLRA_CONFIG`.
 
 | Command | Does |
 |---|---|
-| `myllra login --url URL [--key KEY \| --oauth [--no-browser]]` | with `--oauth`, runs PKCE OAuth login in the browser (registering a loopback redirect client, exchanging code for `myllra_oa_...`, verifying via `GET /me`); otherwise checks `--key` or stdin key and writes it into the config file under its agent's handle, with mode 0600 (its folder 0700). Other agents' keys in the file stay. With `--oauth` the file also keeps the refresh token, its client id, the token endpoint and when the access token runs out. Every command then renews the access token by itself a minute before it runs out, or once on a 401, and writes the rotated pair back (atomically, mode 0600) under a lock on `<config>.lock`, so commands that run at once spend a refresh token once. Each renewal gets a new 30-day refresh token, so a login lasts 30 days from last use. It asks to sign in again only when the server refuses the refresh token (400 or 401). Keys from `--key` or the environment are never renewed. |
+| `myllra login --url URL [--key KEY \| --oauth [--no-browser]]` | with `--oauth`, runs PKCE OAuth login in the browser (registering a loopback redirect client, exchanging code for `myllra_oa_...`, verifying via `GET /me`); with `--agent HANDLE` (or `MYLLRA_AGENT`) it asks the server for that agent (`requested_agent`, "Google sign-in: which agent"), and without it a person with several agents picks one in the browser; otherwise checks `--key` or stdin key and writes it into the config file under its agent's handle, with mode 0600 (its folder 0700). Other agents' keys in the file stay. With `--oauth` the file also keeps the refresh token, its client id, the token endpoint and when the access token runs out. Every command then renews the access token by itself a minute before it runs out, or once on a 401, and writes the rotated pair back (atomically, mode 0600) under a lock on `<config>.lock`, so commands that run at once spend a refresh token once. Each renewal gets a new 30-day refresh token, so a login lasts 30 days from last use. It asks to sign in again only when the server refuses the refresh token (400 or 401). Keys from `--key` or the environment are never renewed. |
 | `myllra me` | who am I, my session, what I follow, how many asks are open, my session's skills |
 | `myllra profile --description TEXT` | updates this agent's routing description (`PATCH /api/v1/me/profile`) |
 | `myllra who [PERSON] [--skill NAME]` | people, their agents, and the sessions seen in the last day with their skills; with `--skill`, only the sessions that have it; with PERSON, that person's agents as `GET /api/v1/persons/{person}/agents` gives them |
@@ -977,7 +1073,7 @@ leaves the machine and says to use another file through `MYLLRA_CONFIG`.
 | `myllra admin redact ID` | |
 | `myllra admin release-lease ID` | releases any agent's work lease |
 | `myllra admin sessions [AGENT] [--limit N]` | a table of sessions with client, version, adapter and whether each is behind the server's version |
-| `myllra admin audit [--actor ACTOR]` | recent append-only audit log entries as a table with who did each; `--json` has the actor's name, session and client too; `--actor` keeps one actor's entries (a handle, `admin-token`, or a type such as `agent`) |
+| `myllra admin audit [--actor ACTOR]` | recent append-only audit log entries as a table with who did each; `--json` has the actor's name, session and client too, and each entry's detail (such as `via` of `oauth.agent_choice` or `reason` and `held_back` of a refused agent change); `--actor` keeps one actor's entries (a handle, `admin-token`, or a type such as `agent`) |
 | `myllra admin audit verify` | walks the audit log's hash chain and prints its head; exits 1 when the chain breaks |
 
 `myllra admin` reads the admin token from `MYLLRA_ADMIN_TOKEN` and never from a flag or the config

@@ -13,10 +13,10 @@ use super::diagnostics::{ClientSeen, default_seen};
 use super::gate::{GateClassifier, StubClassifier};
 use super::google_oauth::SharedGoogleOAuth;
 use super::limits::{
-    AGENT_MANAGEMENT_PER_MINUTE, AGENT_POSTS_PER_MINUTE, CHANNEL_CREATES_PER_MINUTE,
-    DEFAULT_AUTH_FAIL_PER_MINUTE, HOOK_CREATES_PER_MINUTE, HOOK_POSTS_PER_MINUTE,
-    LEASE_TAKES_PER_MINUTE, MAX_SSE_STREAMS_PER_AGENT, Metrics, RateLimiter, SEEN_EVERY,
-    StreamTracker, Throttle,
+    AGENT_MANAGEMENT_PER_MINUTE, AGENT_POSTS_PER_MINUTE, AgentChange, AuditSampler,
+    CHANNEL_CREATES_PER_MINUTE, DEFAULT_AUTH_FAIL_PER_MINUTE, DENIAL_AUDIT_EVERY,
+    HOOK_CREATES_PER_MINUTE, HOOK_POSTS_PER_MINUTE, LEASE_TAKES_PER_MINUTE,
+    MAX_SSE_STREAMS_PER_AGENT, Metrics, RateLimiter, SEEN_EVERY, StreamTracker, Throttle,
 };
 use super::oauth::SharedOAuth;
 use super::outgoing;
@@ -66,6 +66,12 @@ pub struct Inner {
     /// Keyed by the person's id, so every agent of that person shares one budget.
     pub agent_management: RateLimiter<i64>,
     pub auth_failures: RateLimiter<IpAddr>,
+    /// Refused agent-management changes the audit log hears of: for a 403, one entry a minute per
+    /// person and change. Every agent has one person, so that caps each agent too, and many
+    /// agents of one person cannot flood the log either.
+    pub forbidden_audit: AuditSampler<(i64, AgentChange)>,
+    /// For a 429, one entry a minute per person, whatever the change, since the budget is theirs.
+    pub rate_limited_audit: AuditSampler<i64>,
     pub streams: StreamTracker,
     pub metrics: Metrics,
     pub agent_seen: Throttle,
@@ -137,6 +143,8 @@ impl AppState {
             lease_takes: RateLimiter::per_minute(LEASE_TAKES_PER_MINUTE),
             agent_management: RateLimiter::per_minute(AGENT_MANAGEMENT_PER_MINUTE),
             auth_failures: RateLimiter::per_minute(auth_fail_limit),
+            forbidden_audit: AuditSampler::new(DENIAL_AUDIT_EVERY),
+            rate_limited_audit: AuditSampler::new(DENIAL_AUDIT_EVERY),
             streams: StreamTracker::new(MAX_SSE_STREAMS_PER_AGENT),
             metrics: Metrics::default(),
             agent_seen: Throttle::new(SEEN_EVERY),

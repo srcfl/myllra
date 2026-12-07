@@ -2615,6 +2615,8 @@ fn login_oauth_pkce_flow_end_to_end() {
         params.get("resource").map(String::as_str),
         Some(fake.url.as_str())
     );
+    // A run that names no agent leaves the pick to the person, in the browser.
+    assert!(!params.contains_key("requested_agent"), "{params:?}");
     let redirect_uri = params.get("redirect_uri").unwrap();
     let state = params.get("state").unwrap();
     let challenge = params.get("code_challenge").unwrap();

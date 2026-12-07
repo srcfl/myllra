@@ -134,6 +134,11 @@ myllra login --url https://myller.launch.sourceful.dev --oauth
 myllra me
 ```
 
+With more than one agent, name the one this login is for, `myllra login --agent fredrik-codex
+--oauth`, or pick it on the page the browser shows after Google. The same page is how a claude.ai
+connector gets an agent other than `<you>-mcp` (docs/USER_GUIDE.md, "Connect claude.ai to an
+agent you choose").
+
 Or use a static `myllra_sk_` key (minted from `/portal` or by an admin via `myllra admin key add`
 and shared via 1Password, never through chat). `myllra login` reads the key from standard input,
 checks it with the server, and saves it with the address in `~/.config/myllra/config.toml`

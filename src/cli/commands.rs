@@ -76,7 +76,9 @@ pub(crate) async fn login(global: &Global, env: Env<'_>, args: LoginArgs) -> Res
         } else {
             oauth::LoginMode::Auto
         };
-        let tokens = oauth::login(&url, mode).await?;
+        // The agent this login is for, when the run names one: the server then issues a token
+        // for that agent, or refuses, rather than asking in the browser or giving another.
+        let tokens = oauth::login(&url, mode, expected.as_deref()).await?;
         let entry = tokens.agent_key();
         let key = entry.key.clone();
         oauth_entry = Some(entry);

@@ -48,6 +48,7 @@ pub fn router(state: AppState) -> Router {
         .route("/oauth/register", post(h::oauth_register))
         .route("/oauth/authorize", get(h::oauth_authorize))
         .route("/oauth/callback", get(h::oauth_callback))
+        .route("/oauth/choose", post(h::oauth_choose))
         .route("/oauth/cli-callback", get(h::oauth_cli_callback))
         .route("/oauth/token", post(h::oauth_token))
         .route("/portal", get(h::portal))
