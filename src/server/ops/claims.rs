@@ -180,12 +180,19 @@ async fn acked_by(db: impl sqlx::PgExecutor<'_>, id: i64) -> ApiResult<Option<St
 /// take this lock first, so they never cross. It locks the message, not its key: replies to it can still
 /// be written meanwhile.
 async fn lock_ask(conn: &mut sqlx::PgConnection, id: i64) -> ApiResult<bool> {
-    let sql = format!("select {NAMES_A_PERSON} from messages m where m.id = $1 for no key update");
-    let waits: Option<bool> = sqlx::query_scalar(&sql)
+    let locked: Option<i64> =
+        sqlx::query_scalar("select id from messages where id = $1 for no key update")
+            .bind(id)
+            .fetch_optional(&mut *conn)
+            .await?;
+    locked.ok_or_else(|| ApiError::not_found(format!("No message {id}.")))?;
+    // A second statement, after the lock: it sees a merge that held the lock first and committed
+    // (`admin::merge_person` locks the asks that name the person before it removes them).
+    let sql = format!("select {NAMES_A_PERSON} from messages m where m.id = $1");
+    Ok(sqlx::query_scalar(&sql)
         .bind(id)
-        .fetch_optional(&mut *conn)
-        .await?;
-    waits.ok_or_else(|| ApiError::not_found(format!("No message {id}.")))
+        .fetch_one(&mut *conn)
+        .await?)
 }
 
 /// 409 `awaiting_person` for an answered ask, naming the people it waits for.

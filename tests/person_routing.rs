@@ -1018,6 +1018,28 @@ async fn an_ask_whose_person_is_merged_away_is_an_ordinary_ask_again() {
     assert_eq!(m.awaiting_person, vec!["fredrik"]);
 }
 
+/// A `done` and a merge of the ask's only person that cross never leave an answered ask that
+/// nobody can ack: either the merge sees the answer and closes it, or the `done` sees the merge.
+#[tokio::test]
+async fn a_done_crossing_a_merge_never_leaves_an_ask_nobody_can_close() {
+    let srv = TestServer::start().await;
+    let (va, _fa, ta) = cast(&srv).await;
+    let ask = va.ask("general", "@tobias is the release out?").await;
+    let admin = srv.admin();
+    let done_path = format!("messages/{}/done", ask.id);
+    let (done, merged) = tokio::join!(
+        ta.post(&done_path, json!({ "text": "yes" })),
+        admin.post("admin/persons/tobias/merge", json!({ "into": "fredrik" })),
+    );
+    merged.expect(200);
+    let _ = done;
+    let m = message(&va, ask.id).await;
+    assert!(m.awaiting_person.is_empty());
+    if let Some(claim) = m.claim {
+        assert_ne!(claim.state, ClaimState::AwaitingPerson);
+    }
+}
+
 #[tokio::test]
 async fn a_hook_ask_that_names_a_person_waits_for_them_and_is_noted() {
     let srv = TestServer::start().await;

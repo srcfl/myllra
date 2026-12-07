@@ -505,6 +505,17 @@ pub async fn merge_person(
         }
     }
 
+    // The asks that name this person are locked first, as `claim`, `done` and an ack lock them,
+    // so a `done` in flight either answers before the sweep below sees it or sees the merge.
+    sqlx::query(
+        "select id from messages
+          where waits_for_person and mention_persons @> array[$1::bigint]
+          order by id for no key update",
+    )
+    .bind(from_id)
+    .fetch_all(&mut *tx)
+    .await?;
+
     sqlx::query(
         "update persons set removed_at = now(), default_agent_id = null, email = null where id = $1",
     )
