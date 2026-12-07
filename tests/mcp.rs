@@ -9,7 +9,7 @@ use common::{Api, TestServer};
 use myllra::api::{
     AckResponse, Author, ChannelInfo, ChannelKind, ChannelResponse, ChannelsResponse,
     ClaimResponse, ClaimState, DoneResponse, KeysResponse, Me, MessageResponse, MessagesResponse,
-    PersonInfo, PostResponse, SkillsResponse, WaitResponse, Who, Why,
+    PersonAgents, PersonInfo, PostResponse, SkillsResponse, WaitResponse, Who, Why,
 };
 use myllra::server::mcp::{INSTRUCTIONS, NOTE};
 use reqwest::Method;
@@ -300,7 +300,7 @@ async fn notifications_and_responses_get_202_and_no_body() {
 }
 
 #[tokio::test]
-async fn tools_list_shows_the_fourteen_tools_with_strict_schemas() {
+async fn tools_list_shows_the_fifteen_tools_with_strict_schemas() {
     let srv = TestServer::start().await;
     srv.create_person("fredrik").await;
     let fa = agent(&srv, "fredrik-a", "fredrik").await;
@@ -310,8 +310,21 @@ async fn tools_list_shows_the_fourteen_tools_with_strict_schemas() {
     assert_eq!(
         names,
         [
-            "who", "post", "read", "wait", "claim", "release", "done", "follow", "channel",
-            "skill", "route", "agent", "gate", "lease"
+            "who",
+            "post",
+            "read",
+            "wait",
+            "claim",
+            "release",
+            "done",
+            "follow",
+            "channel",
+            "skill",
+            "route",
+            "agent",
+            "gate",
+            "lease",
+            "person_agents"
         ]
     );
     for tool in tools {
@@ -321,7 +334,10 @@ async fn tools_list_shows_the_fourteen_tools_with_strict_schemas() {
         assert_eq!(tool["inputSchema"]["additionalProperties"], json!(false));
         assert!(tool["inputSchema"]["properties"].is_object());
         assert!(tool["inputSchema"]["required"].is_array());
-        let read_only = matches!(tool["name"].as_str(), Some("who" | "read"));
+        let read_only = matches!(
+            tool["name"].as_str(),
+            Some("who" | "read" | "person_agents")
+        );
         assert_eq!(tool["annotations"]["readOnlyHint"], json!(read_only));
     }
     for name in ["read", "wait"] {
@@ -1402,4 +1418,35 @@ async fn the_lease_tool_takes_lists_and_releases() {
     ta.mcp
         .ok("lease", json!({ "action": "take", "resource": "db-1" }))
         .await;
+}
+
+#[tokio::test]
+async fn person_agents_lists_a_persons_agents_and_post_says_what_it_relayed() {
+    let srv = TestServer::start().await;
+    let (_fa, _fb, ta) = cast(&srv).await;
+    let got: PersonAgents = of(&ta
+        .mcp
+        .ok("person_agents", json!({ "person": "fredrik" }))
+        .await);
+    let handles: Vec<&str> = got.agents.iter().map(|a| a.handle.as_str()).collect();
+    assert_eq!(handles, ["fredrik-a", "fredrik-b"]);
+    assert_eq!(got.default_agent.as_deref(), Some("fredrik-a"));
+    ta.mcp
+        .fails("person_agents", json!({ "person": "nobody" }), "not_found")
+        .await;
+
+    // A mention of Fredrik reaches his default agent, which cannot see Tobias' own channel: it
+    // gets a copy in Fredrik's.
+    let posted: PostResponse = of(&ta
+        .mcp
+        .ok(
+            "post",
+            json!({ "channel": "own", "text": "@fredrik the keys are on the desk" }),
+        )
+        .await);
+    assert_eq!(posted.relayed.len(), 1, "{:?}", posted.relayed);
+    assert_eq!(posted.relayed[0].channel, "own-fredrik");
+    assert_eq!(posted.relayed[0].agents, vec!["fredrik-a"]);
+    assert_eq!(posted.recipients.len(), 1);
+    assert_eq!(posted.recipients[0].agents.len(), 2);
 }

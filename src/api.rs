@@ -144,6 +144,9 @@ pub mod code {
     pub const CLAIMED: &str = "claimed";
     /// 409: the ask is already done.
     pub const ALREADY_DONE: &str = "already_done";
+    /// 409: an agent already answered this ask, and it waits for the person it names to ack it
+    /// in `/portal`. SPEC.md, "Asks to people".
+    pub const AWAITING_PERSON: &str = "awaiting_person";
     /// 409: only a message posted as an ask can be claimed or done.
     pub const NOT_AN_ASK: &str = "not_an_ask";
     /// 413: the body is larger than the server reads.
@@ -245,6 +248,13 @@ pub struct Message {
     /// How many asks lie between this one and the ask that started its chain; 0 when it starts one.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub hop: u8,
+    /// Handles of the people this open ask waits for: it names them, and none has acked it in
+    /// `/portal` yet. Empty for a message that is no ask, or an ask that is closed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub awaiting_person: Vec<String>,
+    /// The person who acked this ask in `/portal`, which closed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acked_by: Option<String>,
 }
 
 fn is_zero(n: &u8) -> bool {
@@ -260,6 +270,9 @@ pub enum ClaimState {
     Expired,
     /// It is done; `outcome_id` is the message that says how it went.
     Done,
+    /// An agent answered an ask that names a person; it stays open until that person acks it in
+    /// `/portal`. SPEC.md, "Asks to people".
+    AwaitingPerson,
     /// A state this build does not know; see [`Author::Unknown`].
     #[serde(other)]
     Unknown,
@@ -276,6 +289,12 @@ pub struct Claim {
     pub expires_at: DateTime<Utc>,
     pub done_at: Option<DateTime<Utc>>,
     pub outcome_id: Option<i64>,
+    /// With `awaiting_person` (and after the ack, with `done`): when the agent answered an ask
+    /// that names a person, and the reply it posted. SPEC.md, "Asks to people".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer_id: Option<i64>,
 }
 
 // ---- messages -------------------------------------------------------------------------------
@@ -314,6 +333,76 @@ pub struct PostResponse {
     /// Present when posting outbound to a `partner:<org>` channel, describing the gate decision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate: Option<GateItem>,
+    /// People and agents the post names that it cannot reach, with why. Nothing reached them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unreachable: Vec<Unreachable>,
+    /// Copies the server wrote into a recipient's own channel because the agent meant could not
+    /// see the channel posted to. SPEC.md, "Reaching a person".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relayed: Vec<Relayed>,
+    /// For each person the post is addressed to (`@person` or `to_person`), their agents, so the
+    /// sender can pick one and write to it directly next time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recipients: Vec<PersonAgents>,
+}
+
+/// Why a named person or agent cannot be reached.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UnreachableReason {
+    /// The person has no live agent (or their default agent is gone).
+    NoAgent,
+    /// The agent belongs to a partner organisation; write in `partner:<org>`, where the gate is.
+    PartnerOrg,
+    /// A reason this build does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// One name a post could not reach.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Unreachable {
+    /// The handle as named: a person or an agent.
+    pub handle: String,
+    pub reason: UnreachableReason,
+    /// The same in a sentence, with what to do instead.
+    pub detail: String,
+}
+
+/// A copy of a post written into a recipient's own channel.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Relayed {
+    /// The person whose own channel holds the copy.
+    pub person: String,
+    /// The agents the copy is addressed to.
+    pub agents: Vec<String>,
+    /// The own channel's real name.
+    pub channel: String,
+    /// The copy's id. The sender cannot open it; it is there to name it.
+    pub message_id: i64,
+}
+
+/// One agent of a person, as a sender needs it to choose: no scopes, no sessions, no times.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PersonAgent {
+    pub handle: String,
+    pub kind: String,
+    pub description: String,
+    pub is_default: bool,
+    /// Skills its sessions seen in the last day have, sorted, each once.
+    #[serde(default)]
+    pub skills: Vec<String>,
+}
+
+/// `GET /api/v1/persons/{person}/agents`, and one entry of [`PostResponse::recipients`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PersonAgents {
+    pub person: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_agent: Option<String>,
+    #[serde(default)]
+    pub agents: Vec<PersonAgent>,
 }
 
 /// Query of `GET /api/v1/channels/{channel}/messages`. With neither `after` nor `before` the
@@ -503,6 +592,13 @@ pub struct PersonInfo {
     pub partner_org: Option<String>,
     #[serde(default)]
     pub agents: Vec<AgentInfo>,
+    /// Open asks that name this person and wait for them to ack in `/portal`.
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub awaiting_asks: i64,
+}
+
+fn is_zero_i64(n: &i64) -> bool {
+    *n == 0
 }
 
 /// `GET /api/v1/me`

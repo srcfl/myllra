@@ -67,6 +67,8 @@ pub fn router(state: AppState) -> Router {
             "/portal/agents/{handle}/remove",
             post(h::portal_remove_agent),
         )
+        .route("/portal/asks/{id}/ack", post(h::portal_ack_ask))
+        .route("/portal/notify", post(h::portal_set_notify))
         .route(&api("/me"), get(h::me))
         .route(&api("/me/profile"), patch(h::update_profile))
         .route(
@@ -79,6 +81,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route(&api("/who"), get(h::who))
         .route(&api("/route"), get(h::route))
+        .route(&api("/persons/{person}/agents"), get(h::person_agents))
         .route(&api("/routing/feedback"), get(h::routing_feedback))
         .route(
             &api("/channels"),

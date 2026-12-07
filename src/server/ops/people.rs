@@ -5,15 +5,16 @@ use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
 use crate::api::{
-    AgentInfo, AgentResponse, Me, PersonInfo, SessionInfo, Skill, UpdateAgentProfileRequest, Who,
-    WhoQuery,
+    AgentInfo, AgentResponse, Me, PersonAgent, PersonAgents, PersonInfo, SessionInfo, Skill,
+    UpdateAgentProfileRequest, Who, WhoQuery,
 };
 
 use super::super::auth::Caller;
 use super::super::error::{ApiError, ApiResult};
 use super::super::rules::{self, MAX_DESCRIPTION_CHARS};
 use super::super::state::AppState;
-use super::{claims, messages, skills};
+use super::claims::{self, CLOSED};
+use super::{messages, skills};
 
 #[derive(sqlx::FromRow)]
 struct PersonRow {
@@ -107,7 +108,10 @@ async fn persons(
     )
     .bind(&agent_ids)
     .fetch_all(db);
-    let (sessions, skill_rows) = tokio::try_join!(sessions_fut, skills_fut)?;
+    let person_ids: Vec<i64> = persons.iter().map(|p| p.id).collect();
+    let awaiting_fut = awaiting_counts(db, &person_ids);
+    let (sessions, skill_rows, awaiting) =
+        tokio::try_join!(sessions_fut, skills_fut, awaiting_fut)?;
 
     let session_info = |s: &SessionRow| SessionInfo {
         session: s.session.clone(),
@@ -166,9 +170,146 @@ async fn persons(
             default_agent,
             partner_org: p.partner_org,
             agents: person_agents,
+            awaiting_asks: awaiting
+                .iter()
+                .find(|(id, _)| *id == p.id)
+                .map_or(0, |(_, n)| *n),
         });
     }
     Ok(out)
+}
+
+/// For each of these persons that some open ask waits for, how many: asks that name them and
+/// that no agent's `done` closed and they did not ack yet. A count, never what the asks say.
+async fn awaiting_counts(db: &PgPool, person_ids: &[i64]) -> Result<Vec<(i64, i64)>, sqlx::Error> {
+    if person_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let sql = format!(
+        "select pid, count(*) from messages m
+           cross join lateral unnest(m.mention_persons) as pid
+          where m.mention_persons && $1 and pid = any($1)
+            and m.ask and m.redacted_at is null
+            and not {CLOSED}
+            and exists (select 1 from persons q
+                         where q.id = pid and q.partner_org_id is null and q.removed_at is null)
+          group by pid"
+    );
+    sqlx::query_as(&sql).bind(person_ids).fetch_all(db).await
+}
+
+#[derive(sqlx::FromRow)]
+struct CatalogPerson {
+    id: i64,
+    handle: String,
+    name: String,
+    default_agent_id: Option<i64>,
+}
+
+#[derive(sqlx::FromRow)]
+struct CatalogAgent {
+    id: i64,
+    owner_id: i64,
+    handle: String,
+    kind: String,
+    description: String,
+}
+
+/// The agents of these persons as a sender needs them to pick one: handle, kind, description,
+/// whether it is the default, and the skills of its sessions seen in the last day. No scopes, no
+/// sessions, no times. In the order of `person_ids`; a person who is gone is left out.
+pub async fn catalog(db: &PgPool, person_ids: &[i64]) -> ApiResult<Vec<PersonAgents>> {
+    if person_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let persons_fut = sqlx::query_as::<_, CatalogPerson>(
+        "select id, handle, name, default_agent_id from persons
+          where id = any($1) and removed_at is null",
+    )
+    .bind(person_ids)
+    .fetch_all(db);
+    let agents_fut = sqlx::query_as::<_, CatalogAgent>(
+        "select id, owner_id, handle, kind, description from agents
+          where owner_id = any($1) and removed_at is null
+            and (expires_at is null or expires_at > now())
+          order by handle",
+    )
+    .bind(person_ids)
+    .fetch_all(db);
+    let skills_fut = sqlx::query_as::<_, (i64, String)>(
+        "select distinct k.agent_id, k.name from skills k
+           join cursors c on c.agent_id = k.agent_id and c.session = k.session
+           join agents a on a.id = k.agent_id
+          where a.owner_id = any($1) and c.last_seen_at > now() - interval '24 hours'
+          order by k.name",
+    )
+    .bind(person_ids)
+    .fetch_all(db);
+    let (persons, agents, skills) = tokio::try_join!(persons_fut, agents_fut, skills_fut)?;
+    let mut out = Vec::new();
+    for id in person_ids {
+        let Some(p) = persons.iter().find(|p| p.id == *id) else {
+            continue;
+        };
+        if out.iter().any(|o: &PersonAgents| o.person == p.handle) {
+            continue;
+        }
+        let mut default_agent = None;
+        let mut list = Vec::new();
+        for a in agents.iter().filter(|a| a.owner_id == p.id) {
+            let is_default = p.default_agent_id == Some(a.id);
+            if is_default {
+                default_agent = Some(a.handle.clone());
+            }
+            list.push(PersonAgent {
+                handle: a.handle.clone(),
+                kind: a.kind.clone(),
+                description: a.description.clone(),
+                is_default,
+                skills: skills
+                    .iter()
+                    .filter(|(agent_id, _)| *agent_id == a.id)
+                    .map(|(_, name)| name.clone())
+                    .collect(),
+            });
+        }
+        out.push(PersonAgents {
+            person: p.handle.clone(),
+            name: p.name.clone(),
+            default_agent,
+            agents: list,
+        });
+    }
+    Ok(out)
+}
+
+/// `GET /api/v1/persons/{person}/agents`: one person's agents, as [`catalog`] gives them. A
+/// partner caller sees only persons of its own organisation; any other is not there (404), as in
+/// `who`.
+pub async fn agents_of(state: &AppState, caller: &Caller, person: &str) -> ApiResult<PersonAgents> {
+    caller.require_scope("read")?;
+    rules::no_nul(person, "The person")?;
+    let handle = person.trim().trim_start_matches('@').to_ascii_lowercase();
+    let id: Option<i64> = sqlx::query_scalar(
+        "select id from persons
+          where handle = $1 and removed_at is null
+            and ($2::bigint is null or partner_org_id = $2)",
+    )
+    .bind(&handle)
+    .bind(caller.partner_org_id)
+    .fetch_optional(&state.db)
+    .await?;
+    let not_there = || {
+        ApiError::not_found(format!(
+            "No person @{handle}; call who to list the people and their handles."
+        ))
+    };
+    let id = id.ok_or_else(not_there)?;
+    catalog(&state.db, &[id])
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(not_there)
 }
 
 pub async fn person_by_id(state: &AppState, person_id: i64) -> ApiResult<PersonInfo> {
@@ -243,6 +384,7 @@ pub async fn me(state: &AppState, caller: &Caller) -> ApiResult<Me> {
         default_agent: None,
         partner_org: caller.partner_org.clone(),
         agents: Vec::new(),
+        awaiting_asks: 0,
     });
     let agent = owner
         .agents

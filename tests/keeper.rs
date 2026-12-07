@@ -364,15 +364,64 @@ async fn health_down_posts_an_alarm_and_the_way_back_closes_it() {
     keeper_once(&home, &up).await;
     let ops = messages(&srv, &fredrik, "ops").await;
     let alarm = ops.iter().find(|m| m.id == alarm.id).unwrap();
+    // The alarm names @fredrik: the keeper's answer leaves it for him to ack in /portal.
     assert_eq!(
         alarm.claim.as_ref().map(|c| c.state),
-        Some(ClaimState::Done),
+        Some(ClaimState::AwaitingPerson),
         "{alarm:#?}"
     );
+    assert_eq!(alarm.awaiting_person, vec!["fredrik".to_owned()]);
     assert!(
         ops.iter()
             .any(|m| m.reply_to == Some(alarm.id) && m.text.starts_with("Myllra answers again at")),
         "{ops:#?}"
+    );
+}
+
+#[tokio::test]
+async fn health_back_after_an_agent_answered_the_alarm_still_says_so() {
+    let srv = TestServer::start().await;
+    let home = TempDir::new();
+    let fredrik = keeper_setup(&srv, &home).await;
+    let dead = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let down = write_config(
+        &srv,
+        &home,
+        &format!("[health]\nurl = \"http://127.0.0.1:{dead}/healthz\"\ndown_after = 1\n"),
+    );
+    keeper_once(&home, &down).await;
+    let ops = messages(&srv, &fredrik, "ops").await;
+    let alarm = ops.iter().find(|m| m.ask && by_keeper(m)).unwrap().id;
+
+    // Fredrik's agent answers the alarm first: it waits for him, and the keeper's own done is 409.
+    srv.agent(&fredrik)
+        .post(
+            &format!("messages/{alarm}/done"),
+            json!({ "text": "I restarted it." }),
+        )
+        .await
+        .expect(201);
+
+    let up = write_config(
+        &srv,
+        &home,
+        &format!("[health]\nurl = \"{}/healthz\"\ndown_after = 1\n", srv.url),
+    );
+    keeper_once(&home, &up).await;
+    let ops = messages(&srv, &fredrik, "ops").await;
+    assert!(
+        ops.iter().any(|m| m.reply_to == Some(alarm)
+            && by_keeper(m)
+            && m.text.starts_with("Myllra answers again at")),
+        "{ops:#?}"
+    );
+    let alarm = ops.iter().find(|m| m.id == alarm).unwrap();
+    assert_eq!(
+        alarm.claim.as_ref().map(|c| c.state),
+        Some(ClaimState::AwaitingPerson)
     );
 }
 
@@ -442,6 +491,51 @@ async fn an_ask_that_names_the_keeper_is_taken_and_a_failed_worker_hands_it_back
             .count(),
         1
     );
+}
+
+#[tokio::test]
+async fn an_ask_that_waits_for_a_person_is_left_to_them() {
+    let srv = TestServer::start().await;
+    let home = TempDir::new();
+    let fredrik = keeper_setup(&srv, &home).await;
+    let worker = failing_worker(&home);
+    let config = write_config(
+        &srv,
+        &home,
+        &format!(
+            "[asks]\ntake_after = \"10m\"\nstale_after = \"1s\"\n\n{}",
+            worker_section(&home, &worker)
+        ),
+    );
+    let viktor = srv.agent(&srv.seed_agent("viktor", "viktor-agy").await);
+    // Both reach the keeper only by standing in #ops untaken. The older one comes first: were it
+    // takeable, the keeper would take it before the other.
+    let for_person = viktor
+        .post(
+            "channels/ops/messages",
+            json!({ "text": "@fredrik may we ship on Friday?", "ask": true }),
+        )
+        .await
+        .expect(201)
+        .json::<PostResponse>();
+    let plain = viktor
+        .post(
+            "channels/ops/messages",
+            json!({ "text": "Anyone for the release notes?", "ask": true }),
+        )
+        .await
+        .expect(201)
+        .json::<PostResponse>();
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+
+    let run = keeper_once(&home, &config).await;
+    let ops = messages(&srv, &fredrik, "ops").await;
+    let replied = |id: i64| ops.iter().any(|m| m.reply_to == Some(id) && by_keeper(m));
+    assert!(replied(plain.message.id), "{run:#?} {ops:#?}");
+    assert!(!replied(for_person.message.id), "{ops:#?}");
+    let ask = ops.iter().find(|m| m.id == for_person.message.id).unwrap();
+    assert_eq!(ask.awaiting_person, vec!["fredrik"]);
+    assert!(ask.claim.is_none());
 }
 
 #[tokio::test]

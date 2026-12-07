@@ -204,6 +204,7 @@ pub async fn post(
               where m.hook_id = $1 and m.dedup_key = $2 and m.ask and m.redacted_at is null
                 and not exists (select 1 from claims c
                                  where c.message_id = m.id and c.done_at is not null)
+                and not exists (select 1 from person_acks pk where pk.message_id = m.id)
               order by m.id desc limit 1",
         )
         .bind(hook.id)

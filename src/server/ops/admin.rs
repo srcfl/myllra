@@ -122,6 +122,7 @@ pub async fn create_person(
             default_agent: None,
             partner_org: req.partner_org,
             agents: Vec::new(),
+            awaiting_asks: 0,
         },
     })
 }
@@ -239,7 +240,7 @@ pub async fn create_agent(
 }
 
 /// `DELETE /api/v1/admin/agents/{handle}`: marks the agent removed, revokes its keys, and drops
-/// its claims that are not done, so another agent can take those asks at once.
+/// its claims that are neither done nor answered, so another agent can take those asks at once.
 pub async fn remove_agent(state: &AppState, admin: Admin, handle: &str) -> ApiResult<()> {
     rules::no_nul(handle, "The handle")?;
     let mut tx = state.db.begin().await?;
@@ -273,10 +274,13 @@ pub async fn remove_agent(state: &AppState, admin: Admin, handle: &str) -> ApiRe
     .bind(agent_id)
     .execute(&mut *tx)
     .await?;
-    sqlx::query("delete from claims where agent_id = $1 and done_at is null")
-        .bind(agent_id)
-        .execute(&mut *tx)
-        .await?;
+    // An answered claim keeps its answer: the ask waits for a person, not for this agent.
+    sqlx::query(
+        "delete from claims where agent_id = $1 and done_at is null and answered_at is null",
+    )
+    .bind(agent_id)
+    .execute(&mut *tx)
+    .await?;
     write_audit(&mut tx, &admin.actor(), "agent.remove", handle, json!({})).await?;
     tx.commit().await?;
     Ok(())

@@ -26,9 +26,17 @@ select m.id, ch.name as channel,
        cl.message_id as claim_message_id, ca.handle as claim_agent, cp.handle as claim_owner,
        cl.session as claim_session,
        case when cl.done_at is not null then 'done'
+            when cl.answered_at is not null then 'awaiting_person'
             when cl.expires_at <= now() then 'expired'
             else 'held' end as claim_state,
-       cl.claimed_at, cl.expires_at, cl.done_at, cl.outcome_id
+       cl.claimed_at, cl.expires_at, cl.done_at, cl.outcome_id, cl.answered_at, cl.answer_id,
+       case when m.ask and m.redacted_at is null and cl.done_at is null and pk.message_id is null
+            then array(select w.handle from persons w
+                        where w.id = any(m.mention_persons)
+                          and w.partner_org_id is null and w.removed_at is null
+                        order by array_position(m.mention_persons, w.id))
+            else '{}'::text[] end as awaiting_person,
+       pkp.handle as acked_by
   from messages m
   join channels ch on ch.id = m.channel_id
   left join agents a on a.id = m.agent_id
@@ -40,14 +48,17 @@ select m.id, ch.name as channel,
   left join claims cl on cl.message_id = m.id
   left join agents ca on ca.id = cl.agent_id
   left join persons cp on cp.id = ca.owner_id
+  left join person_acks pk on pk.message_id = m.id
+  left join persons pkp on pkp.id = pk.person_id
 ";
 
 const CLAIM_SELECT: &str = "
 select cl.message_id, ca.handle as agent, cp.handle as owner, cl.session,
        case when cl.done_at is not null then 'done'
+            when cl.answered_at is not null then 'awaiting_person'
             when cl.expires_at <= now() then 'expired'
             else 'held' end as state,
-       cl.claimed_at, cl.expires_at, cl.done_at, cl.outcome_id
+       cl.claimed_at, cl.expires_at, cl.done_at, cl.outcome_id, cl.answered_at, cl.answer_id
   from claims cl
   join agents ca on ca.id = cl.agent_id
   join persons cp on cp.id = ca.owner_id
@@ -84,6 +95,10 @@ pub struct MessageRow {
     expires_at: Option<DateTime<Utc>>,
     done_at: Option<DateTime<Utc>>,
     outcome_id: Option<i64>,
+    answered_at: Option<DateTime<Utc>>,
+    answer_id: Option<i64>,
+    awaiting_person: Vec<String>,
+    acked_by: Option<String>,
 }
 
 impl MessageRow {
@@ -112,6 +127,8 @@ impl MessageRow {
                 expires_at,
                 done_at: self.done_at,
                 outcome_id: self.outcome_id,
+                answered_at: self.answered_at,
+                answer_id: self.answer_id,
             }),
             _ => None,
         };
@@ -135,6 +152,8 @@ impl MessageRow {
             gate_id: None,
             parent_ask: self.parent_ask,
             hop: u8::try_from(self.hop).unwrap_or(u8::MAX),
+            awaiting_person: self.awaiting_person,
+            acked_by: self.acked_by,
         }
     }
 }
@@ -150,11 +169,14 @@ struct ClaimRow {
     expires_at: DateTime<Utc>,
     done_at: Option<DateTime<Utc>>,
     outcome_id: Option<i64>,
+    answered_at: Option<DateTime<Utc>>,
+    answer_id: Option<i64>,
 }
 
 fn claim_state(state: &str) -> ClaimState {
     match state {
         "done" => ClaimState::Done,
+        "awaiting_person" => ClaimState::AwaitingPerson,
         "expired" => ClaimState::Expired,
         _ => ClaimState::Held,
     }
@@ -193,5 +215,7 @@ pub async fn claim_of(db: impl PgExecutor<'_>, message_id: i64) -> ApiResult<Opt
         expires_at: r.expires_at,
         done_at: r.done_at,
         outcome_id: r.outcome_id,
+        answered_at: r.answered_at,
+        answer_id: r.answer_id,
     }))
 }

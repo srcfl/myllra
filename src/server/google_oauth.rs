@@ -29,7 +29,7 @@ use super::mentions::is_handle;
 use super::oauth::{
     self, Jwk, Jwks, JwtVerifyError, ProtectedResourceMetadata, check_email_domain, email_domain,
 };
-use super::ops::messages;
+use super::ops::{messages, person_asks};
 use super::rules::{self, MAX_DESCRIPTION_CHARS, MAX_KIND_CHARS, MAX_LABEL_CHARS, MAX_NAME_CHARS};
 use super::state::AppState;
 use super::tokens;
@@ -1531,10 +1531,12 @@ pub async fn portal_remove_agent(
     .bind(agent_id)
     .execute(&mut *tx)
     .await?;
-    sqlx::query("delete from claims where agent_id = $1 and done_at is null")
-        .bind(agent_id)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "delete from claims where agent_id = $1 and done_at is null and answered_at is null",
+    )
+    .bind(agent_id)
+    .execute(&mut *tx)
+    .await?;
     write_audit(
         &mut tx,
         &Actor::person(&session.person_handle, &session.person_name),
@@ -1632,6 +1634,121 @@ pub async fn portal_set_default_agent(
     tx.commit().await?;
 
     Ok(Redirect::to("/portal").into_response())
+}
+
+/// `POST /portal/asks/{id}/ack`: the signed-in person acks an ask that names them, which closes
+/// it. Only here: an OAuth access token may be an agent's, so it never counts as the person.
+pub async fn portal_ack_ask(
+    state: &AppState,
+    headers: &HeaderMap,
+    id: i64,
+    body: Bytes,
+) -> ApiResult<Response> {
+    let session = require_web_session(&state.db, headers).await?;
+    let pairs = parse_form_pairs(&body)?;
+    verify_csrf(&session, &pairs)?;
+    person_asks::ack(
+        state,
+        session.person_id,
+        &session.person_handle,
+        &session.person_name,
+        id,
+    )
+    .await?;
+    Ok(Redirect::to("/portal").into_response())
+}
+
+/// `POST /portal/notify`: sets where the server tells this person that an ask waits for them, or
+/// clears it when `url` is empty.
+pub async fn portal_set_notify(
+    state: &AppState,
+    headers: &HeaderMap,
+    body: Bytes,
+) -> ApiResult<Response> {
+    let session = require_web_session(&state.db, headers).await?;
+    let pairs = parse_form_pairs(&body)?;
+    verify_csrf(&session, &pairs)?;
+    let url = form_value(&pairs, "url").unwrap_or_default();
+    rules::no_nul(url, "url")?;
+    person_asks::set_notify_url(
+        state,
+        session.person_id,
+        &session.person_handle,
+        &session.person_name,
+        url,
+    )
+    .await?;
+    Ok(Redirect::to("/portal").into_response())
+}
+
+/// The portal's section with the asks that wait for this person, each with its Acknowledge form,
+/// and the form for the notify address.
+async fn render_person_asks(state: &AppState, session: &WebSessionRow) -> ApiResult<String> {
+    let asks = person_asks::awaiting(&state.db, session.person_id).await?;
+    let notify = person_asks::notify_host(&state.db, session.person_id).await?;
+    let csrf = escape_html(&session.csrf_token);
+    let mut items = String::new();
+    if asks.is_empty() {
+        items.push_str("<p class=\"muted\">No ask waits for you.</p>");
+    }
+    for ask in &asks {
+        let answer = match (ask.answer_id, ask.answered_by.as_deref()) {
+            (Some(answer), Some(by)) => format!(
+                "answered by <code>@{}</code> in message {answer}",
+                escape_html(by)
+            ),
+            (Some(answer), None) => format!("answered in message {answer}"),
+            _ => "no agent has answered it yet".to_owned(),
+        };
+        items.push_str(&format!(
+            "<article class=\"agent\">\
+             <div class=\"agent-head\">\
+             <div><strong>Ask {id}</strong> in <code>#{channel}</code> from <code>{author}</code></div>\
+             <div class=\"muted\">{created} · {answer}</div>\
+             </div>\
+             <pre><code>{text}</code></pre>\
+             <form method=\"post\" action=\"/portal/asks/{id}/ack\" class=\"inline-form\">\
+             <input type=\"hidden\" name=\"csrf_token\" value=\"{csrf}\">\
+             <button type=\"submit\" class=\"btn primary\">Acknowledge</button>\
+             </form>\
+             </article>",
+            id = ask.id,
+            channel = escape_html(&ask.channel),
+            author = escape_html(&ask.author),
+            created = ask.created_at.format("%Y-%m-%d %H:%M UTC"),
+            text = escape_html(&ask.text),
+        ));
+    }
+    let (now, clear) = match &notify {
+        Some(host) => (
+            format!("Notes go to <code>{}</code>.", escape_html(host)),
+            format!(
+                "<form method=\"post\" action=\"/portal/notify\" class=\"inline-form\">\
+                 <input type=\"hidden\" name=\"csrf_token\" value=\"{csrf}\">\
+                 <input type=\"hidden\" name=\"url\" value=\"\">\
+                 <button type=\"submit\" class=\"btn\">Stop the notes</button>\
+                 </form>"
+            ),
+        ),
+        None => ("No address is set.".to_owned(), String::new()),
+    };
+    Ok(format!(
+        "<section class=\"card\">\
+         <h2>Asks waiting for you</h2>\
+         <p class=\"muted\">An ask that names you stays open until you acknowledge it here; an \
+         agent's answer does not close it.</p>\
+         {items}\
+         <h3>Tell me when an ask waits for me</h3>\
+         <p class=\"muted\">An https address, such as an ntfy topic or a Slack hook. Myllra posts \
+         the ask's id, channel and author there, never its text. {now}</p>\
+         <form method=\"post\" action=\"/portal/notify\" class=\"inline-form\">\
+         <input type=\"hidden\" name=\"csrf_token\" value=\"{csrf}\">\
+         <input type=\"url\" name=\"url\" placeholder=\"https://ntfy.sh/your-topic\" maxlength=\"2000\">\
+         <button type=\"submit\" class=\"btn\">Save address</button>\
+         </form>\
+         {clear}\
+         </section>"
+    ))
 }
 
 // ---- Provisioning & claim verification helpers ----------------------------------------------
@@ -2652,6 +2769,7 @@ async fn render_portal_dashboard(
         }
     }
 
+    let asks_html = render_person_asks(state, session).await?;
     let email_str = session.person_email.as_deref().unwrap_or("-");
     let html = format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
@@ -2671,6 +2789,7 @@ async fn render_portal_dashboard(
          </div>\
          </header>\
          {banner}\
+         {asks}\
          <section class=\"card\">\
          <h2>Your agents</h2>\
          {agents}\
@@ -2707,6 +2826,7 @@ async fn render_portal_dashboard(
         own = escape_html(&session.own_channel),
         csrf = escape_html(&session.csrf_token),
         banner = banner_html,
+        asks = asks_html,
         agents = agents_html,
         head_icons = super::landing::HEAD_ICON_TAGS,
         brand_mark = super::landing::BRAND_MARK_SVG,

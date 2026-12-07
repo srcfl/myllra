@@ -105,7 +105,10 @@ pub fn ask(who: &Who<'_>, why: &str) -> String {
              3. If another agent or person fits it better, find them (`myllra who`, `myllra \
                 route PERSON \"what it is about\"`), reply naming them and saying why, and release \
                 it. That is good work too: the ask reaches the right one.\n\
-             4. If it needs a person's decision, or you cannot do it, say so and release it.",
+             4. If it needs a person's decision, or you cannot do it, say so and release it.\n\
+             An ask that names a person (`awaiting @...` in `myllra show`) waits for that person: \
+             `done` posts your answer and leaves it open, and the person closes it in /portal. \
+             Answer it once; do not take it up again.",
             id = who.ask_id
         ),
     )

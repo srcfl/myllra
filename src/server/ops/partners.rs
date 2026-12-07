@@ -201,6 +201,8 @@ impl GateRow {
             gate_id: Some(self.id),
             parent_ask: None,
             hop: 0,
+            awaiting_person: Vec::new(),
+            acked_by: None,
         }
     }
 }
@@ -688,6 +690,10 @@ async fn post_inbound(
             duplicate,
             routing: None,
             gate: None,
+            // A partner channel relays nothing: the gate decides what leaves.
+            unreachable: Vec::new(),
+            relayed: Vec::new(),
+            recipients: Vec::new(),
         },
         false,
     ))
@@ -736,6 +742,10 @@ async fn post_outbound(
                     duplicate: true,
                     routing: None,
                     gate: Some(item),
+                    // A partner channel relays nothing: the gate decides what leaves.
+                    unreachable: Vec::new(),
+                    relayed: Vec::new(),
+                    recipients: Vec::new(),
                 },
                 status == GateStatus::Pending,
             ));
@@ -882,6 +892,10 @@ async fn post_outbound(
                     duplicate: false,
                     routing: None,
                     gate: Some(gate_row.into_item()),
+                    // A partner channel relays nothing: the gate decides what leaves.
+                    unreachable: Vec::new(),
+                    relayed: Vec::new(),
+                    recipients: Vec::new(),
                 },
                 false,
             ))
@@ -944,6 +958,10 @@ async fn post_outbound(
                     duplicate: false,
                     routing: None,
                     gate: Some(gate_row.into_item()),
+                    // A partner channel relays nothing: the gate decides what leaves.
+                    unreachable: Vec::new(),
+                    relayed: Vec::new(),
+                    recipients: Vec::new(),
                 },
                 true,
             ))
