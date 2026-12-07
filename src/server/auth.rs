@@ -17,6 +17,7 @@ use crate::api::{
 pub const OAUTH_ACCESS_PREFIX: &str = "myllra_oa_";
 
 use super::PeerAddr;
+use super::actor::{self, Actor};
 use super::diagnostics::{self, ClientInfo};
 use super::error::{ApiError, ApiResult};
 use super::state::AppState;
@@ -447,9 +448,20 @@ impl FromRequestParts<AppState> for Caller {
     }
 }
 
-/// The operator, who showed the admin token.
-#[derive(Debug, Clone, Copy)]
-pub struct Admin;
+/// The operator, who showed the admin token. Besides the proof it keeps what the request said
+/// about its client (its `User-Agent`), so that the audit log can say where the call came from.
+/// It holds no part of the token and no address.
+#[derive(Debug, Clone)]
+pub struct Admin {
+    client: Option<String>,
+}
+
+impl Admin {
+    /// Who the audit log names for this operator.
+    pub fn actor(&self) -> Actor {
+        Actor::admin_token(self.client.clone())
+    }
+}
 
 /// 503 when the server has no admin token, 401 when the token is missing or wrong.
 pub fn check_admin(state: &AppState, headers: &HeaderMap) -> ApiResult<Admin> {
@@ -466,7 +478,9 @@ pub fn check_admin(state: &AppState, headers: &HeaderMap) -> ApiResult<Admin> {
         .ct_eq(&tokens::hash_512(expected))
         .into();
     if same {
-        Ok(Admin)
+        Ok(Admin {
+            client: actor::client_from_headers(headers),
+        })
     } else {
         Err(ApiError::unauthorized(
             "The admin token is wrong; use the one the server was started with.",

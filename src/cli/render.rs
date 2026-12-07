@@ -8,8 +8,9 @@
 use chrono::{DateTime, Utc};
 
 use crate::api::{
-    AdminSessionsResponse, AgentInfo, Author, ChannelInfo, ChannelKind, Claim, ClaimState,
-    HookInfo, KeyInfo, Lease, Me, Message, PersonInfo, Skill, SkillsResponse, WebhookInfo,
+    AdminSessionsResponse, AgentInfo, AuditResponse, Author, ChannelInfo, ChannelKind, Claim,
+    ClaimState, HookInfo, KeyInfo, Lease, Me, Message, PersonInfo, Skill, SkillsResponse,
+    WebhookInfo,
 };
 
 /// A time in UTC as `YYYY-MM-DD HH:MMZ`.
@@ -130,6 +131,69 @@ pub fn ask_state(claim: Option<&Claim>) -> String {
             ClaimState::Unknown => "in a state this myllra does not know".to_owned(),
         },
     }
+}
+
+/// Who an audit entry names, in one cell: `agent:handle`, `person:handle`, `admin-token`,
+/// `system`; `unknown` for an entry from before actors were recorded.
+fn audit_actor(e: &crate::api::AuditEntry) -> String {
+    let who = e
+        .actor_id
+        .as_deref()
+        .or(e.actor_name.as_deref())
+        .map(clean_line);
+    match (e.actor_type.as_str(), who) {
+        ("admin_token", _) => "admin-token".to_owned(),
+        (kind, Some(who)) if kind == "agent" || kind == "person" => format!("{kind}:{who}"),
+        (kind, _) => clean_line(kind),
+    }
+}
+
+/// `myllra admin audit`: one line per entry, in columns, newest first. `--json` has the rest of
+/// what an entry holds (the actor's name, session and client, the detail and the hash).
+pub fn audit_entries(response: &AuditResponse) -> String {
+    if response.entries.is_empty() {
+        return "no audit entries\n".to_owned();
+    }
+    let rows: Vec<[String; 5]> = response
+        .entries
+        .iter()
+        .map(|e| {
+            [
+                e.id.to_string(),
+                time(&e.created_at),
+                audit_actor(e),
+                clean_line(&e.action),
+                clean_line(&e.target),
+            ]
+        })
+        .collect();
+    let header = ["ID", "TIME", "ACTOR", "ACTION", "TARGET"].map(str::to_owned);
+    let mut widths = header.clone().map(|h| h.chars().count());
+    for row in &rows {
+        for (w, cell) in widths.iter_mut().zip(row) {
+            *w = (*w).max(cell.chars().count());
+        }
+    }
+    let line = |cells: &[String; 5]| {
+        let mut out = String::new();
+        for (i, (cell, w)) in cells.iter().zip(&widths).enumerate() {
+            if i > 0 {
+                out.push_str("  ");
+            }
+            if i + 1 == cells.len() {
+                out.push_str(cell);
+            } else {
+                out.push_str(&format!("{cell:<w$}"));
+            }
+        }
+        out.push('\n');
+        out
+    };
+    let mut out = line(&header);
+    for row in &rows {
+        out.push_str(&line(row));
+    }
+    out
 }
 
 /// What `myllra admin audit verify` prints.
@@ -681,7 +745,7 @@ pub fn admin_sessions(response: &AdminSessionsResponse) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::api::{SessionInfo, Why};
+    use crate::api::{AuditEntry, SessionInfo, Why};
     use chrono::TimeZone;
 
     pub(crate) fn at(h: u32, m: u32) -> DateTime<Utc> {
@@ -848,6 +912,47 @@ pub(crate) mod tests {
         lease.note.clear();
         assert!(leases(&[lease]).ends_with("until 2026-12-06 10:00Z\n"));
         assert_eq!(leases(&[]), "no leases\n");
+    }
+
+    fn audit_entry(id: i64, action: &str, actor_type: &str, actor_id: Option<&str>) -> AuditEntry {
+        AuditEntry {
+            id,
+            action: action.to_owned(),
+            target: "t".to_owned(),
+            detail: serde_json::json!({}),
+            created_at: at(9, 5),
+            seq: id,
+            hash: String::new(),
+            actor_type: actor_type.to_owned(),
+            actor_id: actor_id.map(str::to_owned),
+            actor_name: None,
+            actor_session: None,
+            actor_client: None,
+        }
+    }
+
+    #[test]
+    fn audit_entries_name_who_did_each() {
+        let out = audit_entries(&AuditResponse {
+            entries: vec![
+                audit_entry(4, "lease.lapsed", "system", None),
+                audit_entry(3, "key.create", "admin_token", Some("admin-token")),
+                audit_entry(2, "lease.taken", "agent", Some("fredrik-a")),
+                audit_entry(1, "person.create", "unknown", None),
+            ],
+        });
+        assert_eq!(
+            out,
+            "ID  TIME               ACTOR            ACTION         TARGET\n\
+             4   2026-12-03 09:05Z  system           lease.lapsed   t\n\
+             3   2026-12-03 09:05Z  admin-token      key.create     t\n\
+             2   2026-12-03 09:05Z  agent:fredrik-a  lease.taken    t\n\
+             1   2026-12-03 09:05Z  unknown          person.create  t\n"
+        );
+        assert_eq!(
+            audit_entries(&AuditResponse { entries: vec![] }),
+            "no audit entries\n"
+        );
     }
 
     #[test]

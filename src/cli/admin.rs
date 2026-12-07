@@ -1,7 +1,7 @@
 //! `myllra admin`: people, agents, keys and redaction, with the admin token.
 
 use crate::api::{
-    AdminSessionsQuery, CreateAgentRequest, CreateKeyRequest, CreatePersonRequest,
+    AdminSessionsQuery, AuditQuery, CreateAgentRequest, CreateKeyRequest, CreatePersonRequest,
     MergePersonRequest, SetDefaultAgentRequest,
 };
 use crate::cli::client::Client;
@@ -185,6 +185,7 @@ pub(crate) async fn run(global: &Global, env: Env<'_>, command: AdminCommand) ->
         }
         AdminCommand::Audit {
             command: Some(AuditCommand::Verify),
+            ..
         } => {
             let reply = client.admin_audit_verify().await?;
             if global.json {
@@ -200,24 +201,12 @@ pub(crate) async fn run(global: &Global, env: Env<'_>, command: AdminCommand) ->
                 None => Ok(Outcome::Done),
             }
         }
-        AdminCommand::Audit { command: None } => {
-            let reply = client.admin_audit().await;
-            show_reply(global, reply, |r| {
-                if r.entries.is_empty() {
-                    return "no audit entries\n".to_owned();
-                }
-                let mut out = String::new();
-                for e in &r.entries {
-                    out.push_str(&format!(
-                        "{} {} {} {}\n",
-                        e.id,
-                        render::time(&e.created_at),
-                        render::clean_line(&e.action),
-                        render::clean_line(&e.target),
-                    ));
-                }
-                out
-            })
+        AdminCommand::Audit {
+            actor,
+            command: None,
+        } => {
+            let reply = client.admin_audit(&AuditQuery { actor }).await;
+            show_reply(global, reply, render::audit_entries)
         }
     }
 }

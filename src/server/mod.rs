@@ -10,6 +10,7 @@
 //! - `outgoing`: the task that posts to webhooks.
 //! - `rules`, `mentions`, `secrets`, `incoming`, `tokens`, `limits`: plain logic, no database.
 
+pub mod actor;
 pub mod auth;
 pub mod diagnostics;
 pub mod error;

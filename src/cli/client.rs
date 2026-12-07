@@ -883,8 +883,12 @@ impl Client {
     }
 
     /// `GET /api/v1/admin/audit`
-    pub async fn admin_audit(&self) -> Result<Reply<crate::api::AuditResponse>, Error> {
-        self.get(&["admin", "audit"]).await
+    pub async fn admin_audit(
+        &self,
+        query: &crate::api::AuditQuery,
+    ) -> Result<Reply<crate::api::AuditResponse>, Error> {
+        self.call(self.request(Method::GET, &["admin", "audit"])?.query(query))
+            .await
     }
 
     /// `GET /api/v1/admin/audit/verify`

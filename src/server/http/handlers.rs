@@ -879,8 +879,12 @@ pub async fn admin_sessions(
     Ok(JsonBody(ops::admin::sessions(&state, admin, query).await?))
 }
 
-pub async fn admin_audit(State(state): State<AppState>, admin: Admin) -> Answer<AuditResponse> {
-    Ok(JsonBody(ops::admin::audit(&state, admin).await?))
+pub async fn admin_audit(
+    State(state): State<AppState>,
+    admin: Admin,
+    Query(query): Query<crate::api::AuditQuery>,
+) -> Answer<AuditResponse> {
+    Ok(JsonBody(ops::admin::audit(&state, admin, query).await?))
 }
 
 pub async fn admin_audit_verify(

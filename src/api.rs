@@ -865,15 +865,47 @@ pub struct AuditEntry {
     /// Its place in the hash chain, from 1. SPEC.md, "Audit log".
     #[serde(default)]
     pub seq: i64,
-    /// SHA-256 in hex over the hash before it and its own fields.
+    /// SHA-256 in hex over the hash before it and its own fields (the actor's too, when it has
+    /// one).
     #[serde(default)]
     pub hash: String,
+    /// What kind of actor did it: `admin_token`, `agent`, `person` or `system`; `unknown` for an
+    /// entry written before actors were recorded. SPEC.md, "Audit log".
+    #[serde(default = "unknown_actor")]
+    pub actor_type: String,
+    /// The actor's stable id: an agent's or a person's handle, the label `admin-token` for the
+    /// admin token. Missing for `system` and `unknown`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor_id: Option<String>,
+    /// A readable name: the agent's or person's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor_name: Option<String>,
+    /// The session label an agent spoke from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor_session: Option<String>,
+    /// What the actor's client reported: the command line's version, the MCP client, or the
+    /// User-Agent. Never an address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor_client: Option<String>,
+}
+
+fn unknown_actor() -> String {
+    "unknown".to_owned()
 }
 
 /// `GET /api/v1/admin/audit`
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AuditResponse {
     pub entries: Vec<AuditEntry>,
+}
+
+/// Query of `GET /api/v1/admin/audit`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct AuditQuery {
+    /// Only entries this actor did: its id (a handle, or `admin-token`) or its name, without
+    /// regard to case, or an actor type (`agent`, `admin_token`, `person`, `system`, `unknown`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<String>,
 }
 
 /// `GET /api/v1/admin/audit/verify`: the audit log's hash chain, walked from its first entry.

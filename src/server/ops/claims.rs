@@ -4,6 +4,7 @@ use crate::api::{
     ClaimRequest, ClaimResponse, ClaimState, DoneRequest, DoneResponse, MessagesResponse, OpenQuery,
 };
 
+use super::super::actor::{Actor, write_audit};
 use super::super::auth::Caller;
 use super::super::error::{ApiError, ApiResult};
 use super::super::rules;
@@ -227,10 +228,12 @@ pub async fn done(
         } else {
             "gate.auto_released"
         };
-        sqlx::query("insert into audit_log (action, target, detail) values ($1, $2, $3)")
-            .bind(action)
-            .bind(&channel_name)
-            .bind(serde_json::json!({
+        write_audit(
+            &mut tx,
+            &Actor::agent(caller),
+            action,
+            &channel_name,
+            serde_json::json!({
                 "message_id": outcome_id,
                 "partner_org": partner_org,
                 "channel": channel_name,
@@ -238,9 +241,9 @@ pub async fn done(
                 "author_owner": caller.owner_handle,
                 "via": "done",
                 "untrusted_external": inbound,
-            }))
-            .execute(&mut *tx)
-            .await?;
+            }),
+        )
+        .await?;
     }
     tx.commit().await?;
 

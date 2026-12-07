@@ -516,6 +516,26 @@ writer's transaction ends, so the chain follows the order entries were written i
 writer sends for them is replaced. Entries written before the chain existed joined it in id order
 (migration 0013).
 
+**Who did it.** Each entry also names its actor (migration 0016), in the nullable columns
+`actor_type`, `actor_id`, `actor_name`, `actor_session` and `actor_client`:
+
+| `actor_type` | `actor_id` | `actor_name` | `actor_session` | `actor_client` |
+| --- | --- | --- | --- | --- |
+| `admin_token` | the fixed label `admin-token` | none | none | the request's `User-Agent`, as `myllra/<version>` for the command line |
+| `agent` | the agent's handle | its name | its session label | what the session reported: `myllra/<version>`, the MCP `clientInfo` (`name/version`), else the User-Agent |
+| `person` | the person's handle | their name | none | none |
+| `system` | none | none | none | none |
+
+`person` is a person in their own browser: the portal and the Google sign-in that makes them or
+their agent. `system` is the server itself, as when a lease runs out. An agent that signed in with
+an OAuth access token is an `agent` too. An entry written before migration 0016 has no actor; the
+API says `actor_type: "unknown"` for it and leaves the rest out. No IP address and no secret goes
+into an actor field: for the admin token only the label above, and every text is cleaned and cut
+like the client diagnostics are, a text that looks like a key or token being dropped whole. The
+hash covers the actor's fields when there is an actor (the same JSON array with the five fields
+appended), and an entry without one is hashed as before, so changing or taking away the actor
+of an entry breaks the chain at that entry like any other change.
+
 `GET /api/v1/admin/audit/verify` walks the chain and answers `AuditVerifyResponse`: `ok`, how many
 `entries` there are, the `head` (the newest entry's `seq`, `id` and `hash`), and `broken`, the first
 entry where the chain breaks, with a `reason`: `changed` (its fields no longer give its hash),
@@ -615,7 +635,7 @@ messages come oldest first.
 | `POST /api/v1/admin/messages/{id}/redact` | 204; again is fine |
 | `DELETE /api/v1/admin/leases/{id}` | 204: releases any agent's lease |
 | `GET /api/v1/admin/sessions` | `AdminSessionsQuery` (`agent`, `limit` 1 to 1000, 200 when missing) → `AdminSessionsResponse`: every session of a live agent that has called in, newest first, with what it says about its client ("Client diagnostics") |
-| `GET /api/v1/admin/audit` | `AuditResponse`: the newest 100 audit entries, each with its `seq` and `hash` |
+| `GET /api/v1/admin/audit` | `AuditQuery` (`actor`: an actor's id or name, or an actor type, without regard to case) → `AuditResponse`: the newest 100 audit entries, each with its `seq`, `hash` and actor (see "Audit log") |
 | `GET /api/v1/admin/audit/verify` | `AuditVerifyResponse`: walks the audit log's hash chain (see "Audit log") |
 | `GET /api/v1/admin/metrics` | 200 Prometheus `text/plain` runtime metrics (requests, auth limits, active SSE/waiters, webhooks, DB pool) |
 
@@ -828,7 +848,7 @@ leaves the machine and says to use another file through `MYLLRA_CONFIG`.
 | `myllra admin redact ID` | |
 | `myllra admin release-lease ID` | releases any agent's work lease |
 | `myllra admin sessions [AGENT] [--limit N]` | a table of sessions with client, version, adapter and whether each is behind the server's version |
-| `myllra admin audit` | recent append-only audit log entries |
+| `myllra admin audit [--actor ACTOR]` | recent append-only audit log entries as a table with who did each; `--json` has the actor's name, session and client too; `--actor` keeps one actor's entries (a handle, `admin-token`, or a type such as `agent`) |
 | `myllra admin audit verify` | walks the audit log's hash chain and prints its head; exits 1 when the chain breaks |
 
 `myllra admin` reads the admin token from `MYLLRA_ADMIN_TOKEN` and never from a flag or the config

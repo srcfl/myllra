@@ -2107,6 +2107,48 @@ fn admin_sessions_asks_for_one_agent_and_prints_a_table() {
 }
 
 #[test]
+fn admin_audit_sends_the_actor_filter_and_prints_who_did_each() {
+    use myllra::api::{AuditEntry, AuditResponse};
+    let home = TempDir::new();
+    let fake = Fake::start();
+    let entry = |id: i64, actor_type: &str, actor_id: Option<&str>| AuditEntry {
+        id,
+        action: "key.create".to_owned(),
+        target: "tobias-claude".to_owned(),
+        detail: serde_json::json!({}),
+        created_at: key_info().created_at,
+        seq: id,
+        hash: "h".to_owned(),
+        actor_type: actor_type.to_owned(),
+        actor_id: actor_id.map(str::to_owned),
+        actor_name: None,
+        actor_session: None,
+        actor_client: None,
+    };
+    fake.reply(
+        "GET",
+        "/api/v1/admin/audit",
+        200,
+        &AuditResponse {
+            entries: vec![
+                entry(2, "agent", Some("tobias-claude")),
+                entry(1, "unknown", None),
+            ],
+        },
+    );
+    let run = admin(&fake, &home)
+        .args(&["admin", "audit", "--actor", "tobias-claude"])
+        .run();
+    run.ok();
+    let lines: Vec<&str> = run.stdout.lines().collect();
+    assert!(lines[0].contains("ACTOR"), "{run:#?}");
+    assert!(lines[1].contains("agent:tobias-claude"), "{run:#?}");
+    assert!(lines[2].contains("unknown"), "{run:#?}");
+    let seen = admin_single(&fake, "GET", "/api/v1/admin/audit");
+    assert_eq!(seen.query_value("actor").as_deref(), Some("tobias-claude"));
+}
+
+#[test]
 fn admin_when_the_server_has_no_admin_token() {
     let home = TempDir::new();
     let fake = Fake::start();
