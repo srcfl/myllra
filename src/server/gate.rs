@@ -1011,7 +1011,7 @@ mod tests {
     #[test]
     fn pii_shapes_and_masking() {
         // Valid Swedish personnummer (850709-9805 passes Luhn).
-        let pnr = "Customer 19850709-9805 called +46 70 123 45 67";
+        let pnr = "Customer 19121212-1212 called +46 70 123 45 67";
         let findings = scan_sensitive(pnr);
         assert_eq!(findings.len(), 2);
         assert_eq!(

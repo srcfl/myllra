@@ -18,7 +18,7 @@ the machine that runs it. No key shows on screen.
 ```bash
 export MYLLRA_URL=https://myller.launch.sourceful.dev
 export MYLLRA_ADMIN_TOKEN=$(cat ~/.config/myllra/admin-token)
-myllra admin agent add myllra-keeper --owner fredrik --kind keeper \
+myllra admin agent add myllra-keeper --owner alice --kind keeper \
   --description "Looks after Myllra: CI, deploys, /healthz, open asks, routing and the partner gate"
 myllra admin key add myllra-keeper --label keeper | myllra login --url $MYLLRA_URL --agent myllra-keeper
 unset MYLLRA_ADMIN_TOKEN
@@ -195,7 +195,7 @@ gate that only advises.
 agent = "myllra-keeper"      # the keeper's own agent, logged in with `myllra login --agent`
 session = "keeper"           # it watches and posts from this session; workers get keeper/<work>
 channel = "general"          # where it posts what it finds and the asks it works on
-escalate_to = ["fredrik"]    # whom it names when it cannot fix something
+escalate_to = ["alice"]    # whom it names when it cannot fix something
 # url = "https://..."        # else MYLLRA_URL, else the config file
 # state_file = "..."         # else ~/.local/state/myllra/keeper.json
 

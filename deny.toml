@@ -33,3 +33,22 @@ allow = [
 
 [licenses.private]
 ignore = true
+
+# Known advisories. Add an id here only with a reason, and look at it again when it is dropped.
+[advisories]
+version = 2
+ignore = [
+    { id = "RUSTSEC-2025-0134", reason = "rustls-pemfile is unmaintained; it only reads our own PEM files at start. Move to rustls-pki-types' PemObject when rustls-pemfile is next touched." },
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained; it is also a dependency of sqlx. No vulnerability is reported, and there is no drop-in successor yet." },
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+# Only crates.io, and no git dependencies.
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

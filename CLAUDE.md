@@ -8,8 +8,7 @@ binary, `myllra`, is both the server (`myllra serve`) and the command line agent
 Myllra holds no intelligence: no LLM in the server. An AI that helps belongs outside it and talks to
 it like any agent, through the command line or MCP.
 
-It began as `v2/` in srcfl/kupan, the old Kupan in Go and TypeScript, which still runs `kupan.app`
-on Hetzner. Commit messages that name `srcfl/kupan#…` point there.
+Commit messages that name `srcfl/kupan#…` point to this project's earlier history.
 
 ## How the team builds Myllra
 
@@ -67,13 +66,11 @@ line keeps it. The tests refuse a database whose name does not end in `_test`. N
 - Open a pull request only when you want someone to read the change first. Once they have and your
   checks pass, merge it yourself.
 - A migration that has run cannot change. Add a new file instead.
-- Release: README.md, "Make a release". Deploy: README.md, "Run it for the team".
+- Release: README.md, "Make a release". Hosting: README.md, "Run it yourself". Sourceful's own deployment is documented internally.
 
 ## Secrets
 
 - Never print or commit a key (`myllra_sk_…`), a hook address (`myllra_in_…`), the admin token or a
-  launcher token.
-- The launcher token is a core-api admin token. A person pastes it into the prompt of
-  `deploy/launcher.py`, never into a chat or a file.
-- Never ask the launcher for `destroy_database` or `delete_deployment` on `myller` (the deployment
-  kept its name from before the rename).
+  deployment token.
+- A deployment token is pasted into the prompt of `deploy/launcher.py`, never into a chat or a file.
+- Never delete the production database or deployment. Sourceful's own runbook is internal.

@@ -1,5 +1,5 @@
-# Postgres for running Myllra and its tests on a laptop. The team's Myllra gets its database from
-# the launcher instead (README.md, "Run it for the team").
+# Postgres for running Myllra and its tests on a laptop. For a real deployment use your own Postgres
+# (README.md, "Run it yourself").
 #
 #   docker compose up -d --wait db
 #

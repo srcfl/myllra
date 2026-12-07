@@ -657,7 +657,7 @@ async fn gate_layer1_allowlist_green_and_red_secret_pii_blocking() {
         .post(
             "channels/partner:acme/messages",
             json!({
-                "text": r#"{"topic":"grid-flex","object":"site:se-01","state":"pnr 19850709-9805"}"#
+                "text": r#"{"topic":"grid-flex","object":"site:se-01","state":"pnr 19121212-1212"}"#
             }),
         )
         .await
@@ -687,7 +687,7 @@ async fn gate_layer1_allowlist_green_and_red_secret_pii_blocking() {
     let audit_raw = serde_json::to_string(&audit).unwrap();
     assert!(!audit_raw.contains(fake_key));
     assert!(!audit_raw.contains("alice@sourceful.energy"));
-    assert!(!audit_raw.contains("19850709-9805"));
+    assert!(!audit_raw.contains("19121212-1212"));
 
     // Blocked queue items also never store raw secrets/PII.
     let blocked_queue = fredrik
@@ -699,7 +699,7 @@ async fn gate_layer1_allowlist_green_and_red_secret_pii_blocking() {
     let queue_raw = serde_json::to_string(&blocked_queue).unwrap();
     assert!(!queue_raw.contains(fake_key));
     assert!(!queue_raw.contains("alice@sourceful.energy"));
-    assert!(!queue_raw.contains("19850709-9805"));
+    assert!(!queue_raw.contains("19121212-1212"));
     assert!(queue_raw.contains("[secret removed]"));
     assert!(queue_raw.contains("[pii removed]"));
 }
