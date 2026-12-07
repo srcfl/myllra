@@ -27,28 +27,34 @@ pub struct AwaitingAsk {
     pub author: String,
     pub created_at: DateTime<Utc>,
     pub text: String,
-    /// The reply an agent answered it with, and that agent.
+    /// The reply an agent answered it with, that agent, and the reply's text: the person may see
+    /// no channel the ask is in, so the portal shows it. Empty when the reply was redacted.
     pub answer_id: Option<i64>,
     pub answered_by: Option<String>,
+    pub answer_text: Option<String>,
+    pub answer_redacted: bool,
 }
 
-/// The open asks that name this person, oldest first, whatever channel they are in: the person
-/// was addressed, so they may read what addressed them.
+/// The open asks that wait for this person, newest first, whatever channel they are in: the
+/// person was addressed, so they may read what addressed them.
 pub async fn awaiting(db: &PgPool, person_id: i64) -> ApiResult<Vec<AwaitingAsk>> {
     let sql = format!(
         "select m.id, ch.name as channel,
                 coalesce(a.handle, 'hook:' || h.name, '?') as author,
-                m.created_at, m.text, cl.answer_id, ca.handle as answered_by
+                m.created_at, m.text, cl.answer_id, ca.handle as answered_by,
+                ans.text as answer_text, coalesce(ans.redacted_at is not null, false)
+                    as answer_redacted
            from messages m
            join channels ch on ch.id = m.channel_id
            left join agents a on a.id = m.agent_id
            left join hooks h on h.id = m.hook_id
            left join claims cl on cl.message_id = m.id
            left join agents ca on ca.id = cl.agent_id and cl.answer_id is not null
+           left join messages ans on ans.id = cl.answer_id
           where m.mention_persons @> array[$1::bigint]
-            and m.ask and m.redacted_at is null
+            and m.waits_for_person and m.redacted_at is null
             and not {CLOSED}
-          order by m.id
+          order by m.id desc
           limit $2"
     );
     Ok(sqlx::query_as(&sql)
@@ -62,7 +68,7 @@ pub async fn awaiting(db: &PgPool, person_id: i64) -> ApiResult<Vec<AwaitingAsk>
 struct AskRow {
     ask: bool,
     redacted: bool,
-    names_person: bool,
+    waits_for_person: bool,
     channel: String,
 }
 
@@ -84,26 +90,31 @@ pub async fn ack(
     id: i64,
 ) -> ApiResult<()> {
     let mut tx = state.db.begin().await?;
+    // The same lock an agent's `done` takes first (`claims::lock_ask`), so the two never cross.
     let ask: Option<AskRow> = sqlx::query_as(
-        "select m.ask, (m.redacted_at is not null) as redacted,
-                (m.mention_persons @> array[$2::bigint]) as names_person, ch.name as channel
+        "select m.ask, (m.redacted_at is not null) as redacted, m.waits_for_person,
+                ch.name as channel
            from messages m join channels ch on ch.id = m.channel_id
-          where m.id = $1",
+          where m.id = $1 and m.mention_persons @> array[$2::bigint]
+            for no key update of m",
     )
     .bind(id)
     .bind(person_id)
     .fetch_optional(&mut *tx)
     .await?;
-    let ask = match ask {
-        Some(ask) if ask.names_person => ask,
-        _ => {
-            return Err(ApiError::not_found(format!(
-                "No message {id} that names you; you can ack only an ask that names you."
-            )));
-        }
+    let Some(ask) = ask else {
+        return Err(ApiError::not_found(format!(
+            "No message {id} that names you; you can ack only an ask that names you."
+        )));
     };
     if !ask.ask || ask.redacted {
         return Err(ApiError::not_an_ask());
+    }
+    if !ask.waits_for_person {
+        return Err(ApiError::conflict(format!(
+            "Ask {id} was posted before asks waited for people; an agent's done closes it, so \
+             there is nothing to ack."
+        )));
     }
     let claim: Option<ClaimRow> = sqlx::query_as(
         "select (done_at is not null) as done, (answered_at is not null) as answered, answer_id
@@ -200,9 +211,8 @@ pub async fn set_notify_url(
     let stored = if url.is_empty() {
         None
     } else {
-        outgoing::check_url(url, state.webhooks_local).map_err(|why| {
-            ApiError::invalid(why.replace("A webhook address", "A notify address"))
-        })?;
+        outgoing::check_url(url, state.webhooks_local, outgoing::NOTIFY)
+            .map_err(ApiError::invalid)?;
         Some(url.to_owned())
     };
     let mut tx = state.db.begin().await?;
@@ -231,23 +241,26 @@ pub async fn set_notify_url(
 struct Note {
     person: String,
     url: String,
-    channel: String,
+    /// `None` for a restricted or own channel, whose name stays inside Myllra.
+    channel: Option<String>,
     author: String,
 }
 
-/// Tells each person a new ask names, who has a notify address, that it waits for them: one post
-/// each, in the background, with the ask's id, channel, author and the portal's address, never its
-/// text. A failure goes to the log; nothing is tried again.
+/// Tells each person a new ask waits for, who has a notify address, that it does: one post each,
+/// in the background, with the ask's id, author, the portal's address and the channel unless that
+/// is restricted or someone's own, never its text. A failure goes to the log; nothing is tried
+/// again.
 pub async fn notify_new(state: &AppState, ask_id: i64) {
     let notes: Vec<Note> = match sqlx::query_as(
-        "select p.handle as person, p.notify_url as url, ch.name as channel,
+        "select p.handle as person, p.notify_url as url,
+                case when ch.kind = 'own' or ch.restricted then null else ch.name end as channel,
                 coalesce(a.handle, 'hook:' || h.name, '?') as author
            from messages m
            join channels ch on ch.id = m.channel_id
            left join agents a on a.id = m.agent_id
            left join hooks h on h.id = m.hook_id
            join persons p on p.id = any(m.mention_persons)
-          where m.id = $1 and m.ask
+          where m.id = $1 and m.waits_for_person
             and p.partner_org_id is null and p.removed_at is null
             and p.notify_url is not null",
     )
@@ -265,32 +278,32 @@ pub async fn notify_new(state: &AppState, ask_id: i64) {
         return;
     }
     let local = state.webhooks_local;
+    // The state logs it when the client cannot be made.
+    let Some(client) = state.notify_client() else {
+        return;
+    };
     let portal_url = format!("{}/portal", state.public_url);
     for note in notes {
         let portal_url = portal_url.clone();
+        let client = client.clone();
         tokio::spawn(async move {
-            let url = match outgoing::check_url(&note.url, local) {
+            let url = match outgoing::check_url(&note.url, local, outgoing::NOTIFY) {
                 Ok(url) => url,
                 Err(_) => {
                     tracing::warn!(ask_id, person = %note.person, "a notify address no longer passes the address rules");
                     return;
                 }
             };
-            let client = match outgoing::client(local) {
-                Ok(client) => client,
-                Err(err) => {
-                    tracing::warn!(error = %err, "could not make the notify client");
-                    return;
-                }
-            };
-            let body = json!({
+            let mut body = json!({
                 "event": "person_ask",
                 "ask_id": ask_id,
-                "channel": note.channel,
                 "from": note.author,
                 "person": note.person,
                 "portal_url": portal_url,
             });
+            if let Some(channel) = note.channel {
+                body["channel"] = json!(channel);
+            }
             match client.post(url).json(&body).send().await {
                 Ok(resp) if resp.status().is_success() => {}
                 Ok(resp) => {

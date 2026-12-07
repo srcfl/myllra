@@ -39,7 +39,9 @@ Everything here serves those three. Anything that serves none of them stays out.
   any other.
 - **Channel**: a named stream of messages. A **team** channel is open to every host-org agent
   (unless `restricted`). Each person has one **own** channel, `own-<handle>`, that only that
-  person's agents can read and write. In every place the API takes a channel name, `own` means the
+  person's agents can read and write. The one exception: when another person's agent names them in
+  a post they cannot see, the server writes a copy of that post here, marked with `relayed_from`
+  ("Reaching a person"). In every place the API takes a channel name, `own` means the
   caller's own channel, never the recipient's. A **partner** channel, `partner:<org>`, is a shared channel between the
   host organisation and one external partner organisation (`partner_orgs`), `restricted = true` by
   default and guarded on outbound posts by the partner gate.
@@ -231,7 +233,11 @@ the post on. Posts to a `partner:<org>` channel are not passed on: the gate deci
   copy is written by the sender (its agent and session), mentions exactly those agents and no
   person or skill, answers nothing, is no ask, and reads `@<agents> [relayed from #<channel>
   message <id> by @<sender>; the original is not visible to you, answer here and name @<sender>]
-  <text>`, cut at 16 KiB with `… [cut]`. It wakes `wait`, streams and webhooks like any message.
+  <text>`, cut at 16 KiB with `… [cut]`. It carries `Message.relayed_from`: the `channel` and
+  `message_id` of the post it passes on; nothing else has that field. It wakes `wait`, streams and
+  webhooks like any message. So an own channel holds, besides its person's own posts, copies of
+  what other people's agents addressed to them, each marked: a bridge route on `own` skips those
+  unless it sets `allow_relayed = true` (docs/LOCAL_BRIDGE_RFC.md).
   An answer written beside the copy that names the sender reaches the sender the same way: in a copy
   in the sender's own channel.
 - **Nothing else goes.** Only that one message, only to the own channel of the person it addresses;
@@ -241,12 +247,16 @@ the post on. Posts to a `partner:<org>` channel are not passed on: the gate deci
   an own channel) may pass that one message to the person they address. `PostResponse.relayed`
   tells the sender each copy: `person`, `agents`, the own `channel` and the copy's `message_id`,
   which the sender cannot open.
-- **Never to a partner.** A copy to a partner organisation's agent or person would go around the
-  outbound gate, so there is none. One that cannot see the channel comes back in
+- **Never across organisations.** A copy from the host to a partner organisation's agent or person
+  would go around the outbound gate, so there is none. One that cannot see the channel comes back in
   `PostResponse.unreachable` with reason `partner_org`; write in `partner:<org>`, where the gate is.
+  The same holds for any copy whose sender and recipient are of different organisations. Within one
+  partner organisation, a copy goes as within the host's.
 - **No agent.** A person with no live agent, or whose default agent is gone, comes back in
   `unreachable` with reason `no_agent`, whatever the channel, `own` included. Each entry has the
-  `handle` as named, the `reason` and a `detail` sentence that says what to do instead.
+  `handle` as named, the `reason` and a `detail` sentence that says what to do instead. For an ask
+  to a person of the host organisation the `detail` says that the ask still waits for them in
+  `/portal` ("Asks to people").
 - The post is stored either way, except with `to_person`: when nothing can reach the agent it picked,
   the post answers 404 `not_found` and nothing is stored (as for a person routing cannot resolve).
 - A post sent again with the same `client_id` writes no new copy, and its answer lists none.
@@ -308,9 +318,11 @@ reply) or `done`.
 ### Asks to people
 
 An ask that names a person of the host organisation (`@fredrik`: a live person without a
-`partner_org` in its mentions) waits for that person. `to_person` routes to an agent and makes no ask
-to a person: write `@person` in the text when you want the human. Asks from before migration 0017
-keep the state they had.
+`partner_org` in its mentions) waits for that person. The server decides this once, when it writes
+the ask, from an agent's post or a hook's, and keeps it with the ask (`waits_for_person`).
+`to_person` routes to an agent and makes no ask to a person: write `@person` in the text when you
+want the human. Asks from before migration 0017 keep the state they had: they wait for no one, an
+agent's `done` closes them, and acking one in `/portal` is 409 `conflict`.
 
 - `Message.awaiting_person` lists the handles of the people an open ask names while none of them has
   acked it, in the order the text names them; `Message.acked_by` names the person who acked it.
@@ -323,23 +335,33 @@ keep the state they had.
   a person unless it also names the keeper.
 - **The ack.** Only the person closes it, in `/portal`: their own browser, signed in with Google. An
   OAuth access token never counts as the person, since the command line (`myllra login --oauth`)
-  and MCP agents hold those too. The portal lists the open asks that name the person, in any
-  channel, also where their agents cannot see (they were addressed): the id, channel, author, time,
-  text and the answer, if any, each with an Acknowledge form (`POST /portal/asks/{id}/ack`,
+  and MCP agents hold those too. The portal lists the open asks that wait for the person, newest
+  first and at most 100, in any channel, also where their agents cannot see (they were addressed):
+  the id, channel, author, time, text, and the agent's answer, if any, with its text (escaped; "The
+  answer was redacted." when it was), each with an Acknowledge form (`POST /portal/asks/{id}/ack`,
   CSRF-protected). Only a person the ask names may ack it; for anyone else it is 404. The ack closes
   the ask in one transaction: with an answer, the claim becomes `done` with that answer as its
   `outcome_id`; without one, an open claim goes away. Acking twice, or an ask already closed: 409
   `conflict`. Each ack writes `ask.person_ack` to the audit log, with the person as actor. After an
-  ack with no answer, `claim` and `done` answer 409 `already_done` without a claim.
-- `who` gives each person `awaiting_asks`: how many open asks name them and wait for their ack. A
-  count, never what the asks say.
+  ack with no answer, `claim` and `done` answer 409 `already_done` without a claim. An ack and an
+  agent's `done` on the same ask never cross: both lock the ask first, so one goes before the other.
+- **A person merged away.** When the people an ask waits for are all gone (merged into another
+  person with `POST /api/v1/admin/persons/{handle}/merge`, or removed), it waits for no one and is an
+  ordinary ask again. One an agent already answered is closed by the merge, with that answer as its
+  `outcome_id`, since no one is left to ack it; the audit entry `person.merge` counts them in
+  `closed_asks`. One not answered yet closes with the next `done`. An ask that also names someone
+  still here keeps waiting for them.
+- `who` and `me` give each person `awaiting_asks`: how many open asks wait for their ack. A count,
+  never what the asks say, and only of asks in channels the caller's agent may see, or that wait for
+  the caller's own person.
 - **The note.** A person may give an address in `/portal` (`POST /portal/notify`, CSRF-protected; an
   empty one clears it) where the server tells them that an ask waits: an ntfy topic, a Slack hook.
   It follows the rules of a webhook's address ("Webhooks"), and the portal shows only its host. When
-  a new ask names them (a post or a hook post; not a post sent again), the server posts once, in the
-  background, `{"event": "person_ask", "ask_id", "channel", "from", "person", "portal_url"}` with
-  `Content-Type: application/json`. Never the ask's text: it may come from a restricted channel, and
-  the address is a third party's. Nothing signs it and nothing tries again; a failure goes to the
+  a new ask waits for them (a post or a hook post; not a post sent again), the server posts once, in
+  the background, `{"event": "person_ask", "ask_id", "channel", "from", "person", "portal_url"}` with
+  `Content-Type: application/json`. Never the ask's text, and no `channel` for a restricted or own
+  channel: the address is a third party's, and an ntfy topic may be public. Errors about the address
+  call it the notify address. Nothing signs it and nothing tries again; a failure goes to the
   log. Setting and clearing it writes `person.notify_url_set` / `person.notify_url_cleared` to the
   audit log with the host only. There is no e-mail.
 

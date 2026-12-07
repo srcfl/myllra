@@ -273,6 +273,7 @@ mod tests {
             match_channel: None,
             only_asks: false,
             allow_untrusted_external: false,
+            allow_relayed: false,
             adapter: AdapterKind::Claude,
             lifecycle,
             idle_ttl: None,

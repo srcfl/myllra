@@ -593,6 +593,7 @@ pub fn message(id: i64, text: &str) -> Message {
         hop: 0,
         awaiting_person: Vec::new(),
         acked_by: None,
+        relayed_from: None,
     }
 }
 

@@ -539,6 +539,50 @@ async fn an_ask_that_waits_for_a_person_is_left_to_them() {
 }
 
 #[tokio::test]
+async fn a_worker_that_answers_an_ask_for_a_person_has_done_its_part() {
+    let srv = TestServer::start().await;
+    let home = TempDir::new();
+    let fredrik = keeper_setup(&srv, &home).await;
+    let worker = good_worker(&home);
+    let config = write_config(
+        &srv,
+        &home,
+        &format!(
+            "[asks]\ntake_after = \"10m\"\n\n{}",
+            worker_section(&home, &worker)
+        ),
+    );
+    let viktor = srv.agent(&srv.seed_agent("viktor", "viktor-agy").await);
+    // It names the keeper, so the keeper takes it; it names Fredrik, so it waits for him.
+    let posted = viktor
+        .post(
+            "channels/ops/messages",
+            json!({ "text": "@myllra-keeper @fredrik is the backup fine?", "ask": true }),
+        )
+        .await
+        .expect(201)
+        .json::<PostResponse>();
+
+    let run = keeper_once(&home, &config).await;
+    assert!(!run.stderr.contains("could not release"), "{run:#?}");
+    let ops = messages(&srv, &fredrik, "ops").await;
+    let ask = ops.iter().find(|m| m.id == posted.message.id).unwrap();
+    // The worker's done answered it; the keeper does not hand it back.
+    assert_eq!(
+        ask.claim.as_ref().map(|c| c.state),
+        Some(ClaimState::AwaitingPerson),
+        "{ask:#?}"
+    );
+    assert_eq!(ask.awaiting_person, vec!["fredrik"]);
+    let replies: Vec<&str> = ops
+        .iter()
+        .filter(|m| m.reply_to == Some(ask.id) && by_keeper(m))
+        .map(|m| m.text.as_str())
+        .collect();
+    assert_eq!(replies, vec!["fixed by the test worker"], "{ops:#?}");
+}
+
+#[tokio::test]
 async fn routing_misses_are_told_without_their_intents() {
     let srv = TestServer::start().await;
     let home = TempDir::new();

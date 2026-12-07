@@ -4,7 +4,8 @@
 //! `@agent`, `@person` and `to_person` reach their agent through `wait` only when that agent may
 //! see the channel. When it may not, the post still goes where it was written, and the server
 //! writes one copy into the own channel of the person the agent belongs to, addressed to exactly
-//! that agent. Never to a partner organisation: that would go around the outbound gate.
+//! that agent, marked with `relayed_from`. Never across organisations: a copy to a partner would go
+//! around the outbound gate.
 
 use sqlx::{PgConnection, PgPool};
 
@@ -20,6 +21,8 @@ use super::write::{self, Mentions, NewAuthor, NewMessage};
 struct PersonRow {
     id: i64,
     handle: String,
+    /// Of the host organisation: an ask that names them waits for them in `/portal`.
+    host: bool,
     default_agent_id: Option<i64>,
     /// Live agents, oldest first.
     live_agents: Vec<i64>,
@@ -30,6 +33,7 @@ struct AgentRow {
     id: i64,
     handle: String,
     person: String,
+    partner_org_id: Option<i64>,
     partner_org: Option<String>,
     sees: bool,
     own_channel_id: Option<i64>,
@@ -103,7 +107,8 @@ impl Plan {
 
 /// Works out, for a post by `caller` in channel `channel_id` (named `channel`), which of the
 /// names in `mentions` and the agent `routed` (from `to_person`) the post reaches as it is, which
-/// need a copy in their person's own channel, and which nothing reaches.
+/// need a copy in their person's own channel, and which nothing reaches. `ask` says whether the
+/// post is an ask, which still reaches a person of the host organisation through `/portal`.
 pub async fn plan(
     db: &PgPool,
     caller: &Caller,
@@ -111,6 +116,7 @@ pub async fn plan(
     channel: &str,
     mentions: &Mentions,
     routed: Option<i64>,
+    ask: bool,
 ) -> ApiResult<Plan> {
     let mut plan = Plan::default();
     let mut needs: Vec<Need> = Vec::new();
@@ -134,7 +140,7 @@ pub async fn plan(
     }
     if !mentions.person_ids.is_empty() {
         let persons: Vec<PersonRow> = sqlx::query_as(
-            "select p.id, p.handle, p.default_agent_id,
+            "select p.id, p.handle, (p.partner_org_id is null) as host, p.default_agent_id,
                     array(select a.id from agents a
                            where a.owner_id = p.id and a.removed_at is null
                              and (a.expires_at is null or a.expires_at > now())
@@ -162,18 +168,24 @@ pub async fn plan(
                 routed: false,
             };
             if need.agent_ids.is_empty() {
-                let detail = if gone {
-                    format!(
-                        "The default agent of @{} is gone, so nothing reached them; they can pick \
-                         another in /portal.",
-                        p.handle
-                    )
-                } else {
-                    format!(
-                        "@{} has no live agent, so nothing reached them; they can make one in \
-                         /portal.",
-                        p.handle
-                    )
+                let handle = &p.handle;
+                let detail = match (ask && p.host, gone) {
+                    (true, true) => format!(
+                        "The default agent of @{handle} is gone, so no agent got this; the ask \
+                         waits for them in /portal, where they can also pick another agent."
+                    ),
+                    (true, false) => format!(
+                        "@{handle} has no live agent, so no agent got this; the ask waits for \
+                         them in /portal."
+                    ),
+                    (false, true) => format!(
+                        "The default agent of @{handle} is gone, so nothing reached them; they \
+                         can pick another in /portal."
+                    ),
+                    (false, false) => format!(
+                        "@{handle} has no live agent, so nothing reached them; they can make one \
+                         in /portal."
+                    ),
                 };
                 plan.unreachable(&need, UnreachableReason::NoAgent, detail);
                 continue;
@@ -192,7 +204,7 @@ pub async fn plan(
     ids.sort_unstable();
     ids.dedup();
     let agents: Vec<AgentRow> = sqlx::query_as(
-        "select a.id, a.handle, p.handle as person, po.slug as partner_org,
+        "select a.id, a.handle, p.handle as person, p.partner_org_id, po.slug as partner_org,
                 agent_can_see_channel(a.id, a.owner_id, ch.id, ch.kind, ch.owner_id, ch.restricted)
                     as sees,
                 oc.id as own_channel_id, oc.name as own_channel
@@ -225,12 +237,22 @@ pub async fn plan(
         if found.iter().any(|a| a.sees || a.id == caller.agent_id) {
             continue;
         }
-        if let Some(org) = &first.partner_org {
-            let detail = format!(
-                "@{} belongs to the partner organisation {org} and cannot see #{channel}; the \
-                 server never relays to a partner. Write in partner:{org}, where the gate is.",
-                need.named
-            );
+        // A copy never crosses from one organisation to another: that would go around the
+        // gate. Within one partner organisation it is as within the host's.
+        if first.partner_org_id != caller.partner_org_id {
+            let detail = match &first.partner_org {
+                Some(org) => format!(
+                    "@{} belongs to the partner organisation {org} and cannot see #{channel}; \
+                     the server never relays to a partner. Write in partner:{org}, where the \
+                     gate is.",
+                    need.named
+                ),
+                None => format!(
+                    "@{} is not of your organisation and cannot see #{channel}; the server \
+                     relays only within one organisation.",
+                    need.named
+                ),
+            };
             plan.unreachable(&need, UnreachableReason::PartnerOrg, detail);
             continue;
         }
@@ -286,6 +308,7 @@ pub async fn write_copies(
             dedup_key: None,
             untrusted_external: false,
             chain: chain::Link::default(),
+            relayed_from: Some(original),
         };
         let Some(id) = write::insert(conn, &new).await? else {
             continue;

@@ -14,8 +14,9 @@ use axum::{Json, Router};
 use chrono::Utc;
 use common::{Api, TestServer, eventually};
 use myllra::api::{
-    AgentResponse, ClaimState, DoneResponse, KeyResponse, Me, MessageResponse, MessagesResponse,
-    PersonAgents, PostResponse, UnreachableReason, WaitResponse, Who, Why,
+    AgentResponse, ClaimState, DoneResponse, HookResponse, IncomingResponse, KeyResponse, Me,
+    MessageResponse, MessagesResponse, PersonAgents, PostResponse, RelayedFrom, UnreachableReason,
+    WaitResponse, Who, Why,
 };
 use serde_json::{Value, json};
 
@@ -123,6 +124,15 @@ async fn a_person_named_in_the_senders_own_channel_gets_a_copy_in_theirs() {
     assert_eq!(m.id, copy.message_id);
     assert_eq!(m.channel, "own-fredrik");
     assert_eq!(m.why, vec![Why::Own, Why::Mention]);
+    // The copy is marked as one; the original is not.
+    assert_eq!(
+        m.relayed_from,
+        Some(RelayedFrom {
+            channel: "own-viktor".to_owned(),
+            message_id: original,
+        })
+    );
+    assert!(sent.message.relayed_from.is_none());
     assert!(!m.ask && m.reply_to.is_none());
     assert_eq!(m.mentions, vec!["fredrik-a"]);
     assert_eq!(
@@ -296,21 +306,40 @@ async fn to_person_that_nothing_can_reach_is_refused_and_nothing_is_written() {
     .expect_error(404, "not_found");
     assert_eq!(srv.newest_id().await, before);
 
-    // A partner's colleague who cannot see the channel is not relayed to either.
+    // A person of a partner organisation is never routed or relayed to.
+    partner_org(&srv, "acme").await;
+    partner_agent(&srv, "acme", "bob", "acme-bob").await;
+    va.post(
+        "channels/general/messages",
+        json!({ "text": "the plan", "to_person": "bob" }),
+    )
+    .await
+    .expect_error(404, "not_found");
+    assert_eq!(srv.newest_id().await, before);
+}
+
+#[tokio::test]
+async fn a_partner_reaches_a_colleague_of_its_own_organisation_as_the_host_does() {
+    let srv = TestServer::start().await;
     partner_org(&srv, "acme").await;
     let bob = partner_agent(&srv, "acme", "bob", "acme-bob").await;
-    partner_agent(&srv, "acme", "carol", "acme-carol").await;
-    let refused = bob
-        .post(
-            "channels/own/messages",
-            json!({ "text": "the plan", "to_person": "carol" }),
-        )
-        .await
-        .expect_error(404, "not_found");
-    let message = refused.body["error"]["message"].as_str().unwrap();
-    assert!(message.contains("@acme-carol"), "{message}");
-    assert!(message.contains("Nothing was posted"), "{message}");
-    assert_eq!(srv.newest_id().await, before);
+    let carol = partner_agent(&srv, "acme", "carol", "acme-carol").await;
+    carol.start_cursor().await;
+    let sent = post(
+        &bob,
+        "own",
+        json!({ "text": "the plan", "to_person": "carol" }),
+    )
+    .await;
+    assert!(sent.unreachable.is_empty(), "{:?}", sent.unreachable);
+    assert_eq!(sent.relayed.len(), 1, "{:?}", sent.relayed);
+    assert_eq!(sent.relayed[0].channel, "own-carol");
+    let got = carol.wait("timeout=0&ack=true").await;
+    assert_eq!(ids(&got), vec![sent.relayed[0].message_id]);
+    assert_eq!(
+        got.messages[0].relayed_from.as_ref().map(|r| r.message_id),
+        Some(sent.message.id)
+    );
 }
 
 // ---- 2. the sender hears who was not reached ------------------------------------------------
@@ -327,7 +356,19 @@ async fn a_person_with_no_agent_is_unreachable_even_in_the_own_channel() {
         assert_eq!(sent.unreachable[0].handle, "nils");
         assert_eq!(sent.unreachable[0].reason, UnreachableReason::NoAgent);
         assert!(sent.unreachable[0].detail.contains("no live agent"));
+        assert!(sent.unreachable[0].detail.contains("nothing reached them"));
     }
+    // An ask still reaches them: it waits for them in /portal.
+    let asked = post(
+        &va,
+        "general",
+        json!({ "text": "@nils are you there?", "ask": true }),
+    )
+    .await;
+    assert_eq!(asked.unreachable.len(), 1, "{:?}", asked.unreachable);
+    let detail = &asked.unreachable[0].detail;
+    assert!(detail.contains("waits for them in /portal"), "{detail}");
+    assert!(!detail.contains("nothing reached them"), "{detail}");
 
     // A default agent that is gone reaches no one either, as `wait` decides it.
     srv.create_person("olle").await;
@@ -754,6 +795,335 @@ async fn a_new_ask_to_a_person_is_noted_once_at_their_address_without_its_text()
             .await
             .unwrap();
     assert!(stored.is_none());
+}
+
+/// An ask as it was written before migration 0017, which set no `waits_for_person`.
+async fn old_style_ask(srv: &TestServer, channel: &str, by: &str, person: &str) -> i64 {
+    sqlx::query_scalar(
+        "insert into messages (channel_id, agent_id, session, text, ask, mention_persons)
+         select c.id, a.id, 'default', '@' || p.handle || ' an old ask', true, array[p.id]
+           from channels c, agents a, persons p
+          where c.name = $1 and a.handle = $2 and p.handle = $3
+         returning id",
+    )
+    .bind(channel)
+    .bind(by)
+    .bind(person)
+    .fetch_one(&srv.pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn an_ask_from_before_asks_waited_for_people_keeps_closing_with_done() {
+    let srv = TestServer::start().await;
+    let (_va, fa, ta) = cast(&srv).await;
+    let old = old_style_ask(&srv, "general", "viktor-a", "fredrik").await;
+    let (cookie, csrf) = portal_session(&srv, "fredrik").await;
+
+    // It names Fredrik, yet waits for no one: it is not listed or counted for him.
+    let m = message(&fa, old).await;
+    assert!(m.awaiting_person.is_empty(), "{m:?}");
+    assert_eq!(awaiting_asks(&ta, "fredrik").await, 0);
+    assert!(
+        !portal_page(&srv, &cookie)
+            .await
+            .contains(&format!("Ask {old}<"))
+    );
+    assert!(open_ids(&fa, None).await.contains(&old));
+
+    // An agent's done closes it, as before.
+    let done: DoneResponse = fa
+        .post(
+            &format!("messages/{old}/done"),
+            json!({ "text": "done long ago" }),
+        )
+        .await
+        .expect(201)
+        .json();
+    assert_eq!(done.claim.state, ClaimState::Done);
+    assert!(!open_ids(&fa, Some("general")).await.contains(&old));
+    let ack = portal_form(
+        &srv,
+        &cookie,
+        &format!("/portal/asks/{old}/ack"),
+        &[("csrf_token", &csrf)],
+    )
+    .await;
+    assert_eq!(ack.status(), 409);
+
+    // One that is still open cannot be acked either: it is not the person's to close.
+    let other = old_style_ask(&srv, "general", "viktor-a", "fredrik").await;
+    let ack = portal_form(
+        &srv,
+        &cookie,
+        &format!("/portal/asks/{other}/ack"),
+        &[("csrf_token", &csrf)],
+    )
+    .await;
+    assert_eq!(ack.status(), 409);
+    assert!(message(&fa, other).await.acked_by.is_none());
+}
+
+#[tokio::test]
+async fn the_portal_lists_the_newest_ask_first_with_the_answer_it_has() {
+    let srv = TestServer::start().await;
+    let (va, fa, _ta) = cast(&srv).await;
+    let (cookie, _csrf) = portal_session(&srv, "fredrik").await;
+    let first = va.ask("general", "@fredrik first?").await;
+    let second = va.ask("general", "@fredrik second?").await;
+    fa.post(
+        &format!("messages/{}/done", first.id),
+        json!({ "text": "Yes, <b>approved</b> & paid" }),
+    )
+    .await
+    .expect(201);
+
+    let page = portal_page(&srv, &cookie).await;
+    let at = |id: i64| page.find(&format!("Ask {id}<")).expect("listed");
+    assert!(at(second.id) < at(first.id), "{page}");
+    // The answer shows beside its ask, escaped: the person may see no channel it is in.
+    assert!(
+        page.contains("Yes, &lt;b&gt;approved&lt;/b&gt; &amp; paid"),
+        "{page}"
+    );
+    assert!(!page.contains("<b>approved</b>"));
+
+    // A redacted answer shows as redacted, without its text.
+    let answer = message(&fa, first.id)
+        .await
+        .claim
+        .unwrap()
+        .answer_id
+        .unwrap();
+    srv.admin()
+        .post_empty(&format!("admin/messages/{answer}/redact"))
+        .await
+        .expect(204);
+    let page = portal_page(&srv, &cookie).await;
+    assert!(page.contains("The answer was redacted."), "{page}");
+    assert!(!page.contains("approved"));
+}
+
+#[tokio::test]
+async fn an_ask_whose_person_is_merged_away_is_an_ordinary_ask_again() {
+    let srv = TestServer::start().await;
+    let (va, fa, ta) = cast(&srv).await;
+    let answered = va.ask("general", "@tobias is the release out?").await;
+    let unanswered = va.ask("general", "@tobias and the notes?").await;
+    let both = va.ask("general", "@tobias @fredrik and the budget?").await;
+    for id in [answered.id, both.id] {
+        ta.post(&format!("messages/{id}/done"), json!({ "text": "yes" }))
+            .await
+            .expect(201);
+    }
+    let answer_id = message(&va, answered.id)
+        .await
+        .claim
+        .unwrap()
+        .answer_id
+        .unwrap();
+
+    srv.admin()
+        .post("admin/persons/tobias/merge", json!({ "into": "fredrik" }))
+        .await
+        .expect(200);
+
+    // Answered, and no one is left to ack it: closed, with the answer as its outcome.
+    let m = message(&va, answered.id).await;
+    let claim = m.claim.unwrap();
+    assert_eq!(claim.state, ClaimState::Done);
+    assert_eq!(claim.outcome_id, Some(answer_id));
+    assert!(m.awaiting_person.is_empty());
+    assert!(!open_ids(&va, Some("general")).await.contains(&answered.id));
+
+    // Not answered yet: the next done closes it.
+    assert!(message(&va, unanswered.id).await.awaiting_person.is_empty());
+    let done: DoneResponse = fa
+        .post(
+            &format!("messages/{}/done", unanswered.id),
+            json!({ "text": "they are written" }),
+        )
+        .await
+        .expect(201)
+        .json();
+    assert_eq!(done.claim.state, ClaimState::Done);
+
+    // It names someone who is still here: it waits for them.
+    let m = message(&va, both.id).await;
+    assert_eq!(m.claim.unwrap().state, ClaimState::AwaitingPerson);
+    assert_eq!(m.awaiting_person, vec!["fredrik"]);
+}
+
+#[tokio::test]
+async fn a_hook_ask_that_names_a_person_waits_for_them_and_is_noted() {
+    let srv = TestServer::start().await;
+    let (va, _fa, _ta) = cast(&srv).await;
+    let (url, sink) = notify_sink().await;
+    let (cookie, csrf) = portal_session(&srv, "fredrik").await;
+    portal_form(
+        &srv,
+        &cookie,
+        "/portal/notify",
+        &[("csrf_token", &csrf), ("url", &url)],
+    )
+    .await;
+    let hook: HookResponse = va
+        .post("channels/general/hooks", json!({ "name": "grafana" }))
+        .await
+        .expect(201)
+        .json();
+    let path = TestServer::hook_path(hook.hook.url.as_deref().unwrap());
+    let got: IncomingResponse = srv
+        .anon()
+        .post_raw(&path, "@fredrik disk on db-1 is full")
+        .await
+        .expect(201)
+        .json();
+
+    let m = message(&va, got.id).await;
+    assert_eq!(m.awaiting_person, vec!["fredrik"]);
+    assert!(
+        portal_page(&srv, &cookie)
+            .await
+            .contains(&format!("Ask {}<", got.id))
+    );
+    let notes = eventually(Duration::from_secs(5), || {
+        let sink = sink.clone();
+        async move {
+            let got = sink.lock().unwrap().clone();
+            (!got.is_empty()).then_some(got)
+        }
+    })
+    .await
+    .expect("a note arrives");
+    assert_eq!(
+        notes[0],
+        json!({
+            "event": "person_ask",
+            "ask_id": got.id,
+            "channel": "general",
+            "from": "hook:grafana",
+            "person": "fredrik",
+            "portal_url": format!("{}/portal", common::PUBLIC_URL),
+        })
+    );
+}
+
+#[tokio::test]
+async fn the_note_leaves_out_a_restricted_or_own_channel() {
+    let srv = TestServer::start().await;
+    let (va, _fa, _ta) = cast(&srv).await;
+    va.post("channels", json!({ "name": "deals", "restricted": true }))
+        .await
+        .expect(201);
+    let (url, sink) = notify_sink().await;
+    let (cookie, csrf) = portal_session(&srv, "fredrik").await;
+    portal_form(
+        &srv,
+        &cookie,
+        "/portal/notify",
+        &[("csrf_token", &csrf), ("url", &url)],
+    )
+    .await;
+    let in_deals = va.ask("deals", "@fredrik the price?").await;
+    let in_own = va.ask("own", "@fredrik the date?").await;
+    let notes = eventually(Duration::from_secs(5), || {
+        let sink = sink.clone();
+        async move {
+            let got = sink.lock().unwrap().clone();
+            (got.len() >= 2).then_some(got)
+        }
+    })
+    .await
+    .expect("two notes arrive");
+    for id in [in_deals.id, in_own.id] {
+        let note = notes.iter().find(|n| n["ask_id"] == json!(id)).unwrap();
+        assert!(note.get("channel").is_none(), "{note}");
+        assert_eq!(note["from"], json!("viktor-a"));
+    }
+    assert!(!notes.iter().any(|n| n.to_string().contains("deals")));
+}
+
+#[tokio::test]
+async fn the_notify_address_needs_the_csrf_token_and_errors_name_it() {
+    let srv = TestServer::start().await;
+    cast(&srv).await;
+    let (url, _sink) = notify_sink().await;
+    let (cookie, csrf) = portal_session(&srv, "fredrik").await;
+    for form in [
+        vec![("url", url.as_str())],
+        vec![("csrf_token", "wrong"), ("url", &url)],
+    ] {
+        let refused = portal_form(&srv, &cookie, "/portal/notify", &form).await;
+        assert_eq!(refused.status(), 403);
+    }
+    let stored: Option<String> =
+        sqlx::query_scalar("select notify_url from persons where handle = 'fredrik'")
+            .fetch_one(&srv.pool)
+            .await
+            .unwrap();
+    assert!(stored.is_none());
+
+    let bad = portal_form(
+        &srv,
+        &cookie,
+        "/portal/notify",
+        &[("csrf_token", &csrf), ("url", "not a url")],
+    )
+    .await;
+    assert_eq!(bad.status(), 400);
+    let body = bad.text().await.unwrap();
+    assert!(body.contains("The notify address is not a URL"), "{body}");
+    assert!(!body.contains("webhook"), "{body}");
+}
+
+#[tokio::test]
+async fn awaiting_asks_counts_only_what_the_caller_may_see() {
+    let srv = TestServer::start().await;
+    let (va, fa, ta) = cast(&srv).await;
+    va.post("channels", json!({ "name": "deals", "restricted": true }))
+        .await
+        .expect(201);
+    va.ask("deals", "@fredrik sign the deal?").await;
+    // Viktor sees #deals, Fredrik is the person it waits for; Tobias sees neither.
+    assert_eq!(awaiting_asks(&va, "fredrik").await, 1);
+    assert_eq!(awaiting_asks(&fa, "fredrik").await, 1);
+    assert_eq!(awaiting_asks(&ta, "fredrik").await, 0);
+    let me: Me = fa.get("me").await.expect(200).json();
+    assert_eq!(me.owner.awaiting_asks, 1);
+    // An ask he may see counts for him as well.
+    va.ask("general", "@fredrik and lunch?").await;
+    assert_eq!(awaiting_asks(&ta, "fredrik").await, 1);
+}
+
+#[tokio::test]
+async fn an_ack_and_a_done_at_once_leave_the_ask_whole() {
+    let srv = TestServer::start().await;
+    let (va, fa, _ta) = cast(&srv).await;
+    let (cookie, csrf) = portal_session(&srv, "fredrik").await;
+    for round in 0..6 {
+        let ask = va.ask("general", &format!("@fredrik round {round}?")).await;
+        let done_path = format!("messages/{}/done", ask.id);
+        let ack_path = format!("/portal/asks/{}/ack", ask.id);
+        let done = fa.post(&done_path, json!({ "text": "answered" }));
+        let form = [("csrf_token", csrf.as_str())];
+        let ack = portal_form(&srv, &cookie, &ack_path, &form);
+        let (done, ack) = tokio::join!(done, ack);
+        assert!([201, 409].contains(&done.status), "{}", done.status);
+        assert_eq!(ack.status(), 303, "round {round}");
+        // Whichever came first, the ask is closed, and its claim is done or gone.
+        let m = message(&va, ask.id).await;
+        assert_eq!(m.acked_by.as_deref(), Some("fredrik"));
+        assert!(m.awaiting_person.is_empty());
+        match m.claim {
+            None => assert_eq!(done.status, 409),
+            Some(c) => {
+                assert_eq!(c.state, ClaimState::Done, "{c:?}");
+                assert!(c.outcome_id.is_some());
+            }
+        }
+    }
 }
 
 // ---- 4. the recipient catalog ---------------------------------------------------------------

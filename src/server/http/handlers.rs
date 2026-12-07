@@ -209,7 +209,7 @@ pub async fn who(
     Query(query): Query<WhoQuery>,
 ) -> Answer<Who> {
     Ok(JsonBody(
-        ops::people::who_scoped(&state, caller.partner_org_id, query).await?,
+        ops::people::who_scoped(&state, &caller, query).await?,
     ))
 }
 

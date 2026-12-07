@@ -95,7 +95,7 @@ pub async fn create(
 ) -> ApiResult<WebhookResponse> {
     caller.require_scope("read")?;
     rules::no_nul(&req.url, "url")?;
-    let url = outgoing::check_url(req.url.trim(), state.webhooks_local)
+    let url = outgoing::check_url(req.url.trim(), state.webhooks_local, outgoing::WEBHOOK)
         .map_err(ApiError::invalid)?
         .to_string();
     let secret = match req.secret {

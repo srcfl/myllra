@@ -203,6 +203,7 @@ impl GateRow {
             hop: 0,
             awaiting_person: Vec::new(),
             acked_by: None,
+            relayed_from: None,
         }
     }
 }
@@ -644,6 +645,7 @@ async fn post_inbound(
         dedup_key: None,
         untrusted_external: true,
         chain,
+        relayed_from: None,
     };
     let mut tx = state.db.begin().await?;
     let inserted = write::insert(&mut tx, &new).await?;
@@ -832,6 +834,7 @@ async fn post_outbound(
                 dedup_key: None,
                 untrusted_external: false,
                 chain,
+                relayed_from: None,
             };
             let mut tx = state.db.begin().await?;
             let msg_id = write::insert(&mut tx, &new).await?.ok_or_else(|| {
@@ -1332,6 +1335,7 @@ async fn finish_release(
         untrusted_external: false,
         // A person released it, so it starts a chain of its own.
         chain: chain::Link::default(),
+        relayed_from: None,
     };
     let msg_id = write::insert(&mut tx, &new)
         .await?
@@ -1436,6 +1440,7 @@ async fn finish_mask(
         untrusted_external: false,
         // A person released it, so it starts a chain of its own.
         chain: chain::Link::default(),
+        relayed_from: None,
     };
     let msg_id = write::insert(&mut tx, &new)
         .await?

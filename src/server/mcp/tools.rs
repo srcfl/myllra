@@ -1594,7 +1594,7 @@ async fn run(state: &AppState, caller: &Caller, call: Call) -> ApiResult<Value> 
         Call::Who { query } => {
             let (me, who, listed) = tokio::try_join!(
                 ops::people::me(state, caller),
-                ops::people::who_scoped(state, caller.partner_org_id, query),
+                ops::people::who_scoped(state, caller, query),
                 ops::channels::list(state, caller),
             )?;
             success(&WhoAnswer {

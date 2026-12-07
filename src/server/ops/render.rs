@@ -4,7 +4,7 @@
 use chrono::{DateTime, Utc};
 use sqlx::PgExecutor;
 
-use crate::api::{Author, Claim, ClaimState, Message};
+use crate::api::{Author, Claim, ClaimState, Message, RelayedFrom};
 
 use super::super::error::{ApiError, ApiResult};
 use super::super::mentions;
@@ -30,13 +30,15 @@ select m.id, ch.name as channel,
             when cl.expires_at <= now() then 'expired'
             else 'held' end as claim_state,
        cl.claimed_at, cl.expires_at, cl.done_at, cl.outcome_id, cl.answered_at, cl.answer_id,
-       case when m.ask and m.redacted_at is null and cl.done_at is null and pk.message_id is null
+       case when m.waits_for_person and m.redacted_at is null and cl.done_at is null
+                 and pk.message_id is null
             then array(select w.handle from persons w
                         where w.id = any(m.mention_persons)
                           and w.partner_org_id is null and w.removed_at is null
                         order by array_position(m.mention_persons, w.id))
             else '{}'::text[] end as awaiting_person,
-       pkp.handle as acked_by
+       pkp.handle as acked_by,
+       m.relayed_from, rfc.name as relayed_from_channel
   from messages m
   join channels ch on ch.id = m.channel_id
   left join agents a on a.id = m.agent_id
@@ -50,6 +52,8 @@ select m.id, ch.name as channel,
   left join persons cp on cp.id = ca.owner_id
   left join person_acks pk on pk.message_id = m.id
   left join persons pkp on pkp.id = pk.person_id
+  left join messages rf on rf.id = m.relayed_from
+  left join channels rfc on rfc.id = rf.channel_id
 ";
 
 const CLAIM_SELECT: &str = "
@@ -99,6 +103,8 @@ pub struct MessageRow {
     answer_id: Option<i64>,
     awaiting_person: Vec<String>,
     acked_by: Option<String>,
+    relayed_from: Option<i64>,
+    relayed_from_channel: Option<String>,
 }
 
 impl MessageRow {
@@ -154,6 +160,12 @@ impl MessageRow {
             hop: u8::try_from(self.hop).unwrap_or(u8::MAX),
             awaiting_person: self.awaiting_person,
             acked_by: self.acked_by,
+            relayed_from: self.relayed_from.zip(self.relayed_from_channel).map(
+                |(message_id, channel)| RelayedFrom {
+                    channel,
+                    message_id,
+                },
+            ),
         }
     }
 }

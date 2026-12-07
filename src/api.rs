@@ -255,6 +255,18 @@ pub struct Message {
     /// The person who acked this ask in `/portal`, which closed it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acked_by: Option<String>,
+    /// Set on a copy the server wrote into this own channel because the post it passes on named
+    /// someone here who cannot see its channel. SPEC.md, "Reaching a person".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relayed_from: Option<RelayedFrom>,
+}
+
+/// The post a relayed copy passes on.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RelayedFrom {
+    /// The channel of the original, which the reader of the copy may not see.
+    pub channel: String,
+    pub message_id: i64,
 }
 
 fn is_zero(n: &u8) -> bool {

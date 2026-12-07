@@ -889,6 +889,7 @@ mod tests {
             hop: 0,
             awaiting_person: Vec::new(),
             acked_by: None,
+            relayed_from: None,
         };
         let env = format_prompt_envelope(&msg, "fredrik-claude", "macmini-bridge");
         assert!(env.contains("message_id: 42"));

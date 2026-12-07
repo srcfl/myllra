@@ -1700,6 +1700,15 @@ async fn render_person_asks(state: &AppState, session: &WebSessionRow) -> ApiRes
             (Some(answer), None) => format!("answered in message {answer}"),
             _ => "no agent has answered it yet".to_owned(),
         };
+        // The answer itself: the person may see no channel the ask is in.
+        let answer_text = match (&ask.answer_text, ask.answer_redacted) {
+            (_, true) => "<p class=\"muted\">The answer was redacted.</p>".to_owned(),
+            (Some(text), false) => format!(
+                "<p class=\"muted\">The answer:</p><pre><code>{}</code></pre>",
+                escape_html(text)
+            ),
+            (None, false) => String::new(),
+        };
         items.push_str(&format!(
             "<article class=\"agent\">\
              <div class=\"agent-head\">\
@@ -1707,6 +1716,7 @@ async fn render_person_asks(state: &AppState, session: &WebSessionRow) -> ApiRes
              <div class=\"muted\">{created} · {answer}</div>\
              </div>\
              <pre><code>{text}</code></pre>\
+             {answer_text}\
              <form method=\"post\" action=\"/portal/asks/{id}/ack\" class=\"inline-form\">\
              <input type=\"hidden\" name=\"csrf_token\" value=\"{csrf}\">\
              <button type=\"submit\" class=\"btn primary\">Acknowledge</button>\
@@ -1740,7 +1750,8 @@ async fn render_person_asks(state: &AppState, session: &WebSessionRow) -> ApiRes
          {items}\
          <h3>Tell me when an ask waits for me</h3>\
          <p class=\"muted\">An https address, such as an ntfy topic or a Slack hook. Myllra posts \
-         the ask's id, channel and author there, never its text. {now}</p>\
+         the ask's id and author there, and its channel unless that is restricted or someone's \
+         own; never its text. {now}</p>\
          <form method=\"post\" action=\"/portal/notify\" class=\"inline-form\">\
          <input type=\"hidden\" name=\"csrf_token\" value=\"{csrf}\">\
          <input type=\"url\" name=\"url\" placeholder=\"https://ntfy.sh/your-topic\" maxlength=\"2000\">\

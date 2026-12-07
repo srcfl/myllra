@@ -40,12 +40,15 @@ on conflict (message_id) do update
 returning message_id
 ";
 
-/// The ask `m` names a person of the host organisation who is still here: it waits for them,
-/// and only their ack in `/portal` closes it. SPEC.md, "Asks to people".
+/// The ask `m` waits for a person: it named a person of the host organisation when it was
+/// written (`waits_for_person`, migration 0017), and one it names is still here. Only their ack
+/// in `/portal` closes it. An ask whose people were all merged away or removed is an ordinary
+/// ask again. SPEC.md, "Asks to people".
 pub const NAMES_A_PERSON: &str = "
-exists (select 1 from persons pp
-         where pp.id = any(m.mention_persons)
-           and pp.partner_org_id is null and pp.removed_at is null)
+(m.waits_for_person
+ and exists (select 1 from persons pp
+              where pp.id = any(m.mention_persons)
+                and pp.partner_org_id is null and pp.removed_at is null))
 ";
 
 /// The ask `m` is closed: its claim is done, or a person it names acked it in `/portal`.
@@ -167,10 +170,17 @@ async fn acked_by(db: impl sqlx::PgExecutor<'_>, id: i64) -> ApiResult<Option<St
     .await?)
 }
 
-/// Whether ask `id` names a person, so that an agent's `done` answers it and leaves it open.
-async fn names_a_person(db: &sqlx::PgPool, id: i64) -> ApiResult<bool> {
-    let sql = format!("select {NAMES_A_PERSON} from messages m where m.id = $1");
-    Ok(sqlx::query_scalar(&sql).bind(id).fetch_one(db).await?)
+/// Locks ask `id` for the rest of the transaction and says whether it waits for a person, so
+/// that an agent's `done` answers it and leaves it open. `done` and a person's ack both take this
+/// lock first, so they never cross. It locks the message, not its key: replies to it can still
+/// be written meanwhile.
+async fn lock_ask(conn: &mut sqlx::PgConnection, id: i64) -> ApiResult<bool> {
+    let sql = format!("select {NAMES_A_PERSON} from messages m where m.id = $1 for no key update");
+    let waits: Option<bool> = sqlx::query_scalar(&sql)
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await?;
+    waits.ok_or_else(|| ApiError::not_found(format!("No message {id}.")))
 }
 
 /// 409 `awaiting_person` for an answered ask, naming the people it waits for.
@@ -213,11 +223,11 @@ pub async fn done(
         .hit(caller.agent_id)
         .map_err(ApiError::rate_limited)?;
     let mentions = write::resolve_mentions(&state.db, &req.text, caller.partner_org_id).await?;
-    // An ask that names a person waits for them: the answer goes out, and the ask stays open
-    // until the person acks it in `/portal`.
-    let for_a_person = names_a_person(&state.db, id).await?;
 
     let mut tx = state.db.begin().await?;
+    // An ask that waits for a person: the answer goes out, and the ask stays open until the
+    // person acks it in `/portal`.
+    let for_a_person = lock_ask(&mut tx, id).await?;
     // Make sure a row exists, then lock it. A row this inserts is gone again on rollback.
     sqlx::query(
         "insert into claims (message_id, agent_id, session, expires_at)
@@ -229,14 +239,20 @@ pub async fn done(
     .bind(&caller.session)
     .execute(&mut *tx)
     .await?;
-    let locked: LockedClaim = sqlx::query_as(
+    let locked: Option<LockedClaim> = sqlx::query_as(
         "select agent_id, (done_at is not null) as done, (expires_at <= now()) as expired,
                 (answered_at is not null) as answered
            from claims where message_id = $1 for update",
     )
     .bind(id)
-    .fetch_one(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await?;
+    let Some(locked) = locked else {
+        tx.rollback().await?;
+        return Err(ApiError::conflict(
+            "The claim on this ask changed while you closed it; try again.",
+        ));
+    };
     if !locked.done && !locked.answered {
         // A person acked it in `/portal` before any agent answered: it is closed.
         if let Some(person) = acked_by(&mut *tx, id).await? {
@@ -270,6 +286,7 @@ pub async fn done(
         dedup_key: None,
         untrusted_external,
         chain: chain::Link::default(),
+        relayed_from: None,
     };
     let outcome_id = write::insert(&mut tx, &new).await?.ok_or_else(|| {
         tracing::error!(id, "the outcome insert wrote nothing");

@@ -24,6 +24,7 @@ use super::super::rules::{
 };
 use super::super::state::AppState;
 use super::super::tokens;
+use super::claims::NAMES_A_PERSON;
 use super::{messages, people};
 
 /// Held while a handle is checked and taken, so persons and agents share one namespace.
@@ -511,6 +512,26 @@ pub async fn merge_person(
     .execute(&mut *tx)
     .await?;
 
+    // An ask that waited only for the person merged away waits for no one now: it is an ordinary
+    // ask again. One an agent already answered is closed here, with that answer as its outcome,
+    // since no one is left to ack it. SPEC.md, "Asks to people".
+    let sql = format!(
+        "update claims cl
+            set done_at = now(), outcome_id = cl.answer_id,
+                expires_at = greatest(cl.expires_at, now())
+           from messages m
+          where cl.message_id = m.id
+            and m.waits_for_person and m.mention_persons @> array[$1::bigint]
+            and cl.done_at is null and cl.answered_at is not null
+            and not exists (select 1 from person_acks pk where pk.message_id = m.id)
+            and not {NAMES_A_PERSON}"
+    );
+    let closed_asks = sqlx::query(&sql)
+        .bind(from_id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+
     write_audit(
         &mut tx,
         &admin.actor(),
@@ -521,6 +542,7 @@ pub async fn merge_person(
             "moved_agents": moved_agents,
             "email_transferred": email_transferred,
             "default_agent": req.default_agent,
+            "closed_asks": closed_asks,
         }),
     )
     .await?;

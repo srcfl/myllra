@@ -127,6 +127,7 @@ pub async fn post(
         &ch.name,
         &mentions,
         routed_agent_id,
+        req.ask,
     )
     .await?;
     if let Some(refused) = &plan.routed_unreachable {
@@ -157,6 +158,7 @@ pub async fn post(
         dedup_key: None,
         untrusted_external: false,
         chain,
+        relayed_from: None,
     };
     // The post and its copies go in together, or not at all.
     let mut tx = state.db.begin().await?;

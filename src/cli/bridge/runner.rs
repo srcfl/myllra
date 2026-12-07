@@ -458,7 +458,12 @@ async fn handle_message(
             match client.claim(msg.id, &ClaimRequest::default()).await {
                 Ok(_) => bridge_claimed = true,
                 Err(err)
-                    if matches!(err.code(), Some(code::CLAIMED) | Some(code::ALREADY_DONE)) =>
+                    if matches!(
+                        err.code(),
+                        Some(code::CLAIMED)
+                            | Some(code::ALREADY_DONE)
+                            | Some(code::AWAITING_PERSON)
+                    ) =>
                 {
                     continue;
                 }
@@ -630,9 +635,11 @@ async fn settle_ended_worker(
             return;
         }
     };
-    // Done, released by the worker itself, or taken over by another agent: nothing to do.
+    // Done, answered for a person to ack, released by the worker itself, or taken over by
+    // another agent: nothing to do.
     let ours = claim.is_some_and(|c| {
-        c.state != ClaimState::Done && c.agent.eq_ignore_ascii_case(&listener.agent)
+        !matches!(c.state, ClaimState::Done | ClaimState::AwaitingPerson)
+            && c.agent.eq_ignore_ascii_case(&listener.agent)
     });
     if !ours {
         return;
@@ -722,6 +729,19 @@ pub fn is_bridge_self(
     matches_listener(current) || all_listeners.iter().any(matches_listener)
 }
 
+/// A copy the server relayed into an own channel, written by an agent of another person than the
+/// one whose channel it is. Such text comes from anyone in the organisation who named this person.
+fn relayed_from_another(msg: &Message) -> bool {
+    if msg.relayed_from.is_none() {
+        return false;
+    }
+    let person = msg.channel.strip_prefix("own-").unwrap_or_default();
+    match &msg.author {
+        Author::Agent { owner, .. } => !owner.eq_ignore_ascii_case(person),
+        _ => true,
+    }
+}
+
 /// Evaluates all route predicates against `(listener, msg)`.
 pub fn matches_route(route: &RouteConfig, listener: &ListenerConfig, msg: &Message) -> bool {
     if msg.untrusted_external && !route.allow_untrusted_external {
@@ -737,7 +757,7 @@ pub fn matches_route(route: &RouteConfig, listener: &ListenerConfig, msg: &Messa
     }
     if let Some(ref channel) = route.match_channel {
         let matched = if channel.eq_ignore_ascii_case("own") {
-            msg.channel.starts_with("own-")
+            msg.channel.starts_with("own-") && (route.allow_relayed || !relayed_from_another(msg))
         } else {
             msg.channel.eq_ignore_ascii_case(channel)
         };
@@ -763,6 +783,7 @@ mod tests {
     use chrono::Utc;
 
     use super::*;
+    use crate::api::RelayedFrom;
     use crate::cli::bridge::config::{AdapterKind, SkillEntry};
 
     fn sample_listener() -> ListenerConfig {
@@ -785,6 +806,7 @@ mod tests {
             match_channel: None,
             only_asks: false,
             allow_untrusted_external: false,
+            allow_relayed: false,
             adapter: AdapterKind::Claude,
             lifecycle: Lifecycle::Warm,
             idle_ttl: None,
@@ -837,6 +859,7 @@ mod tests {
             hop: 0,
             awaiting_person: Vec::new(),
             acked_by: None,
+            relayed_from: None,
         }
     }
 
@@ -856,6 +879,40 @@ mod tests {
 
         msg.mentions = vec!["other-skill".to_owned()];
         assert!(!matches_route(&route, &listener, &msg));
+    }
+
+    #[test]
+    fn a_copy_relayed_from_another_person_runs_an_own_route_only_when_it_opts_in() {
+        let listener = sample_listener();
+        let mut route = sample_route();
+        route.match_channel = Some("own".to_owned());
+        let mut msg = sample_message();
+        msg.relayed_from = Some(RelayedFrom {
+            channel: "deals".to_owned(),
+            message_id: 7,
+        });
+        // A copy one of fredrik's own agents passed on still counts as his own.
+        assert!(matches_route(&route, &listener, &msg));
+
+        msg.author = Author::Agent {
+            handle: "viktor-a".to_owned(),
+            name: "Viktor".to_owned(),
+            owner: "viktor".to_owned(),
+            session: "default".to_owned(),
+            partner_org: None,
+        };
+        assert!(!matches_route(&route, &listener, &msg));
+        route.allow_relayed = true;
+        assert!(matches_route(&route, &listener, &msg));
+
+        // A route on another channel, or none, is not affected.
+        route.allow_relayed = false;
+        route.match_channel = None;
+        assert!(matches_route(&route, &listener, &msg));
+        // Nor is a post another person wrote that is no copy.
+        route.match_channel = Some("own".to_owned());
+        msg.relayed_from = None;
+        assert!(matches_route(&route, &listener, &msg));
     }
 
     #[test]
