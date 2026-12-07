@@ -571,8 +571,15 @@ impl Keeper {
                             .client
                             .done(alarm, &DoneRequest { text: text.clone() })
                             .await;
+                        // The alarm names a person, so `done` leaves it for them to ack. When
+                        // someone else holds, closed or answered it, the note goes as a reply.
                         if let Err(err) = done
-                            && matches!(err.code(), Some(code::CLAIMED) | Some(code::ALREADY_DONE))
+                            && matches!(
+                                err.code(),
+                                Some(code::CLAIMED)
+                                    | Some(code::ALREADY_DONE)
+                                    | Some(code::AWAITING_PERSON)
+                            )
                         {
                             self.post(&channel, text, false, Some(alarm), None).await?;
                         }
@@ -644,13 +651,21 @@ impl Keeper {
     // ---- asks ----------------------------------------------------------------------------
 
     /// Whether `msg` is an open ask the keeper may take: not its own, not from a partner, not
-    /// held, not done.
+    /// held, not done, and not one that waits for a person, unless it names the keeper too.
     fn takeable(&self, msg: &Message) -> bool {
         if !msg.ask || msg.redacted || msg.untrusted_external {
             return false;
         }
         if let Author::Agent { handle, .. } = &msg.author
             && handle.eq_ignore_ascii_case(&self.cfg.agent)
+        {
+            return false;
+        }
+        if !msg.awaiting_person.is_empty()
+            && !msg
+                .mentions
+                .iter()
+                .any(|m| m.eq_ignore_ascii_case(&self.cfg.agent))
         {
             return false;
         }
@@ -1005,11 +1020,11 @@ impl Keeper {
                 .messages;
             for msg in asks {
                 open += 1;
-                let held = msg
-                    .claim
-                    .as_ref()
-                    .is_some_and(|c| c.state == ClaimState::Held);
-                if !held {
+                // Held, or answered and waiting for the person it names: someone has it.
+                let handled = msg.claim.as_ref().is_some_and(|c| {
+                    matches!(c.state, ClaimState::Held | ClaimState::AwaitingPerson)
+                });
+                if !handled {
                     unclaimed += 1;
                     if oldest
                         .as_ref()

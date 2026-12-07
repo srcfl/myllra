@@ -353,6 +353,9 @@ mod tests {
             gate_id: None,
             parent_ask: None,
             hop: 0,
+            awaiting_person: Vec::new(),
+            acked_by: None,
+            relayed_from: None,
         }
     }
 

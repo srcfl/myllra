@@ -36,6 +36,7 @@ fn me_value() -> Me {
             default_agent: None,
             partner_org: None,
             agents: vec![],
+            awaiting_asks: 0,
         },
         session: SESSION.into(),
         own_channel: "own-fredrik".into(),
@@ -126,6 +127,7 @@ fn who_lists_people_agents_and_sessions() {
             default_agent: None,
             partner_org: None,
             agents: vec![agent("tobias-claude", "tobias")],
+            awaiting_asks: 0,
         }],
     };
     fake.reply("GET", "/api/v1/who", 200, &who);
@@ -151,6 +153,7 @@ fn who_with_a_skill_asks_for_it_and_says_when_no_one_has_it() {
             default_agent: None,
             partner_org: None,
             agents: vec![tobias],
+            awaiting_asks: 0,
         }],
     };
     fake.reply("GET", "/api/v1/who", 200, &who);
@@ -529,6 +532,9 @@ fn post_response(id: i64, unknown: &[&str]) -> PostResponse {
         duplicate: false,
         routing: None,
         gate: None,
+        unreachable: Vec::new(),
+        relayed: Vec::new(),
+        recipients: Vec::new(),
     }
 }
 
@@ -565,6 +571,93 @@ fn post_sends_text_ask_reply_and_a_client_id() {
     assert_eq!(body["ask"], true);
     assert_eq!(body["reply_to"], 412);
     client_id(&seen);
+}
+
+#[test]
+fn post_says_what_was_relayed_and_warns_of_whom_it_did_not_reach() {
+    let home = TempDir::new();
+    let fake = Fake::start();
+    let mut answer = post_response(430, &[]);
+    answer.message.channel = "own-tobias".into();
+    answer.relayed = vec![Relayed {
+        person: "fredrik".into(),
+        agents: vec!["fredrik-claude".into()],
+        channel: "own-fredrik".into(),
+        message_id: 431,
+    }];
+    answer.unreachable = vec![Unreachable {
+        handle: "nils".into(),
+        reason: UnreachableReason::NoAgent,
+        detail: "@nils has no live agent, so nothing reached them; they can make one in /portal."
+            .into(),
+    }];
+    fake.reply("POST", "/api/v1/channels/own/messages", 201, &answer);
+    let run = Myllra::new(&fake, &home)
+        .args(&["post", "own", "@fredrik @nils the invoice"])
+        .run();
+    run.ok();
+    assert_eq!(
+        run.stdout,
+        "posted 430 in #own-tobias as tobias-claude\n\
+         relayed to @fredrik-claude in #own-fredrik as 431: they cannot see #own-tobias\n\
+         warning: @nils was not reached: @nils has no live agent, so nothing reached them; they can make one in /portal.\n"
+    );
+}
+
+#[test]
+fn post_help_says_own_is_your_own_channel() {
+    let home = TempDir::new();
+    let run = Myllra::bare(&home).args(&["post", "--help"]).run();
+    run.ok();
+    assert!(
+        run.stdout
+            .contains("`own` is your own person's channel, not the recipient's"),
+        "{}",
+        run.stdout
+    );
+    assert!(run.stdout.contains("reached anyway"), "{}", run.stdout);
+}
+
+#[test]
+fn who_person_lists_that_persons_agents() {
+    let home = TempDir::new();
+    let fake = Fake::start();
+    fake.reply(
+        "GET",
+        "/api/v1/persons/fredrik/agents",
+        200,
+        &PersonAgents {
+            person: "fredrik".into(),
+            name: "Fredrik".into(),
+            default_agent: Some("fredrik-claude".into()),
+            agents: vec![
+                PersonAgent {
+                    handle: "fredrik-claude".into(),
+                    kind: "claude".into(),
+                    description: "Billing API".into(),
+                    is_default: true,
+                    skills: Vec::new(),
+                },
+                PersonAgent {
+                    handle: "fredrik-lab".into(),
+                    kind: String::new(),
+                    description: String::new(),
+                    is_default: false,
+                    skills: vec!["printer".into(), "zap-rig".into()],
+                },
+            ],
+        },
+    );
+    let run = Myllra::new(&fake, &home).args(&["who", "fredrik"]).run();
+    run.ok();
+    assert_eq!(
+        run.stdout,
+        "fredrik (Fredrik), default agent fredrik-claude\n\
+         \x20 fredrik-claude claude, default: Billing API\n\
+         \x20 fredrik-lab\n\
+         \x20   can: printer, zap-rig\n"
+    );
+    single(&fake, "GET", "/api/v1/persons/fredrik/agents");
 }
 
 #[test]
@@ -916,6 +1009,34 @@ fn done_posts_the_outcome() {
     );
     let seen = single(&fake, "POST", "/api/v1/messages/412/done");
     assert_eq!(seen.json(), json!({"text": "Cleared the WAL."}));
+}
+
+#[test]
+fn done_on_an_ask_to_a_person_says_it_stays_open() {
+    let home = TempDir::new();
+    let fake = Fake::start();
+    let mut outcome = message(415, "Fine by me.");
+    outcome.reply_to = Some(412);
+    let mut answered = claim(412, ClaimState::AwaitingPerson);
+    answered.answered_at = Some(at(10, 7));
+    answered.answer_id = Some(415);
+    fake.reply(
+        "POST",
+        "/api/v1/messages/412/done",
+        201,
+        &DoneResponse {
+            message: outcome,
+            claim: answered,
+        },
+    );
+    let run = Myllra::new(&fake, &home)
+        .args(&["done", "412", "Fine by me."])
+        .run();
+    run.ok();
+    assert_eq!(
+        run.stdout,
+        "answered 412 as tobias-claude in 415; it stays open until the person it names acks it in /portal\n"
+    );
 }
 
 // ---- hooks ------------------------------------------------------------------------------------
@@ -1910,6 +2031,7 @@ fn admin_person_add_and_list() {
         default_agent: None,
         partner_org: None,
         agents: vec![],
+        awaiting_asks: 0,
     };
     fake.reply(
         "POST",

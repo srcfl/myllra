@@ -344,12 +344,17 @@ async fn follow_all_brings_every_team_channel_and_later_ones() {
 }
 
 #[tokio::test]
-async fn messages_from_another_persons_own_channel_never_arrive() {
+async fn messages_from_another_persons_own_channel_arrive_only_as_a_relayed_copy() {
     let srv = TestServer::start().await;
     let (fa, _, ta) = cast(&srv).await;
     fa.start_cursor().await;
-    ta.say("own", "@fredrik-a you cannot see this").await;
-    assert!(fa.wait("timeout=0").await.messages.is_empty());
+    let original = ta.say("own", "@fredrik-a you cannot see this").await;
+    // The original stays in #own-tobias; what arrives is the relayed copy in fredrik's own
+    // channel (SPEC.md, "Reaching a person").
+    let got = fa.wait("timeout=0").await;
+    assert!(!ids(&got).contains(&original.id), "{got:?}");
+    assert_eq!(got.messages.len(), 1, "{got:?}");
+    assert_eq!(got.messages[0].channel, "own-fredrik");
 }
 
 #[tokio::test]

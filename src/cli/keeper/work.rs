@@ -86,7 +86,11 @@ pub async fn begin(client: &Client, base_session: &str, job: Job) -> Result<Begu
         }),
         Err(err) => {
             let _ = client.release_lease(lease.id).await;
-            if matches!(err.code(), Some(code::CLAIMED) | Some(code::ALREADY_DONE)) {
+            // Someone holds it, closed it, or answered it for the person it names.
+            if matches!(
+                err.code(),
+                Some(code::CLAIMED) | Some(code::ALREADY_DONE) | Some(code::AWAITING_PERSON)
+            ) {
                 Err(Skip::Taken)
             } else {
                 Err(Skip::Failed(err.to_string()))
@@ -248,8 +252,8 @@ async fn settle(
     end: &WorkerEnd,
     kept: Option<&std::path::Path>,
 ) -> bool {
-    let claim = match client.message(ask.id).await {
-        Ok(reply) => reply.value.message.claim,
+    let message = match client.message(ask.id).await {
+        Ok(reply) => reply.value.message,
         Err(err) => {
             note(&format!(
                 "myllra keeper: could not look at #{} after its worker ended: {}",
@@ -259,10 +263,15 @@ async fn settle(
             return false;
         }
     };
-    let Some(claim) = claim else {
+    // A person it named acked it in /portal: closed.
+    if message.acked_by.is_some() {
+        return true;
+    }
+    let Some(claim) = message.claim else {
         return false;
     };
-    if claim.state == ClaimState::Done {
+    // Answered and waiting for the person it names counts as done: the worker's part is over.
+    if matches!(claim.state, ClaimState::Done | ClaimState::AwaitingPerson) {
         return true;
     }
     if !claim.agent.eq_ignore_ascii_case(agent) {

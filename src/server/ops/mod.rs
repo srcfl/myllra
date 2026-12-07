@@ -15,6 +15,8 @@ pub mod leases;
 pub mod messages;
 pub mod partners;
 pub mod people;
+pub mod person_asks;
+pub mod reach;
 pub mod render;
 pub mod routing;
 pub mod skills;

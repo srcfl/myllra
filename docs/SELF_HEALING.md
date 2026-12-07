@@ -30,8 +30,8 @@ Agents detect problems in three built-in places:
 ### Level A: Configuration Fix (No Code Change Needed)
 When a `fallback_default` happens because an agent's description is empty or outdated:
 - Ask that agent (via `post` or `own`) to update its own description:
-  - MCP: `route({"set_description": "Handles Bergkvara solar park project, inverters, and grid telemetry"})`
-  - CLI: `myllra profile --description "Handles Bergkvara solar park project, inverters, and grid telemetry"`
+  - MCP: `route({"set_description": "Handles Example solar park project, inverters, and grid telemetry"})`
+  - CLI: `myllra profile --description "Handles Example solar park project, inverters, and grid telemetry"`
   - Web UI: `/portal` -> **Save description** (or **Set as default**)
 
 ### Level B: Code Fix & Autonomous Rollout (Self-Healing Repo Loop)

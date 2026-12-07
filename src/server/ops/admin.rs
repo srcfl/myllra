@@ -25,6 +25,7 @@ use super::super::rules::{
 };
 use super::super::state::AppState;
 use super::super::tokens;
+use super::claims::NAMES_A_PERSON;
 use super::{messages, people};
 
 /// Held while a handle is checked and taken, so persons and agents share one namespace.
@@ -123,6 +124,7 @@ pub async fn create_person(
             default_agent: None,
             partner_org: req.partner_org,
             agents: Vec::new(),
+            awaiting_asks: 0,
         },
     })
 }
@@ -240,7 +242,7 @@ pub async fn create_agent(
 }
 
 /// `DELETE /api/v1/admin/agents/{handle}`: marks the agent removed, revokes its keys, and drops
-/// its claims that are not done, so another agent can take those asks at once.
+/// its claims that are neither done nor answered, so another agent can take those asks at once.
 pub async fn remove_agent(state: &AppState, admin: Admin, handle: &str) -> ApiResult<()> {
     rules::no_nul(handle, "The handle")?;
     let mut tx = state.db.begin().await?;
@@ -274,10 +276,13 @@ pub async fn remove_agent(state: &AppState, admin: Admin, handle: &str) -> ApiRe
     .bind(agent_id)
     .execute(&mut *tx)
     .await?;
-    sqlx::query("delete from claims where agent_id = $1 and done_at is null")
-        .bind(agent_id)
-        .execute(&mut *tx)
-        .await?;
+    // An answered claim keeps its answer: the ask waits for a person, not for this agent.
+    sqlx::query(
+        "delete from claims where agent_id = $1 and done_at is null and answered_at is null",
+    )
+    .bind(agent_id)
+    .execute(&mut *tx)
+    .await?;
     write_audit(&mut tx, &admin.actor(), "agent.remove", handle, json!({})).await?;
     tx.commit().await?;
     Ok(())
@@ -501,12 +506,43 @@ pub async fn merge_person(
         }
     }
 
+    // The asks that name this person are locked first, as `claim`, `done` and an ack lock them,
+    // so a `done` in flight either answers before the sweep below sees it or sees the merge.
+    sqlx::query(
+        "select id from messages
+          where waits_for_person and mention_persons @> array[$1::bigint]
+          order by id for no key update",
+    )
+    .bind(from_id)
+    .fetch_all(&mut *tx)
+    .await?;
+
     sqlx::query(
         "update persons set removed_at = now(), default_agent_id = null, email = null where id = $1",
     )
     .bind(from_id)
     .execute(&mut *tx)
     .await?;
+
+    // An ask that waited only for the person merged away waits for no one now: it is an ordinary
+    // ask again. One an agent already answered is closed here, with that answer as its outcome,
+    // since no one is left to ack it. SPEC.md, "Asks to people".
+    let sql = format!(
+        "update claims cl
+            set done_at = now(), outcome_id = cl.answer_id,
+                expires_at = greatest(cl.expires_at, now())
+           from messages m
+          where cl.message_id = m.id
+            and m.waits_for_person and m.mention_persons @> array[$1::bigint]
+            and cl.done_at is null and cl.answered_at is not null
+            and not exists (select 1 from person_acks pk where pk.message_id = m.id)
+            and not {NAMES_A_PERSON}"
+    );
+    let closed_asks = sqlx::query(&sql)
+        .bind(from_id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
 
     write_audit(
         &mut tx,
@@ -518,6 +554,7 @@ pub async fn merge_person(
             "moved_agents": moved_agents,
             "email_transferred": email_transferred,
             "default_agent": req.default_agent,
+            "closed_asks": closed_asks,
         }),
     )
     .await?;
@@ -705,12 +742,21 @@ pub async fn redact(state: &AppState, admin: Admin, id: i64) -> ApiResult<()> {
             .bind(id)
             .execute(&mut *tx)
             .await?;
+            // The copies the server relayed of it hold its text too: they go with it.
+            let copies = sqlx::query(
+                "update messages set text = '', redacted_at = now()
+                  where relayed_from = $1 and redacted_at is null",
+            )
+            .bind(id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
             write_audit(
                 &mut tx,
                 &admin.actor(),
                 "message.redact",
                 &id.to_string(),
-                json!({}),
+                json!({ "copies": copies }),
             )
             .await?;
             tx.commit().await?;

@@ -14,8 +14,8 @@ use super::access;
 use super::chain;
 use super::partners;
 use super::render::{self, MESSAGE_SELECT, MessageRow};
-use super::routing;
 use super::write::{self, NewAuthor, NewMessage};
+use super::{people, person_asks, reach, routing};
 
 /// The most replies `GET /api/v1/messages/{id}` returns.
 const MAX_REPLIES: i64 = 100;
@@ -47,6 +47,7 @@ pub async fn post(
 
     let mut routing_outcome = None;
     let mut routed_agent_id = None;
+    let mut routed_person_id = None;
     let final_text = if let Some(raw_to) = req.to_person.as_deref() {
         let intent = req
             .intent
@@ -97,6 +98,7 @@ pub async fn post(
             }
         };
         routed_agent_id = Some(target_id);
+        routed_person_id = resolved.target_person_id;
         routing_outcome = Some(resolved.response);
         rules::cut(assembled)
     } else {
@@ -116,6 +118,32 @@ pub async fn post(
     } else {
         chain::Link::default()
     };
+    // Whom the post names that cannot see this channel: they get a copy in their own channel,
+    // or, when nothing can reach them, the sender hears why. SPEC.md, "Reaching a person".
+    let plan = reach::plan(
+        &state.db,
+        caller,
+        ch.id,
+        &ch.name,
+        &mentions,
+        routed_agent_id,
+        req.ask,
+    )
+    .await?;
+    if let Some(refused) = &plan.routed_unreachable {
+        return Err(ApiError::not_found(format!(
+            "to_person cannot reach @{}: {} Nothing was posted.",
+            refused.handle, refused.detail
+        )));
+    }
+    let mut addressed = mentions.person_ids.clone();
+    if let Some(person) = routed_person_id
+        && !addressed.contains(&person)
+    {
+        addressed.push(person);
+    }
+    let recipients = people::catalog(&state.db, &addressed).await?;
+    let names_persons = !mentions.person_ids.is_empty();
     let new = NewMessage {
         channel_id: ch.id,
         author: NewAuthor::Agent {
@@ -130,9 +158,11 @@ pub async fn post(
         dedup_key: None,
         untrusted_external: false,
         chain,
+        relayed_from: None,
     };
-    let mut conn = state.db.acquire().await?;
-    let inserted = write::insert(&mut conn, &new).await?;
+    // The post and its copies go in together, or not at all.
+    let mut tx = state.db.begin().await?;
+    let inserted = write::insert(&mut tx, &new).await?;
     let (id, duplicate) = match (inserted, client_id) {
         (Some(id), _) => (id, false),
         (None, Some(client_id)) => {
@@ -141,7 +171,7 @@ pub async fn post(
             )
             .bind(caller.agent_id)
             .bind(&client_id)
-            .fetch_one(&mut *conn)
+            .fetch_one(&mut *tx)
             .await?;
             (id, true)
         }
@@ -150,13 +180,26 @@ pub async fn post(
             return Err(ApiError::internal());
         }
     };
-    let message = render::message_by_id(&mut *conn, id).await?;
+    // A post sent again wrote its copies the first time.
+    let relayed = if duplicate {
+        Vec::new()
+    } else {
+        reach::write_copies(&mut tx, &plan, caller, &ch.name, id, &new.text).await?
+    };
+    tx.commit().await?;
+    if new.ask && names_persons && !duplicate {
+        person_asks::notify_new(state, id).await;
+    }
+    let message = render::message_by_id(&state.db, id).await?;
     Ok(PostResponse {
         message,
         unknown_mentions,
         duplicate,
         routing: routing_outcome,
         gate: None,
+        unreachable: plan.unreachable,
+        relayed,
+        recipients,
     })
 }
 

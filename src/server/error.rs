@@ -13,7 +13,7 @@ pub struct ApiError {
     pub code: &'static str,
     /// One sentence for the reader. Never holds a key, a token or a message's text.
     pub message: String,
-    /// With `claimed` and `already_done`: the claim that stands in the way.
+    /// With `claimed`, `already_done` and `awaiting_person`: the claim that stands in the way.
     pub claim: Option<Box<Claim>>,
     /// With `rate_limited`: whole seconds until a retry can pass.
     pub retry_after: Option<u64>,
@@ -74,6 +74,47 @@ impl ApiError {
         );
         err.claim = Some(Box::new(claim));
         err
+    }
+
+    /// 409 `awaiting_person`: an agent answered this ask, and it waits for a person it names to
+    /// ack it in `/portal`. `persons` are their handles.
+    pub fn awaiting_person(claim: Claim, persons: &[String]) -> Self {
+        let whom = if persons.is_empty() {
+            "the person it names".to_owned()
+        } else {
+            persons
+                .iter()
+                .map(|p| format!("@{p}"))
+                .collect::<Vec<_>>()
+                .join(" or ")
+        };
+        let answer = claim
+            .answer_id
+            .map(|id| format!(" in message {id}"))
+            .unwrap_or_default();
+        let mut err = Self::new(
+            StatusCode::CONFLICT,
+            code::AWAITING_PERSON,
+            format!(
+                "Agent {} already answered this ask{answer}; it waits for {whom} to ack it in /portal. \
+                 Nothing more to do here; post a reply if you have more to add.",
+                claim.agent
+            ),
+        );
+        err.claim = Some(Box::new(claim));
+        err
+    }
+
+    /// 409 `already_done`, with no claim: a person acked the ask in `/portal` before any agent
+    /// answered it.
+    pub fn closed_by_person(person: &str) -> Self {
+        Self::new(
+            StatusCode::CONFLICT,
+            code::ALREADY_DONE,
+            format!(
+                "@{person} acked this ask in /portal, which closed it; read its thread instead."
+            ),
+        )
     }
 
     pub fn not_an_ask() -> Self {

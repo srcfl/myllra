@@ -12,6 +12,7 @@ use super::super::state::AppState;
 use super::super::{incoming, rules, tokens};
 use super::access;
 use super::chain;
+use super::person_asks;
 use super::write::{self, NewAuthor, NewMessage};
 
 /// The lock the `messages_in_order` trigger takes. A hook post with a `key` takes it first, so
@@ -204,6 +205,7 @@ pub async fn post(
               where m.hook_id = $1 and m.dedup_key = $2 and m.ask and m.redacted_at is null
                 and not exists (select 1 from claims c
                                  where c.message_id = m.id and c.done_at is not null)
+                and not exists (select 1 from person_acks pk where pk.message_id = m.id)
               order by m.id desc limit 1",
         )
         .bind(hook.id)
@@ -230,6 +232,7 @@ pub async fn post(
         dedup_key: parsed.key,
         untrusted_external: false,
         chain: chain::Link::default(),
+        relayed_from: None,
     };
     let id = write::insert(&mut tx, &new).await?.ok_or_else(|| {
         tracing::error!("a hook insert wrote nothing");
@@ -237,6 +240,10 @@ pub async fn post(
     })?;
     tx.commit().await?;
     stamp_used(state, hook.id).await;
+    // An ask that waits for a person tells them so, as a post by an agent does.
+    if new.ask && !new.mentions.person_ids.is_empty() {
+        person_asks::notify_new(state, id).await;
+    }
     Ok(IncomingResponse {
         id,
         duplicate: false,

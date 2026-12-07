@@ -7,10 +7,10 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use crate::api::{
-    Author, ClaimRequest, CreateChannelRequest, CreateHookRequest, CreateWebhookRequest,
-    DoneRequest, LeasesQuery, MAX_CLAIM_SECONDS, MIN_CLAIM_SECONDS, Message, OpenQuery,
-    PostRequest, ReadQuery, RouteQuery, RouteStatus, RoutingFeedbackQuery, SERVER_VERSION_HEADER,
-    SetSkillRequest, TakeLeaseRequest, UpdateAgentProfileRequest, WhoQuery,
+    Author, ClaimRequest, ClaimState, CreateChannelRequest, CreateHookRequest,
+    CreateWebhookRequest, DoneRequest, LeasesQuery, MAX_CLAIM_SECONDS, MIN_CLAIM_SECONDS, Message,
+    OpenQuery, PostRequest, ReadQuery, RouteQuery, RouteStatus, RoutingFeedbackQuery,
+    SERVER_VERSION_HEADER, SetSkillRequest, TakeLeaseRequest, UpdateAgentProfileRequest, WhoQuery,
 };
 use crate::cli::client::{self, Client};
 use crate::cli::config::{self, Env};
@@ -238,6 +238,10 @@ pub(crate) async fn route(global: &Global, env: Env<'_>, args: RouteArgs) -> Res
 }
 
 pub(crate) async fn who(global: &Global, env: Env<'_>, args: WhoArgs) -> Result<Outcome> {
+    if let Some(person) = &args.person {
+        let reply = agent_client(global, env)?.person_agents(person).await;
+        return show_reply(global, reply, render::person_agents);
+    }
     let query = WhoQuery { skill: args.skill };
     let reply = agent_client(global, env)?.who(&query).await;
     match &query.skill {
@@ -395,6 +399,27 @@ pub(crate) async fn post(global: &Global, env: Env<'_>, args: PostArgs) -> Resul
                 names.join(", ")
             ));
         }
+        for copy in &r.relayed {
+            let agents: Vec<String> = copy
+                .agents
+                .iter()
+                .map(|h| format!("@{}", render::clean_line(h)))
+                .collect();
+            out.push_str(&format!(
+                "relayed to {} in #{} as {}: they cannot see #{}\n",
+                agents.join(", "),
+                render::clean_line(&copy.channel),
+                copy.message_id,
+                render::clean_line(&r.message.channel)
+            ));
+        }
+        for miss in &r.unreachable {
+            out.push_str(&format!(
+                "warning: @{} was not reached: {}\n",
+                render::clean_line(&miss.handle),
+                render::clean_line(&miss.detail)
+            ));
+        }
         out
     })
 }
@@ -510,6 +535,7 @@ fn export_markdown(channel: &str, messages: &[Message]) -> String {
         }
         if m.ask && !m.redacted {
             tags.push(format!("ask, {}", render::ask_state(m.claim.as_ref())));
+            tags.extend(render::person_state(m));
         }
         let tag_str = if tags.is_empty() {
             String::new()
@@ -608,6 +634,14 @@ pub(crate) async fn done(global: &Global, env: Env<'_>, args: DoneArgs) -> Resul
         .done(args.id, &DoneRequest { text })
         .await;
     show_reply(global, reply, |r| {
+        if r.claim.state == ClaimState::AwaitingPerson {
+            return format!(
+                "answered {} as {} in {}; it stays open until the person it names acks it in /portal\n",
+                r.claim.message_id,
+                render::clean_line(&r.claim.agent),
+                r.message.id
+            );
+        }
         format!(
             "done {} as {}; the outcome is {}\n",
             r.claim.message_id,

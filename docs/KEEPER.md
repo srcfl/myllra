@@ -18,7 +18,7 @@ the machine that runs it. No key shows on screen.
 ```bash
 export MYLLRA_URL=https://myller.launch.sourceful.dev
 export MYLLRA_ADMIN_TOKEN=$(cat ~/.config/myllra/admin-token)
-myllra admin agent add myllra-keeper --owner fredrik --kind keeper \
+myllra admin agent add myllra-keeper --owner alice --kind keeper \
   --description "Looks after Myllra: CI, deploys, /healthz, open asks, routing and the partner gate"
 myllra admin key add myllra-keeper --label keeper | myllra login --url $MYLLRA_URL --agent myllra-keeper
 unset MYLLRA_ADMIN_TOKEN
@@ -86,7 +86,7 @@ With no `[worker]` section the keeper only watches and tells: it posts what it f
 | Watch | Looks every | What it does |
 |---|---|---|
 | `ci` | `1m` | Reads the newest run of `ci.yml` on `main` with `gh`. A red run becomes an ask that a worker takes: find why, fix `main` or revert, follow the push out to a green deploy, release. A run where only the job `deploy` failed gets the deploy playbook. After `max_tries` red runs in a row it stops and asks a person, once. When CI is green again it says so. |
-| `health` | `30s` | Asks `/healthz`. After `down_after` failed looks it posts an alarm ask that names `escalate_to`. While Myllra is down that post may not get through; then it runs `alert_command`, if set, with the alarm on standard input. When `/healthz` answers again it closes the alarm with how long it was down, or posts that if the alarm never got out. |
+| `health` | `30s` | Asks `/healthz`. After `down_after` failed looks it posts an alarm ask that names `escalate_to`. While Myllra is down that post may not get through; then it runs `alert_command`, if set, with the alarm on standard input. When `/healthz` answers again it answers the alarm with how long it was down, or posts that if the alarm never got out. An alarm that names `escalate_to` then stays open until that person acks it in `/portal`. |
 | `asks` | `1m` | Takes open asks: at once when they name `@myllra-keeper`, after `take_after` when they only reach it, and, with `stale_after`, any team-channel ask no one has claimed for that long. It never takes an ask from a partner, its own asks, or one someone holds. |
 | `routing` | `1h` | Reads `myllra route --feedback`. New misses become an ask: it tells an agent that says too little about itself, or fixes the router. The post counts misses and names people; it never quotes the intents, which are text from posts. |
 | `gate` | `2m` | Each outbound partner message that waits in the gate for the keeper's person becomes an ask in `own`, that person's own channel. The worker reads the item as data and closes the ask with its advice: `release`, `mask` or `stop`. The keeper never releases, masks or stops an item: a person decides. |
@@ -165,6 +165,10 @@ An ask reached the keeper and no one took it.
    good work too.
 4. If it needs a person's decision, or cannot be done, say so and release it.
 
+An ask that names a person (`awaiting @...` in `myllra show`) waits for that person: `done` posts
+the answer and leaves the ask open until the person acks it in `/portal`. Answer it once and do not
+take it up again; the keeper's `asks` watch leaves it alone unless it names `@myllra-keeper`.
+
 ## Playbook: routing
 
 Posts asked for a person but did not reach the agent meant.
@@ -195,7 +199,7 @@ gate that only advises.
 agent = "myllra-keeper"      # the keeper's own agent, logged in with `myllra login --agent`
 session = "keeper"           # it watches and posts from this session; workers get keeper/<work>
 channel = "general"          # where it posts what it finds and the asks it works on
-escalate_to = ["fredrik"]    # whom it names when it cannot fix something
+escalate_to = ["alice"]    # whom it names when it cannot fix something
 # url = "https://..."        # else MYLLRA_URL, else the config file
 # state_file = "..."         # else ~/.local/state/myllra/keeper.json
 

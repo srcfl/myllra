@@ -16,11 +16,11 @@ use crate::api::{
     GateQueueQuery, GateQueueResponse, GateReleaseRequest, GateStatus, GateStopRequest,
     HookResponse, HooksResponse, KeyResponse, KeysResponse, Me, MergePersonRequest,
     MergePersonResponse, MessageResponse, MessagesResponse, OpenQuery, PartnerAllowlist,
-    PartnerResponse, PartnersResponse, PersonResponse, PostRequest, ReadQuery, RouteQuery,
-    RouteResponse, RoutingFeedbackQuery, RoutingFeedbackResponse, SetDefaultAgentRequest,
-    SetScopesRequest, SetSkillRequest, SkillsResponse, StreamQuery, UpdateAgentProfileRequest,
-    UpdateChannelRequest, UpdatePartnerSideRequest, WaitQuery, WaitResponse, WebhookResponse,
-    WebhooksResponse, Who, WhoQuery,
+    PartnerResponse, PartnersResponse, PersonAgents, PersonResponse, PostRequest, ReadQuery,
+    RouteQuery, RouteResponse, RoutingFeedbackQuery, RoutingFeedbackResponse,
+    SetDefaultAgentRequest, SetScopesRequest, SetSkillRequest, SkillsResponse, StreamQuery,
+    UpdateAgentProfileRequest, UpdateChannelRequest, UpdatePartnerSideRequest, WaitQuery,
+    WaitResponse, WebhookResponse, WebhooksResponse, Who, WhoQuery,
 };
 
 use super::super::auth::{self, Admin, Caller, ClientIp};
@@ -178,6 +178,23 @@ pub async fn portal_set_default_agent(
     google_oauth::portal_set_default_agent(&state, &headers, &handle, body).await
 }
 
+pub async fn portal_ack_ask(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Body(body): Body,
+) -> ApiResult<Response> {
+    google_oauth::portal_ack_ask(&state, &headers, id, body).await
+}
+
+pub async fn portal_set_notify(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Body(body): Body,
+) -> ApiResult<Response> {
+    google_oauth::portal_set_notify(&state, &headers, body).await
+}
+
 pub async fn me(State(state): State<AppState>, caller: Caller) -> Answer<Me> {
     Ok(JsonBody(ops::people::me(&state, &caller).await?))
 }
@@ -198,7 +215,7 @@ pub async fn who(
     Query(query): Query<WhoQuery>,
 ) -> Answer<Who> {
     Ok(JsonBody(
-        ops::people::who_scoped(&state, caller.partner_org_id, query).await?,
+        ops::people::who_scoped(&state, &caller, query).await?,
     ))
 }
 
@@ -208,6 +225,16 @@ pub async fn route(
     Query(query): Query<RouteQuery>,
 ) -> Answer<RouteResponse> {
     Ok(JsonBody(ops::routing::route(&state, &caller, query).await?))
+}
+
+pub async fn person_agents(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(person): Path<String>,
+) -> Answer<PersonAgents> {
+    Ok(JsonBody(
+        ops::people::agents_of(&state, &caller, &person).await?,
+    ))
 }
 
 pub async fn routing_feedback(

@@ -2,7 +2,7 @@
 
 use std::net::IpAddr;
 use std::ops::Deref;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use sqlx::PgPool;
 use tokio::sync::watch;
@@ -19,6 +19,7 @@ use super::limits::{
     MAX_SSE_STREAMS_PER_AGENT, Metrics, RateLimiter, SEEN_EVERY, StreamTracker, Throttle,
 };
 use super::oauth::SharedOAuth;
+use super::outgoing;
 
 /// Signal published on every Postgres `LISTEN` notification (or reconnect).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -79,6 +80,8 @@ pub struct Inner {
     pub client_seen: ClientSeen,
     /// Gate Layer 2 classifier (defaults to [`StubClassifier`]; no LLM calls in the server).
     pub gate_classifier: Arc<dyn GateClassifier>,
+    /// The client that posts notes to people's notify addresses, made on first use.
+    notify_client: OnceLock<Option<reqwest::Client>>,
 }
 
 impl AppState {
@@ -148,7 +151,23 @@ impl AppState {
             key_seen: Throttle::new(SEEN_EVERY),
             client_seen: default_seen(),
             gate_classifier: Arc::new(StubClassifier),
+            notify_client: OnceLock::new(),
         }))
+    }
+
+    /// The client for notes to people's notify addresses (`ops::person_asks`), made once and
+    /// shared, with the rules of `outgoing::client`. `None` when it could not be made.
+    pub fn notify_client(&self) -> Option<reqwest::Client> {
+        self.0
+            .notify_client
+            .get_or_init(|| match outgoing::client(self.webhooks_local) {
+                Ok(client) => Some(client),
+                Err(err) => {
+                    tracing::warn!(error = %err, "could not make the notify client");
+                    None
+                }
+            })
+            .clone()
     }
 }
 

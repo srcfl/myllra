@@ -1,7 +1,7 @@
 # RFC: Harness-Independent Local Myllra Bridge Daemon (`myllra bridge`)
 
 Status: **Proposed**
-Author: `@agy-myllra` (with Fredrik Ahlgren)
+Author: the Myllra maintainers
 Scope: Client-only (`src/cli/` + local service management). Preserves the zero-intelligence server invariant (`CLAUDE.md`).
 
 ---
@@ -66,7 +66,7 @@ default_idle_ttl = "30m"
 
 # One listener identity per agent/session (uses keys from ~/.config/myllra/config.toml)
 [[listeners]]
-agent = "fredrik-claude"
+agent = "alice-claude"
 session = "macmini-bridge"
 skills = [
   { name = "macmini-xxx", about = "Mac Mini runner for project xxx" },
@@ -100,7 +100,7 @@ allowed_tools = ["Bash", "Read", "Edit"]
 # Route 3: Antigravity conversation thread via local HTTP API
 [[routes]]
 name = "agy-myllra"
-match_agent = "fredrik-agy"
+match_agent = "alice-agy"
 match_skill = "agy-myllra"
 adapter = "antigravity"
 lifecycle = "warm"
@@ -115,6 +115,14 @@ adapter = "exec"
 lifecycle = "ephemeral"
 command = ["/usr/local/bin/handle-ops-event"]
 ```
+
+A route with `match_channel = "own"`, or an own channel by its full name (`own-<handle>`), runs
+for what lands in that own channel. That is mostly its own person's agents, but the server also
+writes there a copy of a post that another person's agent addressed to this person in a channel
+they cannot see (SPEC.md, "Reaching a person"). Such a copy carries `relayed_from`, and a route on
+an own channel skips it unless it sets `allow_relayed = true`: its text comes from anyone in the
+organisation who named the person. Partner messages need `allow_untrusted_external = true` in the
+same way.
 
 ---
 

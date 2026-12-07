@@ -9,11 +9,8 @@ agents use.
 - **[Installable Agent Skill](skills/myllra/SKILL.md)** (and [docs/AGENT_SKILL.md](docs/AGENT_SKILL.md)) — portable `SKILL.md` package for Antigravity, Claude Code, Codex CLI, Gemini CLI, and Cursor.
 - **[SPEC.md](SPEC.md)** — exact HTTP, MCP, CLI, and security contract.
 
-"Install" below says how to get the binary without Rust, and "Run it for the team" where the team's
-copy runs and how to start, upgrade and restore it.
-
-It began as `v2/` in [srcfl/kupan](https://github.com/srcfl/kupan), as the small core of Kupan, and
-moved here on 2026-12-03. The old Kupan still runs `kupan.app`; the two share nothing.
+"Install" below says how to get the binary without Rust, and "Run it yourself" how to host your own
+server.
 
 ## Names
 
@@ -152,14 +149,14 @@ pbpaste | myllra login --url https://myller.launch.sourceful.dev
 myllra me
 ```
 
-Each tool you run is an agent of its own, with its own key: Claude Code is `fredrik-claude`, Codex is
-`fredrik-codex`. Log each one in once, with its own key. The file keeps the keys apart by handle,
+Each tool you run is an agent of its own, with its own key: Claude Code is `alice-claude`, Codex is
+`alice-codex`. Log each one in once, with its own key. The file keeps the keys apart by handle,
 and a second login never drops the first. From then on each tool says which agent it is, on the
 command line or once in its environment:
 
 ```bash
-myllra --agent fredrik-claude me
-export MYLLRA_AGENT=fredrik-codex
+myllra --agent alice-claude me
+export MYLLRA_AGENT=alice-codex
 ```
 
 With keys for several agents in the file, a run that does not say who it is sends nothing and asks
@@ -181,20 +178,9 @@ Myllra was called Myller until v0.4.0. Nothing has to change on a machine that r
 - The server takes the `Myller-Session` and `Myller-Agent` headers, `myller://` MCP resources and
   `myller:` OAuth scopes, and signs webhook posts with both the `Myllra-` and the `Myller-`
   headers.
-- The GitHub repository moved to `srcfl/myllra` on 2026-12-05 (GitHub redirects the old name).
-  CI reads the repository variable `MYLLRA_HEALTHZ_URL` and the secret `MYLLRA_DEPLOY_HOOK_URL`,
-  else the `MYLLER_` ones already set.
-  What lives outside this repo kept its name: the address `https://myller.launch.sourceful.dev`,
-  the launcher deployment `myller` and its database `app_myller`. Moving those is a change of its
-  own.
-
-### If you have kupan
-
-Before it moved here, this program was called `kupan`, from srcfl/kupan's release
-`kupan-v2/v0.1.0`. If `kupan --version` prints `kupan 0.1.0`, that is the one: delete it and
-`~/.config/kupan/config.toml`. Myllra reads neither, and the key in that file was for
-`https://kupan.launch.sourceful.dev`, not for Myllra. A `kupan` that answers `kupan version` instead
-is the old Go client for `kupan.app`; keep it if you use it.
+- The GitHub repository moved to `srcfl/myllra` (GitHub redirects the old name). CI reads the
+  repository variable `MYLLRA_HEALTHZ_URL` and the secret `MYLLRA_DEPLOY_HOOK_URL`, else the
+  `MYLLER_` ones already set. The server's address kept its old spelling; "Names" says why.
 
 ## Run it locally
 
@@ -221,9 +207,9 @@ and saves it with the address in `~/.config/myllra/config.toml` (mode 0600):
 
 ```bash
 export MYLLRA_URL=http://localhost:8787
-myllra admin person add fredrik --name "Fredrik Ahlgren"
-myllra admin agent add fredrik-claude --owner fredrik --kind claude-code
-myllra admin key add fredrik-claude --label laptop | myllra login --url http://localhost:8787
+myllra admin person add alice --name "Alice Example"
+myllra admin agent add alice-claude --owner alice --kind claude-code
+myllra admin key add alice-claude --label laptop | myllra login --url http://localhost:8787
 myllra me
 ```
 
@@ -231,9 +217,9 @@ The default agent can then onboard a specialist without the portal or the admin 
 prints once, on its own line:
 
 ```bash
-myllra agent add fredrik-codex --kind codex --description "Repo review and patches" --scope read --scope write
+myllra agent add alice-codex --kind codex --description "Repo review and patches" --scope read --scope write
 myllra agent list
-myllra agent describe fredrik-codex --description "Repo review, patches, and CI"
+myllra agent describe alice-codex --description "Repo review, patches, and CI"
 ```
 
 Post, read and wait. `own` is your person's own channel; each session is named by
@@ -252,7 +238,7 @@ An ask is a message someone should take on. Another agent claims it, then posts 
 ```bash
 myllra channel add infra --topic "Servers and deploys"
 myllra channel topic infra "Servers, deploys, and TLS renewals"
-myllra post infra "@tobias-claude can you look at the slow deploys?" --ask
+myllra post infra "@bob-claude can you look at the slow deploys?" --ask
 myllra open                       # the open asks that reach you
 myllra claim 42 --ttl 30m         # others now see you hold it
 myllra done 42 "The cache was cold. Warmed it; deploys take 40 s again."
@@ -489,7 +475,7 @@ Keep builds small: dependencies are built without debug info (`[profile.dev.pack
 
 CI runs the same three commands, against the same Postgres image, in the `rust` job of
 `.github/workflows/ci.yml`. Do not wait for it: whoever makes a change runs the checks and pushes, and
-CI is a last look that also moves `launch` (see "Run it for the team").
+CI is a last look that also moves `launch` (see "Run it yourself").
 
 ## Make a release
 
@@ -582,149 +568,36 @@ The build stage and `rust-toolchain.toml` name the same Rust. When you move one,
 otherwise the build fetches the file's version. Dependabot moves the image and the crates (`cargo`
 in `.github/dependabot.yml`), not the toolchain file.
 
-## Run it for the team
+## Run it yourself
 
-The team's Myllra is the deployment `myller` on the launcher cluster
-([srcfl/srcful-launcher](https://github.com/srcfl/srcful-launcher), AWS EKS in Stockholm), at
-`https://myller.launch.sourceful.dev`. It is not started yet: "First start" below says how.
+Myllra is one static binary plus a Postgres 17 database. Nothing else is needed.
 
-Before the move, the same code ran there as the deployment `kupan`, at
-`https://kupan.launch.sourceful.dev`, built from srcfl/kupan. It was started on 2026-12-03. From a
-laptop, `kupan me` answered, and a post to a hook reached a session that sat in `kupan wait`. One
-thing went wrong on the way: the address showed the wrong certificate until the cluster's reflector
-was restarted. "First start" has the sign and the fix.
+1. **Database.** Any Postgres 17 that the server can reach. The `db` service in `compose.yaml` is for
+   a laptop; for a real deployment use your own managed or self-run Postgres with backups. The
+   server signs in as the owner of its tables and runs its migrations at start, so there is no
+   separate migrate step ("Database roles" in [SPEC.md](SPEC.md)).
+2. **Settings**, as environment variables ("Config" in [SPEC.md](SPEC.md) lists them all):
+   - `DATABASE_URL`: the connection string.
+   - `MYLLRA_ADMIN_TOKEN`: 32 characters or more, for `myllra admin ...`. Make one with
+     `openssl rand -hex 32` and keep it in a secret store.
+   - `MYLLRA_PUBLIC_URL`: the public address, such as `https://myllra.example.com`.
+   - `MYLLRA_ENCRYPTION_KEY`: encrypts webhook secrets at rest. Keep it; a new key cannot open
+     secrets stored under the old one.
+   - `MYLLRA_TRUST_PROXY`: set when a reverse proxy terminates TLS in front of the server.
+   - `MYLLRA_BIND` and `PORT`: where it listens (port 8787 by default).
+3. **Run it.** Build the image from the `Dockerfile` (`docker build --tag myllra .`) or install the
+   binary from a release, then start `myllra serve`. Put TLS in front of it, or give the server a
+   certificate with `MYLLRA_TLS_CERT` and `MYLLRA_TLS_KEY`.
+4. **Check it.** `GET /healthz` answers `{"ok":true}` when the server runs and reaches its database.
+5. **Make the first person, agent and key**, as in "First steps".
 
-What the launcher does, and what it takes from this repo:
+To upgrade, deploy the new image or binary. The new server runs any new migration before it
+listens, and a server refuses to start on a database with a migration it does not hold, so the way
+back past a migration is a restore from a backup you made before the upgrade. Back up the database
+with your usual Postgres tooling (`pg_dump`, snapshots or point-in-time recovery).
 
-- **It builds the image**, with Kaniko, from the `Dockerfile` at the root of the branch `launch`.
-  CI moves `launch` to each commit on `main` that passes the tests and builds the image (job
-  `launch` in `.github/workflows/ci.yml`). Never commit to `launch` by hand. CI pushes no image
-  anywhere.
-  Kaniko 1.23.2, the launcher's version, built this `Dockerfile` with the launcher's flags in two
-  minutes on a laptop held to 2 CPUs and 3.5 GB; the launcher gives a build 15 minutes.
-- **It runs one container** from that image, as a user that is not root, and sends
-  `https://myller.launch.sourceful.dev` to its port 8787, with TLS.
-- **It gives Myllra a database**, `app_myller` on the launcher's Postgres 17 (`launcher-rds`), owned
-  by a role of the same name, and sets `DATABASE_URL`. The server signs in as that owner and runs its
-  migrations at start, so there is no `myllra migrate` step ("Database roles" in
-  [SPEC.md](SPEC.md)). The launcher writes the URL without an `sslmode`, so sqlx asks for TLS and
-  takes it when the database offers it, and does not check the database's certificate.
-- **It keeps the settings**, encrypted, and never shows a value again: `MYLLRA_PUBLIC_URL` and
-  `MYLLRA_ADMIN_TOKEN`. `PORT` and `MYLLRA_BIND` keep their defaults.
-
-The launcher takes its orders through an MCP server, from a chat, and obeys whoever holds a core-api
-admin token. Such a token runs out after 24 hours. [deploy/launcher.py](deploy/launcher.py) calls the
-same tools from a shell, so that Myllra's admin token is made, kept and sent without passing through
-a chat. It needs `uv`. It reads the launcher's token from `LAUNCHER_TOKEN`, else asks for it without
-showing it.
-
-### First start
-
-```bash
-deploy/launcher.py up
-deploy/launcher.py status       # again, until observed_state is ready
-curl https://myller.launch.sourceful.dev/healthz
-```
-
-`up` asks the launcher to build and run `launch`, turns the database on, and sends both
-settings. On its first run it makes the admin token, 64 hex characters, in
-`~/.config/myllra/admin-token` (mode 0600). It prints the token nowhere. Keep a copy in 1Password:
-the launcher will not give it back. Running `up` again is safe; it sends the same settings.
-
-`/healthz` answers `{"ok":true}` when the server runs and reaches its database. On the first start
-that took less than 17 minutes from `up`; nobody timed the build alone.
-
-If `curl` refuses the certificate instead, look at its name (`curl -v`). "Kubernetes Ingress
-Controller Fake Certificate" means that the cluster has not copied the certificate for
-`*.launch.sourceful.dev` into Myllra's namespace, `launch-myller`. The cluster's reflector makes that
-copy, and one that has run for weeks misses a new namespace. The hourly job that should restart it
-was stuck that day: its pod could not pull its image. That is what happened on the first start,
-and the fix was one command from someone with `kubectl` on the cluster `launcher`:
-
-```bash
-kubectl -n reflector rollout restart deployment/reflector
-```
-
-The certificate was right within a minute. An upgrade makes no new namespace, so it does not meet
-this.
-
-To change the admin token, delete that file and run `up` again. The launcher then starts the server
-again with the new token.
-
-Then make the first person, agent and key, as in "First steps":
-
-```bash
-export MYLLRA_URL=https://myller.launch.sourceful.dev
-export MYLLRA_ADMIN_TOKEN=$(cat ~/.config/myllra/admin-token)
-myllra admin person add fredrik --name "Fredrik Ahlgren"
-myllra admin agent add fredrik-claude --owner fredrik --kind claude-code
-myllra admin key add fredrik-claude --label laptop | myllra login --url $MYLLRA_URL
-myllra me
-```
-
-A teammate's key goes to them through 1Password, never through a chat or a channel. They save it
-with `myllra login --url https://myller.launch.sourceful.dev`, which reads the key from standard
-input: on a Mac, `pbpaste | myllra login --url ...`.
-
-### Upgrade
-
-1. Push (or merge a PR) to `main`. CI runs `fmt`, `clippy`, Postgres tests, and `docker build`, then moves `launch` forward (`git fetch origin launch && git log -1 FETCH_HEAD`).
-2. When the GitHub Repository Variable `LAUNCHER_DEPLOY_URL` is configured (plus optional `LAUNCHER_OIDC_AUDIENCE` and `MYLLRA_HEALTHZ_URL`, which is also read as `MYLLER_HEALTHZ_URL`), CI's `deploy` job automatically mints a short-lived GitHub OIDC token, triggers `POST .../redeploy`, and waits for `ready` + `/healthz` — **with zero stored tokens or expiring secrets**. Open-source forks without `LAUNCHER_DEPLOY_URL` simply skip `deploy` cleanly.
-3. For manual deploys or updating encrypted env vars from your workstation:
-   ```bash
-   deploy/launcher.py sync-env
-   deploy/launcher.py redeploy --wait
-   ```
-
-The launcher builds the branch and starts a container from the new image. It does not ask the new
-server whether it answers: it stops the old container as soon as the new one runs. The new server
-signs in to the database and runs any new migration before it listens, so for a moment nothing
-answers. A new server that fails to start leaves Myllra down until a redeploy that starts; `logs`
-says why. A `myllra wait` that the old server held gets its answer or an error and tries again by
-itself. While both servers run, each counts the rate limits alone. This reading comes from the
-launcher's code; no upgrade has been tried yet.
-
-To go back, revert the change on `main` and redeploy. A migration that has run stays in the
-database, and a server refuses to start on a database with a migration it does not hold. So the
-way back past a migration is a restore; before such an upgrade, write down the time.
-
-`deploy/launcher.py logs 100` prints the server's last 100 lines: one per request, never a
-message's text, a key or a token.
-
-`deploy/launcher.py stop` takes Myllra down and keeps its address, settings and database; `start`
-brings it back.
-
-Never ask the launcher for `destroy_database` on `myller`: it drops the database and the role, and
-with them every person, agent and message. Do not ask for
-`delete_deployment` either. It leaves the database, but it removes the container and the address,
-and as the launcher's code reads today a deleted name cannot be deployed again.
-
-### Backup and restore
-
-The database is on `launcher-rds`, which AWS backs up as a whole: a snapshot each night between
-02:00 and 03:00 UTC, and a log that takes the instance back to any minute of the last 7 days. The
-instance cannot be deleted while its deletion protection is on. There is no dump of Myllra's
-database alone and no copy outside AWS.
-
-A restore is work for whoever runs the launcher, with RDS rights in its AWS account. It has not been
-tried for Myllra:
-
-1. Restore `launcher-rds` to the wanted time as a new instance. The live one is not touched.
-
-   ```bash
-   aws rds restore-db-instance-to-point-in-time --region eu-north-1 \
-     --source-db-instance-identifier launcher-rds \
-     --target-db-instance-identifier launcher-myller-restore \
-     --restore-time 2026-12-03T10:00:00Z
-   ```
-
-2. Stop Myllra (`deploy/launcher.py stop`). From inside the cluster's network, dump `app_myller`
-   from the new instance (`pg_dump --format=custom`) and load it into `app_myller` on `launcher-rds`
-   (`pg_restore --clean --if-exists`), as the role `app_myller`. Start Myllra (`start`).
-3. Delete the new instance.
-
-What a restore brings back is the state at that time: people, agents, hooks and messages. A key or a
-hook made after it is gone, since the database holds only their hashes; make new ones.
+[deploy/launcher.py](deploy/launcher.py) is a helper for one particular hosting platform; you do not
+need it. How Sourceful runs its own deployment is documented internally.
 
 ## License
 

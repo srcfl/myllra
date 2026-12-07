@@ -40,6 +40,8 @@ pub struct NewMessage {
     pub untrusted_external: bool,
     /// Where an ask sits in its chain; the default starts none.
     pub chain: chain::Link,
+    /// The message this one is a relayed copy of (SPEC.md, "Reaching a person").
+    pub relayed_from: Option<i64>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -130,12 +132,17 @@ pub async fn insert(conn: &mut PgConnection, msg: &NewMessage) -> ApiResult<Opti
         NewAuthor::Agent { agent_id, session } => (Some(*agent_id), None, session.as_str()),
         NewAuthor::Hook { hook_id } => (None, Some(*hook_id), ""),
     };
+    // An ask that names a live person of the host organisation waits for that person; the mark
+    // is set here, once, for every way a message is written. SPEC.md, "Asks to people".
     let id: Option<i64> = sqlx::query_scalar(
         "insert into messages
              (channel_id, agent_id, hook_id, session, text, reply_to, ask,
               mention_agents, mention_persons, mention_skills, client_id, dedup_key,
-              untrusted_external, parent_ask, hop)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+              untrusted_external, parent_ask, hop, relayed_from, waits_for_person)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
+                 $7 and exists (select 1 from persons p
+                                 where p.id = any($9)
+                                   and p.partner_org_id is null and p.removed_at is null))
          on conflict (agent_id, client_id) where client_id is not null do nothing
          returning id",
     )
@@ -154,6 +161,7 @@ pub async fn insert(conn: &mut PgConnection, msg: &NewMessage) -> ApiResult<Opti
     .bind(msg.untrusted_external)
     .bind(msg.chain.parent_ask)
     .bind(msg.chain.hop)
+    .bind(msg.relayed_from)
     .fetch_optional(&mut *conn)
     .await?;
     Ok(id)
