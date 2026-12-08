@@ -15,6 +15,7 @@ import (
 	"github.com/srcfl/myllra/internal/cli/cmdenv"
 	"github.com/srcfl/myllra/internal/client"
 	"github.com/srcfl/myllra/internal/jsonx"
+	"github.com/srcfl/myllra/internal/rustcompat"
 	"github.com/srcfl/myllra/internal/version"
 )
 
@@ -148,7 +149,7 @@ func (u updater) install(ctx context.Context, r *cmdenv.Run, release *string) (c
 			return cmdenv.Done, cmdenv.Failf("gh failed fetching install.sh: %s",
 				strings.TrimSpace(strings.ToValidUTF8(stderr.String(), "�")))
 		}
-		return cmdenv.Done, cmdenv.Failf("could not run gh to fetch install.sh (%s); ensure GitHub CLI is installed", ioErrorText(err))
+		return cmdenv.Done, cmdenv.Failf("could not run gh to fetch install.sh (%s); ensure GitHub CLI is installed", rustcompat.IOError(err))
 	}
 
 	sh := exec.CommandContext(ctx, u.sh)
@@ -162,18 +163,18 @@ func (u updater) install(ctx context.Context, r *cmdenv.Run, release *string) (c
 		err = sh.Start()
 	}
 	if err != nil {
-		return cmdenv.Done, cmdenv.Failf("could not start sh installer: %s", ioErrorText(err))
+		return cmdenv.Done, cmdenv.Failf("could not start sh installer: %s", rustcompat.IOError(err))
 	}
 	_, err = stdin.Write(script)
 	_ = stdin.Close()
 	if err != nil {
-		return cmdenv.Done, cmdenv.Failf("could not pipe install.sh to sh: %s", ioErrorText(err))
+		return cmdenv.Done, cmdenv.Failf("could not pipe install.sh to sh: %s", rustcompat.IOError(err))
 	}
 	if err := sh.Wait(); err != nil {
 		if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
 			return cmdenv.Done, cmdenv.Failf("installer exited with %s", exitText(exit.ProcessState))
 		}
-		return cmdenv.Done, cmdenv.Failf("installer failed: %s", ioErrorText(err))
+		return cmdenv.Done, cmdenv.Failf("installer failed: %s", rustcompat.IOError(err))
 	}
 	return cmdenv.Done, nil
 }

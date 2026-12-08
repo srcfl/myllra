@@ -14,6 +14,7 @@ import (
 
 	"github.com/srcfl/myllra/internal/client"
 	"github.com/srcfl/myllra/internal/jsonx"
+	"github.com/srcfl/myllra/internal/rustcompat"
 )
 
 // The bridge's state file (bridge.json): per listener the last message it acked and its
@@ -84,7 +85,7 @@ func LoadState(path string) (State, error) {
 	case errors.Is(err, fs.ErrNotExist):
 		return State{}, nil
 	case err != nil:
-		return State{}, fmt.Errorf("could not read %s: %s", path, client.IOText(err))
+		return State{}, fmt.Errorf("could not read %s: %s", path, rustcompat.IOError(err))
 	case !utf8.Valid(raw):
 		return State{}, fmt.Errorf("could not read %s: stream did not contain valid UTF-8", path)
 	}

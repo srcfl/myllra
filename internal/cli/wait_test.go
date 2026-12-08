@@ -19,6 +19,7 @@ import (
 	"github.com/srcfl/myllra/internal/client"
 	"github.com/srcfl/myllra/internal/jsonx"
 	"github.com/srcfl/myllra/internal/render"
+	"github.com/srcfl/myllra/internal/rustcompat"
 )
 
 // The helpers here carry a prefix of this unit's (svc, wait) so they cannot clash with the test
@@ -47,7 +48,7 @@ func svcNeedsPorted(t *testing.T) {
 		_ = render.CleanLine("x")
 		_ = render.WaitHeader(1, false)
 		_ = (&client.Error{Kind: client.ErrNetwork, Message: "x"}).Error()
-		_ = client.IOText(errors.New("x"))
+		_ = rustcompat.IOError(errors.New("x"))
 	})
 }
 

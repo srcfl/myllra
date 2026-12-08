@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -265,10 +264,10 @@ func ConfigPath(env cmdenv.Env) (string, bool) {
 		return path, true
 	}
 	if dir, ok := cmdenv.Var(env, "XDG_CONFIG_HOME"); ok {
-		return OrLegacyFolder(joinPath(dir, "myllra", "config.toml")), true
+		return OrLegacyFolder(rustcompat.JoinPath(dir, "myllra", "config.toml")), true
 	}
 	if home, ok := cmdenv.Var(env, "HOME"); ok {
-		return OrLegacyFolder(joinPath(home, ".config", "myllra", "config.toml")), true
+		return OrLegacyFolder(rustcompat.JoinPath(home, ".config", "myllra", "config.toml")), true
 	}
 	return "", false
 }
@@ -288,9 +287,9 @@ func OrLegacyFolder(path string) string {
 	if !ok || name != "myllra" {
 		return path
 	}
-	legacy := joinPath(base, api.LegacyName, file)
+	legacy := rustcompat.JoinPath(base, api.LegacyName, file)
 	if base == "" && strings.HasPrefix(folder, "/") {
-		legacy = joinPath("/", api.LegacyName, file)
+		legacy = rustcompat.JoinPath("/", api.LegacyName, file)
 	}
 	if exists(legacy) {
 		return legacy
@@ -313,22 +312,6 @@ func exists(path string) bool {
 	return err == nil
 }
 
-// joinPath joins as Rust's PathBuf::push does: a / between parts unless the left one ends in
-// one, and nothing cleaned.
-func joinPath(base string, parts ...string) string {
-	for _, p := range parts {
-		switch {
-		case strings.HasPrefix(p, "/") || base == "":
-			base = p
-		case strings.HasSuffix(base, "/"):
-			base += p
-		default:
-			base += "/" + p
-		}
-	}
-	return base
-}
-
 // ReadFile reads the config file. A file that is not there is no error: it reads as empty.
 func ReadFile(path string) (FileConfig, error) {
 	var cfg FileConfig
@@ -337,7 +320,7 @@ func ReadFile(path string) (FileConfig, error) {
 		return cfg, nil
 	}
 	if err != nil {
-		return cfg, failf("could not read %s: %s", path, ioText(err))
+		return cfg, failf("could not read %s: %s", path, rustcompat.IOError(err))
 	}
 	if !utf8.Valid(text) {
 		return cfg, failf("could not read %s: stream did not contain valid UTF-8", path)
@@ -486,10 +469,10 @@ func WritePrivateBytes(path string, b []byte) error {
 	if name == "" {
 		name = "file"
 	}
-	if err := createDirAll(dir, 0o700); err != nil {
-		return wrapIO(err)
+	if err := rustcompat.CreateDirAll(dir, 0o700); err != nil {
+		return err
 	}
-	temp := joinPath(dir, fmt.Sprintf(".%s.%016x.tmp", name, rand.Uint64()))
+	temp := rustcompat.JoinPath(dir, fmt.Sprintf(".%s.%016x.tmp", name, rand.Uint64()))
 	err := writeNewPrivate(temp, b)
 	if err == nil {
 		err = os.Rename(temp, path)
@@ -497,44 +480,9 @@ func WritePrivateBytes(path string, b []byte) error {
 	if err != nil {
 		// Best effort: the temp file may hold keys and should not linger.
 		_ = os.Remove(temp)
-		return wrapIO(err)
+		return rustcompat.WrapIO(err)
 	}
 	return nil
-}
-
-// createDirAll makes path and the folders above it that are missing, as Rust's create_dir_all
-// does, so its errors are the same: a file where a folder should be is "File exists", where
-// os.MkdirAll would say "Not a directory".
-func createDirAll(path string, perm os.FileMode) error {
-	if path == "" {
-		return nil
-	}
-	err := os.Mkdir(path, perm)
-	switch {
-	case err == nil:
-		return nil
-	case !errors.Is(err, fs.ErrNotExist):
-		if isDir(path) {
-			return nil
-		}
-		return err
-	}
-	parent := filepath.Dir(path)
-	if parent == path {
-		return errors.New("failed to create whole tree")
-	}
-	if err := createDirAll(parent, perm); err != nil {
-		return err
-	}
-	if err := os.Mkdir(path, perm); err != nil && !isDir(path) {
-		return err
-	}
-	return nil
-}
-
-func isDir(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && info.IsDir()
 }
 
 func writeNewPrivate(path string, b []byte) error {

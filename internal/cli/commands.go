@@ -11,10 +11,8 @@ import (
 	"maps"
 	"math"
 	"net/http"
-	"os/exec"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -235,7 +233,7 @@ func Login(ctx context.Context, r *cmdenv.Run, a LoginArgs) (cmdenv.Outcome, err
 		file.Key = &unnamed
 	}
 	if err := client.WriteFile(path, &file); err != nil {
-		return cmdenv.Done, cmdenv.Failf("could not write %s: %s", path, ioErrorText(err))
+		return cmdenv.Done, cmdenv.Failf("could not write %s: %s", path, rustcompat.IOError(err))
 	}
 	holders := ""
 	if file.KeyCount() > 1 {
@@ -348,7 +346,7 @@ func readKey(r *cmdenv.Run) (string, error) {
 		}
 	}
 	if err != nil {
-		return "", cmdenv.Failf("could not read the key from standard input: %s", ioErrorText(err))
+		return "", cmdenv.Failf("could not read the key from standard input: %s", rustcompat.IOError(err))
 	}
 	key := strings.TrimSpace(line)
 	if key == "" {
@@ -384,7 +382,7 @@ func readStdinText(r *cmdenv.Run) (string, error) {
 	}
 	b, err := io.ReadAll(stdinOf(r))
 	if err != nil {
-		return "", cmdenv.Failf("could not read standard input: %s", ioErrorText(err))
+		return "", cmdenv.Failf("could not read standard input: %s", rustcompat.IOError(err))
 	}
 	if !utf8.Valid(b) {
 		return "", cmdenv.Failf("standard input is not UTF-8")
@@ -893,22 +891,4 @@ func Webhook(ctx context.Context, r *cmdenv.Run, a WebhookArgs) (cmdenv.Outcome,
 // and the commands, never the user's.
 func notACommand(path ...string) error {
 	return fmt.Errorf("myllra %s is not a command this build knows", strings.Join(path, " "))
-}
-
-// ioErrorText is how Rust's io::Error writes a failure the system reported, "No such file or
-// directory (os error 2)", so a message that quotes one reads as it did. A program that is not
-// on PATH is the system's ENOENT, as a spawn in Rust reports it. Other errors keep their text.
-func ioErrorText(err error) string {
-	if errors.Is(err, exec.ErrNotFound) {
-		err = syscall.ENOENT
-	}
-	var errno syscall.Errno
-	if !errors.As(err, &errno) || errno == 0 {
-		return err.Error()
-	}
-	text := errno.Error()
-	if text != "" {
-		text = strings.ToUpper(text[:1]) + text[1:]
-	}
-	return fmt.Sprintf("%s (os error %d)", text, int(errno))
 }

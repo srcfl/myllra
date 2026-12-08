@@ -204,7 +204,7 @@ func OAuthLogin(ctx context.Context, r *cmdenv.Run, serverURL string, mode Login
 func bindLoopbackListener() (*net.TCPListener, string, error) {
 	listener, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
-		return nil, "", failf("could not bind local OAuth callback listener: %s", ioText(err))
+		return nil, "", failf("could not bind local OAuth callback listener: %s", rustcompat.IOError(err))
 	}
 	port := listener.Addr().(*net.TCPAddr).Port
 	return listener, fmt.Sprintf("http://127.0.0.1:%d/callback", port), nil
@@ -257,7 +257,7 @@ func chooseLoginMode(ctx context.Context, r *cmdenv.Run, lines *lineSource, mode
 		case ctx.Err() != nil:
 			return false, ctx.Err()
 		case err != nil:
-			return false, failf("could not read login mode choice: %s", ioText(err))
+			return false, failf("could not read login mode choice: %s", rustcompat.IOError(err))
 		}
 		if remote, ok := parseModeChoice(line, ssh); ok {
 			return remote, nil
@@ -633,7 +633,7 @@ func readPastedCode(ctx context.Context, lines *lineSource, expectedState string
 		case ctx.Err() != nil:
 			return "", ctx.Err()
 		case err != nil:
-			return "", failf("could not read pasted OAuth code: %s", ioText(err))
+			return "", failf("could not read pasted OAuth code: %s", rustcompat.IOError(err))
 		}
 		if strings.TrimSpace(line) == "" {
 			continue
@@ -684,7 +684,7 @@ func waitForCallback(ctx context.Context, listener *net.TCPListener, expectedSta
 			case isTimeout(err):
 				return "", failf("timed out waiting for browser OAuth callback")
 			}
-			return "", failf("OAuth callback accept failed: %s", ioText(err))
+			return "", failf("OAuth callback accept failed: %s", rustcompat.IOError(err))
 		}
 		code, done, err := answerCallback(conn, expectedState)
 		conn.Close()

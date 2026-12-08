@@ -7,6 +7,7 @@ import (
 	"syscall"
 
 	"github.com/srcfl/myllra/internal/render"
+	"github.com/srcfl/myllra/internal/rustcompat"
 )
 
 // TokenSource renews a token that stopped working (refactor: the Rust Client read and wrote the
@@ -53,7 +54,7 @@ func (s *RefreshSource) Renew(ctx context.Context, used string) (string, int64, 
 		if ctx.Err() != nil {
 			return "", 0, ctx.Err()
 		}
-		return "", 0, failf("could not lock the config file: %s", ioText(err))
+		return "", 0, failf("could not lock the config file: %s", rustcompat.IOError(err))
 	}
 	defer unlock()
 
@@ -111,14 +112,14 @@ func lockPathFor(configPath string) string {
 	if dir == "" {
 		return "/" + name
 	}
-	return joinPath(dir, name)
+	return rustcompat.JoinPath(dir, name)
 }
 
 // lockFile takes an exclusive flock on path (made with mode 0600 if it is not there), waiting
 // for it as long as ctx lets. unlock lets it go.
 func lockFile(ctx context.Context, path string) (unlock func(), err error) {
 	if dir, _, _ := splitLast(path); strings.Contains(path, "/") && dir != "" {
-		if err := createDirAll(dir, 0o777); err != nil {
+		if err := rustcompat.CreateDirAll(dir, 0o777); err != nil {
 			return nil, err
 		}
 	}

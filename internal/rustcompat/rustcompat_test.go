@@ -141,6 +141,9 @@ func TestOSErrorsReadAsTheRustBuildPrintedThem(t *testing.T) {
 	if got := IOError(&exec.Error{Name: "claude", Err: exec.ErrNotFound}); got != "No such file or directory (os error 2)" {
 		t.Fatal(got)
 	}
+	if got := IOError(&exec.Error{Name: "./gh", Err: fs.ErrPermission}); got != "Permission denied (os error 13)" {
+		t.Fatal(got)
+	}
 	if got := IOError(errors.New("plain")); got != "plain" {
 		t.Fatal(got)
 	}

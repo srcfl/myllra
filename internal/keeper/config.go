@@ -16,7 +16,6 @@ import (
 
 	"github.com/srcfl/myllra/internal/bridge"
 	"github.com/srcfl/myllra/internal/cli/cmdenv"
-	"github.com/srcfl/myllra/internal/client"
 	"github.com/srcfl/myllra/internal/rustcompat"
 )
 
@@ -238,7 +237,7 @@ func LoadConfig(path string) (Config, error) {
 		return Config{}, cmdenv.Failf("could not read %s: stream did not contain valid UTF-8 (run `myllra keeper init` to write one)", path)
 	}
 	if err != nil {
-		return Config{}, cmdenv.Failf("could not read %s: %s (run `myllra keeper init` to write one)", path, client.IOText(err))
+		return Config{}, cmdenv.Failf("could not read %s: %s (run `myllra keeper init` to write one)", path, rustcompat.IOError(err))
 	}
 	cfg, err := ParseConfig(string(text))
 	if err != nil {
@@ -391,13 +390,13 @@ func (c *Config) StatePath(env cmdenv.Env) (string, error) {
 		return bridge.ExpandTilde(*c.StateFile, home(env)), nil
 	}
 	if dir, ok := cmdenv.Var(env, "XDG_STATE_HOME"); ok {
-		return joinPath(dir, "myllra", "keeper.json"), nil
+		return rustcompat.JoinPath(dir, "myllra", "keeper.json"), nil
 	}
 	h, ok := cmdenv.Var(env, "HOME")
 	if !ok {
 		return "", cmdenv.Failf("cannot tell where keeper state goes: set state_file, XDG_STATE_HOME or HOME")
 	}
-	return joinPath(h, ".local", "state", "myllra", "keeper.json"), nil
+	return rustcompat.JoinPath(h, ".local", "state", "myllra", "keeper.json"), nil
 }
 
 // EnvFilePath is the worker's env_file, with ~ expanded. false when there is none.
@@ -427,13 +426,13 @@ func ConfigPath(flag *string, env cmdenv.Env) (string, error) {
 		return path, nil
 	}
 	if dir, ok := cmdenv.Var(env, "XDG_CONFIG_HOME"); ok {
-		return joinPath(dir, "myllra", "keeper.toml"), nil
+		return rustcompat.JoinPath(dir, "myllra", "keeper.toml"), nil
 	}
 	h, ok := cmdenv.Var(env, "HOME")
 	if !ok {
 		return "", cmdenv.Failf("cannot tell where keeper.toml goes: pass --config or set MYLLRA_KEEPER_CONFIG or HOME")
 	}
-	return joinPath(h, ".config", "myllra", "keeper.toml"), nil
+	return rustcompat.JoinPath(h, ".config", "myllra", "keeper.toml"), nil
 }
 
 // home is $HOME, for ~ in paths; nil when it is not set.
@@ -442,39 +441,6 @@ func home(env cmdenv.Env) *string {
 		return &h
 	}
 	return nil
-}
-
-// joinPath joins as Rust's PathBuf::push does: a / between parts unless the left one ends in
-// one, an absolute part replaces what came before, and nothing is cleaned. filepath.Join would
-// clean, and the paths the keeper prints would differ from the Rust build's.
-func joinPath(base string, parts ...string) string {
-	for _, p := range parts {
-		switch {
-		case strings.HasPrefix(p, "/") || base == "":
-			base = p
-		case strings.HasSuffix(base, "/"):
-			base += p
-		default:
-			base += "/" + p
-		}
-	}
-	return base
-}
-
-// parentDir is Rust's Path::parent: "" for a bare name, false for the root and for "".
-func parentDir(path string) (string, bool) {
-	trimmed := strings.TrimRight(path, "/")
-	if trimmed == "" {
-		return "", false
-	}
-	i := strings.LastIndexByte(trimmed, '/')
-	if i < 0 {
-		return "", true
-	}
-	if dir := strings.TrimRight(trimmed[:i], "/"); dir != "" {
-		return dir, true
-	}
-	return "/", true
 }
 
 // StarterTOML is what myllra keeper init writes.

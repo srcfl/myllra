@@ -12,6 +12,7 @@ import (
 	"github.com/srcfl/myllra/internal/cli/cmdenv"
 	"github.com/srcfl/myllra/internal/client"
 	"github.com/srcfl/myllra/internal/jsonx"
+	"github.com/srcfl/myllra/internal/rustcompat"
 )
 
 // rememberFor is how long the keeper remembers that it handled something.
@@ -103,7 +104,7 @@ func LoadState(path string) (State, error) {
 		return State{}, nil
 	}
 	if err != nil {
-		return State{}, cmdenv.Failf("could not read %s: %s", path, client.IOText(err))
+		return State{}, cmdenv.Failf("could not read %s: %s", path, rustcompat.IOError(err))
 	}
 	var s State
 	if err := jsonx.DecodeStrict(data, &s, jsonx.DecodeOptions{}); err != nil {

@@ -8,13 +8,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os/exec"
 	"strings"
-	"syscall"
 	"unicode/utf8"
 
-	"github.com/srcfl/myllra/internal/client"
 	"github.com/srcfl/myllra/internal/jsonx"
 	"github.com/srcfl/myllra/internal/rustcompat"
 )
@@ -92,23 +89,9 @@ func gh(ctx context.Context, ci *CIConfig, args ...string) (string, error) {
 		return "", fmt.Errorf("%s %s failed: %s", bin, args[0], first)
 	}
 	if err != nil {
-		return "", fmt.Errorf("could not run %s: %s", bin, startError(err))
+		return "", fmt.Errorf("could not run %s: %s", bin, rustcompat.IOError(err))
 	}
 	return rustcompat.Lossy(stdout.Bytes()), nil
-}
-
-// startError is why a program did not start, as Rust's io::Error said it. Go finds the program
-// itself and says it in its own words when it cannot.
-func startError(err error) string {
-	var errno syscall.Errno
-	switch {
-	case errors.As(err, &errno):
-	case errors.Is(err, exec.ErrNotFound):
-		err = syscall.ENOENT
-	case errors.Is(err, fs.ErrPermission):
-		err = syscall.EACCES
-	}
-	return client.IOText(err)
 }
 
 // GhRuns are the newest runs of the workflow on the branch, newest first.

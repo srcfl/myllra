@@ -423,32 +423,3 @@ func TestLoadConfigSaysWhatIsWrong(t *testing.T) {
 		}
 	})
 }
-
-func TestPathsJoinAndSplitAsRustDoes(t *testing.T) {
-	for _, tc := range [][2]string{
-		{joinPath("/a", "b", "c"), "/a/b/c"},
-		{joinPath("/a/", "b"), "/a/b"},
-		{joinPath("a/../b", "c"), "a/../b/c"},
-		{joinPath("/a", "/b"), "/b"},
-		{joinPath("", "b"), "b"},
-	} {
-		if tc[0] != tc[1] {
-			t.Errorf("%q, want %q", tc[0], tc[1])
-		}
-	}
-	for _, tc := range []struct {
-		path, dir string
-		ok        bool
-	}{
-		{"/a/b/keeper.json", "/a/b", true},
-		{"/keeper.json", "/", true},
-		{"/a/b/", "/a", true},
-		{"keeper.json", "", true},
-		{"/", "", false},
-		{"", "", false},
-	} {
-		if dir, ok := parentDir(tc.path); dir != tc.dir || ok != tc.ok {
-			t.Errorf("%q: %q %v", tc.path, dir, ok)
-		}
-	}
-}

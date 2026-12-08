@@ -23,9 +23,13 @@ func IOError(err error) string {
 		return OSError(errno)
 	}
 	// os/exec searches PATH itself and says so in its own words; Rust's spawn left that to
-	// execvp, which fails with the number.
+	// execvp, which fails with the number: ENOENT for a program that is not there, EACCES for one
+	// that is not executable.
 	if errors.Is(err, exec.ErrNotFound) {
 		return OSError(syscall.ENOENT)
+	}
+	if notRun := (*exec.Error)(nil); errors.As(err, &notRun) && errors.Is(notRun.Err, fs.ErrPermission) {
+		return OSError(syscall.EACCES)
 	}
 	return err.Error()
 }

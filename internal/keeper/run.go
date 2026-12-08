@@ -200,7 +200,7 @@ func NewKeeper(r *cmdenv.Run, cfg Config) (*Keeper, error) {
 	if err != nil {
 		return nil, asFail(err)
 	}
-	stateDir, ok := parentDir(statePath)
+	stateDir, ok := rustcompat.Parent(statePath)
 	if !ok {
 		stateDir = "."
 	}

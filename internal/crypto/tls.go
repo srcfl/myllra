@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
-	"syscall"
 
 	"github.com/srcfl/myllra/internal/rustcompat"
 )
@@ -153,27 +151,12 @@ func parsePrivateKey(section pemSection) (crypto.Signer, error) {
 func readFile(path, openText, readText string) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, fmt.Errorf("%s %s: %w", openText, rustcompat.Debug(path), osError{err})
+		return nil, fmt.Errorf("%s %s: %w", openText, rustcompat.Debug(path), rustcompat.WrapIO(err))
 	}
 	defer f.Close()
 	data, err := io.ReadAll(f)
 	if err != nil {
-		return nil, fmt.Errorf("%s %s: %w", readText, rustcompat.Debug(path), osError{err})
+		return nil, fmt.Errorf("%s %s: %w", readText, rustcompat.Debug(path), rustcompat.WrapIO(err))
 	}
 	return data, nil
 }
-
-// osError reads as Rust's io::Error does for an OS error: the C library's text and the number,
-// as in "No such file or directory (os error 2)".
-type osError struct{ err error }
-
-func (e osError) Error() string {
-	var errno syscall.Errno
-	if !errors.As(e.err, &errno) {
-		return e.err.Error()
-	}
-	text := errno.Error()
-	return strings.ToUpper(text[:1]) + text[1:] + fmt.Sprintf(" (os error %d)", int(errno))
-}
-
-func (e osError) Unwrap() error { return e.err }

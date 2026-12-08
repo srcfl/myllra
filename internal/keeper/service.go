@@ -17,6 +17,7 @@ import (
 	"github.com/srcfl/myllra/internal/cli/cmdenv"
 	"github.com/srcfl/myllra/internal/client"
 	"github.com/srcfl/myllra/internal/envfile"
+	"github.com/srcfl/myllra/internal/rustcompat"
 	"github.com/srcfl/myllra/internal/svcunit"
 )
 
@@ -96,7 +97,7 @@ func serviceSpec(env cmdenv.Env, label, configPath string, cfg *Config) (svcunit
 	if err != nil {
 		return svcunit.Spec{}, err
 	}
-	logDir, ok := parentDir(statePath)
+	logDir, ok := rustcompat.Parent(statePath)
 	if !ok {
 		logDir = "."
 	}
@@ -149,7 +150,7 @@ func installService(r *cmdenv.Run, configFlag, labelFlag *string, dryRun, noLoad
 		r.Note("myllra keeper: " + warning)
 	}
 	if !dryRun {
-		r.Note("the keeper logs to " + joinPath(spec.LogDir, "keeper.stderr.log"))
+		r.Note("the keeper logs to " + rustcompat.JoinPath(spec.LogDir, "keeper.stderr.log"))
 	}
 	return cmdenv.Done, nil
 }

@@ -94,7 +94,7 @@ func ForThisBinary(env cmdenv.Env, label, description string, args []string, log
 	}
 	binary, err := os.Executable()
 	if err != nil {
-		return Spec{}, cmdenv.Failf("could not locate current myllra binary: %s", client.IOText(err))
+		return Spec{}, cmdenv.Failf("could not locate current myllra binary: %s", rustcompat.IOError(err))
 	}
 	var config *string
 	if raw, ok := cmdenv.Var(env, "MYLLRA_CONFIG"); ok {
@@ -331,7 +331,7 @@ func uninstall(r *cmdenv.Run, m manager, label string, noUnload bool) error {
 	removed := true
 	if err := syscall.Unlink(path); err != nil {
 		if !errors.Is(err, syscall.ENOENT) {
-			return cmdenv.Failf("could not remove service file %s: %s", path, client.IOText(err))
+			return cmdenv.Failf("could not remove service file %s: %s", path, rustcompat.IOError(err))
 		}
 		removed = false
 	}
@@ -461,11 +461,7 @@ func runProgram(name string, args ...string) (ran, error) {
 	err := cmd.Run()
 	var exit *exec.ExitError
 	if err != nil && !errors.As(err, &exit) {
-		if errors.Is(err, exec.ErrNotFound) {
-			// Rust's execvp looks the name up itself and finds nothing.
-			err = syscall.ENOENT
-		}
-		return ran{}, errors.New(client.IOText(err))
+		return ran{}, errors.New(rustcompat.IOError(err))
 	}
 	return ran{ok: err == nil, stderr: trimmed(stderr.Bytes()), status: exitStatus(cmd.ProcessState)}, nil
 }

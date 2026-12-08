@@ -17,6 +17,7 @@ import (
 	"github.com/srcfl/myllra/internal/client"
 	"github.com/srcfl/myllra/internal/jsonx"
 	"github.com/srcfl/myllra/internal/render"
+	"github.com/srcfl/myllra/internal/rustcompat"
 	"github.com/srcfl/myllra/internal/version"
 )
 
@@ -143,7 +144,7 @@ func (s *channelServer) serve(ctx context.Context, session string) {
 // inputEnded says why standard input ended, unless it simply did.
 func (s *channelServer) inputEnded(err error) {
 	if !errors.Is(err, io.EOF) {
-		s.r.Note("myllra: could not read standard input: " + client.IOText(err))
+		s.r.Note("myllra: could not read standard input: " + rustcompat.IOError(err))
 	}
 }
 

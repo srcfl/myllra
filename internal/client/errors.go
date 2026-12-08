@@ -11,12 +11,11 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/srcfl/myllra/internal/api"
 	"github.com/srcfl/myllra/internal/cli/cmdenv"
 	"github.com/srcfl/myllra/internal/render"
+	"github.com/srcfl/myllra/internal/rustcompat"
 )
 
 // ErrorKind tells the failures apart.
@@ -157,7 +156,7 @@ func isTimeout(err error) bool {
 func rootCause(err error) string {
 	var errno syscall.Errno
 	if errors.As(err, &errno) {
-		return osErrorText(errno)
+		return rustcompat.OSError(errno)
 	}
 	var dns *net.DNSError
 	if errors.As(err, &dns) && dns.IsNotFound {
@@ -187,88 +186,6 @@ func noSuchHost() string {
 		return "nodename nor servname provided, or not known"
 	}
 	return "Name does not resolve"
-}
-
-// ioText is an I/O error as Rust's io::Error printed it: the system's text and the number, such
-// as "Permission denied (os error 13)". Messages that quote an I/O error use it, since they were
-// part of what the Rust build printed.
-func ioText(err error) string {
-	var errno syscall.Errno
-	if errors.As(err, &errno) {
-		return osErrorText(errno)
-	}
-	return err.Error()
-}
-
-// ioError keeps an I/O error for errors.Is and errors.As and prints it as ioText does.
-type ioError struct{ err error }
-
-func (e *ioError) Error() string { return ioText(e.err) }
-func (e *ioError) Unwrap() error { return e.err }
-
-func wrapIO(err error) error {
-	if err == nil {
-		return nil
-	}
-	return &ioError{err}
-}
-
-// osErrorText is strerror and the number. The Linux release of the Rust build was linked
-// against musl, whose texts differ from glibc's (and Go's) for many numbers.
-func osErrorText(errno syscall.Errno) string {
-	text := ""
-	if runtime.GOOS == "linux" {
-		text = muslError(int(errno))
-	} else {
-		text = errno.Error()
-		if r, size := utf8.DecodeRuneInString(text); size > 0 {
-			text = string(unicode.ToUpper(r)) + text[size:]
-		}
-	}
-	return text + " (os error " + strconv.Itoa(int(errno)) + ")"
-}
-
-func muslError(n int) string {
-	if text, ok := muslErrors[n]; ok {
-		return text
-	}
-	return "No error information"
-}
-
-// muslErrors is musl's strerror for every number it has a text for (Linux numbering).
-var muslErrors = map[int]string{
-	1: "Operation not permitted", 2: "No such file or directory", 3: "No such process",
-	4: "Interrupted system call", 5: "I/O error", 6: "No such device or address",
-	7: "Argument list too long", 8: "Exec format error", 9: "Bad file descriptor",
-	10: "No child process", 11: "Resource temporarily unavailable", 12: "Out of memory",
-	13: "Permission denied", 14: "Bad address", 15: "Block device required", 16: "Resource busy",
-	17: "File exists", 18: "Cross-device link", 19: "No such device", 20: "Not a directory",
-	21: "Is a directory", 22: "Invalid argument", 23: "Too many open files in system",
-	24: "No file descriptors available", 25: "Not a tty", 26: "Text file busy",
-	27: "File too large", 28: "No space left on device", 29: "Invalid seek",
-	30: "Read-only file system", 31: "Too many links", 32: "Broken pipe", 33: "Domain error",
-	34: "Result not representable", 35: "Resource deadlock would occur", 36: "Filename too long",
-	37: "No locks available", 38: "Function not implemented", 39: "Directory not empty",
-	40: "Symbolic link loop", 42: "No message of desired type", 43: "Identifier removed",
-	60: "Device not a stream", 61: "No data available", 62: "Device timeout",
-	63: "Out of streams resources", 67: "Link has been severed", 71: "Protocol error",
-	72: "Multihop attempted", 74: "Bad message", 75: "Value too large for data type",
-	77: "File descriptor in bad state", 84: "Illegal byte sequence", 88: "Not a socket",
-	89: "Destination address required", 90: "Message too large",
-	91: "Protocol wrong type for socket", 92: "Protocol not available",
-	93: "Protocol not supported", 94: "Socket type not supported", 95: "Not supported",
-	96: "Protocol family not supported", 97: "Address family not supported by protocol",
-	98: "Address in use", 99: "Address not available", 100: "Network is down",
-	101: "Network unreachable", 102: "Connection reset by network", 103: "Connection aborted",
-	104: "Connection reset by peer", 105: "No buffer space available", 106: "Socket is connected",
-	107: "Socket not connected", 108: "Cannot send after socket shutdown",
-	110: "Operation timed out", 111: "Connection refused", 112: "Host is down",
-	113: "Host is unreachable", 114: "Operation already in progress",
-	115: "Operation in progress", 116: "Stale file handle", 121: "Remote I/O error",
-	122: "Quota exceeded", 123: "No medium found", 124: "Wrong medium type",
-	125: "Operation canceled", 126: "Required key not available", 127: "Key has expired",
-	128: "Key has been revoked", 129: "Key was rejected by service", 130: "Previous owner died",
-	131: "State not recoverable",
 }
 
 // statusText is the status and its reason, "502 Bad Gateway", with the reasons of Rust's http
@@ -313,7 +230,3 @@ func failMessage(err error) string {
 	}
 	return err.Error()
 }
-
-// IOText is ioText for the other command-line packages, so they keep one copy of Rust's
-// io::Error text.
-func IOText(err error) string { return ioText(err) }

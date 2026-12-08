@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"os/exec"
 	"strings"
 	"syscall"
 	"testing"
@@ -295,19 +294,6 @@ func TestTheKeyIsTheFirstLineOfStandardInput(t *testing.T) {
 	r, _, _ = testRun(strings.NewReader("\xff\n"), false)
 	if _, err := readKey(r); failText(t, err) != "could not read the key from standard input: stream did not contain valid UTF-8" {
 		t.Error(err)
-	}
-}
-
-func TestIOErrorTextIsRusts(t *testing.T) {
-	for err, want := range map[error]string{
-		syscall.ENOENT: "No such file or directory (os error 2)",
-		&os.PathError{Op: "open", Path: "/x", Err: syscall.EACCES}: "Permission denied (os error 13)",
-		&exec.Error{Name: "gh", Err: exec.ErrNotFound}:             "No such file or directory (os error 2)",
-		errors.New("something else"):                               "something else",
-	} {
-		if got := ioErrorText(err); got != want {
-			t.Errorf("ioErrorText(%v) = %q, want %q", err, got, want)
-		}
 	}
 }
 
