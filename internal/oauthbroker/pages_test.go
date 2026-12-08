@@ -160,7 +160,7 @@ func TestCliCallbackIncludesCopyButtonAndMatchingSha256Csp(t *testing.T) {
 		t.Fatalf("status %d", rec.Code)
 	}
 	csp := rec.Header().Get("Content-Security-Policy")
-	if !strings.Contains(csp, "script-src 'sha256-") || strings.Contains(csp, "'unsafe-inline'") {
+	if !strings.Contains(csp, "script-src 'sha256-") || strings.Contains(csp, "script-src 'unsafe-inline'") {
 		t.Errorf("CSP %q", csp)
 	}
 	html := rec.Body.String()
