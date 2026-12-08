@@ -810,8 +810,12 @@ impl Keeper {
             self.state.routing_cursor = Some(newest.unwrap_or(0));
             return Ok(());
         };
-        let fresh: Vec<RoutingEventInfo> = events.into_iter().filter(|e| e.id > cursor).collect();
+        let fresh: Vec<RoutingEventInfo> = events
+            .into_iter()
+            .filter(|e| e.id > cursor && !made_by(e, &self.cfg.agent))
+            .collect();
         if fresh.is_empty() {
+            self.state.routing_cursor = newest.max(Some(cursor));
             return Ok(());
         }
         // With a worker that is busy, look again later rather than skip these.
@@ -1064,7 +1068,7 @@ impl Keeper {
             .events;
         let misses: Vec<RoutingEventInfo> = events
             .into_iter()
-            .filter(|e| e.created_at >= since)
+            .filter(|e| e.created_at >= since && !made_by(e, &self.cfg.agent))
             .collect();
         let down = self.state.health.down_secs
             + self
@@ -1132,6 +1136,17 @@ impl Keeper {
         ));
         Ok(lines.join("\n"))
     }
+}
+
+/// Whether `agent` asked for the route. The keeper's workers check a routing fix with `myllra
+/// route`, which records an event as any route does; that is no post that asked for a person.
+/// Counted as misses, four such checks made before their fix was out came back as a new ask
+/// (ask #328).
+fn made_by(event: &RoutingEventInfo, agent: &str) -> bool {
+    event
+        .caller
+        .as_deref()
+        .is_some_and(|caller| caller.eq_ignore_ascii_case(agent))
 }
 
 /// `2 fallback_default (for tobias), 1 unroutable`: counts by outcome, with the people asked
@@ -1285,6 +1300,19 @@ mod tests {
             "2 fallback_default (for tobias), 1 unroutable (for tobias)"
         );
         assert!(!text.contains("private"));
+    }
+
+    #[test]
+    fn a_route_the_keeper_asked_for_is_its_own() {
+        let mut own = event(1, RouteStatus::AmbiguousFallback, Some("viktor"));
+        own.caller = Some("myllra-keeper".to_owned());
+        assert!(made_by(&own, "myllra-keeper"));
+        assert!(made_by(&own, "Myllra-Keeper"));
+        assert!(!made_by(&own, "fredrik-agy"));
+        assert!(!made_by(
+            &event(2, RouteStatus::Unroutable, None),
+            "myllra-keeper"
+        ));
     }
 
     #[test]

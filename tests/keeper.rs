@@ -659,6 +659,12 @@ async fn routing_misses_are_told_without_their_intents() {
         .get("route?to=nobody-here&intent=secret-plan-x")
         .await
         .expect(200);
+    // A route the keeper's own worker checks is no post that asked for a person.
+    let keeper_key = srv.create_key(KEEPER).await;
+    srv.agent(&keeper_key)
+        .get("route?to=nobody-checked&intent=a-fix-checked")
+        .await
+        .expect(200);
     keeper_once(&home, &config).await;
     let ops = messages(&srv, &fredrik, "ops").await;
     let told: Vec<&Message> = ops.iter().filter(|m| by_keeper(m)).collect();
