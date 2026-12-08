@@ -243,6 +243,19 @@ func (s *Server) HasCursor(t testing.TB, agent, session string) bool {
 	return has
 }
 
+// AckedID is how far this agent's session has acked, or 0 when it has no cursor.
+func (s *Server) AckedID(t testing.TB, agent, session string) int64 {
+	t.Helper()
+	var id int64
+	err := s.DB.Pool.QueryRow(context.Background(),
+		`select coalesce((select c.acked_id from cursors c join agents a on a.id = c.agent_id
+		                   where a.handle = $1 and c.session = $2), 0)`, agent, session).Scan(&id)
+	if err != nil {
+		t.Fatalf("read a cursor: %v", err)
+	}
+	return id
+}
+
 // NewestID is the newest message id in the database, or 0.
 func (s *Server) NewestID(t testing.TB) int64 {
 	t.Helper()
