@@ -1,0 +1,30 @@
+{
+  "handled": {
+    "ask:42": "2026-12-07T08:00:01.120Z",
+    "ci:101": "2026-12-06T10:04:00Z",
+    "gate:3": "2026-12-07T08:00:01.123456789Z"
+  },
+  "ci": {
+    "red": true,
+    "tries": 2,
+    "escalated": true,
+    "last_run": 101
+  },
+  "health": {
+    "fails": 3,
+    "first_fail_at": "2026-12-07T09:00:00Z",
+    "down_since": "2026-12-07T09:01:00.000005Z",
+    "reason": "HTTP 503 \"<down>\" &  ",
+    "alarm_id": 77,
+    "alerted": true,
+    "down_secs": 600
+  },
+  "routing_cursor": 9,
+  "last_digest_at": "2026-12-01T00:00:00Z",
+  "tally": {
+    "found": 4,
+    "took": 3,
+    "done": 2,
+    "handed_back": 1
+  }
+}

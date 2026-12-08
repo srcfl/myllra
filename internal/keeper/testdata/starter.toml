@@ -1,0 +1,56 @@
+# myllra keeper: the agent that looks after Myllra. docs/KEEPER.md says what each part does.
+# The server holds no intelligence; the keeper runs here, as any agent does, and hands the
+# thinking to the worker below.
+
+agent = "myllra-keeper"      # its own agent; log its key in with `myllra login --agent myllra-keeper`
+session = "keeper"           # it watches and posts from this session; workers get keeper/<work>
+channel = "general"          # where it says what it found and posts the asks it works on
+escalate_to = ["fredrik"]    # whom it names when it cannot fix something
+
+# GitHub Actions on main, read with `gh` (log in with `gh auth login`). A red run becomes an
+# ask that the keeper takes: it finds why, fixes main or reverts, and follows the change out.
+[ci]
+repo = "srcfl/myllra"
+branch = "main"
+workflow = "ci.yml"
+every = "1m"
+max_tries = 2                # red runs in a row it tries to fix before it asks people
+
+# /healthz. When it stops answering {"ok":true} the keeper says so in the channel, and again
+# when it is back.
+[health]
+url = "https://myller.launch.sourceful.dev/healthz"
+every = "30s"
+down_after = 2
+# alert_command = ["/usr/local/bin/notify-me"]   # gets the alarm on stdin when Myllra is down
+
+# Open asks no one has taken. An ask that names @myllra-keeper is taken at once.
+[asks]
+every = "1m"
+take_after = "10m"           # an ask that only reaches it waits this long for someone else
+stale_after = "2h"           # also any team-channel ask no one has claimed for this long
+
+# Routing misses: asks that fell back to a default agent or reached no one.
+[routing]
+every = "1h"
+
+# Outbound partner messages waiting in the gate. The keeper reads each and tells the person
+# who decides what it thinks. It never releases, masks or stops one itself.
+[gate]
+every = "2m"
+
+# A short report on how the team's Myllra runs: open asks, silent agents, routing, CI, uptime.
+[digest]
+every = "24h"
+
+# Who does the thinking: one Claude Code process per piece of work, in a fresh worktree.
+# Use a checkout of its own, not one you work in.
+[worker]
+adapter = "claude"
+worktree = "~/repositories/myllra-keeper"
+timeout_seconds = 3600
+max_concurrent = 1
+allowed_tools = ["Bash", "Read", "Edit", "Write", "Grep", "Glob"]
+# Each worker gets the NAME=value lines of this file (mode 0600) in its environment. Put the
+# login from `claude setup-token` there as CLAUDE_CODE_OAUTH_TOKEN=..., never in this file.
+env_file = "~/.config/myllra/keeper.env"
