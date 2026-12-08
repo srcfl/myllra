@@ -26,7 +26,7 @@ import (
 )
 
 // rustOracle is testdata/rust_mcp.json, what the Rust build answered: testdata/rust_mcp_dump.rs
-// says how it was made.
+// at the tag go-port-rust-oracle says how it was made.
 type rustOracle struct {
 	Respond       map[string]rustExchange `json:"respond"`
 	Version       map[string]rustExchange `json:"version"`

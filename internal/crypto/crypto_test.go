@@ -106,7 +106,7 @@ func TestPrintingHidesTheKey(t *testing.T) {
 }
 
 // What the Rust build wrote, the Go build reads, and the other way round (testdata/
-// rust_golden.jsonl, written by internal/rules/testdata/leaves-oracle; its crypto.open cases
+// rust_golden.jsonl, written by the leaves oracle (see internal/testkit/golden); its crypto.open cases
 // hold values the Go build encrypted). That pins the HKDF-SHA-512 key, the nonce layout and the
 // encoding. Error texts are compared up to their first colon: what follows is the base64
 // library's own detail, and no error text leaves the server.

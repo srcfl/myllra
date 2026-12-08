@@ -57,35 +57,6 @@ func TestStarterTemplateParsesAndValidates(t *testing.T) {
 	}
 }
 
-// The starter is the Rust build's text, byte for byte. The check runs where the Rust source is.
-func TestStarterIsTheRustText(t *testing.T) {
-	src, err := os.ReadFile("../../src/cli/bridge/config.rs")
-	if errors.Is(err, os.ErrNotExist) {
-		t.Skip("no Rust source here")
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := string(src)
-	start := strings.Index(text, "pub fn starter_toml()")
-	if start < 0 {
-		t.Fatal("no starter_toml in config.rs")
-	}
-	text = text[start:]
-	open := strings.Index(text, `r#"`)
-	if open < 0 {
-		t.Fatal("no raw string in starter_toml")
-	}
-	text = text[open+3:]
-	end := strings.Index(text, "\"#\n")
-	if end < 0 {
-		t.Fatal("no end to the raw string in starter_toml")
-	}
-	if want := text[:end]; StarterTOML() != want {
-		t.Fatalf("starter differs from the Rust text:\n%s", StarterTOML())
-	}
-}
-
 func TestConfigPathPrecedenceAndTildeExpansion(t *testing.T) {
 	vars := map[string]string{
 		"HOME":                 "/Users/fredde",

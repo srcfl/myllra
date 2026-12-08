@@ -9,7 +9,7 @@
 #
 # MYLLRA_VERSION picks a release, such as 0.1.0; without it, the newest. MYLLRA_INSTALL_DIR picks
 # another folder. Each MYLLRA_ variable is also read under its old name, MYLLER_, which is what
-# `myller update` from before the rename sets. README.md, "Install", gives the same steps by hand, and tests/install_script.rs
+# `myller update` from before the rename sets. README.md, "Install", gives the same steps by hand, and tests/installscript
 # tests this file.
 set -eu
 
@@ -39,16 +39,16 @@ main() {
     command -v gh >/dev/null 2>&1 ||
         fail "this needs gh, GitHub's command line (https://cli.github.com), signed in with \"gh auth login\" as someone who may read $repo"
 
-    # The file names end in the Rust target, as .github/workflows/release.yml builds them.
+    # The file names end in the Rust build's target triples, which .github/workflows/release.yml keeps.
     case $(uname -s) in
         Darwin) os=apple-darwin ;;
         Linux) os=unknown-linux-musl ;;
-        *) fail "there is no myllra for $(uname -s); build it from a checkout with \"cargo install --path . --locked\"" ;;
+        *) fail "there is no myllra for $(uname -s); build it from a checkout with \"go install ./cmd/myllra\"" ;;
     esac
     case $(uname -m) in
         arm64 | aarch64) arch=aarch64 ;;
         x86_64 | amd64) arch=x86_64 ;;
-        *) fail "there is no myllra for $(uname -m); build it from a checkout with \"cargo install --path . --locked\"" ;;
+        *) fail "there is no myllra for $(uname -m); build it from a checkout with \"go install ./cmd/myllra\"" ;;
     esac
 
     if [ -n "$want_version" ]; then

@@ -917,7 +917,7 @@ as a table.
 - One person may change their agents (create, describe, mint a key, revoke a key on `/api/v1/agents`) at most 10 times a minute, shared by every agent of that person. Listing agents or keys does not count. The portal is a person's own browser session and is not under this limit; it still writes the same audit log.
 - Failed authentication attempts are rate-limited per client IP (`MYLLRA_AUTH_FAIL_LIMIT`, default 60/min; `X-Forwarded-For` only honored when `MYLLRA_TRUST_PROXY=true`).
 - Every HTTP response sets `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, and `Cache-Control: no-store` (except `/healthz`).
-- TLS uses `rustls` with `aws-lc-rs` and prefers post-quantum hybrid key exchange (`X25519MLKEM768`) on outbound clients, Postgres TLS, and optional direct TLS serving (`MYLLRA_TLS_CERT`/`MYLLRA_TLS_KEY`).
+- TLS is Go's `crypto/tls`, set up as the Rust build's rustls was (`internal/tlsx`), and prefers post-quantum hybrid key exchange (`X25519MLKEM768`) on outbound clients, Postgres TLS, and optional direct TLS serving (`MYLLRA_TLS_CERT`/`MYLLRA_TLS_KEY`). Outbound HTTPS trusts Mozilla's root certificates alone, carried in the binary, never the system store.
 - Built-in Google Workspace OAuth 2.1 PKCE broker (`MYLLRA_GOOGLE_CLIENT_ID` / `MYLLRA_GOOGLE_CLIENT_SECRET`) issues `myllra_oa_` access tokens (3600s) and rotating `myllra_or_` refresh tokens (30d, revoking the entire token family on reuse), both SHA-256 hashed in Postgres.
 - External OAuth 2.1 (`MYLLRA_OAUTH_ISSUER`) validates JWTs (`ES256`, `ES384`, `EdDSA`, `RS256`, `RS384`, `PS256`, `PS384`) or RFC 7662 opaque tokens, checks RFC 8707 audience, optionally enforces `MYLLRA_OAUTH_ALLOWED_DOMAINS` + `email_verified`, intersects token scopes with agent scopes, and maps the token `email` claim to a live person's agent (`Myllra-Agent` header when a person owns multiple). Unauthenticated requests return `WWW-Authenticate: Bearer resource_metadata="..."`.
 - A request ends after 35 seconds at most; one cut off answers 503 `unavailable`.
@@ -1217,7 +1217,7 @@ internal/db/         the pool, transactions, advisory locks, the migrator and LI
 internal/testkit/    the test harness: test databases, the server under test, the binary and a
                      fake server for the command line's tests
 migrations/          plain SQL in name order, embedded in the binary
-tests/               the acceptance suite, one package per Rust integration test file
+tests/               the acceptance suite, one package per integration test file of the Rust build
 ```
 
 Fixed signatures in `internal/server`: `Config` with `FromLookup`, `Start(ctx, Config, logger)
@@ -1243,10 +1243,10 @@ direct pool to the test database, an HTTP client bound to a key and a session, a
 make a person, an agent and a key. `testkit.NewDB` gives a migrated database alone, and
 `testkit.EmptyDB` one with nothing in it.
 
-The acceptance suite is `tests/<file>/`: the Go port of each Rust integration test file
-`tests/<file>.rs`, one package per file, run by `go test ./...` like any other. Until the Rust build
-is gone, `tools/oracle` also runs the Rust integration tests themselves against a Go binary
-(`MYLLRA_TEST_BIN`); the Go binary has to pass what they check.
+The acceptance suite is `tests/<file>/`: the Go port of each integration test file of the Rust
+build, one package per file, run by `go test ./...` like any other. The Rust build and its tests
+are at the tag `go-port-rust-oracle`, the last commit that has them; there the Go binary passed
+every one of them (`tools/oracle`).
 
 ## Left out, on purpose
 

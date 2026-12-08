@@ -121,7 +121,8 @@ func TestAPathOrQueryValueOfTheWrongTypeIs400(t *testing.T) {
 
 // Not in errors.rs: a path value is percent-decoded once, as axum's Path decoded it. So
 // /messages/%2531 asks for the id %31, which is no number, and is 400 as in the Rust build (run
-// this test with MYLLRA_TEST_BIN=target/debug/myllra to see it there).
+// this test with MYLLRA_TEST_BIN set to a Rust build of the tag go-port-rust-oracle to see it
+// there).
 func TestAPathValueIsPercentDecodedOnce(t *testing.T) {
 	t.Parallel()
 	srv := testkit.Start(t)

@@ -1,5 +1,0 @@
-# The one pin for the compiler: local runs, CI and the image's build stage all read this file. Move
-# the rust image in Dockerfile to the same version, or its build fetches this one.
-[toolchain]
-channel = "1.95.0"
-components = ["rustfmt", "clippy"]

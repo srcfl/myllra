@@ -1,7 +1,10 @@
 # Myllra in Go: architecture
 
-This document governs the Go port on the branch `go-port`. It replaces the Rust crate (`src/`)
-with one Go module, `github.com/srcfl/myllra`, that builds the same single binary, `myllra`.
+This document governs the Go build of Myllra: one Go module, `github.com/srcfl/myllra`, that
+builds the single binary, `myllra`. It replaced the Rust crate on the branch `go-port`. The Rust
+build, its integration tests and the oracle that ran them against the Go binary are gone from the
+tree; the tag `go-port-rust-oracle` is the last commit that has them, where all 415 of those tests
+passed against the Go binary. The Rust paths named below (`src/…`, `tests/<file>.rs`) are there.
 
 **The binary must be a drop-in replacement.** Everything in "Frozen contract" below must stay as
 it is, byte for byte. Inside that boundary, the port also fixes the structure where the Rust
@@ -29,7 +32,7 @@ migrations                 the SQL files, embedded (migrations.FS); unchanged fr
 
 ── base: no Myllra logic, imported by everything ─────────────────────────────────────────
 internal/version           Version, embedded from internal/version/VERSION, the one place the
-                           version is written (a test checks it against Cargo.toml)
+                           version is written
 internal/jsonx             serde-compatible JSON writer/reader, Value (serde_json::Value), and
                            form_urlencoded both ways (ParseForm, EncodeForm) for forms and queries
 internal/api               src/api.rs: every wire type, header, prefix, code, limit
@@ -238,10 +241,9 @@ one of these must implement `String`/`LogValue` to hide it.
 - A check of something that happens after an answer (a cursor the stream moves after it sends, a
   lease the webhook worker lets go after it moves the cursor) waits for it with a deadline rather
   than reading it once.
-- The Go ports in `tests/` are the acceptance suite. Until the Rust build is gone, `tools/oracle`
-  also runs the Rust integration tests (`tests/*.rs`) against a Go binary: `go build -o
-  bin/myllra ./cmd/myllra`, `tools/oracle/build.sh`, then
-  `MYLLRA_TEST_BIN=$PWD/bin/myllra tools/oracle/run.sh`. All 415 pass.
+- The Go ports in `tests/` are the acceptance suite. To run the Rust integration tests
+  (`tests/*.rs`) against a Go binary again, check out the tag `go-port-rust-oracle` and use its
+  `tools/oracle` (`build.sh`, then `MYLLRA_TEST_BIN=<binary> run.sh`); all 415 passed there.
 - A Rust integration test file `tests/<file>.rs` is ported into a test-only package of its own,
   `tests/<file>/<file>_test.go` (its package name without the underscores), as cargo built each
   file as a crate of its own: its helpers and its `TestMain` stay its own, and `go test` runs the
@@ -250,15 +252,23 @@ one of these must implement `String`/`LogValue` to hide it.
   for requests under way at once. With no non-test file, such a package is outside the archtest.
 - `MYLLRA_TEST_BIN=<a myllra binary>` turns the tables: the Go tests that use `testkit` then run
   that binary as `myllra serve` (a child process set up through the environment) and as the
-  command line. With `MYLLRA_TEST_BIN=target/debug/myllra`, a ported test is checked against the
-  Rust build it was ported from.
+  command line. With a Rust build of the tag `go-port-rust-oracle`, a ported test is checked
+  against the Rust build it was ported from; `go test ./tests/...` passed that way too.
+- Golden files from the Rust build (`testdata/rust_*`, `serde_golden.json`, `clap.golden`, the
+  route list) stay as they are: they are the contract as the Rust build answered it. The
+  generators that wrote them needed the Rust source and are at the tag. A golden file changes only
+  with a deliberate change of the contract, and the commit says so.
 
 **Style.** Use `gofmt`, keep doc comments on everything exported, and write comments in the plain
 style of the Rust source. Dependencies: the standard library, `github.com/jackc/pgx/v5`, and
 `github.com/BurntSushi/toml` (for the config files of client, bridge and keeper). Anything else
 needs a line in this document first.
 
-## Stub convention
+## How the port was done
+
+The two sections below are the history of the port, kept for whoever reads its commits.
+
+### Stub convention
 
 The skeleton compiles because every function or type that one unit provides and another unit
 calls already exists. Each one sits in the package it will finally live in, in a file named
@@ -281,7 +291,7 @@ The port is done: no stub file is left, and the tests' ways of skipping while a 
 (helpers that turned a `not ported` panic into a skip, and probes that called another unit
 first) went with them. A test that reaches a missing piece now fails.
 
-## Units
+### Units
 
 | id | Rust files | Go files written (stub files removed) |
 |----|-----------|--------------------------------------|
@@ -315,7 +325,8 @@ another works against that unit's stubs and does not wait for it.
 
 ## Frozen contract checklist
 
-Each unit checks the items that apply to it before it reports done.
+Each change checks the items that apply to it. The contract is what the Rust build did; a change
+to it is a change of SPEC.md first.
 
 - [ ] **HTTP bytes.** Status codes, header names and values, JSON bodies byte for byte (field
       order, `[]` for empty lists, `null` for missing values, serde escaping, ryu floats, AutoSi

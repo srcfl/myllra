@@ -4,8 +4,6 @@ import (
 	"bufio"
 	"crypto/sha256"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -429,37 +427,5 @@ func TestCharClassesAreRusts(t *testing.T) {
 	}
 	if got := fmt.Sprintf("%x", h.Sum(nil)); got != rustCharsDigest {
 		t.Fatalf("the character classes differ from Rust 1.95's (Go's unicode tables are %s): %s", unicode.Version, got)
-	}
-}
-
-// rustSource reads src/server/ops/<name>.rs, and skips t once the Rust build is gone from the
-// repository.
-func rustSource(t *testing.T, name string) string {
-	t.Helper()
-	src, err := os.ReadFile(filepath.Join("..", "..", "src", "server", "ops", name+".rs"))
-	if os.IsNotExist(err) {
-		t.Skip("the Rust build is gone; the SQL stands on its own now")
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(src)
-}
-
-// The SQL of routing is the Rust build's, byte for byte, where Go puts it together from parts.
-func TestRoutingSQLIsTheRustBuilds(t *testing.T) {
-	src := rustSource(t, "routing")
-	for name, sql := range map[string]string{
-		"persons":           routePersonsSQL,
-		"agents":            routeAgentsSQL,
-		"skills":            routeSkillsSQL,
-		"record":            routeRecordSQL,
-		"feedback, issues":  feedbackIssuesSQL,
-		"feedback, all":     feedbackAllSQL,
-		"feedback, outcome": feedbackOutcomeSQL,
-	} {
-		if !strings.Contains(src, `"`+sql+`"`) {
-			t.Errorf("%s is not the Rust build's SQL:\n%s", name, sql)
-		}
 	}
 }

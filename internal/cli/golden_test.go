@@ -20,9 +20,9 @@ import (
 
 // The help, version and usage errors of the command line are checked byte for byte against what
 // the Rust build printed, recorded in testdata/clap.golden. To record them again from a Rust
-// build of the same version:
+// build (cargo build --locked at the tag go-port-rust-oracle, the last commit with one):
 //
-//	MYLLRA_RUST_BIN=$PWD/target/debug/myllra go test ./internal/cli -run TestRecordClapGolden
+//	MYLLRA_RUST_BIN=/path/to/target/debug/myllra go test ./internal/cli -run TestRecordClapGolden
 //
 // Only command lines that end in help, a version or a usage error are recorded: the recorder
 // refuses one that this parser would run, and runs the Rust binary with an empty environment

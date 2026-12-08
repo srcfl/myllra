@@ -100,8 +100,8 @@ func TestRandomLabelIsURLSafeBase64(t *testing.T) {
 	}
 }
 
-// The hashes the Rust build keeps are the Go build's (testdata/rust_golden.jsonl, written by
-// internal/rules/testdata/leaves-oracle).
+// The hashes the Rust build keeps are the Go build's (testdata/rust_golden.jsonl, written by the
+// leaves oracle; see internal/testkit/golden).
 func TestRustGolden(t *testing.T) {
 	for _, c := range golden.Read(t) {
 		switch c.Fn {
