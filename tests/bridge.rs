@@ -943,7 +943,7 @@ async fn bridge_worktree_workers_run_in_a_fresh_worktree_and_keep_only_dirty_one
              *) echo x > build.log ;;\n\
              esac\n",
             out = out.display(),
-            bin = env!("CARGO_BIN_EXE_myllra"),
+            bin = cli_support::myllra_bin().display(),
         ),
     );
 
@@ -1059,7 +1059,7 @@ async fn bridge_leaves_an_answered_ask_for_a_person_to_them() {
         &answers,
         &format!(
             "#!/bin/sh\n/bin/cat > /dev/null\n\"{bin}\" done \"$MYLLRA_MESSAGE_ID\" \"the backup is fine\" > /dev/null\n",
-            bin = env!("CARGO_BIN_EXE_myllra"),
+            bin = cli_support::myllra_bin().display(),
         ),
     );
     let cfg_path = home.path().join("bridge.toml");

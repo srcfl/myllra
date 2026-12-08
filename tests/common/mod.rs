@@ -15,8 +15,16 @@
 //!
 //! Rules this harness keeps: it refuses a `TEST_DATABASE_URL` whose database name does not end in
 //! `_test`, it never writes to that database, and it drops only databases it made itself.
+//!
+//! When `MYLLRA_TEST_BIN` names a `myllra` binary, the server is that binary, run as
+//! `myllra serve` in a process of its own (`external.rs`), rather than this crate's server in the
+//! test's process. The tests do not change: they reach it at the same `url` either way.
 
 #![allow(dead_code)] // Each test file uses a different part of the harness.
+
+#[allow(clippy::duplicate_mod)] // `cli_support` loads it too.
+pub mod binary;
+mod external;
 
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -69,7 +77,7 @@ pub struct TestServer {
     /// What the server was started with, and after the first start its real address, so
     /// `restart` comes back on the same port.
     config: Config,
-    running: Option<Running>,
+    running: Option<Server>,
     // Dropped last, after the pool above has closed its handles.
     _db: TestDatabase,
     _slot: SemaphorePermit<'static>,
@@ -114,17 +122,14 @@ impl TestServer {
             ..Config::default()
         };
         customize(&mut config);
-        let running = server::start(config.clone())
-            .await
-            .expect("the server starts");
-        config.bind = running.addr;
+        let running = Server::start(&mut config, &db.name, "the server starts").await;
         let pool = PgPoolOptions::new()
             .max_connections(4)
             .connect(&db.url)
             .await
             .expect("a pool to the test database");
         Self {
-            url: format!("http://{}", running.addr),
+            url: format!("http://{}", config.bind),
             admin_token,
             http: HTTP.clone(),
             pool,
@@ -147,9 +152,12 @@ impl TestServer {
     /// a deploy does. Clients that knew the old server reach the new one at the same `url`.
     pub async fn restart(&mut self) {
         self.shutdown().await;
-        let running = server::start(self.config.clone())
-            .await
-            .expect("the server starts again on the same address");
+        let running = Server::start(
+            &mut self.config,
+            &self.db_name,
+            "the server starts again on the same address",
+        )
+        .await;
         self.running = Some(running);
     }
 
@@ -309,6 +317,39 @@ impl TestServer {
             .fetch_one(&self.pool)
             .await
             .expect("read the newest id")
+    }
+}
+
+/// The server under test: this crate's, in the test's process, or the binary that
+/// `MYLLRA_TEST_BIN` names, in a process of its own.
+enum Server {
+    InProcess(Running),
+    External(external::Process),
+}
+
+impl Server {
+    /// Starts a server with `config`, and writes the address it really listens on back into
+    /// `config.bind`. `expect` is what the test says when the server does not start.
+    async fn start(config: &mut Config, db_name: &str, expect: &str) -> Server {
+        match binary::external() {
+            None => {
+                let running = server::start(config.clone()).await.expect(expect);
+                config.bind = running.addr;
+                Server::InProcess(running)
+            }
+            Some(bin) => {
+                let log = external::log_path(db_name);
+                Server::External(external::Process::start(&bin, config, log).await)
+            }
+        }
+    }
+
+    /// Stops the server the way SIGTERM does, and waits until it has.
+    async fn shutdown(self) {
+        match self {
+            Server::InProcess(running) => running.shutdown().await,
+            Server::External(process) => process.shutdown().await,
+        }
     }
 }
 

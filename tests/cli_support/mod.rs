@@ -2,8 +2,15 @@
 //! answers what a test queued, and a way to run the real `myllra` binary with a clean environment.
 //!
 //! The fake follows SPEC.md and `myllra::api`; it knows nothing of the real server.
+//!
+//! The binary is the one Cargo built, or the one `MYLLRA_TEST_BIN` names ([`myllra_bin`]).
 
 #![allow(dead_code)]
+
+// The same file as `common::binary`; a test that uses both helpers loads it twice, which is fine.
+#[allow(clippy::duplicate_mod)]
+#[path = "../common/binary.rs"]
+mod binary;
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
@@ -28,6 +35,11 @@ use myllra::api::{Author, Claim, ClaimState, ErrorBody, ErrorDetail, Message, Wa
 pub const KEY: &str = "myllra_sk_test-key-for-the-cli";
 pub const SESSION: &str = "test-host/cli";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The `myllra` binary the tests run: the one `MYLLRA_TEST_BIN` names, else Cargo's own build.
+pub fn myllra_bin() -> PathBuf {
+    binary::myllra()
+}
 
 /// How long a gated reply waits for the test to open its gate before it gives up.
 const GATE_LIMIT: Duration = Duration::from_secs(30);
@@ -383,7 +395,7 @@ pub struct Myllra {
 
 impl Myllra {
     pub fn bare(home: &TempDir) -> Myllra {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_myllra"));
+        let mut command = Command::new(myllra_bin());
         command
             .env_clear()
             .env("HOME", home.path())

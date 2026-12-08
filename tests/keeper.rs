@@ -56,7 +56,7 @@ fn good_worker(home: &TempDir) -> String {
              printf '%s\\n' \"$MYLLRA_SESSION\" > \"{dir}/session-$MYLLRA_MESSAGE_ID.txt\"\n\
              \"{bin}\" done \"$MYLLRA_MESSAGE_ID\" \"fixed by the test worker\" > /dev/null\n",
             dir = home.path().display(),
-            bin = env!("CARGO_BIN_EXE_myllra"),
+            bin = cli_support::myllra_bin().display(),
         ),
     );
     path.display().to_string()
@@ -757,7 +757,7 @@ fn token_worker(home: &TempDir) -> String {
              printf '%s' \"${{KEEPER_TEST_TOKEN:-none}}\" > \"{dir}/token-$MYLLRA_MESSAGE_ID.txt\"\n\
              \"{bin}\" done \"$MYLLRA_MESSAGE_ID\" \"done with the token\" > /dev/null\n",
             dir = home.path().display(),
-            bin = env!("CARGO_BIN_EXE_myllra"),
+            bin = cli_support::myllra_bin().display(),
         ),
     );
     path.display().to_string()
