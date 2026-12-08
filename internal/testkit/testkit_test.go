@@ -279,3 +279,31 @@ func TestAClientSendsNoUserAgentUnlessTheTestDoes(t *testing.T) {
 		t.Errorf("the test's User-Agent arrived as %q", got)
 	}
 }
+
+// Try sends from other goroutines and gives back what went wrong instead of failing the test.
+func TestTrySendsFromAnyGoroutine(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTeapot)
+	}))
+	client := (&testkit.Server{URL: target.URL}).Anon()
+	reqs := []*http.Request{client.Request(t, http.MethodGet, "/a", nil), client.Request(t, http.MethodGet, "/b", nil)}
+	answers := make(chan int, len(reqs))
+	for _, req := range reqs {
+		go func() {
+			resp, err := client.Try(req)
+			if err != nil {
+				t.Error(err)
+			}
+			answers <- resp.Status
+		}()
+	}
+	for range reqs {
+		if got := <-answers; got != http.StatusTeapot {
+			t.Errorf("status %d", got)
+		}
+	}
+	target.Close()
+	if _, err := client.Try(client.Request(t, http.MethodGet, "/gone", nil)); err == nil {
+		t.Error("Try to a closed server gave no error")
+	}
+}

@@ -3,6 +3,7 @@ package testkit
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -107,16 +108,28 @@ func (a *API) Request(t testing.TB, method, path string, body []byte) *http.Requ
 // Do sends req and reads the whole answer.
 func (a *API) Do(t testing.TB, req *http.Request) Resp {
 	t.Helper()
+	resp, err := a.Try(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp
+}
+
+// Try is Do for a goroutine other than the test's own, where t.Fatal may not be called: it
+// fails no test, and gives back what went wrong instead. Make the requests with Request on the
+// test's goroutine, send them with Try from as many goroutines as the test needs at the same
+// moment (tokio::spawn in the Rust tests), and check the answers back on the test's goroutine.
+func (a *API) Try(req *http.Request) (Resp, error) {
 	res, err := a.http.Do(req)
 	if err != nil {
-		t.Fatalf("the request reaches the server: %v", err)
+		return Resp{}, fmt.Errorf("the request reaches the server: %w", err)
 	}
 	defer res.Body.Close()
 	data, err := io.ReadAll(res.Body)
 	if err != nil {
-		t.Fatalf("a response body: %v", err)
+		return Resp{}, fmt.Errorf("a response body: %w", err)
 	}
-	return Resp{Status: res.StatusCode, Header: res.Header, Body: data}
+	return Resp{Status: res.StatusCode, Header: res.Header, Body: data}, nil
 }
 
 // Send sends a request and reads the whole answer. A body that is not nil goes as JSON.

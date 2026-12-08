@@ -45,7 +45,26 @@
 // jsonx.Value, for fields the types do not have and for what must be missing or null.
 //
 // Every method takes the test, and fails it on a broken request; call them from the test's own
-// goroutine, as t.Fatal requires, and collect results from other goroutines over a channel.
+// goroutine, as t.Fatal requires. To send requests at the same moment, as the Rust tests did with
+// tokio::spawn, make each with Request on the test's goroutine, send it with Try from a goroutine
+// of its own, which fails no test but gives back what went wrong, and check the answers back on
+// the test's goroutine:
+//
+//	answers := make(chan error, len(reqs))
+//	for _, req := range reqs {
+//		go func() {
+//			resp, err := a.Try(req)
+//			if err == nil && resp.Status != 200 {
+//				err = fmt.Errorf("expected 200, got %s", resp)
+//			}
+//			answers <- err
+//		}()
+//	}
+//	for range reqs {
+//		if err := <-answers; err != nil {
+//			t.Error(err)
+//		}
+//	}
 //
 // # The myllra binary
 //
@@ -107,6 +126,7 @@
 //	resp.body["a"]["b"]                  resp.Value(t).Get("a").Get("b")
 //	resp.header("x") / resp.code()       resp.Header.Get("x") / resp.Code(t)
 //	eventually(d, || async { .. })       testkit.Eventually(d, func() bool { .. })
+//	tokio::spawn(async { api.patch.. })  req := a.Request(t, ...); go func() { a.Try(req) }()
 //	reqwest client, redirect none        a.NoRedirects()
 //	TempDir::new()                       testkit.Home(t)
 //	Myllra::bare(&home) / new(&f, &home) testkit.Myllra(t, home) / testkit.Myllra(t, home).Against(f)
