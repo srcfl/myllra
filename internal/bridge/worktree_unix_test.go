@@ -109,7 +109,9 @@ func gitIn(t *testing.T, dir string, args ...string) {
 }
 
 // testRepo is a repository with one commit, a README and a .gitignore of *.log, in a scratch
-// folder. Git reads no global or system config while the test runs.
+// folder. Git reads no global or system config while the test runs, and looks for a repository
+// no higher than the scratch folder: one that holds the temporary folder (GOTMPDIR inside a
+// checkout) would otherwise take the place of "not a repository" and gain worktrees.
 func testRepo(t *testing.T) (scratch, repo string) {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
@@ -118,6 +120,7 @@ func testRepo(t *testing.T) (scratch, repo string) {
 	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	scratch = t.TempDir()
+	t.Setenv("GIT_CEILING_DIRECTORIES", scratch)
 	repo = filepath.Join(scratch, "repo")
 	if err := os.MkdirAll(repo, 0o755); err != nil {
 		t.Fatal(err)
