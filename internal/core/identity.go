@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/srcfl/myllra/internal/apierr"
 )
@@ -122,8 +123,10 @@ func (a Actor) Kind() string { return a.kind }
 // ID is the actor's stable id: a handle, or admin-token.
 func (a Actor) ID() *string { return a.id }
 
-// rustDebugString formats s as Rust's {:?} does for a str: quoted, with \" \\ \n \r \t and
-// \u{..} escapes for other control characters.
+// rustDebugString formats s as Rust's {:?} does for a str: quoted, with \" \\ \n \r \t \0
+// escaped, and \u{..} for any other character that is not printable (control, format, private
+// use, unassigned, and separators other than the ASCII space) or that extends a grapheme (a
+// combining mark).
 func rustDebugString(s string) string {
 	var b strings.Builder
 	b.WriteByte('"')
@@ -142,7 +145,7 @@ func rustDebugString(s string) string {
 		case 0:
 			b.WriteString(`\0`)
 		default:
-			if r < 0x20 || r == 0x7f {
+			if !unicode.IsPrint(r) || unicode.In(r, unicode.Mn, unicode.Me, unicode.Other_Grapheme_Extend) {
 				fmt.Fprintf(&b, `\u{%x}`, r)
 			} else {
 				b.WriteRune(r)
