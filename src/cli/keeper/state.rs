@@ -59,6 +59,9 @@ pub struct HealthState {
     /// Set once `fails` reached `down_after`: the server is down since then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub down_since: Option<DateTime<Utc>>,
+    /// The first healthy response after an outage, while its recovery report is pending.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovered_at: Option<DateTime<Utc>>,
     /// What the last failed look saw, such as `HTTP 503`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub reason: String,
@@ -72,6 +75,16 @@ pub struct HealthState {
     /// Seconds down since the last digest.
     #[serde(default)]
     pub down_secs: i64,
+}
+
+impl HealthState {
+    pub fn outage_seconds(&self, now: DateTime<Utc>) -> i64 {
+        self.down_since.map_or(0, |since| {
+            (self.recovered_at.unwrap_or(now) - since)
+                .num_seconds()
+                .max(0)
+        })
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

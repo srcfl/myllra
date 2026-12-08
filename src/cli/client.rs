@@ -6,7 +6,7 @@
 
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 
 use reqwest::header::{AUTHORIZATION, HeaderValue, USER_AGENT};
@@ -21,13 +21,14 @@ use crate::api::{
     CreateAgentRequest, CreateChannelRequest, CreateHookRequest, CreateKeyRequest,
     CreateOwnedAgentRequest, CreatePersonRequest, CreateWebhookRequest, CreatedOwnedAgentResponse,
     DoneRequest, DoneResponse, ErrorBody, ErrorDetail, GateQueueQuery, GateQueueResponse,
-    HookResponse, HooksResponse, KeyResponse, KeysResponse, LeaseResponse, LeasesQuery,
-    LeasesResponse, Me, MergePersonRequest, MergePersonResponse, MessageResponse, MessagesResponse,
-    OpenQuery, PersonAgents, PersonResponse, PostRequest, PostResponse, ReadQuery, RouteQuery,
-    RouteResponse, RoutingFeedbackQuery, RoutingFeedbackResponse, SERVER_VERSION_HEADER,
-    SESSION_HEADER, SetDefaultAgentRequest, SetSkillRequest, SkillsResponse, TakeLeaseRequest,
-    UpdateAgentProfileRequest, UpdateChannelRequest, WaitQuery, WaitResponse, WebhookResponse,
-    WebhooksResponse, Who, WhoQuery, Why,
+    GoogleLinkRequest, HookResponse, HooksResponse, KeyResponse, KeysResponse, LEASE_TOKEN_HEADER,
+    LeaseResponse, LeasesQuery, LeasesResponse, Me, MergePersonRequest, MergePersonResponse,
+    MessageResponse, MessagesResponse, OpenQuery, PersonAgents, PersonResponse, PostRequest,
+    PostResponse, ReadQuery, RenewLeaseRequest, RouteQuery, RouteResponse, RoutingFeedbackQuery,
+    RoutingFeedbackResponse, SERVER_VERSION_HEADER, SESSION_HEADER, SetDefaultAgentRequest,
+    SetSkillRequest, SkillsResponse, TakeLeaseRequest, UpdateAgentProfileRequest,
+    UpdateChannelRequest, WaitQuery, WaitResponse, WebhookResponse, WebhooksResponse, Who,
+    WhoQuery, Why,
 };
 use crate::cli::config::RefreshSource;
 use crate::cli::render;
@@ -719,6 +720,14 @@ impl Client {
             .await
     }
 
+    pub async fn release_in_session(&self, id: i64) -> Result<(), Error> {
+        self.call_empty(self.request(
+            Method::POST,
+            &["messages", &id.to_string(), "release", "session"],
+        )?)
+        .await
+    }
+
     /// `GET /api/v1/open`
     pub async fn open(&self, query: &OpenQuery) -> Result<Reply<MessagesResponse>, Error> {
         self.call(self.request(Method::GET, &["open"])?.query(query))
@@ -752,6 +761,70 @@ impl Client {
     pub async fn release_lease(&self, id: i64) -> Result<(), Error> {
         self.call_empty(self.request(Method::DELETE, &["leases", &id.to_string()])?)
             .await
+    }
+
+    fn guarded_lease_request(
+        &self,
+        method: Method,
+        path: &[&str],
+        token: &str,
+    ) -> Result<RequestBuilder, Error> {
+        static HTTP: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+        let http = HTTP
+            .get_or_init(|| {
+                reqwest::Client::builder()
+                    .connect_timeout(CONNECT_TIMEOUT)
+                    .timeout(REQUEST_TIMEOUT)
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+                    .map_err(|err| err.to_string())
+            })
+            .as_ref()
+            .map_err(|err| Error::Setup(format!("could not set up guarded lease HTTP: {err}")))?;
+        let mut token = HeaderValue::from_str(token)
+            .map_err(|_| Error::Setup("invalid guarded lease proof".into()))?;
+        token.set_sensitive(true);
+        Ok(self
+            .identify(http.request(method, self.url(path)?))
+            .header(LEASE_TOKEN_HEADER, token))
+    }
+
+    pub async fn take_guarded_lease(
+        &self,
+        request: &TakeLeaseRequest,
+        token: &str,
+    ) -> Result<Reply<LeaseResponse>, Error> {
+        self.call(
+            self.guarded_lease_request(Method::POST, &["leases", "guarded"], token)?
+                .json(request),
+        )
+        .await
+    }
+
+    pub async fn renew_guarded_lease(
+        &self,
+        id: i64,
+        request: &RenewLeaseRequest,
+        token: &str,
+    ) -> Result<Reply<LeaseResponse>, Error> {
+        self.call(
+            self.guarded_lease_request(
+                Method::PATCH,
+                &["leases", "guarded", &id.to_string()],
+                token,
+            )?
+            .json(request),
+        )
+        .await
+    }
+
+    pub async fn release_guarded_lease(&self, id: i64, token: &str) -> Result<(), Error> {
+        self.call_empty(self.guarded_lease_request(
+            Method::DELETE,
+            &["leases", "guarded", &id.to_string()],
+            token,
+        )?)
+        .await
     }
 
     /// `POST /api/v1/channels/{channel}/hooks`
@@ -832,6 +905,19 @@ impl Client {
             .await
     }
 
+    /// `POST /api/v1/admin/persons/{handle}/google-link`
+    pub async fn admin_google_link_person(
+        &self,
+        person: &str,
+        request: &GoogleLinkRequest,
+    ) -> Result<(), Error> {
+        self.call_empty(
+            self.request(Method::POST, &["admin", "persons", person, "google-link"])?
+                .json(request),
+        )
+        .await
+    }
+
     /// `POST /api/v1/admin/agents`
     pub async fn admin_create_agent(
         &self,
@@ -858,6 +944,16 @@ impl Client {
         request: &CreateKeyRequest,
     ) -> Result<Reply<KeyResponse>, Error> {
         self.post_json(&["admin", "agents", handle, "keys"], request)
+            .await
+    }
+
+    /// `POST /api/v1/admin/agents/{handle}/gate-approval-keys`
+    pub async fn admin_create_gate_approval_key(
+        &self,
+        handle: &str,
+        request: &CreateKeyRequest,
+    ) -> Result<Reply<KeyResponse>, Error> {
+        self.post_json(&["admin", "agents", handle, "gate-approval-keys"], request)
             .await
     }
 

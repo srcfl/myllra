@@ -1590,6 +1590,19 @@ pub async fn call(state: &AppState, caller: &Caller, call: Call) -> Value {
 }
 
 async fn run(state: &AppState, caller: &Caller, call: Call) -> ApiResult<Value> {
+    if caller.gate_approval
+        && !matches!(
+            &call,
+            Call::GateList { .. }
+                | Call::GateRelease { .. }
+                | Call::GateMask { .. }
+                | Call::GateStop { .. }
+        )
+    {
+        return Err(ApiError::forbidden(
+            "A gate approval key can only use the gate tool.",
+        ));
+    }
     Ok(match call {
         Call::Who { query } => {
             let (me, who, listed) = tokio::try_join!(

@@ -36,6 +36,10 @@ main() {
     skip_attestation=${MYLLRA_SKIP_ATTESTATION:-${MYLLER_SKIP_ATTESTATION:-0}}
     require_attestation=${MYLLRA_REQUIRE_ATTESTATION:-${MYLLER_REQUIRE_ATTESTATION:-0}}
 
+    if [ "$require_attestation" = "1" ] && [ "$skip_attestation" = "1" ]; then
+        fail "choose either MYLLRA_REQUIRE_ATTESTATION=1 or MYLLRA_SKIP_ATTESTATION=1"
+    fi
+
     command -v gh >/dev/null 2>&1 ||
         fail "this needs gh, GitHub's command line (https://cli.github.com), signed in with \"gh auth login\" as someone who may read $repo"
 
@@ -65,7 +69,8 @@ main() {
     file=myllra-$version-$arch-$os
 
     tmp=$(mktemp -d)
-    trap 'rm -rf "$tmp"' EXIT
+    stage=
+    trap 'rm -rf "$tmp" ${stage:+"$stage"}' EXIT
 
     gh release download "$tag" --repo "$repo" --dir "$tmp" --pattern SHA256SUMS ||
         fail "could not fetch SHA256SUMS from the release $tag of $repo"
@@ -111,6 +116,8 @@ main() {
                     fail "build provenance attestation failed for $file ($attest_err; set MYLLRA_SKIP_ATTESTATION=1 to override); nothing was installed"
                 fi
             fi
+        elif [ "$require_attestation" = "1" ]; then
+            fail "gh does not support 'attestation verify'; update gh to verify build provenance"
         else
             echo "warning: gh does not support 'attestation verify'; skipping build provenance check" >&2
         fi
@@ -123,19 +130,23 @@ main() {
         fi
     fi
 
-    # Under a new name first, then moved into place: a myllra that is running keeps the old file.
+    # Check the staged binary before it replaces the previous install. Stage on the same
+    # filesystem so the rename is atomic, in a directory unique to this installer.
     mkdir -p "$dir"
-    cp "$tmp/$file" "$dir/myllra.new"
-    chmod 0755 "$dir/myllra.new"
-    mv -f "$dir/myllra.new" "$dir/myllra"
+    stage=$(mktemp -d "$dir/.myllra-install.XXXXXX")
+    cp "$tmp/$file" "$stage/myllra"
+    chmod 0755 "$stage/myllra"
+    said=$("$stage/myllra" --version </dev/null) ||
+        fail "$file does not run on this machine; nothing was installed"
+    case "$said" in
+        "myllra $version" | "myller $version") ;;
+        *) fail "$file does not report version $version; nothing was installed" ;;
+    esac
 
-    said=$("$dir/myllra" --version </dev/null) ||
-        fail "$dir/myllra is in place but does not run on this machine"
-
-    # The old name points at the new file, so hooks, bridge services and skills that still run
-    # myller keep working. A link made beside it first, then moved, replaces an old myller whole.
-    ln -sf myllra "$dir/myller.new"
-    mv -f "$dir/myller.new" "$dir/myller"
+    # Keep the old command name as a link for hooks, services and scripts.
+    ln -s myllra "$stage/myller"
+    mv -f "$stage/myllra" "$dir/myllra"
+    mv -f "$stage/myller" "$dir/myller"
 
     echo "Installed $said at $dir/myllra, from the release $tag."
 

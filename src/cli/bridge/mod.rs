@@ -100,6 +100,8 @@ struct ListenerReport {
 #[derive(Debug, Serialize)]
 struct ThreadReport {
     route: String,
+    listener: String,
+    channel: String,
     thread_key: String,
     session_id: String,
     status: state::ThreadStatus,
@@ -198,6 +200,8 @@ fn status(global: &Global, env: Env<'_>, config: Option<PathBuf>) -> Result<Outc
         .values()
         .map(|t| ThreadReport {
             route: t.route.clone(),
+            listener: t.listener.clone(),
+            channel: t.channel.clone(),
             thread_key: t.thread_key.clone(),
             session_id: t.session_id.clone(),
             status: t.status,
@@ -246,8 +250,8 @@ fn status(global: &Global, env: Env<'_>, config: Option<PathBuf>) -> Result<Outc
     out.push_str(&format!("threads ({}):\n", threads.len()));
     for t in &threads {
         out.push_str(&format!(
-            "  {} [{}] — session: {}, status: {:?}, dispatches: {}\n",
-            t.route, t.thread_key, t.session_id, t.status, t.dispatches
+            "  {} [{} in #{} for {}] — session: {}, status: {:?}, dispatches: {}\n",
+            t.route, t.thread_key, t.channel, t.listener, t.session_id, t.status, t.dispatches
         ));
     }
     emit(&out)?;

@@ -4,14 +4,18 @@ use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use axum::http::{HeaderMap, StatusCode, header::AUTHORIZATION};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use sqlx::PgPool;
 
-use crate::api::{AckRequest, AckResponse, Message, WaitQuery, WaitResponse, Why};
+use crate::api::{
+    AGENT_HEADER, AckRequest, AckResponse, LEGACY_AGENT_HEADER, Message, WaitQuery, WaitResponse,
+    Why,
+};
 
-use super::super::auth::Caller;
+use super::super::auth::{self, Caller};
 use super::super::error::{ApiError, ApiResult};
 use super::super::rules;
 use super::super::state::{AppState, stopped};
@@ -21,6 +25,8 @@ use super::render;
 pub const RECHECK_EVERY: Duration = Duration::from_secs(30);
 /// Messages a stream takes from the database at a time.
 const STREAM_BATCH: u32 = 100;
+/// Maximum time between credential checks even when the stream is idle.
+const STREAM_AUTH_EVERY: Duration = Duration::from_secs(30);
 /// A stream stamps its session as seen at most this often.
 const STREAM_SEEN_EVERY: Duration = Duration::from_secs(60);
 
@@ -300,24 +306,55 @@ pub async fn open_stream(
 pub async fn run_stream(
     state: AppState,
     caller: Caller,
+    mut headers: HeaderMap,
     start: i64,
     ack: bool,
     out: mpsc::Sender<Message>,
 ) {
-    if let Err(err) = stream_loop(&state, &caller, start, ack, &out).await {
-        tracing::warn!(error = %err.message, "a stream stopped");
+    let mut credentials = HeaderMap::new();
+    for name in [AUTHORIZATION.as_str(), AGENT_HEADER, LEGACY_AGENT_HEADER] {
+        if let Some(value) = headers.remove(name) {
+            credentials.insert(name, value);
+        }
+    }
+    drop(headers);
+    let mut shutdown = state.shutdown.subscribe();
+    tokio::select! {
+        result = stream_loop(&state, &caller, &credentials, start, ack, &out) => {
+            if let Err(err) = result {
+                tracing::warn!(error = %err.message, "a stream stopped");
+            }
+        }
+        () = stopped(&mut shutdown) => {}
+    }
+}
+
+async fn stream_authorized(
+    state: &AppState,
+    caller: &Caller,
+    credentials: &HeaderMap,
+) -> ApiResult<bool> {
+    match auth::identify(state, credentials, &caller.session).await {
+        Ok(current) => Ok(current.agent_id == caller.agent_id
+            && current.owner_id == caller.owner_id
+            && current.require_scope("read").is_ok()),
+        Err(err) if matches!(err.status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) => {
+            Ok(false)
+        }
+        Err(err) => Err(err),
     }
 }
 
 async fn stream_loop(
     state: &AppState,
     caller: &Caller,
+    credentials: &HeaderMap,
     start: i64,
     ack: bool,
     out: &mpsc::Sender<Message>,
 ) -> ApiResult<()> {
     let reader = Reader::of(caller);
-    let mut shutdown = state.shutdown.subscribe();
+    let mut next_auth = Instant::now() + STREAM_AUTH_EVERY;
     let mut from = start;
     let mut sent = start;
     let mut stamped = Instant::now();
@@ -340,17 +377,29 @@ async fn stream_loop(
         // A client may ack past what this stream sent, from elsewhere; go on from there.
         from = from.max(cursor);
         let found = look(&state.db, &reader, from, STREAM_BATCH).await?;
-        if let Some(last) = found.messages.last().map(|m| m.id) {
+        let last = found.messages.last().map(|m| m.id);
+        if last.is_some() || Instant::now() >= next_auth {
+            if !stream_authorized(state, caller, credentials).await? {
+                return Ok(());
+            }
+            next_auth = Instant::now() + STREAM_AUTH_EVERY;
+        }
+        if let Some(last) = last {
             for message in found.messages {
-                if out.send(message).await.is_err() {
+                if ack && message.id == last {
+                    let Ok(slot) = out.reserve().await else {
+                        return Ok(());
+                    };
+                    // Commit the batch cursor before the client can see its last event and
+                    // reconnect. Waiting for the slot first keeps the ack behind backpressure.
+                    move_cursor(state, caller, last).await?;
+                    slot.send(message);
+                } else if out.send(message).await.is_err() {
                     return Ok(());
                 }
             }
             from = last;
             sent = last;
-            if ack {
-                move_cursor(state, caller, last).await?;
-            }
             continue;
         }
         if found.top > from {
@@ -358,9 +407,6 @@ async fn stream_loop(
             if ack || cursor >= sent {
                 move_cursor(state, caller, found.top).await?;
             }
-        }
-        if *shutdown.borrow() {
-            return Ok(());
         }
         loop {
             tokio::select! {
@@ -374,8 +420,8 @@ async fn stream_loop(
                     break;
                 }
                 () = tokio::time::sleep(RECHECK_EVERY) => break,
+                () = tokio::time::sleep_until(next_auth) => break,
                 () = out.closed() => return Ok(()),
-                () = stopped(&mut shutdown) => return Ok(()),
             }
         }
     }

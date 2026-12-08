@@ -17,6 +17,8 @@ use crate::cli::{Fail, Global, Outcome, Result, WaitArgs, emit, note, render};
 
 const FIRST_PAUSE: Duration = Duration::from_secs(1);
 const LAST_PAUSE: Duration = Duration::from_secs(30);
+/// An event includes JSON escapes and metadata, so its limit is larger than a message's text.
+const MAX_SSE_EVENT_BYTES: usize = 1024 * 1024;
 
 pub(crate) async fn run(global: &Global, env: Env<'_>, args: &WaitArgs) -> Result<Outcome> {
     let client = agent_client(global, env)?;
@@ -89,8 +91,8 @@ pub(crate) async fn listen(global: &Global, env: Env<'_>) -> Result<Outcome> {
         };
         pause = FIRST_PAUSE;
         let mut stream = response.bytes_stream();
-        let mut buf = String::new();
-        while let Some(chunk) = stream.next().await {
+        let mut events = SseMessages::default();
+        'stream: while let Some(chunk) = stream.next().await {
             let bytes = match chunk {
                 Ok(b) => b,
                 Err(err) => {
@@ -101,31 +103,27 @@ pub(crate) async fn listen(global: &Global, env: Env<'_>) -> Result<Outcome> {
                     break;
                 }
             };
-            let text = match std::str::from_utf8(&bytes) {
-                Ok(t) => t,
-                Err(_) => continue,
-            };
-            buf.push_str(text);
-            // Normalize CRLF to LF for standard SSE framing.
-            if buf.contains('\r') {
-                buf = buf.replace("\r\n", "\n");
-            }
-            while let Some(at) = buf.find("\n\n") {
-                let block: String = buf.drain(..at + 2).collect();
-                if let Some((id, message)) = parse_sse_message(&block) {
-                    let out = if global.json {
-                        let raw = serde_json::to_string(&message).map_err(|err| {
-                            Fail(format!("could not write a message as JSON: {err}"))
-                        })?;
-                        format!("{raw}\n")
-                    } else {
-                        let mut out = render::wait_header(1, false);
-                        out.push_str(&render::message(&message));
-                        out
-                    };
-                    deliver(&client, &out, id, false).await?;
-                    last_event_id = Some(id);
-                }
+            let mut input = bytes.as_ref();
+            loop {
+                let (id, message) = match events.next(&mut input) {
+                    Ok(Some(event)) => event,
+                    Ok(None) => break,
+                    Err(err) => {
+                        note(&format!("myllra: {err}, reconnecting"));
+                        break 'stream;
+                    }
+                };
+                let out = if global.json {
+                    let raw = serde_json::to_string(&message)
+                        .map_err(|err| Fail(format!("could not write a message as JSON: {err}")))?;
+                    format!("{raw}\n")
+                } else {
+                    let mut out = render::wait_header(1, false);
+                    out.push_str(&render::message(&message));
+                    out
+                };
+                deliver(&client, &out, id, false).await?;
+                last_event_id = Some(id);
             }
         }
         tokio::time::sleep(pause).await;
@@ -133,7 +131,44 @@ pub(crate) async fn listen(global: &Global, env: Env<'_>) -> Result<Outcome> {
     }
 }
 
-pub(crate) fn parse_sse_message(block: &str) -> Option<(i64, Message)> {
+/// An SSE connection's partial event. HTTP chunks may split either a newline or a UTF-8 character.
+#[derive(Default)]
+pub(crate) struct SseMessages {
+    pending: Vec<u8>,
+    skip_lf: bool,
+}
+
+impl SseMessages {
+    /// Consumes bytes through the next message, or through the end of `input` when none is ready.
+    /// On an invalid message the caller reconnects before acking any later id.
+    pub(crate) fn next(
+        &mut self,
+        input: &mut &[u8],
+    ) -> std::result::Result<Option<(i64, Message)>, &'static str> {
+        while let Some((&byte, rest)) = input.split_first() {
+            *input = rest;
+            if std::mem::replace(&mut self.skip_lf, byte == b'\r') && byte == b'\n' {
+                continue;
+            }
+            if self.pending.len() == MAX_SSE_EVENT_BYTES {
+                return Err("message stream event exceeds its size limit");
+            }
+            self.pending.push(if byte == b'\r' { b'\n' } else { byte });
+            if self.pending.ends_with(b"\n\n") {
+                let block = std::str::from_utf8(&self.pending)
+                    .map_err(|_| "message stream event is not UTF-8")?;
+                let event = parse_sse_message(block)?;
+                self.pending.clear();
+                if event.is_some() {
+                    return Ok(event);
+                }
+            }
+        }
+        Ok(None)
+    }
+}
+
+fn parse_sse_message(block: &str) -> std::result::Result<Option<(i64, Message)>, &'static str> {
     let mut id: Option<i64> = None;
     let mut event_kind = String::new();
     let mut data = String::new();
@@ -152,11 +187,17 @@ pub(crate) fn parse_sse_message(block: &str) -> Option<(i64, Message)> {
             data.push_str(v.strip_prefix(' ').unwrap_or(v));
         }
     }
-    if data.is_empty() || (!event_kind.is_empty() && event_kind != "message") {
-        return None;
+    if (!event_kind.is_empty() && event_kind != "message")
+        || (event_kind.is_empty() && data.is_empty())
+    {
+        return Ok(None);
     }
-    let message: Message = serde_json::from_str(&data).ok()?;
-    Some((id.unwrap_or(message.id), message))
+    let message: Message =
+        serde_json::from_str(&data).map_err(|_| "invalid message stream event")?;
+    if id.is_some_and(|id| id != message.id) {
+        return Err("message stream has inconsistent event and message ids");
+    }
+    Ok(Some((message.id, message)))
 }
 
 /// How long to ask the server to hold: 25 seconds, or less when the deadline is nearer. Rounded
@@ -216,6 +257,35 @@ async fn deliver(client: &Client, text: &str, up_to: i64, no_ack: bool) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stream_frames_across_chunks_with_crlf_and_utf8() {
+        let data = r#"{"id":7,"channel":"ops","author":{"kind":"hook","name":"status","owner":"alice"},"text":"Åtgärd klar","reply_to":null,"ask":false,"mentions":[],"created_at":"2026-12-07T10:00:00Z","redacted":false,"claim":null}"#;
+        let wire = format!(
+            ": keepalive\r\n\r\nevent: update\rdata: ignored\r\revent: message\r\nid: 7\r\ndata: {data}\r\n\r\n"
+        );
+        let mut decoder = SseMessages::default();
+        let mut messages = Vec::new();
+        for chunk in wire.as_bytes().chunks(1) {
+            let mut input = chunk;
+            if let Some(event) = decoder.next(&mut input).unwrap() {
+                messages.push(event);
+            }
+            assert!(input.is_empty());
+        }
+
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].0, 7);
+        assert_eq!(messages[0].1.text, "Åtgärd klar");
+    }
+
+    #[test]
+    fn stream_limits_partial_frames() {
+        let mut decoder = SseMessages::default();
+        let frame = vec![b'a'; MAX_SSE_EVENT_BYTES + 1];
+        assert!(decoder.next(&mut &frame[..]).is_err());
+        assert_eq!(decoder.pending.len(), MAX_SSE_EVENT_BYTES);
+    }
 
     #[test]
     fn raw_batch_takes_the_highest_id() {

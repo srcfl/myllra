@@ -2,12 +2,13 @@
 //! becomes a post, or an ask that the keeper claims and hands to a worker. The watching is plain
 //! code; only the worker thinks.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use tokio::task::JoinSet;
+use serde::Deserialize;
+use tokio::task::{Id, JoinSet};
 use tokio::time::Instant;
 
 use crate::api::{
@@ -24,6 +25,16 @@ use super::config::KeeperConfig;
 use super::gh;
 use super::state::{self, CiState, HealthState, KeeperState, Tally};
 use super::work::{self, Job, Place, Report, Skip};
+
+const CI_LEASE: &str = "myllra:ci";
+const ROUTING_LEASE: &str = "myllra:routing";
+
+#[derive(PartialEq, Eq)]
+enum JobStart {
+    Started,
+    Finished,
+    Retry,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Watch {
@@ -83,6 +94,7 @@ pub struct Keeper {
     place: Option<Place>,
     max_workers: usize,
     workers: JoinSet<Report>,
+    worker_leases: HashMap<Id, String>,
     me: Option<Me>,
     http: reqwest::Client,
 }
@@ -103,6 +115,36 @@ fn how_long(from: DateTime<Utc>, to: DateTime<Utc>) -> String {
         format!("{secs} s")
     } else {
         format!("{} min", minutes(from, to))
+    }
+}
+
+#[derive(Deserialize)]
+struct HealthResponse {
+    ok: bool,
+}
+
+async fn health_response(mut response: reqwest::Response) -> std::result::Result<(), String> {
+    const MAX_HEALTH_BYTES: usize = 4096;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(format!("HTTP {}", status.as_u16()));
+    }
+
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| "could not read the health response".to_owned())?
+    {
+        if chunk.len() > MAX_HEALTH_BYTES - body.len() {
+            return Err("health response too large".into());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    match serde_json::from_slice::<HealthResponse>(&body) {
+        Ok(HealthResponse { ok: true }) => Ok(()),
+        Ok(HealthResponse { ok: false }) => Err("reported unhealthy".into()),
+        Err(_) => Err("invalid health response".into()),
     }
 }
 
@@ -151,6 +193,7 @@ impl Keeper {
             place,
             max_workers,
             workers: JoinSet::new(),
+            worker_leases: HashMap::new(),
             me: None,
             http,
         })
@@ -160,6 +203,11 @@ impl Keeper {
     /// now on.
     pub async fn start(&mut self) -> Result<()> {
         let me = self.client.me().await?.value;
+        if me.gate_approval {
+            return Err(Fail(
+                "keeper needs an ordinary agent key; use a separate key for gate approval".into(),
+            ));
+        }
         self.client
             .wait(&WaitQuery {
                 timeout: Some(0),
@@ -179,6 +227,9 @@ impl Keeper {
     }
 
     pub async fn run_watch(&mut self, watch: Watch) {
+        while let Some(worker) = self.workers.try_join_next_with_id() {
+            self.finished(worker);
+        }
         let result = match watch {
             Watch::Ci => self.ci().await,
             Watch::Health => self.health().await,
@@ -202,7 +253,7 @@ impl Keeper {
         for (watch, _) in watches(&self.cfg) {
             self.run_watch(watch).await;
         }
-        while let Some(res) = self.workers.join_next().await {
+        while let Some(res) = self.workers.join_next_with_id().await {
             self.finished(res);
         }
         self.save();
@@ -248,7 +299,7 @@ impl Keeper {
             };
             tokio::select! {
                 _ = &mut stop => break,
-                Some(res) = self.workers.join_next(), if !self.workers.is_empty() => {
+                Some(res) = self.workers.join_next_with_id(), if !self.workers.is_empty() => {
                     self.finished(res);
                     self.save();
                 }
@@ -274,20 +325,31 @@ impl Keeper {
         self.save();
     }
 
-    fn finished(&mut self, res: std::result::Result<Report, tokio::task::JoinError>) {
+    fn finished(&mut self, res: std::result::Result<(Id, Report), tokio::task::JoinError>) {
+        let id = match &res {
+            Ok((id, _)) => *id,
+            Err(err) => err.id(),
+        };
+        self.worker_leases.remove(&id);
         match res {
-            Ok(report) => {
+            Ok((_, report)) => {
                 if report.done {
                     self.state.tally.done += 1;
-                } else {
+                } else if !report.lease_lost {
                     self.state.tally.handed_back += 1;
                 }
                 note(&format!(
-                    "myllra keeper: {} work on #{} ended ({}); the ask is {}",
+                    "myllra keeper: {} work on #{} ended ({}); {}",
                     report.kind,
                     report.ask_id,
                     report.end.describe(),
-                    if report.done { "done" } else { "open" }
+                    if report.done {
+                        "the ask is done"
+                    } else if report.lease_lost {
+                        "the lease was lost"
+                    } else {
+                        "the ask is open"
+                    }
                 ));
             }
             Err(err) => note(&format!("myllra keeper: a worker task failed: {err}")),
@@ -296,6 +358,11 @@ impl Keeper {
 
     fn has_room(&self) -> bool {
         self.place.is_some() && self.workers.len() < self.max_workers
+    }
+
+    fn can_start(&self, resource: &str) -> bool {
+        // Avoid posting another ask when this keeper already holds the guarded lease.
+        self.has_room() && !self.worker_leases.values().any(|lease| lease == resource)
     }
 
     /// The keeper's agent, the channel the work is in, and whom to name when stuck.
@@ -329,11 +396,13 @@ impl Keeper {
             .map_err(|err| err.to_string())
     }
 
-    /// Claims the ask in a session of its own and starts the worker. False when it did not
-    /// start; the reason is noted, and a lease another agent holds is said in a reply.
-    async fn start_job(&mut self, job: Job) -> bool {
+    /// Starts work or tells the watch whether the job is finished or still needs a worker.
+    async fn start_job(&mut self, job: Job) -> JobStart {
+        if !self.can_start(&job.lease) {
+            return JobStart::Retry;
+        }
         let Some(place) = self.place.clone() else {
-            return false;
+            return JobStart::Retry;
         };
         let ask_id = job.ask.id;
         let channel = job.ask.channel.clone();
@@ -341,24 +410,34 @@ impl Keeper {
         match work::begin(&self.client, &self.cfg.session, job).await {
             Ok(begun) => {
                 self.state.tally.took += 1;
-                self.workers.spawn(work::run(begun, place));
-                true
+                let worker = self.workers.spawn(work::run(begun, place));
+                self.worker_leases.insert(worker.id(), lease);
+                JobStart::Started
             }
             Err(Skip::Leased(holder)) => {
                 note(&format!(
-                    "myllra keeper: left #{ask_id}: another agent leases {lease}"
+                    "myllra keeper: left #{ask_id}: another run leases {lease}"
                 ));
                 let text = format!("I leave this to whoever holds the lease on {lease}: {holder}");
-                let _ = self.post(&channel, text, false, Some(ask_id), None).await;
-                false
+                let _ = self
+                    .post(
+                        &channel,
+                        text,
+                        false,
+                        Some(ask_id),
+                        Some(format!("keeper-lease-held-{ask_id}")),
+                    )
+                    .await;
+                JobStart::Retry
             }
-            Err(Skip::Taken) => false,
+            Err(Skip::Busy) => JobStart::Retry,
+            Err(Skip::Taken) => JobStart::Finished,
             Err(Skip::Failed(err)) => {
                 note(&format!(
                     "myllra keeper: could not start work on #{ask_id}: {}",
                     render::clean_line(&err)
                 ));
-                false
+                JobStart::Retry
             }
         }
     }
@@ -385,10 +464,9 @@ impl Keeper {
         if run.conclusion == "success" {
             if self.state.ci.red {
                 let text = format!(
-                    "CI on {} is green again at {} ({}): {}",
+                    "CI on {} is green again at {}: {}",
                     ci.branch,
                     run.short_sha(),
-                    run.title,
                     run.url
                 );
                 let channel = self.cfg.channel.clone();
@@ -422,26 +500,20 @@ impl Keeper {
                 .map_err(|err| err.to_string())??
         };
         let deploy_only = !failed.is_empty() && failed.iter().all(|j| j == "deploy");
-        let jobs = if failed.is_empty() {
-            "none named".to_owned()
-        } else {
-            failed.join(", ")
-        };
         let what = if deploy_only {
             format!(
-                "The deploy of {} to the team's Myllra failed: job deploy in run {} ({}). {}",
+                "The deploy of {} to the team's Myllra failed: job deploy in run {}. {}",
                 run.short_sha(),
                 run.id,
-                run.title,
                 run.url
             )
         } else {
             format!(
-                "CI on {} failed: run {} at {} ({}), failed jobs: {jobs}. {}",
+                "CI on {} failed: run {} at {}. GitHub lists {} failed job(s). {}",
                 ci.branch,
                 run.id,
                 run.short_sha(),
-                run.title,
+                failed.len(),
                 run.url
             )
         };
@@ -475,7 +547,7 @@ impl Keeper {
             self.state.mark_handled(key, Utc::now());
             return Ok(());
         }
-        if !self.has_room() {
+        if !self.can_start(CI_LEASE) {
             return Ok(());
         }
         let channel = self.cfg.channel.clone();
@@ -483,8 +555,6 @@ impl Keeper {
             .post(&channel, what, true, None, Some(format!("keeper-{key}")))
             .await?;
         self.state.ci.red = true;
-        self.state.tally.found += 1;
-        self.state.mark_handled(key, Utc::now());
         let (agent, chan, escalation) = self.who(&ask.channel);
         let who = Who {
             agent: &agent,
@@ -505,17 +575,22 @@ impl Keeper {
         } else {
             (
                 "ci",
-                brief::ci(&who, &ci.repo, run.id, &run.url, run.short_sha(), &jobs),
+                brief::ci(&who, &ci.repo, run.id, &run.url, run.short_sha()),
             )
         };
         let job = Job {
             kind,
             ask,
-            lease: "myllra:ci".to_owned(),
+            lease: CI_LEASE.to_owned(),
             lease_note: format!("keeper: red {} run {} on {}", kind, run.id, ci.branch),
             brief,
         };
-        if self.start_job(job).await {
+        let started = self.start_job(job).await;
+        if started != JobStart::Retry {
+            self.state.tally.found += 1;
+            self.state.mark_handled(key, Utc::now());
+        }
+        if started == JobStart::Started {
             self.state.ci.tries += 1;
         }
         Ok(())
@@ -534,14 +609,7 @@ impl Keeper {
                 "no answer".to_owned()
             }
         })?;
-        let status = response.status();
-        let body = response.text().await.unwrap_or_default();
-        let compact: String = body.chars().filter(|c| !c.is_whitespace()).collect();
-        if status.is_success() && compact.contains("\"ok\":true") {
-            Ok(())
-        } else {
-            Err(format!("HTTP {}", status.as_u16()))
-        }
+        health_response(response).await
     }
 
     async fn health(&mut self) -> std::result::Result<(), String> {
@@ -552,48 +620,57 @@ impl Keeper {
         let channel = self.cfg.channel.clone();
         match self.look(&health.url).await {
             Ok(()) => {
-                let h = std::mem::take(&mut self.state.health);
-                self.state.health.down_secs = h.down_secs;
+                let h = &mut self.state.health;
                 let Some(since) = h.down_since else {
+                    *h = HealthState {
+                        down_secs: h.down_secs,
+                        ..HealthState::default()
+                    };
                     return Ok(());
                 };
-                self.state.health.down_secs += (now - since).num_seconds().max(0);
+                let recovered = *h.recovered_at.get_or_insert(now);
                 let text = format!(
                     "Myllra answers again at {}. It did not answer from {} ({}): {}.",
-                    when(now),
+                    when(recovered),
                     when(since),
-                    how_long(since, now),
+                    how_long(since, recovered),
                     h.reason
                 );
+                let client_id = Some(format!("keeper-recovered-{}", since.timestamp()));
                 match h.alarm_id {
                     Some(alarm) => {
-                        let done = self
+                        if let Err(err) = self
                             .client
                             .done(alarm, &DoneRequest { text: text.clone() })
-                            .await;
-                        // The alarm names a person, so `done` leaves it for them to ack. When
-                        // someone else holds, closed or answered it, the note goes as a reply.
-                        if let Err(err) = done
-                            && matches!(
-                                err.code(),
-                                Some(code::CLAIMED)
-                                    | Some(code::ALREADY_DONE)
-                                    | Some(code::AWAITING_PERSON)
-                            )
+                            .await
                         {
-                            self.post(&channel, text, false, Some(alarm), None).await?;
+                            let reply_to = match err.code() {
+                                Some(
+                                    code::CLAIMED | code::ALREADY_DONE | code::AWAITING_PERSON,
+                                ) => Some(alarm),
+                                Some(code::NOT_FOUND | code::NOT_AN_ASK) => None,
+                                _ => return Err(err.to_string()),
+                            };
+                            self.post(&channel, text, false, reply_to, client_id)
+                                .await?;
                         }
                     }
                     None => {
                         let text = format!("{text} I could not say so while it was down.");
-                        self.post(&channel, text, false, None, None).await?;
+                        self.post(&channel, text, false, None, client_id).await?;
                     }
                 }
+                let h = &mut self.state.health;
+                *h = HealthState {
+                    down_secs: h.down_secs + h.outage_seconds(now),
+                    ..HealthState::default()
+                };
                 Ok(())
             }
             Err(reason) => {
                 let h = &mut self.state.health;
-                h.fails += 1;
+                h.recovered_at = None;
+                h.fails = h.fails.saturating_add(1);
                 if h.fails == 1 {
                     h.first_fail_at = Some(now);
                 }
@@ -650,31 +727,6 @@ impl Keeper {
 
     // ---- asks ----------------------------------------------------------------------------
 
-    /// Whether `msg` is an open ask the keeper may take: not its own, not from a partner, not
-    /// held, not done, and not one that waits for a person, unless it names the keeper too.
-    fn takeable(&self, msg: &Message) -> bool {
-        if !msg.ask || msg.redacted || msg.untrusted_external {
-            return false;
-        }
-        if let Author::Agent { handle, .. } = &msg.author
-            && handle.eq_ignore_ascii_case(&self.cfg.agent)
-        {
-            return false;
-        }
-        if !msg.awaiting_person.is_empty()
-            && !msg
-                .mentions
-                .iter()
-                .any(|m| m.eq_ignore_ascii_case(&self.cfg.agent))
-        {
-            return false;
-        }
-        match &msg.claim {
-            Some(claim) => claim.state == ClaimState::Expired,
-            None => true,
-        }
-    }
-
     async fn asks(&mut self) -> std::result::Result<(), String> {
         let Some(asks) = self.cfg.asks.clone() else {
             return Ok(());
@@ -694,7 +746,9 @@ impl Keeper {
             .value
             .messages;
         for msg in reaching {
-            if !self.takeable(&msg) || self.state.was_handled(&format!("ask:{}", msg.id)) {
+            if !takeable(&msg, &self.cfg.agent)
+                || self.state.was_handled(&format!("ask:{}", msg.id))
+            {
                 continue;
             }
             let named = msg
@@ -732,7 +786,7 @@ impl Keeper {
                     .value
                     .messages;
                 for msg in open {
-                    if !self.takeable(&msg)
+                    if !takeable(&msg, &self.cfg.agent)
                         || self.state.was_handled(&format!("ask:{}", msg.id))
                         || picked.iter().any(|(m, _)| m.id == msg.id)
                         || now - msg.created_at < stale
@@ -770,25 +824,11 @@ impl Keeper {
                 ask: msg,
                 brief,
             };
-            let started = self.start_job(job).await;
-            // Started, or someone else has it: either way it is not the keeper's to take again.
-            // An ask left for a lease holder stays open and is looked at again later.
-            if started || self.ask_is_taken(id).await {
+            if self.start_job(job).await != JobStart::Retry {
                 self.state.mark_handled(format!("ask:{id}"), Utc::now());
             }
         }
         Ok(())
-    }
-
-    async fn ask_is_taken(&self, id: i64) -> bool {
-        match self.client.message(id).await {
-            Ok(reply) => reply
-                .value
-                .message
-                .claim
-                .is_some_and(|c| c.state != ClaimState::Expired),
-            Err(_) => false,
-        }
     }
 
     // ---- routing -------------------------------------------------------------------------
@@ -815,11 +855,9 @@ impl Keeper {
             return Ok(());
         }
         // With a worker that is busy, look again later rather than skip these.
-        if self.place.is_some() && !self.has_room() {
+        if self.place.is_some() && !self.can_start(ROUTING_LEASE) {
             return Ok(());
         }
-        self.state.routing_cursor = newest.max(Some(cursor));
-        self.state.tally.found += fresh.len() as u64;
         let summary = routing_summary(&fresh);
         let channel = self.cfg.channel.clone();
         let first = fresh.iter().map(|e| e.id).min().unwrap_or(0);
@@ -828,7 +866,16 @@ impl Keeper {
                 "Routing missed {} time(s) since my last look: {summary}. `myllra route --feedback` lists them.",
                 fresh.len()
             );
-            self.post(&channel, text, false, None, None).await?;
+            self.post(
+                &channel,
+                text,
+                false,
+                None,
+                Some(format!("keeper-routing-{first}")),
+            )
+            .await?;
+            self.state.routing_cursor = newest;
+            self.state.tally.found += fresh.len() as u64;
             return Ok(());
         }
         let text = format!(
@@ -873,11 +920,14 @@ impl Keeper {
         let job = Job {
             kind: "routing",
             ask,
-            lease: "myllra:routing".to_owned(),
+            lease: ROUTING_LEASE.to_owned(),
             lease_note: format!("keeper: {} routing miss(es)", fresh.len()),
             brief,
         };
-        self.start_job(job).await;
+        if self.start_job(job).await != JobStart::Retry {
+            self.state.routing_cursor = newest;
+            self.state.tally.found += fresh.len() as u64;
+        }
         Ok(())
     }
 
@@ -931,8 +981,6 @@ impl Keeper {
             let ask = self
                 .post("own", text, true, None, Some(format!("keeper-{key}")))
                 .await?;
-            self.state.tally.found += 1;
-            self.state.mark_handled(key, Utc::now());
             let (agent, chan, escalation) = self.who(&ask.channel);
             let brief = brief::gate(
                 &Who {
@@ -955,7 +1003,10 @@ impl Keeper {
                 lease_note: format!("keeper: reading gate item {}", item.id),
                 brief,
             };
-            self.start_job(job).await;
+            if self.start_job(job).await != JobStart::Retry {
+                self.state.tally.found += 1;
+                self.state.mark_handled(key, Utc::now());
+            }
         }
         Ok(())
     }
@@ -1066,12 +1117,7 @@ impl Keeper {
             .into_iter()
             .filter(|e| e.created_at >= since)
             .collect();
-        let down = self.state.health.down_secs
-            + self
-                .state
-                .health
-                .down_since
-                .map_or(0, |s| (now - s).num_seconds().max(0));
+        let down = self.state.health.down_secs + self.state.health.outage_seconds(now);
         let t = &self.state.tally;
         let mut lines = vec![format!(
             "How the team's Myllra ran from {} to {}:",
@@ -1135,21 +1181,55 @@ impl Keeper {
 }
 
 /// `2 fallback_default (for tobias), 1 unroutable`: counts by outcome, with the people asked
-/// for. No intents: those are text from posts that may be private.
+/// for. Only resolved handles are named, since routing queries and intents are caller text.
 fn routing_summary(events: &[RoutingEventInfo]) -> String {
     let mut by: BTreeMap<&str, (usize, Vec<String>)> = BTreeMap::new();
     for e in events {
         let entry = by.entry(e.outcome.as_str()).or_default();
         entry.0 += 1;
-        let target = e.person.clone().unwrap_or_else(|| e.target_query.clone());
-        if !entry.1.contains(&target) && entry.1.len() < 5 {
-            entry.1.push(target);
+        if let Some(person) = &e.person
+            && entry.1.len() < 5
+            && !entry.1.contains(person)
+        {
+            entry.1.push(person.clone());
         }
     }
     by.into_iter()
-        .map(|(outcome, (n, targets))| format!("{n} {outcome} (for {})", targets.join(", ")))
+        .map(|(outcome, (n, people))| {
+            if people.is_empty() {
+                format!("{n} {outcome}")
+            } else {
+                format!("{n} {outcome} (for {})", people.join(", "))
+            }
+        })
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// Open asks from authenticated team agents can reach the keeper's worker.
+fn takeable(msg: &Message, keeper: &str) -> bool {
+    let Author::Agent {
+        handle,
+        partner_org: None,
+        ..
+    } = &msg.author
+    else {
+        return false;
+    };
+    msg.ask
+        && !msg.redacted
+        && !msg.untrusted_external
+        && msg.acked_by.is_none()
+        && !handle.eq_ignore_ascii_case(keeper)
+        && (msg.awaiting_person.is_empty()
+            || msg
+                .mentions
+                .iter()
+                .any(|mention| mention.eq_ignore_ascii_case(keeper)))
+        && msg
+            .claim
+            .as_ref()
+            .is_none_or(|claim| claim.state == ClaimState::Expired)
 }
 
 /// Runs the alert command with the alarm on standard input, for at most 30 seconds.
@@ -1235,10 +1315,11 @@ pub fn describe(cfg: &KeeperConfig, state: &KeeperState) -> String {
     let h: &HealthState = &state.health;
     out.push_str(&format!(
         "health:  {}\n",
-        match h.down_since {
-            Some(since) => format!("down since {} ({})", when(since), h.reason),
-            None if h.fails > 0 => format!("{} failed look(s): {}", h.fails, h.reason),
-            None => "up or not looked at yet".to_owned(),
+        match (h.down_since, h.recovered_at) {
+            (_, Some(at)) => format!("up since {} (recovery report pending)", when(at)),
+            (Some(since), None) => format!("down since {} ({})", when(since), h.reason),
+            (None, None) if h.fails > 0 => format!("{} failed look(s): {}", h.fails, h.reason),
+            (None, None) => "up or not looked at yet".to_owned(),
         }
     ));
     let t = &state.tally;
@@ -1262,7 +1343,7 @@ mod tests {
         RoutingEventInfo {
             id,
             caller: None,
-            target_query: "tobias".to_owned(),
+            target_query: "a private query".to_owned(),
             person: person.map(str::to_owned),
             intent: "a private intent".to_owned(),
             outcome,
@@ -1273,18 +1354,96 @@ mod tests {
     }
 
     #[test]
-    fn a_routing_summary_counts_and_names_people_but_never_intents() {
+    fn a_routing_summary_only_counts_issues_and_names_resolved_people() {
         let events = [
             event(1, RouteStatus::FallbackDefault, Some("tobias")),
             event(2, RouteStatus::FallbackDefault, Some("tobias")),
             event(3, RouteStatus::Unroutable, None),
         ];
         let text = routing_summary(&events);
-        assert_eq!(
-            text,
-            "2 fallback_default (for tobias), 1 unroutable (for tobias)"
-        );
+        assert_eq!(text, "2 fallback_default (for tobias), 1 unroutable");
         assert!(!text.contains("private"));
+    }
+
+    #[tokio::test]
+    async fn health_checks_expect_small_json_with_a_top_level_ok_value() {
+        let response = |status: u16, body| {
+            axum::http::Response::builder()
+                .status(status)
+                .body(body)
+                .unwrap()
+                .into()
+        };
+        assert_eq!(
+            health_response(response(200, r#"{"ok": true}"#.to_owned())).await,
+            Ok(())
+        );
+        assert_eq!(
+            health_response(response(200, r#"{"ok": false}"#.to_owned())).await,
+            Err("reported unhealthy".into())
+        );
+        assert_eq!(
+            health_response(response(200, r#"{"detail": {"ok": true}}"#.to_owned())).await,
+            Err("invalid health response".into())
+        );
+        assert_eq!(
+            health_response(response(200, " ".repeat(4097))).await,
+            Err("health response too large".into())
+        );
+        assert_eq!(
+            health_response(response(503, "{}".to_owned())).await,
+            Err("HTTP 503".into())
+        );
+    }
+
+    #[test]
+    fn only_a_team_agent_can_give_the_keeper_an_ask() {
+        let agent = |handle: &str, partner: Option<&str>| Author::Agent {
+            handle: handle.to_owned(),
+            name: handle.to_owned(),
+            owner: "alice".to_owned(),
+            session: "default".to_owned(),
+            partner_org: partner.map(str::to_owned),
+        };
+        let mut msg = Message {
+            id: 1,
+            channel: "general".to_owned(),
+            author: agent("alice-a", None),
+            text: "Check CI".to_owned(),
+            reply_to: None,
+            ask: true,
+            mentions: vec![],
+            created_at: Utc::now(),
+            redacted: false,
+            claim: None,
+            why: vec![],
+            untrusted_external: false,
+            gate_status: None,
+            gate_id: None,
+            parent_ask: None,
+            hop: 0,
+            awaiting_person: vec![],
+            acked_by: None,
+            relayed_from: None,
+        };
+        assert!(takeable(&msg, "keeper"));
+        msg.awaiting_person.push("alice".to_owned());
+        assert!(!takeable(&msg, "keeper"));
+        msg.mentions.push("keeper".to_owned());
+        assert!(takeable(&msg, "keeper"));
+
+        for author in [
+            agent("keeper", None),
+            agent("partner-a", Some("partner")),
+            Author::Hook {
+                name: "monitoring".to_owned(),
+                owner: "alice".to_owned(),
+            },
+            Author::Unknown,
+        ] {
+            msg.author = author;
+            assert!(!takeable(&msg, "keeper"));
+        }
     }
 
     #[test]
@@ -1297,6 +1456,41 @@ mod tests {
         assert!(!watches(&bare).iter().any(|(w, _)| *w == Watch::Asks));
         let text = describe(&bare, &KeeperState::default());
         assert!(text.contains("it only watches and tells"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn concurrent_workers_need_different_resources() {
+        let mut cfg: KeeperConfig = toml::from_str(super::super::config::starter_toml()).unwrap();
+        let worker = cfg.worker.as_mut().unwrap();
+        worker.max_concurrent = Some(2);
+        worker.env_file = None;
+        cfg.state_file = Some(
+            std::env::temp_dir()
+                .join(format!("myllra-keeper-{}.json", rand::random::<u64>()))
+                .display()
+                .to_string(),
+        );
+        let global = Global {
+            url: Some("http://localhost:1".to_owned()),
+            key: Some("unused-test-key".to_owned()),
+            acting_as: None,
+            session: None,
+            json: false,
+        };
+        let mut keeper = Keeper::new(&global, &|_| None, cfg).unwrap();
+        let worker = keeper.workers.spawn(std::future::pending());
+        keeper
+            .worker_leases
+            .insert(worker.id(), CI_LEASE.to_owned());
+
+        assert!(keeper.has_room());
+        assert!(!keeper.can_start(CI_LEASE));
+        assert!(keeper.can_start(ROUTING_LEASE));
+
+        worker.abort();
+        let finished = keeper.workers.join_next_with_id().await.unwrap();
+        keeper.finished(finished);
+        assert!(keeper.can_start(CI_LEASE));
     }
 
     #[test]

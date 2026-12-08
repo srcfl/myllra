@@ -15,12 +15,12 @@ use crate::api::{
 };
 use crate::cli::client::Client;
 use crate::cli::config::{self, Env};
-use crate::cli::wait::parse_sse_message;
+use crate::cli::wait::SseMessages;
 use crate::cli::{Fail, Global, Outcome, Result, note, render};
 
 use super::adapters;
 use super::config::{AdapterKind, BridgeConfig, Lifecycle, ListenerConfig, RouteConfig};
-use super::state::{self, BridgeState};
+use super::state::{self, BridgeState, ThreadScope};
 
 const FIRST_PAUSE: Duration = Duration::from_secs(1);
 const LAST_PAUSE: Duration = Duration::from_secs(30);
@@ -321,7 +321,7 @@ async fn run_listener_loop(
 
         pause = FIRST_PAUSE;
         let mut stream = response.bytes_stream();
-        let mut buf = String::new();
+        let mut events = SseMessages::default();
         let mut disconnected_cleanly = false;
 
         'stream: loop {
@@ -355,41 +355,43 @@ async fn run_listener_loop(
                     break;
                 }
             };
-            let Ok(text) = std::str::from_utf8(&bytes) else {
-                continue;
-            };
-            buf.push_str(text);
-            if buf.contains('\r') {
-                buf = buf.replace("\r\n", "\n");
-            }
-            while let Some(at) = buf.find("\n\n") {
-                let block: String = buf.drain(..at + 2).collect();
-                if let Some((event_id, msg)) = parse_sse_message(&block) {
-                    if let Err(err) = handle_message(&runtime, &listener, &client, &msg).await {
+            let mut input = bytes.as_ref();
+            loop {
+                let (event_id, msg) = match events.next(&mut input) {
+                    Ok(Some(event)) => event,
+                    Ok(None) => break,
+                    Err(err) => {
                         note(&format!(
-                            "myllra bridge ({}/{}): dispatch failed for #{}: {}",
-                            listener.agent,
-                            listener.session,
-                            msg.id,
-                            render::clean_line(&err)
-                        ));
-                        record_listener_error(&runtime, &key).await;
-                        break 'stream;
-                    }
-                    if let Err(err) = client.ack(event_id).await {
-                        note(&format!(
-                            "myllra bridge ({}/{}): ack failed for #{}: {}",
-                            listener.agent,
-                            listener.session,
-                            event_id,
-                            render::clean_line(&err.to_string())
+                            "myllra bridge ({}/{}): {err}, reconnecting",
+                            listener.agent, listener.session
                         ));
                         break 'stream;
                     }
-                    last_event_id = Some(event_id);
-                    if let Err(err) = record_listener_ack(&runtime, &key, event_id).await {
-                        note(&format!("myllra bridge: {err}"));
-                    }
+                };
+                if let Err(err) = handle_message(&runtime, &listener, &client, &msg).await {
+                    note(&format!(
+                        "myllra bridge ({}/{}): dispatch failed for #{}: {}",
+                        listener.agent,
+                        listener.session,
+                        msg.id,
+                        render::clean_line(&err)
+                    ));
+                    record_listener_error(&runtime, &key).await;
+                    break 'stream;
+                }
+                if let Err(err) = client.ack(event_id).await {
+                    note(&format!(
+                        "myllra bridge ({}/{}): ack failed for #{}: {}",
+                        listener.agent,
+                        listener.session,
+                        event_id,
+                        render::clean_line(&err.to_string())
+                    ));
+                    break 'stream;
+                }
+                last_event_id = Some(event_id);
+                if let Err(err) = record_listener_ack(&runtime, &key, event_id).await {
+                    note(&format!("myllra bridge: {err}"));
                 }
             }
         }
@@ -437,6 +439,10 @@ async fn handle_message(
     }
 
     let listener_key = state::listener_key(&listener.agent, &listener.session);
+    let scope = ThreadScope {
+        listener: &listener_key,
+        channel: &msg.channel,
+    };
     for route in matching {
         let guard = runtime
             .guards
@@ -457,6 +463,8 @@ async fn handle_message(
             }
             match client.claim(msg.id, &ClaimRequest::default()).await {
                 Ok(_) => bridge_claimed = true,
+                // The ask may have been redacted after the stream sent it.
+                Err(err) if err.code() == Some(code::NOT_AN_ASK) => return Ok(()),
                 Err(err)
                     if matches!(
                         err.code(),
@@ -483,9 +491,13 @@ async fn handle_message(
             let now = Utc::now();
             let mut st = runtime.state.lock().await;
             st.prune_expired(now, &runtime.route_ttls);
-            let tkey = st.resolve_thread_key(&route, msg.id, msg.reply_to);
-            st.remember_message_thread(msg.id, tkey.clone());
-            let (tid, resume) = st.resolve_thread(&route, &tkey, now, ttl_secs);
+            let root = st.resolve_thread_key(msg.id, msg.reply_to);
+            st.remember_message_thread(msg.id, root.clone());
+            let tkey = match route.lifecycle {
+                Lifecycle::Persistent => "persistent".to_owned(),
+                Lifecycle::Warm | Lifecycle::Ephemeral => root,
+            };
+            let (tid, resume) = st.resolve_thread(scope, &route, &tkey, now, ttl_secs);
             state::save(&runtime.state_path, &st)?;
             (tkey, tid, resume)
         };
@@ -528,7 +540,8 @@ async fn handle_message(
         // The process was the whole worker and it is gone. If it left the ask open, let go of
         // it, so it does not sit claimed by no one, and treat the message as handled: sending
         // it again would start the same worker on the same ask.
-        let settles = bridge_claimed && route.runs_one_process_per_message();
+        let settles = bridge_claimed
+            && route.runs_one_process_per_message(runtime.env_antigravity_ls.as_deref());
         if settles {
             settle_ended_worker(
                 client,
@@ -543,12 +556,12 @@ async fn handle_message(
 
         let mut st = runtime.state.lock().await;
         if route.lifecycle == Lifecycle::Ephemeral {
-            st.mark_closed(&route.name, &thread_key);
+            st.mark_closed(scope, &route.name, &thread_key);
         }
         match res {
             Ok(outcome) => {
                 if let Some(real_id) = outcome.session_id_override {
-                    st.update_session_id(&route.name, &thread_key, real_id);
+                    st.update_session_id(scope, &route.name, &thread_key, real_id);
                 }
                 let entry = st.listeners.entry(listener_key.clone()).or_default();
                 entry.dispatched = entry.dispatched.saturating_add(1);
@@ -744,7 +757,12 @@ fn relayed_from_another(msg: &Message) -> bool {
 
 /// Evaluates all route predicates against `(listener, msg)`.
 pub fn matches_route(route: &RouteConfig, listener: &ListenerConfig, msg: &Message) -> bool {
-    if msg.untrusted_external && !route.allow_untrusted_external {
+    if msg.redacted || (msg.untrusted_external && !route.allow_untrusted_external) {
+        return false;
+    }
+    if let Some(expected) = &route.match_sender_owner
+        && !matches!(&msg.author, Author::Agent { owner, .. } if owner.eq_ignore_ascii_case(expected))
+    {
         return false;
     }
     if route.only_asks && !msg.ask {
@@ -809,6 +827,7 @@ mod tests {
             match_agent: None,
             match_skill: Some("macmini-claude".to_owned()),
             match_channel: None,
+            match_sender_owner: None,
             only_asks: false,
             allow_untrusted_external: false,
             allow_relayed: false,
@@ -925,6 +944,40 @@ mod tests {
         route.match_channel = Some("own".to_owned());
         msg.relayed_from = None;
         assert!(matches_route(&route, &listener, &msg));
+    }
+
+    #[test]
+    fn routes_do_not_dispatch_redacted_messages() {
+        let listener = sample_listener();
+        let route = sample_route();
+        let mut message = sample_message();
+
+        assert!(matches_route(&route, &listener, &message));
+
+        message.redacted = true;
+        message.text.clear();
+        assert!(!matches_route(&route, &listener, &message));
+    }
+
+    #[test]
+    fn sender_owner_filter_uses_agent_provenance() {
+        let listener = sample_listener();
+        let mut route = sample_route();
+        route.match_sender_owner = Some("fredrik".to_owned());
+        let mut msg = sample_message();
+
+        assert!(matches_route(&route, &listener, &msg));
+
+        route.match_sender_owner = Some("alice".to_owned());
+        assert!(!matches_route(&route, &listener, &msg));
+
+        msg.author = Author::Hook {
+            name: "test-hook".to_owned(),
+            owner: "alice".to_owned(),
+        };
+        assert!(!matches_route(&route, &listener, &msg));
+        msg.author = Author::Unknown;
+        assert!(!matches_route(&route, &listener, &msg));
     }
 
     #[test]

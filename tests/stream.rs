@@ -236,3 +236,38 @@ async fn an_open_stream_ends_when_the_server_stops() {
     );
     assert!(events.next(Duration::from_secs(1)).await.is_none());
 }
+
+#[tokio::test]
+async fn rotating_a_key_closes_both_streams_and_the_replacement_keeps_the_cursor() {
+    let srv = TestServer::start().await;
+    let (_fa, fb, _ta) = cast(&srv).await;
+    let key = srv.create_key("fredrik-a").await;
+    let rest = srv.agent(&key).session("rest-rotation");
+    let mcp = srv.agent(&key).session("mcp-rotation");
+    let mut rest_events = Events::open(&rest, "stream", &[]).await;
+    let mut mcp_events = Events::open(&mcp, "/mcp", &[("accept", "text/event-stream")]).await;
+    let key_id: i64 = sqlx::query_scalar("select id from agent_keys where hash = $1")
+        .bind(myllra::server::tokens::hash(&key).as_slice())
+        .fetch_one(&srv.pool)
+        .await
+        .unwrap();
+    srv.admin()
+        .delete(&format!("admin/keys/{key_id}"))
+        .await
+        .expect(204);
+
+    let next = fb.say("own", "after key rotation").await;
+    for events in [&mut rest_events, &mut mcp_events] {
+        // Read to EOF. A timeout is a failure, even if the invalid stream sent no message.
+        let ended = tokio::time::timeout(SOON, events.res.chunk()).await;
+        assert!(
+            matches!(ended, Ok(Ok(None))),
+            "stream still open: {ended:?}"
+        );
+    }
+
+    let replacement = srv.create_key("fredrik-a").await;
+    let rest = srv.agent(&replacement).session("rest-rotation");
+    let mut events = Events::open(&rest, "stream", &[]).await;
+    assert_eq!(events.next(SOON).await.unwrap().message().id, next.id);
+}

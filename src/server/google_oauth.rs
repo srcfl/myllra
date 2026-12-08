@@ -22,8 +22,10 @@ use sqlx::{PgConnection, PgPool};
 use subtle::ConstantTimeEq;
 use tokio::sync::Mutex;
 
+use crate::api::GoogleLinkRequest;
+
 use super::actor::{Actor, write_audit};
-use super::auth;
+use super::auth::{self, Admin};
 use super::error::{ApiError, ApiResult, is_unique_violation};
 use super::mentions::is_handle;
 use super::oauth::{
@@ -46,11 +48,15 @@ const OAUTH_REFRESH_PREFIX: &str = "myllra_or_";
 const SESSION_COOKIE_NAME: &str = "myllra_session";
 /// The portal's cookie before the rename, still taken so a signed-in portal stays signed in.
 const LEGACY_SESSION_COOKIE_NAME: &str = "myller_session";
+const PORTAL_BINDING_COOKIE_NAME: &str = "myllra_portal_login";
+const SECURE_PORTAL_BINDING_COOKIE_NAME: &str = "__Host-myllra_portal_login";
 
 const JWKS_TTL: Duration = Duration::from_secs(300);
 const CLOCK_SKEW_SECS: i64 = 30;
 const HANDLES_LOCK: i64 = 7_586_002;
 const FLOW_TTL_MINS: i64 = 10;
+const LINK_TTL_MINS: i64 = 15;
+const LINK_CODE_PREFIX: &str = "myllra_link_";
 const AUTH_CODE_TTL_MINS: i64 = 5;
 /// How long the page where a person picks an agent stays good.
 const CHOICE_TTL_MINS: i64 = 10;
@@ -424,6 +430,11 @@ struct PersonRow {
     partner_org_id: Option<i64>,
 }
 
+enum GoogleLogin {
+    Ready(SignedIn),
+    NeedsLink { handle: String, code: String },
+}
+
 #[derive(sqlx::FromRow)]
 struct WebSessionRow {
     token_hash: Vec<u8>,
@@ -461,6 +472,8 @@ struct PortalKeyRow {
 
 #[derive(Debug)]
 struct VerifiedGoogleId {
+    issuer: String,
+    subject: String,
     email: String,
     name: Option<String>,
 }
@@ -871,7 +884,11 @@ fn parse_requested_agent(raw: Option<&str>) -> Result<Option<String>, OAuthError
     Ok(Some(handle))
 }
 
-pub async fn callback(state: &AppState, query: CallbackQuery) -> Result<Response, OAuthError> {
+pub async fn callback(
+    state: &AppState,
+    headers: &HeaderMap,
+    query: CallbackQuery,
+) -> Result<Response, OAuthError> {
     let Some(broker) = state.google_oauth.as_ref() else {
         return Err(ApiError::not_found("Google OAuth broker is not enabled.").into());
     };
@@ -883,18 +900,23 @@ pub async fn callback(state: &AppState, query: CallbackQuery) -> Result<Response
     check_clean_text(flow_id, 256, "state")
         .map_err(|msg| OAuthError::bad_request("invalid_request", msg))?;
 
+    let browser_binding_hash =
+        cookie_value(headers, &[portal_binding_cookie_name(broker)]).map(tokens::hash);
+    // Check the browser that began a portal flow before consuming it.
     let flow: Option<FlowRow> = sqlx::query_as(
-        "delete from oauth_flows where id = $1
+        "delete from oauth_flows
+          where id = $1 and (flow_kind = 'oauth' or browser_binding_hash = $2)
          returning flow_kind, client_id, redirect_uri, client_state, code_challenge,
                    resource, scopes, google_verifier, nonce, expires_at, requested_agent",
     )
     .bind(flow_id)
+    .bind(browser_binding_hash.as_ref().map(|hash| hash.as_slice()))
     .fetch_optional(&state.db)
     .await?;
     let Some(flow) = flow else {
         return Err(OAuthError::bad_request(
             "invalid_request",
-            "Unknown or already used authorization state.",
+            "Authorization state does not match an active flow; start sign-in again.",
         ));
     };
     if flow.expires_at <= Utc::now() {
@@ -944,7 +966,19 @@ pub async fn callback(state: &AppState, query: CallbackQuery) -> Result<Response
         ("oauth", None) => Want::Any,
         _ => Want::Nothing,
     };
-    let signed_in = match provision_person_and_agent(&state.db, broker, &identity, want).await {
+    let mut tx = state.db.begin().await?;
+    let signed_in = match provision_person_and_agent(&mut tx, broker, &identity, want).await {
+        Ok(GoogleLogin::Ready(signed_in)) => signed_in,
+        Ok(GoogleLogin::NeedsLink { handle, code }) => {
+            tx.commit().await?;
+            return Ok(html_error_response(
+                StatusCode::FORBIDDEN,
+                "Google sign-in needs approval",
+                &format!(
+                    "Ask your Myllra administrator to link Google sign-in for {handle}. Give them this one-time code within {LINK_TTL_MINS} minutes: {code}"
+                ),
+            ));
+        }
         // A named agent that may not be had: the client hears it at once, as the OAuth error of
         // RFC 6749 §4.1.2.1, so the CLI stops waiting instead of running out its time.
         Err(err) if err.to_client => {
@@ -960,7 +994,7 @@ pub async fn callback(state: &AppState, query: CallbackQuery) -> Result<Response
             )?;
             return Ok(redirect_found(&target));
         }
-        other => other?,
+        Err(err) => return Err(err),
     };
     let person_id = signed_in.person_id;
 
@@ -979,8 +1013,9 @@ pub async fn callback(state: &AppState, query: CallbackQuery) -> Result<Response
         .bind(signed_in.person_id)
         .bind(&csrf_token)
         .bind(expires_at)
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
 
         let cookie = build_session_cookie(
             &session_token,
@@ -991,6 +1026,8 @@ pub async fn callback(state: &AppState, query: CallbackQuery) -> Result<Response
         if let Ok(hv) = HeaderValue::from_str(&cookie) {
             resp.headers_mut().append(SET_COOKIE, hv);
         }
+        resp.headers_mut()
+            .append(SET_COOKIE, build_portal_binding_cookie(broker, "", 0)?);
         return Ok(resp);
     }
 
@@ -1010,10 +1047,10 @@ pub async fn callback(state: &AppState, query: CallbackQuery) -> Result<Response
         scopes: flow.scopes,
     };
     let actor = Actor::person(&signed_in.person_handle, &signed_in.person_name);
-    match signed_in.agent {
+    let response = match signed_in.agent {
         Resolved::Agent { id, handle, via } => {
             finish_grant(
-                &state.db,
+                &mut tx,
                 &grant,
                 &actor,
                 person_id,
@@ -1025,7 +1062,7 @@ pub async fn callback(state: &AppState, query: CallbackQuery) -> Result<Response
         }
         Resolved::Choose { agents, named } => {
             offer_choice(
-                &state.db,
+                &mut tx,
                 &grant,
                 person_id,
                 (
@@ -1040,13 +1077,15 @@ pub async fn callback(state: &AppState, query: CallbackQuery) -> Result<Response
         Resolved::Nothing => Err(OAuthError::server_error(
             "OAuth flow missing resolved agent.",
         )),
-    }
+    }?;
+    tx.commit().await?;
+    Ok(response)
 }
 
 /// Issues the client its one-time code for `agent` (id, handle), writes down which agent it got
 /// and how (`oauth.agent_choice`), and sends the browser back to the client.
 async fn finish_grant(
-    db: &PgPool,
+    tx: &mut PgConnection,
     grant: &Grant,
     actor: &Actor,
     person_id: i64,
@@ -1061,7 +1100,6 @@ async fn finish_grant(
     );
     let code_hash = tokens::hash(&auth_code);
     let expires_at = Utc::now() + chrono::Duration::minutes(AUTH_CODE_TTL_MINS);
-    let mut tx = db.begin().await?;
     sqlx::query(
         "insert into oauth_codes
             (code_hash, client_id, redirect_uri, code_challenge, resource,
@@ -1080,14 +1118,13 @@ async fn finish_grant(
     .execute(&mut *tx)
     .await?;
     write_audit(
-        &mut tx,
+        tx,
         actor,
         "oauth.agent_choice",
         agent_handle,
         json!({ "client_id": grant.client_id, "via": via }),
     )
     .await?;
-    tx.commit().await?;
 
     let target = append_code_redirect(
         &grant.redirect_uri,
@@ -1103,7 +1140,7 @@ async fn finish_grant(
 /// secret (32 random bytes, kept here only as its SHA-256) and spent by the first try. The CSRF
 /// token sits on the same page, so it adds a second check rather than more protection.
 async fn offer_choice(
-    db: &PgPool,
+    tx: &mut PgConnection,
     grant: &Grant,
     person_id: i64,
     (person_handle, person_name): (&str, &str),
@@ -1115,7 +1152,6 @@ async fn offer_choice(
         tokens::random_label(24).map_err(|_| OAuthError::server_error("RNG failed."))?;
     let id_hash = tokens::hash(&choice);
     let expires_at = Utc::now() + chrono::Duration::minutes(CHOICE_TTL_MINS);
-    let mut tx = db.begin().await?;
     sqlx::query("delete from oauth_agent_choices where expires_at <= now()")
         .execute(&mut *tx)
         .await?;
@@ -1142,7 +1178,6 @@ async fn offer_choice(
             .bind(&grant.client_id)
             .fetch_optional(&mut *tx)
             .await?;
-    tx.commit().await?;
 
     Ok(render_agent_choice(&ChoicePage {
         person_handle,
@@ -1174,13 +1209,18 @@ pub async fn choose_agent(state: &AppState, body: Bytes) -> Result<Response, OAu
     check_clean_text(choice, 128, "choice")
         .map_err(|msg| OAuthError::bad_request("invalid_request", msg))?;
 
+    let mut tx = state.db.begin().await?;
+    sqlx::query("select pg_advisory_xact_lock($1)")
+        .bind(HANDLES_LOCK)
+        .execute(&mut *tx)
+        .await?;
     let row: Option<ChoiceRow> = sqlx::query_as(
         "delete from oauth_agent_choices where id_hash = $1
          returning csrf_token, client_id, redirect_uri, client_state, code_challenge,
                    resource, scopes, person_id, expires_at",
     )
     .bind(tokens::hash(choice).as_slice())
-    .fetch_optional(&state.db)
+    .fetch_optional(&mut *tx)
     .await?;
     let Some(row) = row else {
         return Err(OAuthError::bad_request(
@@ -1188,13 +1228,24 @@ pub async fn choose_agent(state: &AppState, body: Bytes) -> Result<Response, OAu
             "Unknown or already used agent choice; sign in again.",
         ));
     };
+    let outcome = finish_agent_choice(&mut tx, row, &pairs).await;
+    // An agent choice is one-time even when the form or the chosen agent fails validation.
+    tx.commit().await?;
+    outcome
+}
+
+async fn finish_agent_choice(
+    conn: &mut PgConnection,
+    row: ChoiceRow,
+    pairs: &[(String, String)],
+) -> Result<Response, OAuthError> {
     if row.expires_at <= Utc::now() {
         return Err(OAuthError::bad_request(
             "invalid_request",
             "The agent choice has expired; sign in again.",
         ));
     }
-    let csrf_ok = form_value(&pairs, "csrf_token")
+    let csrf_ok = form_value(pairs, "csrf_token")
         .is_some_and(|given| bool::from(given.as_bytes().ct_eq(row.csrf_token.as_bytes())));
     if !csrf_ok {
         return Err(OAuthError::forbidden(
@@ -1202,7 +1253,7 @@ pub async fn choose_agent(state: &AppState, body: Bytes) -> Result<Response, OAu
             "Invalid CSRF token; sign in again.",
         ));
     }
-    let picked = form_value(&pairs, "agent")
+    let picked = form_value(pairs, "agent")
         .map(str::trim)
         .unwrap_or_default()
         .to_ascii_lowercase();
@@ -1215,9 +1266,9 @@ pub async fn choose_agent(state: &AppState, body: Bytes) -> Result<Response, OAu
     check_clean_text(&picked, 64, "agent")
         .map_err(|msg| OAuthError::bad_request("invalid_request", msg))?;
 
-    let mut conn = state.db.acquire().await?;
     let person: Option<PersonRow> = sqlx::query_as(
-        "select id, handle, name, removed_at, partner_org_id from persons where id = $1",
+        "select p.id, p.handle, p.name, p.removed_at, p.partner_org_id from persons p
+          join google_identities g on g.person_id = p.id where p.id = $1",
     )
     .bind(row.person_id)
     .fetch_optional(&mut *conn)
@@ -1232,12 +1283,10 @@ pub async fn choose_agent(state: &AppState, body: Bytes) -> Result<Response, OAu
             ));
         }
     };
-    let Some((agent_id, agent_handle)) =
-        owned_live_agent(&mut conn, row.person_id, &picked).await?
+    let Some((agent_id, agent_handle)) = owned_live_agent(conn, row.person_id, &picked).await?
     else {
         return Err(no_such_agent(&picked));
     };
-    drop(conn);
 
     let grant = Grant {
         client_id: row.client_id,
@@ -1248,7 +1297,7 @@ pub async fn choose_agent(state: &AppState, body: Bytes) -> Result<Response, OAu
         scopes: row.scopes,
     };
     finish_grant(
-        &state.db,
+        conn,
         &grant,
         &Actor::person(&person_handle, &person_name),
         row.person_id,
@@ -1314,14 +1363,29 @@ async fn token_authorization_code(db: &PgPool, req: TokenRequest) -> Result<Resp
 
     let code_hash = tokens::hash(code);
     let mut tx = db.begin().await?;
+    let linked_person: Option<i64> = sqlx::query_scalar(
+        "select p.id from oauth_codes c
+          join persons p on p.id = c.person_id join google_identities g on g.person_id = p.id
+         where c.code_hash = $1 for share of p",
+    )
+    .bind(code_hash.as_slice())
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(linked_person) = linked_person else {
+        return Err(OAuthError::bad_request(
+            "invalid_grant",
+            "Authorization code is unavailable. Start a new sign-in.",
+        ));
+    };
     let row: Option<AuthCodeRow> = sqlx::query_as(
         "update oauth_codes
             set used_at = now()
-          where code_hash = $1 and used_at is null
+          where code_hash = $1 and person_id = $2 and used_at is null
          returning client_id, redirect_uri, code_challenge, resource,
                    person_id, agent_id, scopes, expires_at",
     )
     .bind(code_hash.as_slice())
+    .bind(linked_person)
     .fetch_optional(&mut *tx)
     .await?;
     let Some(row) = row else {
@@ -1395,14 +1459,40 @@ async fn token_refresh(db: &PgPool, req: TokenRequest) -> Result<Response, OAuth
 
     let refresh_hash = tokens::hash(refresh_token);
     let mut tx = db.begin().await?;
+    // Keep an admin relink from removing this person's old grants during a refresh.
+    let linked_person: Option<i64> = sqlx::query_scalar(
+        "select p.id from oauth_tokens t
+          join persons p on p.id = t.person_id join google_identities g on g.person_id = p.id
+         where t.refresh_hash = $1 for share of p",
+    )
+    .bind(refresh_hash.as_slice())
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(linked_person) = linked_person else {
+        return Err(OAuthError::bad_request(
+            "invalid_grant",
+            "Refresh token is unavailable. Start a new sign-in.",
+        ));
+    };
+    // Rotation and reuse detection must serialize across every refresh token in a family.
+    // Read the token row after taking the lock to see any rotation that committed while waiting.
+    sqlx::query(
+        "select pg_advisory_xact_lock(hashtextextended('myllra:oauth:refresh:' || family_id, 0))
+           from oauth_tokens where refresh_hash = $1 and person_id = $2",
+    )
+    .bind(refresh_hash.as_slice())
+    .bind(linked_person)
+    .execute(&mut *tx)
+    .await?;
     let row: Option<RefreshTokenRow> = sqlx::query_as(
         "select id, family_id, client_id, person_id, agent_id, scopes,
                 refresh_expires_at, revoked_at
            from oauth_tokens
-          where refresh_hash = $1
+          where refresh_hash = $1 and person_id = $2
           for update",
     )
     .bind(refresh_hash.as_slice())
+    .bind(linked_person)
     .fetch_optional(&mut *tx)
     .await?;
     let Some(row) = row else {
@@ -1591,24 +1681,35 @@ pub async fn portal_login(state: &AppState) -> ApiResult<Response> {
         tracing::error!(error = %err, "RNG failed");
         ApiError::internal()
     })?;
+    let browser_binding = tokens::random_label(32).map_err(|err| {
+        tracing::error!(error = %err, "RNG failed");
+        ApiError::internal()
+    })?;
+    let browser_binding_hash = tokens::hash(&browser_binding);
     let expires_at = Utc::now() + chrono::Duration::minutes(FLOW_TTL_MINS);
 
     sqlx::query(
         "insert into oauth_flows
-            (id, flow_kind, scopes, google_verifier, nonce, expires_at)
-         values ($1, 'portal', '[]'::jsonb, $2, $3, $4)",
+            (id, flow_kind, scopes, google_verifier, nonce, expires_at, browser_binding_hash)
+         values ($1, 'portal', '[]'::jsonb, $2, $3, $4, $5)",
     )
     .bind(&flow_id)
     .bind(&google_verifier)
     .bind(&nonce)
     .bind(expires_at)
+    .bind(browser_binding_hash.as_slice())
     .execute(&state.db)
     .await?;
 
     let target = broker
         .build_google_authorize_url(&flow_id, &nonce, &google_verifier)
         .map_err(|err| ApiError::invalid(err.description))?;
-    Ok(redirect_found(&target))
+    let mut response = redirect_found(&target);
+    response.headers_mut().append(
+        SET_COOKIE,
+        build_portal_binding_cookie(broker, &browser_binding, FLOW_TTL_MINS * 60)?,
+    );
+    Ok(response)
 }
 
 pub async fn portal_logout(
@@ -2131,127 +2232,79 @@ async fn render_person_asks(state: &AppState, session: &WebSessionRow) -> ApiRes
 /// a sign-in refused here, such as one that names an agent the person does not have, leaves
 /// nothing behind.
 async fn provision_person_and_agent(
-    db: &PgPool,
+    tx: &mut PgConnection,
     broker: &GoogleOAuthBroker,
     identity: &VerifiedGoogleId,
     want: Want,
-) -> Result<SignedIn, OAuthError> {
-    let mut tx = db.begin().await?;
+) -> Result<GoogleLogin, OAuthError> {
     sqlx::query("select pg_advisory_xact_lock($1)")
         .bind(HANDLES_LOCK)
         .execute(&mut *tx)
         .await?;
 
-    let existing: Option<PersonRow> = sqlx::query_as(
-        "select id, handle, name, removed_at, partner_org_id from persons
-          where lower(email) = lower($1)",
+    let bound: Option<PersonRow> = sqlx::query_as(
+        "select p.id, p.handle, p.name, p.removed_at, p.partner_org_id from google_identities g
+          join persons p on p.id = g.person_id where g.issuer = $1 and g.subject = $2",
     )
-    .bind(identity.email.trim())
+    .bind(&identity.issuer)
+    .bind(&identity.subject)
     .fetch_optional(&mut *tx)
     .await?;
-
-    let existing = match existing {
-        Some(p) => Some(p),
-        None if !broker.cfg.allowed_domains.is_empty() => {
-            let base = base_handle_from_email(&identity.email);
-            let unclaimed: Option<PersonRow> = sqlx::query_as(
-                "select id, handle, name, removed_at, partner_org_id from persons
-                  where handle = $1 and email is null and removed_at is null
-                    and partner_org_id is null",
-            )
-            .bind(&base)
-            .fetch_optional(&mut *tx)
+    let (person_id, person_handle, person_name) = if let Some(person) = bound {
+        require_google_person(&person)?;
+        (person.id, person.handle, person.name)
+    } else {
+        if let Some(existing) = person_to_link(tx, &identity.email).await? {
+            require_google_person(&existing)?;
+            let code = create_identity_link(tx, &existing, identity).await?;
+            return Ok(GoogleLogin::NeedsLink {
+                handle: existing.handle,
+                code,
+            });
+        }
+        if !broker.cfg.auto_provision {
+            return Err(OAuthError::forbidden(
+                "access_denied",
+                "No Myllra person has this e-mail address and auto-provisioning is off.",
+            ));
+        }
+        let handle = pick_free_handle(tx, &identity.email).await?;
+        let name = identity
+            .name
+            .as_deref()
+            .map(|s| s.chars().take(MAX_NAME_CHARS).collect::<String>())
+            .unwrap_or_else(|| handle.clone());
+        let person_id: i64 = sqlx::query_scalar(
+            "insert into persons (handle, name, email) values ($1, $2, $3) returning id",
+        )
+        .bind(&handle)
+        .bind(&name)
+        .bind(&identity.email)
+        .fetch_one(&mut *tx)
+        .await?;
+        sqlx::query(
+            "insert into google_identities (issuer, subject, person_id) values ($1, $2, $3)",
+        )
+        .bind(&identity.issuer)
+        .bind(&identity.subject)
+        .bind(person_id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("insert into channels (name, kind, owner_id) values ($1, 'own', $2)")
+            .bind(format!("own-{handle}"))
+            .bind(person_id)
+            .execute(&mut *tx)
             .await?;
-            if let Some(ref p) = unclaimed {
-                sqlx::query("update persons set email = $1 where id = $2")
-                    .bind(identity.email.trim())
-                    .bind(p.id)
-                    .execute(&mut *tx)
-                    .await?;
-                write_audit(
-                    &mut tx,
-                    &Actor::person(&p.handle, &p.name),
-                    "person.claim_email",
-                    &p.handle,
-                    json!({
-                        "email": identity.email.trim(),
-                        "source": "google_oauth",
-                    }),
-                )
-                .await?;
-            }
-            unclaimed
-        }
-        None => None,
+        write_audit(
+            tx,
+            &Actor::person(&handle, &name),
+            "person.auto_provision",
+            &handle,
+            json!({ "email": identity.email, "name": name, "source": "google_oauth" }),
+        )
+        .await?;
+        (person_id, handle, name)
     };
-
-    let (person_id, person_handle, person_name) = match existing {
-        Some(p) => {
-            if p.removed_at.is_some() {
-                return Err(OAuthError::forbidden(
-                    "access_denied",
-                    "This person account has been removed.",
-                ));
-            }
-            if p.partner_org_id.is_some() {
-                return Err(not_host_person());
-            }
-            (p.id, p.handle, p.name)
-        }
-        None => {
-            if !broker.cfg.auto_provision {
-                return Err(OAuthError::forbidden(
-                    "access_denied",
-                    "No Myllra person has this e-mail address and auto-provisioning is off.",
-                ));
-            }
-            let handle = pick_free_handle(&mut tx, &identity.email).await?;
-            let name = identity
-                .name
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
-                .map(|s| s.chars().take(MAX_NAME_CHARS).collect::<String>())
-                .unwrap_or_else(|| handle.clone());
-            let inserted: Result<i64, sqlx::Error> = sqlx::query_scalar(
-                "insert into persons (handle, name, email) values ($1, $2, $3) returning id",
-            )
-            .bind(&handle)
-            .bind(&name)
-            .bind(identity.email.trim())
-            .fetch_one(&mut *tx)
-            .await;
-            let pid = match inserted {
-                Ok(id) => id,
-                Err(err) if is_unique_violation(&err) => {
-                    return Err(OAuthError::bad_request(
-                        "invalid_request",
-                        "Could not provision person due to concurrent handle/email conflict.",
-                    ));
-                }
-                Err(err) => return Err(err.into()),
-            };
-            sqlx::query("insert into channels (name, kind, owner_id) values ($1, 'own', $2)")
-                .bind(format!("own-{handle}"))
-                .bind(pid)
-                .execute(&mut *tx)
-                .await?;
-            write_audit(
-                &mut tx,
-                &Actor::person(&handle, &name),
-                "person.auto_provision",
-                &handle,
-                json!({
-                    "email": identity.email.trim(),
-                    "name": name,
-                    "source": "google_oauth",
-                }),
-            )
-            .await?;
-            (pid, handle, name)
-        }
-    };
-
     // Every entry of a sign-in names the person as Myllra has them, as the portal does: the same
     // name whether the agent was named, picked or given.
     let actor = Actor::person(&person_handle, &person_name);
@@ -2263,7 +2316,7 @@ async fn provision_person_and_agent(
             confirm,
         } => {
             let (id, handle) = requested_agent(
-                &mut tx,
+                tx,
                 &actor,
                 person_id,
                 &person_handle,
@@ -2275,7 +2328,7 @@ async fn provision_person_and_agent(
                 // Shown even when it is the person's only agent: the page is where they see which
                 // app, going back where, is to act as it.
                 Resolved::Choose {
-                    agents: selectable_agents(&mut tx, person_id).await?,
+                    agents: selectable_agents(tx, person_id).await?,
                     named: Some(handle),
                 }
             } else {
@@ -2287,7 +2340,7 @@ async fn provision_person_and_agent(
             }
         }
         Want::Any => {
-            let agents = selectable_agents(&mut tx, person_id).await?;
+            let agents = selectable_agents(tx, person_id).await?;
             if agents.len() > 1 {
                 Resolved::Choose {
                     agents,
@@ -2296,7 +2349,7 @@ async fn provision_person_and_agent(
             } else {
                 // Nothing to pick: the same agent as before there were picks.
                 let (id, handle) = resolve_or_provision_mcp_agent(
-                    &mut tx,
+                    tx,
                     &actor,
                     person_id,
                     &person_handle,
@@ -2312,13 +2365,218 @@ async fn provision_person_and_agent(
         }
     };
 
-    tx.commit().await?;
-    Ok(SignedIn {
+    Ok(GoogleLogin::Ready(SignedIn {
         person_id,
         person_handle,
         person_name,
         agent,
-    })
+    }))
+}
+
+fn require_google_person(person: &PersonRow) -> Result<(), OAuthError> {
+    if person.removed_at.is_some() {
+        return Err(OAuthError::forbidden(
+            "access_denied",
+            "This person account has been removed.",
+        ));
+    }
+    if person.partner_org_id.is_some() {
+        return Err(not_host_person());
+    }
+    Ok(())
+}
+
+async fn person_to_link(
+    tx: &mut PgConnection,
+    email: &str,
+) -> Result<Option<PersonRow>, OAuthError> {
+    let mut existing: Vec<PersonRow> = sqlx::query_as(
+        "select id, handle, name, removed_at, partner_org_id from persons
+          where lower(email) = lower($1) limit 2",
+    )
+    .bind(email)
+    .fetch_all(&mut *tx)
+    .await?;
+    if existing.len() > 1 {
+        return Err(OAuthError::forbidden(
+            "access_denied",
+            "Several Myllra accounts have this email address. Ask your administrator to resolve it.",
+        ));
+    }
+    if let Some(person) = existing.pop() {
+        return Ok(Some(person));
+    }
+    let placeholder = sqlx::query_as(
+        "select id, handle, name, removed_at, partner_org_id from persons
+          where handle = $1 and email is null and removed_at is null and partner_org_id is null",
+    )
+    .bind(base_handle_from_email(email))
+    .fetch_optional(&mut *tx)
+    .await?;
+    Ok(placeholder)
+}
+
+async fn create_identity_link(
+    tx: &mut PgConnection,
+    person: &PersonRow,
+    identity: &VerifiedGoogleId,
+) -> Result<String, OAuthError> {
+    let code = format!(
+        "{LINK_CODE_PREFIX}{}",
+        tokens::random_label(32).map_err(|_| OAuthError::server_error("RNG failed."))?
+    );
+    sqlx::query("delete from google_identity_links where expires_at <= now()")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "insert into google_identity_links (code_hash, issuer, subject, person_id, email, expires_at)
+         values ($1, $2, $3, $4, $5, $6)
+         on conflict (person_id, issuer, subject) do update
+            set code_hash = excluded.code_hash, email = excluded.email, expires_at = excluded.expires_at",
+    )
+    .bind(tokens::hash(&code).as_slice())
+    .bind(&identity.issuer)
+    .bind(&identity.subject)
+    .bind(person.id)
+    .bind(&identity.email)
+    .bind(Utc::now() + chrono::Duration::minutes(LINK_TTL_MINS))
+    .execute(&mut *tx)
+    .await?;
+    Ok(code)
+}
+
+/// Confirms a request from a verified Google sign-in after the administrator checks the person.
+pub async fn confirm_identity_link(
+    state: &AppState,
+    admin: Admin,
+    handle: &str,
+    req: GoogleLinkRequest,
+) -> ApiResult<()> {
+    let broker = state
+        .google_oauth
+        .as_ref()
+        .ok_or_else(|| ApiError::not_found("Google OAuth broker is not enabled on this server."))?;
+    rules::no_nul(handle, "person handle")?;
+    let valid_code = req.code.strip_prefix(LINK_CODE_PREFIX).is_some_and(|s| {
+        s.len() == 43
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    });
+    if !valid_code {
+        return Err(ApiError::invalid("Invalid Google link code."));
+    }
+
+    let mut tx = state.db.begin().await?;
+    sqlx::query("select pg_advisory_xact_lock($1)")
+        .bind(HANDLES_LOCK)
+        .execute(&mut *tx)
+        .await?;
+    let link: Option<(i64, String, String)> = sqlx::query_as(
+        "select p.id, l.subject, l.email
+           from google_identity_links l join persons p on p.id = l.person_id
+          where l.code_hash = $1 and l.issuer = $2 and p.handle = $3 and l.expires_at > now()
+            and p.removed_at is null and p.partner_org_id is null
+            and (p.email is null or lower(p.email) = lower(l.email))
+          for update of p",
+    )
+    .bind(tokens::hash(&req.code).as_slice())
+    .bind(canonical_google_issuer(&broker.cfg.issuer_url))
+    .bind(handle)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (person_id, subject, email) = link.ok_or_else(|| {
+        ApiError::not_found("No active Google link request matches this person and code.")
+    })?;
+    let already_linked: bool =
+        sqlx::query_scalar("select exists (select 1 from google_identities where person_id = $1)")
+            .bind(person_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    if already_linked && !req.replace {
+        return Err(ApiError::conflict(
+            "This person already has a Google login. Confirm replacement to revoke it.",
+        ));
+    }
+    let email_taken: bool = sqlx::query_scalar(
+        "select exists (select 1 from persons where id <> $1 and lower(email) = lower($2))",
+    )
+    .bind(person_id)
+    .bind(&email)
+    .fetch_one(&mut *tx)
+    .await?;
+    if email_taken {
+        return Err(ApiError::conflict(
+            "That email address belongs to another person.",
+        ));
+    }
+    let binding = sqlx::query(
+        "insert into google_identities (issuer, subject, person_id) values ($1, $2, $3)
+         on conflict (person_id) do update set issuer = excluded.issuer, subject = excluded.subject",
+    )
+    .bind(canonical_google_issuer(&broker.cfg.issuer_url))
+    .bind(&subject)
+    .bind(person_id)
+    .execute(&mut *tx)
+    .await;
+    if let Err(ref err) = binding
+        && is_unique_violation(err)
+    {
+        return Err(ApiError::conflict(
+            "This Google identity is already linked to another person.",
+        ));
+    }
+    binding?;
+    sqlx::query("update persons set email = $1 where id = $2 and email is null")
+        .bind(&email)
+        .bind(person_id)
+        .execute(&mut *tx)
+        .await?;
+    clear_identity_links(&mut tx, person_id).await?;
+    revoke_google_credentials(&mut tx, person_id).await?;
+    write_audit(
+        &mut tx,
+        &admin.actor(),
+        "person.google_link",
+        handle,
+        json!({ "replaced": already_linked }),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub(super) async fn clear_identity_links(tx: &mut PgConnection, person_id: i64) -> ApiResult<()> {
+    sqlx::query("delete from google_identity_links where person_id = $1")
+        .bind(person_id)
+        .execute(&mut *tx)
+        .await?;
+    Ok(())
+}
+
+/// Requires the caller to hold a write lock on this person while it invalidates credentials.
+pub(super) async fn revoke_google_credentials(
+    tx: &mut PgConnection,
+    person_id: i64,
+) -> ApiResult<()> {
+    sqlx::query("delete from web_sessions where person_id = $1")
+        .bind(person_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("delete from oauth_agent_choices where person_id = $1")
+        .bind(person_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("delete from oauth_codes where person_id = $1")
+        .bind(person_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "update oauth_tokens set revoked_at = now() where person_id = $1 and revoked_at is null",
+    )
+    .bind(person_id)
+    .execute(&mut *tx)
+    .await?;
+    Ok(())
 }
 
 /// The refusal for a person of a partner organisation, at the callback and at the page alike.
@@ -2570,6 +2828,13 @@ fn base_handle_from_email(email: &str) -> String {
     }
 }
 
+fn canonical_google_issuer(issuer: &str) -> &str {
+    match issuer.trim_end_matches('/') {
+        "accounts.google.com" | DEFAULT_GOOGLE_ISSUER_URL => DEFAULT_GOOGLE_ISSUER_URL,
+        issuer => issuer,
+    }
+}
+
 fn validate_google_id_claims(
     payload: &Value,
     cfg: &GoogleOAuthConfig,
@@ -2582,12 +2847,20 @@ fn validate_google_id_claims(
         .get("iss")
         .and_then(Value::as_str)
         .ok_or_else(|| OAuthError::bad_request("invalid_grant", "id_token missing iss claim."))?;
-    if iss.trim_end_matches('/') != cfg.issuer_url.trim_end_matches('/') {
+    let issuer = canonical_google_issuer(&cfg.issuer_url);
+    if canonical_google_issuer(iss) != issuer {
         return Err(OAuthError::bad_request(
             "invalid_grant",
             "id_token issuer does not match.",
         ));
     }
+    let subject = obj
+        .get("sub")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty() && s.len() <= 255 && s.bytes().all(|b| b.is_ascii_graphic()))
+        .ok_or_else(|| {
+            OAuthError::bad_request("invalid_grant", "id_token has an invalid sub claim.")
+        })?;
 
     let aud = obj
         .get("aud")
@@ -2673,6 +2946,18 @@ fn validate_google_id_claims(
         ));
     }
     check_email_domain(email, &cfg.allowed_domains)?;
+    if !cfg.allowed_domains.is_empty()
+        && !obj.get("hd").and_then(Value::as_str).is_some_and(|hosted| {
+            cfg.allowed_domains
+                .iter()
+                .any(|allowed| allowed.eq_ignore_ascii_case(hosted))
+        })
+    {
+        return Err(OAuthError::forbidden(
+            "access_denied",
+            "Google account does not belong to an allowed Workspace domain.",
+        ));
+    }
 
     let name = obj
         .get("name")
@@ -2682,6 +2967,8 @@ fn validate_google_id_claims(
         .map(str::to_owned);
 
     Ok(VerifiedGoogleId {
+        issuer: issuer.to_owned(),
+        subject: subject.to_owned(),
         email: email.to_owned(),
         name,
     })
@@ -2930,7 +3217,31 @@ fn build_session_cookie(token: &str, secure: bool, max_age_secs: i64) -> String 
     cookie
 }
 
-fn session_cookie_from_headers(headers: &HeaderMap) -> Option<String> {
+fn portal_binding_cookie_name(broker: &GoogleOAuthBroker) -> &'static str {
+    if broker.cookie_secure() {
+        SECURE_PORTAL_BINDING_COOKIE_NAME
+    } else {
+        PORTAL_BINDING_COOKIE_NAME
+    }
+}
+
+fn build_portal_binding_cookie(
+    broker: &GoogleOAuthBroker,
+    token: &str,
+    max_age_secs: i64,
+) -> ApiResult<HeaderValue> {
+    let name = portal_binding_cookie_name(broker);
+    let secure = if broker.cookie_secure() {
+        "; Secure"
+    } else {
+        ""
+    };
+    let cookie =
+        format!("{name}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={max_age_secs}{secure}");
+    HeaderValue::from_str(&cookie).map_err(|_| ApiError::internal())
+}
+
+fn cookie_value<'a>(headers: &'a HeaderMap, names: &[&str]) -> Option<&'a str> {
     for raw in headers.get_all(COOKIE) {
         let Ok(header_str) = raw.to_str() else {
             continue;
@@ -2938,14 +3249,11 @@ fn session_cookie_from_headers(headers: &HeaderMap) -> Option<String> {
         for part in header_str.split(';') {
             let trimmed = part.trim();
             if let Some((name, val)) = trimmed.split_once('=')
-                && matches!(
-                    name.trim(),
-                    SESSION_COOKIE_NAME | LEGACY_SESSION_COOKIE_NAME
-                )
+                && names.contains(&name.trim())
             {
                 let v = val.trim();
                 if !v.is_empty() {
-                    return Some(v.to_owned());
+                    return Some(v);
                 }
             }
         }
@@ -2954,10 +3262,11 @@ fn session_cookie_from_headers(headers: &HeaderMap) -> Option<String> {
 }
 
 async fn load_web_session(db: &PgPool, headers: &HeaderMap) -> ApiResult<Option<WebSessionRow>> {
-    let Some(token) = session_cookie_from_headers(headers) else {
+    let Some(token) = cookie_value(headers, &[SESSION_COOKIE_NAME, LEGACY_SESSION_COOKIE_NAME])
+    else {
         return Ok(None);
     };
-    let hash = tokens::hash(&token);
+    let hash = tokens::hash(token);
     let row: Option<WebSessionRow> = sqlx::query_as(
         "select s.token_hash, s.person_id, p.handle as person_handle, p.name as person_name,
                 p.email as person_email, c.name as own_channel, s.csrf_token
@@ -3843,23 +4152,45 @@ mod tests {
         let now = Utc::now().timestamp();
         let valid = json!({
             "iss": "https://accounts.google.com",
+            "sub": "google-user-456",
             "aud": "google-client-123",
             "nonce": "n-123",
             "iat": now,
             "exp": now + 300,
             "email": "fredrik@sourceful.energy",
             "email_verified": true,
+            "hd": "sourceful.energy",
             "name": "Fredrik"
         });
         let id = validate_google_id_claims(&valid, &cfg, "n-123").unwrap();
+        assert_eq!(id.issuer, DEFAULT_GOOGLE_ISSUER_URL);
+        assert_eq!(id.subject, "google-user-456");
         assert_eq!(id.email, "fredrik@sourceful.energy");
         assert_eq!(id.name.as_deref(), Some("Fredrik"));
+
+        let mut alias = valid.clone();
+        alias["iss"] = json!("accounts.google.com");
+        let alias = validate_google_id_claims(&alias, &cfg, "n-123").unwrap();
+        assert_eq!(alias.issuer, id.issuer);
+        assert_eq!(alias.subject, id.subject);
+
+        let mut no_subject = valid.clone();
+        no_subject.as_object_mut().unwrap().remove("sub");
+        assert!(validate_google_id_claims(&no_subject, &cfg, "n-123").is_err());
 
         assert!(validate_google_id_claims(&valid, &cfg, "wrong-nonce").is_err());
 
         let mut bad_domain = valid.clone();
         bad_domain["email"] = json!("user@gmail.com");
         assert!(validate_google_id_claims(&bad_domain, &cfg, "n-123").is_err());
+
+        let mut wrong_hosted_domain = valid.clone();
+        wrong_hosted_domain["hd"] = json!("other.example");
+        assert!(validate_google_id_claims(&wrong_hosted_domain, &cfg, "n-123").is_err());
+
+        let mut no_hosted_domain = valid.clone();
+        no_hosted_domain.as_object_mut().unwrap().remove("hd");
+        assert!(validate_google_id_claims(&no_hosted_domain, &cfg, "n-123").is_err());
 
         let mut unverified = valid.clone();
         unverified["email_verified"] = json!(false);

@@ -38,6 +38,7 @@ fn me_value() -> Me {
             agents: vec![],
             awaiting_asks: 0,
         },
+        gate_approval: false,
         session: SESSION.into(),
         own_channel: "own-fredrik".into(),
         follows: vec!["alarms".into(), "general".into()],
@@ -71,6 +72,7 @@ fn key_info() -> KeyInfo {
     KeyInfo {
         id: 12,
         agent: "tobias-claude".into(),
+        gate_approval: false,
         prefix: "myllra_sk_abcde".into(),
         label: "laptop".into(),
         created_at: at(9, 0),
@@ -2138,6 +2140,34 @@ fn admin_key_add_prints_the_key_alone_on_standard_output() {
         admin_single(&fake, "POST", "/api/v1/admin/agents/tobias-claude/keys").json(),
         json!({"label": "laptop"})
     );
+}
+
+#[test]
+fn admin_key_add_can_mint_a_dedicated_gate_approval_key() {
+    let home = TempDir::new();
+    let fake = Fake::start();
+    let path = "/api/v1/admin/agents/tobias-claude/gate-approval-keys";
+    let secret = "myllra_sk_test-gate-approval";
+    let key = KeyInfo {
+        gate_approval: true,
+        ..key_info()
+    };
+    fake.reply(
+        "POST",
+        path,
+        201,
+        &KeyResponse {
+            key,
+            secret: Some(secret.to_owned()),
+        },
+    );
+    let run = admin(&fake, &home)
+        .args(&["admin", "key", "add", "tobias-claude", "--gate-approval"])
+        .run();
+    assert_eq!(run.code, Some(0), "{run:#?}");
+    assert!(run.stderr.contains("Made key 12 for tobias-claude"));
+    assert_eq!(run.stdout, format!("{secret}\n"));
+    assert_eq!(admin_single(&fake, "POST", path).json(), json!({}));
 }
 
 #[test]

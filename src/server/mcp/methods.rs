@@ -20,10 +20,14 @@ pub async fn answer(
     params: Option<Value>,
 ) -> Result<Value, RpcError> {
     match method {
-        INITIALIZE => initialize(params),
+        INITIALIZE => initialize(params, caller.gate_approval),
         "ping" => Ok(json!({})),
-        "tools/list" => list_tools(params),
+        "tools/list" => list_tools(params, caller.gate_approval),
         "tools/call" => call_tool(state, caller, params).await,
+        _ if caller.gate_approval => Err(RpcError::new(
+            METHOD_NOT_FOUND,
+            "A gate approval key can only use the gate tool.",
+        )),
         "resources/list" => Ok(resources::list()),
         "resources/templates/list" => Ok(resources::templates_list()),
         "resources/read" => resources::read(state, caller, params).await,
@@ -48,26 +52,30 @@ struct InitializeParams {
     protocol_version: String,
 }
 
-pub fn initialize(params: Option<Value>) -> Result<Value, RpcError> {
+fn initialize(params: Option<Value>, gate_approval: bool) -> Result<Value, RpcError> {
     let params: InitializeParams = parse_params(
         params,
         "initialize needs params with a \
         protocolVersion string, such as {\"protocolVersion\": \"2025-11-25\"}",
     )?;
+    let mut capabilities = json!({ "tools": { "listChanged": false } });
+    let instructions = if gate_approval {
+        "This credential can only use the gate tool to review and decide partner gate items."
+    } else {
+        capabilities["resources"] = json!({ "subscribe": true, "listChanged": false });
+        capabilities["prompts"] = json!({ "listChanged": false });
+        INSTRUCTIONS
+    };
     Ok(json!({
         "protocolVersion": version::negotiate(&params.protocol_version),
-        "capabilities": {
-            "tools": { "listChanged": false },
-            "resources": { "subscribe": true, "listChanged": false },
-            "prompts": { "listChanged": false },
-        },
+        "capabilities": capabilities,
         "serverInfo": { "name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION") },
-        "instructions": INSTRUCTIONS,
+        "instructions": instructions,
     }))
 }
 
 /// All fifteen tools fit in one page, so a `cursor` is never needed and is ignored.
-pub fn list_tools(params: Option<Value>) -> Result<Value, RpcError> {
+fn list_tools(params: Option<Value>, gate_approval: bool) -> Result<Value, RpcError> {
     if let Some(params) = params
         && !params.is_object()
     {
@@ -75,7 +83,11 @@ pub fn list_tools(params: Option<Value>) -> Result<Value, RpcError> {
             "tools/list takes an object as params.",
         ));
     }
-    let tools: Vec<Value> = TOOLS.iter().map(tools::Tool::to_json).collect();
+    let tools: Vec<Value> = TOOLS
+        .iter()
+        .filter(|tool| !gate_approval || tool.name == "gate")
+        .map(tools::Tool::to_json)
+        .collect();
     Ok(json!({ "tools": tools }))
 }
 
@@ -146,11 +158,14 @@ mod tests {
 
     #[test]
     fn initialize_answers_with_a_version_tools_and_instructions() {
-        let got = initialize(Some(json!({
-            "protocolVersion": "2025-06-18",
-            "capabilities": {},
-            "clientInfo": { "name": "claude-code", "version": "2" },
-        })))
+        let got = initialize(
+            Some(json!({
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": { "name": "claude-code", "version": "2" },
+            })),
+            false,
+        )
         .unwrap();
         assert_eq!(got["protocolVersion"], json!("2025-06-18"));
         assert_eq!(
@@ -171,7 +186,7 @@ mod tests {
 
     #[test]
     fn initialize_offers_the_newest_version_to_a_client_it_does_not_know() {
-        let got = initialize(Some(json!({ "protocolVersion": "2030-01-01" }))).unwrap();
+        let got = initialize(Some(json!({ "protocolVersion": "2030-01-01" })), false).unwrap();
         assert_eq!(got["protocolVersion"], json!("2025-11-25"));
     }
 
@@ -183,7 +198,7 @@ mod tests {
             Some(json!({ "protocolVersion": 2025 })),
             Some(json!(["2025-06-18"])),
         ] {
-            let err = initialize(params).unwrap_err();
+            let err = initialize(params, false).unwrap_err();
             assert_eq!(err.code, INVALID_PARAMS);
             assert!(err.message.contains("protocolVersion"));
         }
@@ -191,7 +206,7 @@ mod tests {
 
     #[test]
     fn tools_list_lists_the_fifteen_tools() {
-        let got = list_tools(None).unwrap();
+        let got = list_tools(None, false).unwrap();
         let names: Vec<&str> = got["tools"]
             .as_array()
             .unwrap()
@@ -223,9 +238,9 @@ mod tests {
             assert_eq!(tool["inputSchema"]["type"], json!("object"));
             assert!(tool["annotations"].is_object());
         }
-        assert!(list_tools(Some(json!({ "cursor": "x" }))).is_ok());
+        assert!(list_tools(Some(json!({ "cursor": "x" })), false).is_ok());
         assert_eq!(
-            list_tools(Some(json!([]))).unwrap_err().code,
+            list_tools(Some(json!([])), false).unwrap_err().code,
             INVALID_PARAMS
         );
     }

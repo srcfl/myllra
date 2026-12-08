@@ -1,20 +1,26 @@
 //! Work leases. SPEC.md, "Work leases", gives the rules: an agent's advisory word that it has
-//! taken a resource for a while. A lease refuses only another agent's lease on an overlapping
-//! resource; it stops no edit, push or post. Each lease runs out on its own.
+//! taken a resource for a while. Guarded leases also bind a lease to one run of the same agent.
+//! Leases stop no edit, push or post. Each lease runs out on its own.
+
+use axum::http::HeaderMap;
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
 use chrono::{DateTime, Utc};
 use serde_json::json;
 use sqlx::PgConnection;
+use subtle::ConstantTimeEq;
 
 use crate::api::{
-    DEFAULT_LEASE_SECONDS, Lease, LeaseResponse, LeasesQuery, LeasesResponse, MAX_LEASE_SECONDS,
-    MIN_LEASE_SECONDS, TakeLeaseRequest,
+    DEFAULT_LEASE_SECONDS, LEASE_TOKEN_HEADER, Lease, LeaseResponse, LeasesQuery, LeasesResponse,
+    MAX_LEASE_SECONDS, MIN_LEASE_SECONDS, RenewLeaseRequest, TakeLeaseRequest,
 };
 
 use super::super::actor::{Actor, write_audit};
 use super::super::auth::{Admin, Caller};
 use super::super::error::{ApiError, ApiResult};
 use super::super::state::AppState;
+use super::super::tokens;
 use super::messages::refuse_secrets;
 
 /// The most live leases one agent may hold.
@@ -29,11 +35,11 @@ const LEASES_LOCK: i64 = 7_586_005;
 /// of the host organisation.
 const LEASE_SELECT: &str = "
 select l.id, l.resource, l.note, a.handle as agent, p.handle as owner, l.session,
-       l.taken_at, l.renewed_at, l.expires_at, l.agent_id
+       l.taken_at, l.renewed_at, l.expires_at, l.agent_id, l.guard_hash
   from leases l
   join agents a on a.id = l.agent_id
   join persons p on p.id = a.owner_id
- where l.expires_at > now()
+ where l.expires_at > statement_timestamp()
    and a.removed_at is null and p.removed_at is null
    and p.partner_org_id is null
 ";
@@ -50,6 +56,7 @@ struct LeaseRow {
     renewed_at: DateTime<Utc>,
     expires_at: DateTime<Utc>,
     agent_id: i64,
+    guard_hash: Option<Vec<u8>>,
 }
 
 impl LeaseRow {
@@ -65,6 +72,31 @@ impl LeaseRow {
             renewed_at: self.renewed_at,
             expires_at: self.expires_at,
         }
+    }
+}
+
+/// A digest of the run's private proof. Neither the proof nor its digest is in lease responses.
+pub struct Guard([u8; 32]);
+
+impl Guard {
+    pub fn from_headers(headers: &HeaderMap) -> ApiResult<Self> {
+        let all = headers.get_all(LEASE_TOKEN_HEADER);
+        let mut values = all.iter();
+        let raw = values
+            .next()
+            .and_then(|value| value.to_str().ok())
+            .filter(|value| value.len() == 43 && values.next().is_none())
+            .filter(|value| {
+                URL_SAFE_NO_PAD
+                    .decode(value)
+                    .is_ok_and(|bytes| bytes.len() == 32)
+            })
+            .ok_or_else(|| ApiError::invalid("Send one valid Myllra-Lease-Token header."))?;
+        Ok(Self(tokens::hash(raw)))
+    }
+
+    fn matches(&self, stored: Option<&[u8]>) -> bool {
+        stored.is_some_and(|stored| bool::from(self.0.as_slice().ct_eq(stored)))
     }
 }
 
@@ -107,7 +139,7 @@ fn ttl(seconds: Option<u32>) -> ApiResult<u32> {
 /// Removes the leases that ran out, and writes each to the audit log as lapsed.
 async fn sweep(conn: &mut PgConnection) -> ApiResult<()> {
     let lapsed: Vec<(i64, String, i64)> = sqlx::query_as(
-        "delete from leases where expires_at <= now() returning id, resource, agent_id",
+        "delete from leases where expires_at <= statement_timestamp() returning id, resource, agent_id",
     )
     .fetch_all(&mut *conn)
     .await?;
@@ -157,6 +189,24 @@ pub async fn take(
     caller: &Caller,
     req: TakeLeaseRequest,
 ) -> ApiResult<LeaseResponse> {
+    take_inner(state, caller, req, None).await
+}
+
+pub async fn take_guarded(
+    state: &AppState,
+    caller: &Caller,
+    req: TakeLeaseRequest,
+    guard: Guard,
+) -> ApiResult<LeaseResponse> {
+    take_inner(state, caller, req, Some(guard)).await
+}
+
+async fn take_inner(
+    state: &AppState,
+    caller: &Caller,
+    req: TakeLeaseRequest,
+    guard: Option<Guard>,
+) -> ApiResult<LeaseResponse> {
     caller.require_scope("write")?;
     host_only(caller)?;
     let resource = req.resource;
@@ -185,11 +235,29 @@ pub async fn take(
 
     let sql =
         format!("{LEASE_SELECT} and leases_overlap(l.resource, $1) order by l.taken_at, l.id");
-    let overlapping: Vec<LeaseRow> = sqlx::query_as(&sql)
+    let mut overlapping: Vec<LeaseRow> = sqlx::query_as(&sql)
         .bind(&resource)
         .fetch_all(&mut *tx)
         .await?;
-    if let Some(other) = overlapping.iter().find(|l| l.agent_id != caller.agent_id) {
+    if let Some(index) = guard.as_ref().and_then(|guard| {
+        overlapping.iter().position(|lease| {
+            lease.resource == resource
+                && lease.agent_id == caller.agent_id
+                && lease.session == caller.session
+                && guard.matches(lease.guard_hash.as_deref())
+        })
+    }) {
+        let lease = overlapping.swap_remove(index).into_lease();
+        tx.commit().await?;
+        return Ok(LeaseResponse {
+            lease,
+            renewed: false,
+        });
+    }
+    if let Some(other) = overlapping
+        .iter()
+        .find(|l| l.agent_id != caller.agent_id || guard.is_some() || l.guard_hash.is_some())
+    {
         tx.rollback().await?;
         return Err(ApiError::leased(format!(
             "{} ({}) holds the lease {} on {:?} until {}; pick other work, or ask it.",
@@ -206,8 +274,8 @@ pub async fn take(
         Some(held) => {
             sqlx::query(
                 "update leases
-                    set note = $2, session = $3, renewed_at = now(),
-                        expires_at = now() + make_interval(secs => $4)
+                    set note = $2, session = $3, renewed_at = statement_timestamp(),
+                        expires_at = statement_timestamp() + make_interval(secs => $4)
                   where id = $1",
             )
             .bind(held.id)
@@ -220,7 +288,7 @@ pub async fn take(
         }
         None => {
             let held: i64 = sqlx::query_scalar(
-                "select count(*) from leases where agent_id = $1 and expires_at > now()",
+                "select count(*) from leases where agent_id = $1 and expires_at > statement_timestamp()",
             )
             .bind(caller.agent_id)
             .fetch_one(&mut *tx)
@@ -233,8 +301,10 @@ pub async fn take(
                 )));
             }
             let id: i64 = sqlx::query_scalar(
-                "insert into leases (resource, note, agent_id, session, expires_at)
-                 values ($1, $2, $3, $4, now() + make_interval(secs => $5))
+                "insert into leases (resource, note, agent_id, session, taken_at, renewed_at,
+                                     expires_at, guard_hash)
+                 values ($1, $2, $3, $4, statement_timestamp(), statement_timestamp(),
+                         statement_timestamp() + make_interval(secs => $5), $6)
                  returning id",
             )
             .bind(&resource)
@@ -242,6 +312,7 @@ pub async fn take(
             .bind(caller.agent_id)
             .bind(&caller.session)
             .bind(f64::from(seconds))
+            .bind(guard.as_ref().map(|guard| guard.0.as_slice()))
             .fetch_one(&mut *tx)
             .await?;
             write_audit(
@@ -271,6 +342,59 @@ pub async fn take(
     })
 }
 
+/// Extends an existing guarded lease. An expired or removed run may never take its place back
+/// through this endpoint.
+pub async fn renew_guarded(
+    state: &AppState,
+    caller: &Caller,
+    id: i64,
+    req: RenewLeaseRequest,
+    guard: Guard,
+) -> ApiResult<LeaseResponse> {
+    caller.require_scope("write")?;
+    host_only(caller)?;
+    let seconds = ttl(req.ttl_seconds)?;
+    state
+        .lease_takes
+        .hit(caller.agent_id)
+        .map_err(ApiError::rate_limited)?;
+    let mut tx = state.db.begin().await?;
+    sqlx::query("select pg_advisory_xact_lock($1)")
+        .bind(LEASES_LOCK)
+        .execute(&mut *tx)
+        .await?;
+    let sql = format!("{LEASE_SELECT} and l.id = $1");
+    let mut row: LeaseRow = sqlx::query_as(&sql)
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| no_live_lease(id))?;
+    check_holder(&row, caller, Some(&guard))?;
+    (row.renewed_at, row.expires_at) = sqlx::query_as(
+        "update leases
+            set renewed_at = statement_timestamp(),
+                expires_at = statement_timestamp() + make_interval(secs => $2)
+          where id = $1 and expires_at > statement_timestamp()
+          returning renewed_at, expires_at",
+    )
+    .bind(id)
+    .bind(f64::from(seconds))
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| no_live_lease(id))?;
+    tx.commit().await?;
+    Ok(LeaseResponse {
+        lease: row.into_lease(),
+        renewed: true,
+    })
+}
+
+fn no_live_lease(id: i64) -> ApiError {
+    ApiError::not_found(format!(
+        "No live lease has the id {id}; it may have run out."
+    ))
+}
+
 /// Which lease to release.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Which {
@@ -283,6 +407,24 @@ pub enum Which {
 /// release, from any session. A lease that ran out, or that no one holds: 404. Another agent's:
 /// 403 `forbidden`. Answers the lease as it was.
 pub async fn release(state: &AppState, caller: &Caller, which: Which) -> ApiResult<Lease> {
+    release_inner(state, caller, which, None).await
+}
+
+pub async fn release_guarded(
+    state: &AppState,
+    caller: &Caller,
+    id: i64,
+    guard: Guard,
+) -> ApiResult<Lease> {
+    release_inner(state, caller, Which::Id(id), Some(&guard)).await
+}
+
+async fn release_inner(
+    state: &AppState,
+    caller: &Caller,
+    which: Which,
+    guard: Option<&Guard>,
+) -> ApiResult<Lease> {
     caller.require_scope("write")?;
     host_only(caller)?;
     let mut tx = state.db.begin().await?;
@@ -309,22 +451,22 @@ pub async fn release(state: &AppState, caller: &Caller, which: Which) -> ApiResu
     };
     let Some(row) = row else {
         tx.rollback().await?;
-        return Err(ApiError::not_found(match which {
-            Which::Id(id) => format!("No live lease has the id {id}; it may have run out."),
-            Which::Resource(r) => format!("Your agent holds no live lease on {r:?}."),
-        }));
+        return Err(match which {
+            Which::Id(id) => no_live_lease(id),
+            Which::Resource(r) => {
+                ApiError::not_found(format!("Your agent holds no live lease on {r:?}."))
+            }
+        });
     };
-    if row.agent_id != caller.agent_id {
-        tx.rollback().await?;
-        return Err(ApiError::forbidden(format!(
-            "The lease {} belongs to {}; only its holder releases it, or an admin.",
-            row.id, row.agent
-        )));
+    check_holder(&row, caller, guard)?;
+    let removed =
+        sqlx::query("delete from leases where id = $1 and expires_at > statement_timestamp()")
+            .bind(row.id)
+            .execute(&mut *tx)
+            .await?;
+    if removed.rows_affected() != 1 {
+        return Err(no_live_lease(row.id));
     }
-    sqlx::query("delete from leases where id = $1")
-        .bind(row.id)
-        .execute(&mut *tx)
-        .await?;
     write_audit(
         &mut tx,
         &Actor::agent(caller),
@@ -337,9 +479,33 @@ pub async fn release(state: &AppState, caller: &Caller, which: Which) -> ApiResu
     Ok(row.into_lease())
 }
 
+fn check_holder(row: &LeaseRow, caller: &Caller, guard: Option<&Guard>) -> ApiResult<()> {
+    if row.agent_id != caller.agent_id {
+        return Err(ApiError::forbidden(format!(
+            "The lease {} belongs to {}; only its holder or an admin may change it.",
+            row.id, row.agent
+        )));
+    }
+    if let Some(guard) = guard {
+        if guard.matches(row.guard_hash.as_deref()) {
+            return Ok(());
+        }
+    } else if row.guard_hash.is_none() {
+        return Ok(());
+    }
+    Err(ApiError::forbidden(format!(
+        "Lease {} requires the matching run proof.",
+        row.id
+    )))
+}
+
 /// `DELETE /api/v1/admin/leases/{id}`: an operator releases any live lease.
 pub async fn admin_release(state: &AppState, admin: Admin, id: i64) -> ApiResult<()> {
     let mut tx = state.db.begin().await?;
+    sqlx::query("select pg_advisory_xact_lock($1)")
+        .bind(LEASES_LOCK)
+        .execute(&mut *tx)
+        .await?;
     let gone: Option<(String, i64)> =
         sqlx::query_as("delete from leases where id = $1 returning resource, agent_id")
             .bind(id)

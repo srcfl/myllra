@@ -18,7 +18,7 @@ use myllra::api::{
     WebhooksResponse, Why, webhook_hub_signature, webhook_signature, webhook_signature_512,
 };
 use serde_json::json;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, Semaphore};
 
 /// One post the receiver got.
 #[derive(Debug, Clone)]
@@ -59,6 +59,7 @@ struct Inbox {
     /// Statuses to answer with, in turn; 200 once they run out.
     answers: Mutex<VecDeque<u16>>,
     arrived: Notify,
+    replies: Option<Semaphore>,
 }
 
 /// A small HTTP server on this machine that records each post.
@@ -69,7 +70,14 @@ struct Receiver {
 
 impl Receiver {
     async fn start() -> Self {
-        let inbox = Arc::new(Inbox::default());
+        Self::start_with_replies(None).await
+    }
+
+    async fn start_with_replies(replies: Option<Semaphore>) -> Self {
+        let inbox = Arc::new(Inbox {
+            replies,
+            ..Inbox::default()
+        });
         let app = Router::new()
             .route("/in", post(receive))
             .with_state(inbox.clone());
@@ -113,6 +121,9 @@ async fn receive(State(inbox): State<Arc<Inbox>>, headers: HeaderMap, body: Byte
         body: body.to_vec(),
     });
     inbox.arrived.notify_waiters();
+    if let Some(replies) = &inbox.replies {
+        replies.acquire().await.unwrap().forget();
+    }
     StatusCode::from_u16(status).unwrap()
 }
 
@@ -577,4 +588,26 @@ async fn a_wake_the_agent_does_not_answer_shows_on_the_webhook_and_in_who() {
     assert!(list(&fa).await.webhooks[0].unanswered_since.is_some());
     fa.session("laptop").say("quiet", "on it").await;
     assert_eq!(list(&fa).await.webhooks[0].unanswered_since, None);
+}
+
+#[tokio::test]
+async fn another_webhook_can_post_when_one_of_the_delivery_slots_opens() {
+    let srv = TestServer::start().await;
+    let (fa, fb, _ta) = cast(&srv).await;
+    let writer = srv.new_agent("fredrik-writer", "fredrik").await;
+    let rx = Receiver::start_with_replies(Some(Semaphore::new(0))).await;
+    for n in 0..9 {
+        make(&fa.session(&format!("bot-{n}")), &rx.url).await;
+    }
+    for n in 0..8 {
+        make(&fb.session(&format!("bot-{n}")), &rx.url).await;
+    }
+    let posted = writer.say("own", "one message for every webhook").await;
+
+    rx.nth(16, SOON).await;
+    assert_eq!(rx.count(), 16);
+    rx.inbox.replies.as_ref().unwrap().add_permits(1);
+    let next = rx.nth(17, SOON).await.delivery();
+    assert_eq!(next.messages[0].id, posted.id);
+    rx.inbox.replies.as_ref().unwrap().add_permits(16);
 }

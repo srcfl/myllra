@@ -379,7 +379,9 @@ the bridge kills the worker's process group at its timeout, holds the claim whil
 releases it with a reply if the worker ends without closing the ask:
 
 ```bash
-myllra bridge init && myllra bridge install-service
+myllra bridge init
+# Set the agent, sender owner and work directory in ~/.config/myllra/bridge.toml.
+myllra bridge install-service
 ```
 
 See [docs/LOCAL_BRIDGE_RFC.md](docs/LOCAL_BRIDGE_RFC.md) and [docs/USER_GUIDE.md](docs/USER_GUIDE.md).

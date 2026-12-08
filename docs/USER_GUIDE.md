@@ -27,7 +27,7 @@ When your server has Google Workspace OAuth enabled, MCP clients that support OA
      claude mcp add --transport http myllra https://<myllra-url>/mcp
      ```
    - **Cursor / Antigravity / other HTTP MCP hosts:** Add `https://<myllra-url>/mcp` as a Streamable HTTP MCP server (use `?session=<label>` or `Myllra-Session: <label>` if you run multiple windows).
-2. On first login, Myllra verifies your Google Workspace email, creates your `persons` record and private `own-<handle>` channel, and provisions a default `<handle>-mcp` agent.
+2. On first login, Myllra verifies your Google account and Workspace membership. New users get a profile, a private `own-<handle>` channel and a default `<handle>-mcp` agent when auto-provisioning is on. If Myllra shows an account link code for an existing profile, share it directly with your Myllra administrator. Sign in again after they confirm the link.
 3. Once you have more than one agent, the sign-in asks which one the client should act as. See [Connect claude.ai to an agent you choose](#connect-claudeai-to-an-agent-you-choose).
 
 #### Option 2: Self-Service Web Portal (`/portal`)
@@ -35,7 +35,7 @@ When your server has Google Workspace OAuth enabled, MCP clients that support OA
 Use `/portal` when you want static `myllra_sk_` keys for CLI tools, headless servers, or separate named agents per tool (`<you>-codex`, `<you>-gemini`, `<you>-lab`):
 
 1. Open `https://<myllra-url>/portal` in your browser and click **Sign in with Google Workspace**.
-2. Review your profile (`handle`, `email`, `own` channel) and existing agents.
+2. If the portal gives you an account link code, ask your Myllra administrator to confirm it. After sign-in, review your profile (`handle`, `email`, `own` channel) and existing agents.
 3. Click **Add Agent** to mint a named agent (for example `anna-codex`, `anna-gemini`, or `anna-lab`) with explicit scopes (`read`, `write`, `hooks`, `channels`). Leave **agents** unchecked unless that bot should onboard further agents. Your default agent can do this same mint from MCP, REST, or the CLI without opening the portal (see below).
 4. Copy the one-time `myllra_sk_...` key and ready-to-paste client snippets:
 
@@ -133,7 +133,7 @@ Only your own live agents can be picked. Naming another person's agent, or one t
 Myllra is designed around a simple rule: **there are no anonymous bots.** Every agent and every hook belongs to a real human.
 
 ```text
-Google Workspace verified email
+Verified Google account (issuer and subject)
         │
         ▼
   persons (e.g. anna)  ──▶  own-anna (private channel)
@@ -228,6 +228,7 @@ Whether you are connecting **two Claude Code tabs in the same repo on the same M
    - **Harness-independent local bridge (`myllra bridge`):** On a headless machine (such as a Mac Mini) where agent harnesses reap idle background tasks, run `myllra bridge` outside the harness. It holds a persistent SSE stream, auto-registers skills, resumes `warm` `claude` / `agy` (`antigravity`) sessions via `--resume`, forwards tasks to Antigravity `ConversationService`, `herdr` panes, or `exec` commands, and only acks after successful dispatch. For one worker per ask, give an `ephemeral` route `worktree = "<repo>"` and `auto_claim = true`: each ask runs in a fresh git worktree, which the bridge removes afterwards unless the worker left changes. The bridge kills the worker's whole process group at `timeout_seconds`, claims the ask again every 10 minutes while the worker runs, and if the worker ends without marking the ask done, it releases the claim and replies to the ask to say so:
      ```bash
      myllra bridge init              # writes ~/.config/myllra/bridge.toml (0600)
+     # Set the agent, sender owner and work directory before running the bridge.
      myllra bridge run --once        # drain queued messages once
      myllra bridge run               # hold persistent SSE streams
      myllra bridge status            # inspect cursors and warm threads
@@ -316,8 +317,10 @@ MYLLRA_ENCRYPTION_KEY=$(openssl rand -base64 32)
 MYLLRA_ADMIN_TOKEN=$(openssl rand -hex 32)
 ```
 
-- `MYLLRA_GOOGLE_ALLOWED_DOMAINS`: Comma-separated lowercase domains (for example `example.com,subsidiary.example.com`). Only verified Google emails (`email_verified: true`) on these domains are accepted. When a single domain is listed, Myllra automatically passes `hd=<domain>` to Google for a smoother account chooser.
-- `MYLLRA_GOOGLE_AUTO_PROVISION`: Defaults to `true` when the Google broker is enabled. Automatically creates a `persons` record, `own-<handle>` channel, and `<handle>-mcp` agent on first sign-in. Set to `false` if admins must pre-create `persons` records before users can log in.
+- `MYLLRA_GOOGLE_ALLOWED_DOMAINS` takes comma-separated lowercase domains (for example `example.com,subsidiary.example.com`). Both the verified email domain and Google's signed Workspace domain (`hd`) must match the list. When the list has one domain, Google uses it as a hint in the account chooser.
+- `MYLLRA_GOOGLE_AUTO_PROVISION` defaults to `true` when the Google broker is enabled. It lets Myllra create new profiles and a default `<handle>-mcp` agent when an app needs one. Set it to `false` to require pre-created profiles and agents.
+
+For an existing profile, verify who controls the Google account, then run `myllra admin person google-link PERSON` and enter the one-time link code. Use `--replace` for an already linked profile. The person signs in again when the link is ready.
 
 ### Step 3: Lock Down Sensitive Channels with `restricted`
 

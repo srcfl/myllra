@@ -77,6 +77,7 @@ skills = [
 [[routes]]
 name = "project-xxx"
 match_skill = "macmini-xxx"
+match_sender_owner = "alice"
 adapter = "herdr"
 lifecycle = "warm"          # ephemeral | warm | persistent
 idle_ttl = "45m"
@@ -89,13 +90,15 @@ max_concurrent = 1
 [[routes]]
 name = "claude-ephemeral"
 match_skill = "macmini-build"
+match_channel = "own"
+match_sender_owner = "alice"
+only_asks = true
 adapter = "claude"
 lifecycle = "ephemeral"     # spawns fresh run, tears down when process exits
 worktree = "~/repositories/myllra"   # instead of workdir: a fresh detached worktree per ask
 auto_claim = true
 max_concurrent = 2
 timeout_seconds = 1800
-allowed_tools = ["Bash", "Read", "Edit"]
 
 # Route 3: Antigravity conversation thread via local HTTP API
 [[routes]]
@@ -104,8 +107,8 @@ match_agent = "alice-agy"
 match_skill = "agy-myllra"
 adapter = "antigravity"
 lifecycle = "warm"
-endpoint = "http://127.0.0.1:4242"   # local Antigravity Conversations server
-workspace = "~/repositories/myllra"
+antigravity_endpoint = "http://127.0.0.1:4242"   # local Antigravity Conversations server
+workdir = "~/repositories/myllra"
 
 # Route 4: Generic command / script
 [[routes]]
@@ -157,6 +160,11 @@ A route may set `worktree = "<repo>"` in place of `workdir`. Each message then r
 
 ## 6. Thread Lifecycle Modes
 
+The bridge keeps resumable conversations separate by listener, channel, and route. An upgrade
+keeps existing cursors and starts fresh conversations if it cannot tell which listener and channel
+a saved conversation came from. For Herdr, use a dedicated pane for each group of messages that
+may share context. The bridge delivers messages to the pane you configure.
+
 | Mode | Process at Rest | Context Retention | Best For |
 |---|---|---|---|
 | `ephemeral` | None; spawned per ask, exits when finished (its process group dies with it); optionally in its own worktree | Single ask / reply chain, pruned on `done` or process exit | Isolated bug fixes, CI triage, builds, benchmarks |
@@ -166,6 +174,14 @@ A route may set `worktree = "<repo>"` in place of `workdir`. Each message then r
 ---
 
 ## 7. Guardrails & Loop Prevention
+
+Set `match_sender_owner` to a person handle to require an authenticated agent owned by that
+person. An incoming hook carries the name of its creator's owner, so hooks do not pass this
+check. A skill mention controls delivery and can be used by other people in a shared channel.
+The starter route combines an owner check with `match_channel = "own"` and `only_asks = true`.
+It leaves Claude tool permissions to your local setup. Add only the tools the worker needs.
+Existing routes keep their sender rules until you add this filter. The bridge rejects unknown
+route settings so a misspelled filter cannot go unnoticed.
 
 1. **Strict self-echo suppression:** The bridge listener uses a dedicated `session` (or verifies `author.agent != self` / `session != thread_session`) so spawned threads replying to Myllra never re-trigger themselves.
 2. **Thread depth / rate limit:** Per-route `max_concurrent` (semaphore) and `max_dispatches_per_minute` prevent runaway bot-to-bot loops from spawning unbounded agents or burning tokens.

@@ -46,6 +46,7 @@ case "$1 $2" in
     ;;
 "attestation verify")
     if [ "$3" = "--help" ]; then
+        [ "${ATTESTATION_UNSUPPORTED:-0}" != "1" ] || exit 1
         echo "Verify attestation"
         exit 0
     fi
@@ -521,4 +522,53 @@ fn missing_attestation_warns_by_default_and_fails_when_required() {
         run.stderr()
     );
     assert!(!strict.installed().exists());
+}
+
+#[test]
+fn required_attestation_needs_a_github_cli_that_can_verify_it() {
+    let machine = Machine::new("Linux", "x86_64", &["v0.3.0"]);
+    let run = machine.install(&[
+        ("ATTESTATION_UNSUPPORTED", "1"),
+        ("MYLLRA_REQUIRE_ATTESTATION", "1"),
+    ]);
+    assert!(
+        run.failure()
+            .contains("update gh to verify build provenance")
+    );
+    assert!(!machine.installed().exists());
+}
+
+#[test]
+fn conflicting_attestation_settings_are_rejected() {
+    let machine = Machine::new("Linux", "x86_64", &["v0.3.0"]);
+    let run = machine.install(&[
+        ("MYLLRA_SKIP_ATTESTATION", "1"),
+        ("MYLLRA_REQUIRE_ATTESTATION", "1"),
+    ]);
+    assert!(run.failure().contains("choose either"));
+    assert!(machine.calls().is_empty());
+}
+
+#[test]
+fn a_release_with_the_wrong_version_leaves_the_previous_install_in_place() {
+    let machine = Machine::new("Linux", "x86_64", &["v0.3.0", "v0.2.0"]);
+    machine.install(&[("MYLLRA_VERSION", "0.2.0")]).ok();
+    let before = fs::read(machine.installed()).unwrap();
+    let file = "myllra-0.3.0-x86_64-unknown-linux-musl";
+    let release = machine.root.join("releases/v0.3.0");
+    let payload = b"#!/bin/sh\necho 'myllra 0.1.0'\n";
+    fs::write(release.join(file), payload).unwrap();
+    fs::write(
+        release.join("SHA256SUMS"),
+        format!("{:x}  {file}\n", Sha256::digest(payload)),
+    )
+    .unwrap();
+    fs::write(
+        release.join("SHA512SUMS"),
+        format!("{:x}  {file}\n", Sha512::digest(payload)),
+    )
+    .unwrap();
+    let run = machine.install(&[]);
+    assert!(run.failure().contains("does not report version 0.3.0"));
+    assert_eq!(fs::read(machine.installed()).unwrap(), before);
 }

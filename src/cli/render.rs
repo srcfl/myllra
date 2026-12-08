@@ -710,6 +710,9 @@ pub fn keys(list: &[KeyInfo]) -> String {
             Some(at) => line.push_str(&format!(", last used {}", time(at))),
             None => line.push_str(", never used"),
         }
+        if k.gate_approval {
+            line.push_str(", gate approval only");
+        }
         if let Some(at) = &k.revoked_at {
             line.push_str(&format!(", revoked {}", time(at)));
         }

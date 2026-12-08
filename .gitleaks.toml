@@ -6,6 +6,19 @@ title = "myllra"
 [extend]
 useDefault = true
 
+
+[[rules]]
+id = "myllra-credential"
+description = "Myllra or legacy Myller agent key, hook token, webhook secret, OAuth credential or Google link code"
+regex = '''(?:^|[^A-Za-z0-9_-])((?:myll(?:ra|er)_(?:sk|in|wh|oc|oa|or)_|myllra_link_)[A-Za-z0-9_-]{43})(?:$|[^A-Za-z0-9_-])'''
+secretGroup = 1
+
+[[rules.allowlists]]
+description = "Made-up Myllra key in the message scrubber test"
+condition = "AND"
+paths = ['''^tests/messages\.rs$''']
+regexes = ['''^myll(?:ra|er)_sk_A{43}$''']
+
 [[allowlists]]
 description = "Made-up Slack bot token in the scrubber's tests"
 condition = "AND"

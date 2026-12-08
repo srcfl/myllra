@@ -1069,7 +1069,9 @@ pub async fn list_queue(
     caller: &Caller,
     query: GateQueueQuery,
 ) -> ApiResult<GateQueueResponse> {
-    caller.require_scope("read")?;
+    if !caller.gate_approval {
+        caller.require_scope("read")?;
+    }
     require_host_caller(caller)?;
     let limit = rules::read_limit(query.limit)?;
     let status_filter = match query.status.as_deref().map(str::trim) {
@@ -1118,7 +1120,9 @@ pub async fn get_queue_item(
     caller: &Caller,
     gate_id: i64,
 ) -> ApiResult<GateItemResponse> {
-    caller.require_scope("read")?;
+    if !caller.gate_approval {
+        caller.require_scope("read")?;
+    }
     require_host_caller(caller)?;
     let mut conn = state.db.acquire().await?;
     let row = gate_row_by_id(&mut conn, gate_id).await?;
@@ -1139,8 +1143,7 @@ pub async fn release_item(
     gate_id: i64,
     req: GateReleaseRequest,
 ) -> ApiResult<GateActionResponse> {
-    caller.require_scope("write")?;
-    require_host_caller(caller)?;
+    require_gate_approval(caller)?;
     let note = req.note.unwrap_or_default().trim().to_owned();
     rules::bounded_text(&note, MAX_GATE_NOTE_CHARS, "note", false)?;
     refuse_secrets(&note)?;
@@ -1165,8 +1168,7 @@ pub async fn mask_item(
     gate_id: i64,
     req: GateMaskRequest,
 ) -> ApiResult<GateActionResponse> {
-    caller.require_scope("write")?;
-    require_host_caller(caller)?;
+    require_gate_approval(caller)?;
     let note = req.note.unwrap_or_default().trim().to_owned();
     rules::bounded_text(&note, MAX_GATE_NOTE_CHARS, "note", false)?;
     refuse_secrets(&note)?;
@@ -1192,8 +1194,7 @@ pub async fn stop_item(
     gate_id: i64,
     req: GateStopRequest,
 ) -> ApiResult<GateActionResponse> {
-    caller.require_scope("write")?;
-    require_host_caller(caller)?;
+    require_gate_approval(caller)?;
     let note = req.note.unwrap_or_default().trim().to_owned();
     rules::bounded_text(&note, MAX_GATE_NOTE_CHARS, "note", false)?;
     refuse_secrets(&note)?;
@@ -1553,12 +1554,44 @@ async fn finish_stop(
     })
 }
 
+fn require_gate_approval(caller: &Caller) -> ApiResult<()> {
+    require_host_caller(caller)?;
+    if !caller.gate_approval {
+        return Err(ApiError::forbidden(
+            "A dedicated gate approval key is required to decide partner gate items.",
+        ));
+    }
+    Ok(())
+}
+
 async fn lock_approvable_pending(
     tx: &mut PgConnection,
     caller: &Caller,
     gate_id: i64,
 ) -> ApiResult<GateRow> {
-    // Lock the queue row first so concurrent release/mask/stop requests serialize cleanly.
+    // Check and lock the decision credential through commit so revocation and approval serialize.
+    let live_key: Option<i64> = sqlx::query_scalar(
+        "select k.id from agent_keys k
+           join agents a on a.id = k.agent_id
+           join persons p on p.id = a.owner_id
+          where k.id = $1 and k.agent_id = $2 and k.gate_approval and k.revoked_at is null
+            and (k.expires_at is null or k.expires_at > now())
+            and a.removed_at is null and (a.expires_at is null or a.expires_at > now())
+            and p.id = $3 and p.removed_at is null and p.partner_org_id is null
+          for share of k",
+    )
+    .bind(caller.key_id)
+    .bind(caller.agent_id)
+    .bind(caller.owner_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if live_key.is_none() {
+        return Err(ApiError::forbidden(
+            "The gate approval key is no longer active.",
+        ));
+    }
+
+    // Lock the queue row so concurrent release/mask/stop requests serialize cleanly.
     let exists: Option<i64> =
         sqlx::query_scalar("select id from partner_gate_queue where id = $1 for update")
             .bind(gate_id)

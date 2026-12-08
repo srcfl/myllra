@@ -8,10 +8,11 @@ pub const MASK: &str = "[secret removed]";
 /// Prefixes of tokens that services hand out. Each counts only when at least
 /// [`MIN_TOKEN_TAIL`] token characters follow it and no letter or digit comes right before it,
 /// so prose that names the format, such as "keys start with myllra_sk_", passes.
-const PREFIXES: [&str; 28] = [
+const PREFIXES: [&str; 29] = [
     "myllra_sk_",
     "myllra_in_",
     "myllra_wh_",
+    "myllra_link_",
     // The same keys from before the rename, still valid.
     "myller_sk_",
     "myller_in_",
@@ -263,6 +264,10 @@ mod tests {
         assert_eq!(first_shape(&format!("task-ant-{TAIL}")), None);
         assert_eq!(first_shape(&format!("xghp_{TAIL}")), None);
         assert!(first_shape(&format!("KEY=myllra_sk_{TAIL}")).is_some());
+        assert_eq!(
+            first_shape(&format!("myllra_link_{TAIL}")),
+            Some("myllra_link_")
+        );
         assert!(first_shape(&format!("KEY=myller_sk_{TAIL}")).is_some());
         assert!(first_shape(&format!("\"ghp_{TAIL}\"")).is_some());
     }
