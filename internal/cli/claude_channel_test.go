@@ -18,6 +18,7 @@ import (
 	"github.com/srcfl/myllra/internal/client"
 	"github.com/srcfl/myllra/internal/jsonx"
 	"github.com/srcfl/myllra/internal/render"
+	"github.com/srcfl/myllra/internal/testkit/golden"
 	"github.com/srcfl/myllra/internal/version"
 )
 
@@ -36,6 +37,7 @@ func readChannelGold(t *testing.T) channelGold {
 	if err != nil {
 		t.Fatal(err)
 	}
+	raw = []byte(golden.AtVersion(string(raw)))
 	var g channelGold
 	if err := json.Unmarshal(raw, &g); err != nil {
 		t.Fatal(err)

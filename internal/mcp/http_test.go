@@ -23,6 +23,7 @@ import (
 	"github.com/srcfl/myllra/internal/apierr"
 	"github.com/srcfl/myllra/internal/core"
 	"github.com/srcfl/myllra/internal/jsonx"
+	"github.com/srcfl/myllra/internal/testkit/golden"
 )
 
 // rustOracle is testdata/rust_mcp.json, what the Rust build answered: testdata/rust_mcp_dump.rs
@@ -83,6 +84,7 @@ type rustQueryCase struct {
 var oracle = sync.OnceValues(func() (rustOracle, error) {
 	var o rustOracle
 	data, err := os.ReadFile("testdata/rust_mcp.json")
+	data = []byte(golden.AtVersion(string(data)))
 	if err == nil {
 		err = json.Unmarshal(data, &o)
 	}

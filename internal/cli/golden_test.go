@@ -15,6 +15,7 @@ import (
 
 	"github.com/srcfl/myllra/internal/cli/argv"
 	"github.com/srcfl/myllra/internal/cli/cmdenv"
+	"github.com/srcfl/myllra/internal/testkit/golden"
 	"github.com/srcfl/myllra/internal/version"
 )
 
@@ -142,6 +143,7 @@ func readGolden(t *testing.T) []goldenCase {
 	if err != nil {
 		t.Fatal(err)
 	}
+	data = []byte(golden.AtVersion(string(data)))
 	var cases []goldenCase
 	var block *string
 	var lines []string

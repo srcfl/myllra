@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/srcfl/myllra/internal/httpx"
+	"github.com/srcfl/myllra/internal/version"
 )
 
 // syncBuffer is a log sink a server goroutine may write to while a test reads it.
@@ -66,8 +67,8 @@ func TestSecurityHeadersWinOverTheHandlers(t *testing.T) {
 		"X-Frame-Options":        "DENY",
 		"X-Content-Type-Options": "nosniff",
 		"Referrer-Policy":        "no-referrer",
-		"Myllra-Version":         "0.11.1",
-		"Myller-Version":         "0.11.1",
+		"Myllra-Version":         version.Version,
+		"Myller-Version":         version.Version,
 	} {
 		if got := w.Header().Values(k); len(got) != 1 || got[0] != v {
 			t.Errorf("%s: %q, want %q", k, got, v)

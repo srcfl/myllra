@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"github.com/srcfl/myllra/internal/testkit/golden"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -41,6 +42,7 @@ func TestLandingMatchesTheRustBuild(t *testing.T) {
 			}
 			tc.page.InstallLine = installLine
 			got := RenderLanding(tc.page)
+			want = []byte(golden.AtVersion(string(want)))
 			if got != string(want) {
 				i := 0
 				for i < len(got) && i < len(want) && got[i] == want[i] {

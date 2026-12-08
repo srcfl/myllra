@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +26,8 @@ import (
 	"github.com/srcfl/myllra/internal/core"
 	"github.com/srcfl/myllra/internal/db"
 	"github.com/srcfl/myllra/internal/limits"
+	"github.com/srcfl/myllra/internal/testkit/golden"
+	"github.com/srcfl/myllra/internal/version"
 	"github.com/srcfl/myllra/internal/web"
 )
 
@@ -223,7 +226,7 @@ func TestAnswersMatchTheRustBuild(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			wantText := string(want)
+			wantText := atVersion(string(want), versionsInBody(t, tc.method, tc.target, want))
 			// The one difference net/http does not let us remove: it writes its own reason phrase,
 			// and for 413 that is not hyper's. No client reads it.
 			wantText = strings.Replace(wantText, "HTTP/1.1 413 Payload Too Large\n", "HTTP/1.1 413 Request Entity Too Large\n", 1)
@@ -232,6 +235,49 @@ func TestAnswersMatchTheRustBuild(t *testing.T) {
 			}
 		})
 	}
+}
+
+// atVersion gives a recorded answer at this build's version (golden.AtVersion), and keeps its
+// content-length true when the version changes length. versionsInBody is how often the recorded
+// version is in the body the content-length counts; for HEAD that is the GET answer's body, which
+// HEAD leaves out.
+func atVersion(answer string, versionsInBody int) string {
+	head, body, ok := strings.Cut(answer, "\n\n")
+	if !ok {
+		return golden.AtVersion(answer)
+	}
+	head, body = golden.AtVersion(head), golden.AtVersion(body)
+	if d := versionsInBody * (len(version.Version) - len(golden.RecordedVersion)); d != 0 {
+		lines := strings.Split(head, "\n")
+		for i, line := range lines {
+			if n, found := strings.CutPrefix(line, "content-length: "); found {
+				if v, err := strconv.Atoi(n); err == nil {
+					lines[i] = "content-length: " + strconv.Itoa(v+d)
+				}
+			}
+		}
+		head = strings.Join(lines, "\n")
+	}
+	return head + "\n\n" + body
+}
+
+// versionsInBody counts the recorded version in the body of the answer recorded for method and
+// target. A HEAD answer counts the GET answer's body.
+func versionsInBody(t *testing.T, method, target string, answer []byte) int {
+	t.Helper()
+	if method == "HEAD" {
+		for _, tc := range goldenRequests {
+			if tc.method == "GET" && tc.target == target {
+				get, err := os.ReadFile("testdata/rust/" + tc.name + ".txt")
+				if err != nil {
+					t.Fatal(err)
+				}
+				answer = get
+			}
+		}
+	}
+	_, body, _ := strings.Cut(string(answer), "\n\n")
+	return strings.Count(body, golden.RecordedVersion)
 }
 
 func clip(s string) string {
