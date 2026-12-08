@@ -699,71 +699,6 @@ func escapeSegment(s string) string {
 	return b.String()
 }
 
-// formEncode is application/x-www-form-urlencoded as Rust's form_urlencoded writes it: letters,
-// digits and *-._ stay, a space is +, every other byte is %XX.
-func formEncode(s string) string {
-	const hex = "0123456789ABCDEF"
-	var b strings.Builder
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', strings.IndexByte("*-._", c) >= 0:
-			b.WriteByte(c)
-		case c == ' ':
-			b.WriteByte('+')
-		default:
-			b.WriteByte('%')
-			b.WriteByte(hex[c>>4])
-			b.WriteByte(hex[c&15])
-		}
-	}
-	return b.String()
-}
-
-// formPairs encodes name/value pairs as a form body or query.
-func formPairs(pairs [][2]string) string {
-	parts := make([]string, 0, len(pairs))
-	for _, p := range pairs {
-		parts = append(parts, formEncode(p[0])+"="+formEncode(p[1]))
-	}
-	return strings.Join(parts, "&")
-}
-
-// parseForm reads a query as Rust's form_urlencoded::parse does: pairs split at &, empty ones
-// skipped, + as a space, bad percent escapes kept as they are.
-func parseForm(query string) [][2]string {
-	var pairs [][2]string
-	for _, part := range strings.Split(query, "&") {
-		if part == "" {
-			continue
-		}
-		name, value, _ := strings.Cut(part, "=")
-		pairs = append(pairs, [2]string{formDecode(name), formDecode(value)})
-	}
-	return pairs
-}
-
-func formDecode(s string) string {
-	out := make([]byte, 0, len(s))
-	for i := 0; i < len(s); i++ {
-		switch c := s[i]; {
-		case c == '+':
-			out = append(out, ' ')
-		case c == '%' && i+2 < len(s) && isHex(s[i+1]) && isHex(s[i+2]):
-			n, _ := strconv.ParseUint(s[i+1:i+3], 16, 8)
-			out = append(out, byte(n))
-			i += 2
-		default:
-			out = append(out, c)
-		}
-	}
-	return rustcompat.Lossy(out)
-}
-
-func isHex(c byte) bool {
-	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
-}
-
 // encodeQuery writes a query struct as serde_urlencoded does: its fields in order under their
 // JSON names, a nil pointer (or an omitempty zero) left out.
 func encodeQuery(q any) (string, error) {
@@ -812,7 +747,7 @@ func encodeQuery(q any) (string, error) {
 		}
 		pairs = append(pairs, [2]string{name, s})
 	}
-	return formPairs(pairs), nil
+	return jsonx.EncodeForm(pairs), nil
 }
 
 // visibleASCII is what Rust's HeaderValue::from_str takes: visible ASCII, space and tab.

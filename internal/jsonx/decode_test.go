@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -341,6 +342,28 @@ func TestRustIntegers(t *testing.T) {
 func TestParseForm(t *testing.T) {
 	if got := strings.Join(flatten(ParseForm("a=1&&b&c=%zz+%41&=x&d=%ff%e2%82")), "|"); got != "a|1|b||c|%zz A||x|d|\uFFFD\uFFFD" {
 		t.Error(got)
+	}
+	if got := string(PercentDecode("a%41%4a%zz%")); got != "aAJ%zz%" {
+		t.Errorf("PercentDecode: %q", got)
+	}
+}
+
+// A form is written as form_urlencoded writes it: letters, digits and *-._ as they are, a space
+// as +, every other byte as %XX; and ParseForm reads it back.
+func TestEncodeForm(t *testing.T) {
+	if got, want := FormEscape("a b&c=d/\u00E9*-._~+"), "a+b%26c%3Dd%2F%C3%A9*-._%7E%2B"; got != want {
+		t.Errorf("FormEscape: got %q, want %q", got, want)
+	}
+	pairs := [][2]string{{"a b", "x+y/z~\u00E9*-._"}, {"", ""}, {"scopes", "read"}, {"scopes", "write"}}
+	encoded := EncodeForm(pairs)
+	if want := "a+b=x%2By%2Fz%7E%C3%A9*-._&=&scopes=read&scopes=write"; encoded != want {
+		t.Errorf("EncodeForm: got %q, want %q", encoded, want)
+	}
+	if back := ParseForm(encoded); !slices.Equal(back, pairs) {
+		t.Errorf("ParseForm(EncodeForm): %q", back)
+	}
+	if got := EncodeForm(nil); got != "" {
+		t.Errorf("no pairs: %q", got)
 	}
 }
 

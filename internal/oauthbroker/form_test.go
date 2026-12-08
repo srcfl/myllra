@@ -55,10 +55,3 @@ func TestFormLookups(t *testing.T) {
 		t.Errorf("All: %q", got)
 	}
 }
-
-// form_urlencoded::byte_serialize.
-func TestFormEncode(t *testing.T) {
-	if got, want := formEncode("a b&c=d/é*-._~+"), "a+b%26c%3Dd%2F%C3%A9*-._%7E%2B"; got != want {
-		t.Errorf("got %q, want %q", got, want)
-	}
-}

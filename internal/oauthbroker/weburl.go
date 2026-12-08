@@ -5,6 +5,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/srcfl/myllra/internal/jsonx"
 )
 
 // The part of the WHATWG URL Standard the broker needs, read and written the way the Rust build's
@@ -121,17 +123,10 @@ func (u *webURL) appendPairs(pairs ...[2]string) {
 	if u.query != nil {
 		q = *u.query
 	}
-	var b strings.Builder
-	b.WriteString(q)
-	for _, p := range pairs {
-		if b.Len() > 0 {
-			b.WriteByte('&')
-		}
-		b.WriteString(formEncode(p[0]))
-		b.WriteByte('=')
-		b.WriteString(formEncode(p[1]))
+	if q != "" && len(pairs) > 0 {
+		q += "&"
 	}
-	s := b.String()
+	s := q + jsonx.EncodeForm(pairs)
 	u.query = &s
 }
 
@@ -476,7 +471,7 @@ func parseSpecialHost(s string) (string, bool) {
 		}
 		return "[" + formatIPv6(addr) + "]", true
 	}
-	domain, ok := domainToASCII(percentDecode(s))
+	domain, ok := domainToASCII(jsonx.PercentDecode(s))
 	if !ok || domain == "" {
 		return "", false
 	}
@@ -1035,22 +1030,4 @@ func percentEncode(s string, set encodeSet) string {
 		b.WriteByte(c)
 	}
 	return b.String()
-}
-
-// percentDecode decodes %XX; a '%' without two hex digits stays as it is.
-func percentDecode(s string) []byte {
-	out := make([]byte, 0, len(s))
-	for i := 0; i < len(s); i++ {
-		if s[i] == '%' && i+2 < len(s) {
-			hi, ok1 := hexDigit(s[i+1])
-			lo, ok2 := hexDigit(s[i+2])
-			if ok1 && ok2 {
-				out = append(out, hi<<4|lo)
-				i += 2
-				continue
-			}
-		}
-		out = append(out, s[i])
-	}
-	return out
 }

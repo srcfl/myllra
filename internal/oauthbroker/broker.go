@@ -221,15 +221,8 @@ func (b *Broker) exchangeGoogleCode(ctx context.Context, code, verifier string) 
 	if b.cfg.ClientSecret != nil {
 		fields = append(fields, [2]string{"client_secret", *b.cfg.ClientSecret})
 	}
-	var body strings.Builder
-	for i, f := range fields {
-		if i > 0 {
-			body.WriteByte('&')
-		}
-		body.WriteString(formEncode(f[0]) + "=" + formEncode(f[1]))
-	}
 	unreachable := unavailable("Could not reach the Google token endpoint.")
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.cfg.TokenURL, strings.NewReader(body.String()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.cfg.TokenURL, strings.NewReader(jsonx.EncodeForm(fields)))
 	if err != nil {
 		b.log().Warn("Google token exchange request failed", "error", err.Error())
 		return "", unreachable

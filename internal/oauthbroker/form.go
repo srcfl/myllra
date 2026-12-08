@@ -5,7 +5,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/srcfl/myllra/internal/apierr"
-	"github.com/srcfl/myllra/internal/rustcompat"
+	"github.com/srcfl/myllra/internal/jsonx"
 )
 
 // Form is a form-encoded body as name and value pairs, in the order they came.
@@ -45,12 +45,8 @@ func parseFormString(raw string) Form {
 		s = s[:i]
 	}
 	var form Form
-	for item := range strings.SplitSeq(s, "&") {
-		if item == "" {
-			continue
-		}
-		name, value, _ := strings.Cut(item, "=")
-		form = append(form, FormField{Name: formDecode(name), Value: formDecode(value)})
+	for _, pair := range jsonx.ParseForm(s) {
+		form = append(form, FormField{Name: pair[0], Value: pair[1]})
 	}
 	return form
 }
@@ -80,29 +76,4 @@ func (f Form) All(name string) []string {
 		}
 	}
 	return out
-}
-
-func formDecode(s string) string {
-	return rustcompat.Lossy(percentDecode(strings.ReplaceAll(s, "+", " ")))
-}
-
-// formEncode is form_urlencoded::byte_serialize: letters, digits and *-._ as they are, a space as
-// '+', every other byte as %XX.
-func formEncode(s string) string {
-	var b strings.Builder
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9',
-			c == '*', c == '-', c == '.', c == '_':
-			b.WriteByte(c)
-		case c == ' ':
-			b.WriteByte('+')
-		default:
-			b.WriteByte('%')
-			b.WriteByte(upperHex[c>>4])
-			b.WriteByte(upperHex[c&15])
-		}
-	}
-	return b.String()
 }

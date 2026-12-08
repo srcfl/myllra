@@ -30,7 +30,8 @@ migrations                 the SQL files, embedded (migrations.FS); unchanged fr
 ── base: no Myllra logic, imported by everything ─────────────────────────────────────────
 internal/version           Version, embedded from internal/version/VERSION, the one place the
                            version is written (a test checks it against Cargo.toml)
-internal/jsonx             serde-compatible JSON writer/reader, Value (serde_json::Value)
+internal/jsonx             serde-compatible JSON writer/reader, Value (serde_json::Value), and
+                           form_urlencoded both ways (ParseForm, EncodeForm) for forms and queries
 internal/api               src/api.rs: every wire type, header, prefix, code, limit
 internal/htmlx             the one HTML escaper (& < > " ')
 internal/rustcompat        Rust's text forms that reach users: {:?} of a string (Rust 1.95's
