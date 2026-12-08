@@ -10,7 +10,7 @@
 //   - Marshal: a struct's fields in declaration order (serde derive), maps with sorted keys
 //     (BTreeMap and serde_json::Value without preserve_order), nil slices as [] and nil maps as
 //     {} (a Rust Vec or map is never null), pointers as null, strings escaped as serde_json does,
-//     floats as ryu prints them, and time.Time as chrono prints DateTime<Utc> (AutoSi with Z).
+//     floats as zmij prints them, and time.Time as chrono prints DateTime<Utc> (AutoSi with Z).
 //   - MarshalSorted: the same with every object's keys sorted, for whatever the Rust code passed
 //     through serde_json::to_value or json!: MCP structuredContent, JSON-RPC envelopes, schemas.
 //   - Pretty / MarshalPretty: serde_json::to_string_pretty (two spaces, "key": value).
