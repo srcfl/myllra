@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -21,13 +20,14 @@ import (
 //  1. security headers, set on whatever the handler answers (they win over the handler's own);
 //  2. the request log, one line when the status is known;
 //  3. the 35-second limit, and the buffer that lets an answer go out whole, with its length;
-//  4. the 64 KiB body limit.
+//  4. the limits on the body: 64 KiB, and the same 35 seconds to come (body.go).
 //
 // The router matches before all of them, so each knows the route: the log names its pattern,
 // the headers leave /healthz cacheable, and streams are neither buffered nor cut off.
 
 // serve runs one request through the middleware and its endpoint.
 func (s *surface) serve(w http.ResponseWriter, r *http.Request) {
+	deadline := time.Now().Add(s.timeout)
 	f := s.router.lookup(r.Method, r.URL.EscapedPath())
 	pattern, ep, stream := "-", endpoint(noRoute), false
 	if f.res != nil {
@@ -42,11 +42,13 @@ func (s *surface) serve(w http.ResponseWriter, r *http.Request) {
 
 	hw := &headerHook{ResponseWriter: w}
 	hw.before = append(hw.before, securityHeaders(pattern == "/healthz"), s.requestLog(r.Method, pattern))
-	r.Body = limitBody(r.Body)
+	if settle := limitBody(w, r, deadline); settle != nil {
+		hw.before = append(hw.before, settle)
+	}
 	if stream {
 		s.run(ep, hw, r)
 	} else {
-		s.runWhole(ep, hw, r)
+		s.runWhole(ep, hw, r, deadline)
 	}
 	if !hw.wrote && r.Context().Err() == nil {
 		hw.WriteHeader(http.StatusOK)
@@ -67,15 +69,19 @@ func (s *surface) run(ep endpoint, w http.ResponseWriter, r *http.Request) {
 
 // runWhole runs a non-streaming endpoint under the 35-second limit and sends its answer in one
 // piece, with Content-Length, the way hyper sent a full body (HEAD included). An answer that is
-// not ready when the time is up is thrown away and the request is answered 503, as the Rust
-// build's timeout did; the context's deadline is what stops the work itself.
-func (s *surface) runWhole(ep endpoint, w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
+// not ready by the deadline is thrown away and the request is answered 503, as the Rust build's
+// timeout did. The context's deadline is what stops the work itself, and the same deadline on
+// the connection stops a body that is still coming (limitBody).
+func (s *surface) runWhole(ep endpoint, w http.ResponseWriter, r *http.Request, deadline time.Time) {
+	ctx, cancel := context.WithDeadline(r.Context(), deadline)
 	defer cancel()
 	buf := &bufferedWriter{header: w.Header()}
 	s.run(ep, buf, r.WithContext(ctx))
 	switch {
-	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+	// The clock decides as well as the context: a body read that failed on the deadline can be
+	// back before the context's own timer has fired, and that failure ends the connection's
+	// context, which must not pass for a client that went away.
+	case errors.Is(ctx.Err(), context.DeadlineExceeded), !time.Now().Before(deadline):
 		for k := range w.Header() {
 			delete(w.Header(), k)
 		}
@@ -187,17 +193,6 @@ func (s *surface) requestLog(method, pattern string) func(http.Header, int) {
 			slog.Int64("ms", time.Since(started).Milliseconds()),
 		)
 	}
-}
-
-// limitBody lets a handler read at most one byte past the 64 KiB limit. httpx.ReadBody reads up
-// to that byte and answers 413 too_large itself; a reader that goes on gets
-// *http.MaxBytesError, so no handler can read more. The body is only refused when a handler
-// reads it, as axum's DefaultBodyLimit did: GET /api/v1/me with a large body still answers.
-func limitBody(body io.ReadCloser) io.ReadCloser {
-	if body == nil || body == http.NoBody {
-		return body
-	}
-	return http.MaxBytesReader(nil, body, httpx.MaxBodyBytes+1)
 }
 
 // noRoute answers a path no route has.

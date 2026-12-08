@@ -168,8 +168,11 @@ also return the same error. For `db.IsUniqueViolation` (23505), map the error to
 `*client.Error` whose `Error()` gives the Rust one-line text.
 
 **Context.** `ctx` is the first parameter of anything that does I/O. The 35-second request limit
-is a context deadline set by middleware. Streams (`/api/v1/stream`, MCP GET) are exempt. Held
-waits watch the Hub, `ctx`, and `Hub.Stopping()`.
+is a context deadline set by middleware. Streams (`/api/v1/stream`, MCP GET) are exempt. Reading
+a request body does not watch the context, so the middleware also makes the deadline the
+connection's read deadline while a body is still coming (`httpapi/body.go`); never set
+`http.Server.ReadTimeout`, which would cut the streams off. Held waits watch the Hub, `ctx`, and
+`Hub.Stopping()`.
 
 **Logging.** Use `log/slog`, with JSON to stderr, and `LOG_LEVEL` sets the level. Log fields are
 `error`, `route`, `status`, `ms`, `agent` (handle) and `session`. Never log a query string, a
