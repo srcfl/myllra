@@ -21,24 +21,7 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/srcfl/myllra/internal/jsonx"
 )
-
-// needsWire skips a test whose texts quote a path while jsonx.RustDebugString is still a stub:
-// the wire unit ports it. Once wire is merged it skips nothing.
-func needsWire(t *testing.T) {
-	t.Helper()
-	defer func() {
-		if r := recover(); r != nil {
-			if text, ok := r.(string); ok && strings.HasPrefix(text, "not ported:") {
-				t.Skipf("jsonx.RustDebugString: %s", text)
-			}
-			panic(r)
-		}
-	}()
-	jsonx.RustDebugString("x")
-}
 
 // selfSigned makes a certificate for localhost signed by key.
 func selfSigned(t *testing.T, key any, public any) []byte {
@@ -201,7 +184,6 @@ func TestEveryKindOfKeyLoads(t *testing.T) {
 // myllra serve fails on the same files with the same line as the Rust build. The texts are the
 // Rust build's (leaves-oracle's tls.load, run on these files with these names).
 func TestLoadErrorsReadAsRust(t *testing.T) {
-	needsWire(t)
 	key, other := ecKey(t), ecKey(t)
 	cert, keyPEM := selfSigned(t, key, &key.PublicKey), pkcs8(t, key)
 	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
