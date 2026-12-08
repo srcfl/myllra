@@ -2,8 +2,15 @@
 //! answers what a test queued, and a way to run the real `myllra` binary with a clean environment.
 //!
 //! The fake follows SPEC.md and `myllra::api`; it knows nothing of the real server.
+//!
+//! The binary is the one Cargo built, or the one `MYLLRA_TEST_BIN` names ([`myllra_bin`]).
 
 #![allow(dead_code)]
+
+// The same file as `common::binary`; a test that uses both helpers loads it twice, which is fine.
+#[allow(clippy::duplicate_mod)]
+#[path = "../common/binary.rs"]
+mod binary;
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
@@ -28,6 +35,11 @@ use myllra::api::{Author, Claim, ClaimState, ErrorBody, ErrorDetail, Message, Wa
 pub const KEY: &str = "myllra_sk_test-key-for-the-cli";
 pub const SESSION: &str = "test-host/cli";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The `myllra` binary the tests run: the one `MYLLRA_TEST_BIN` names, else Cargo's own build.
+pub fn myllra_bin() -> PathBuf {
+    binary::myllra()
+}
 
 /// How long a gated reply waits for the test to open its gate before it gives up.
 const GATE_LIMIT: Duration = Duration::from_secs(30);
@@ -383,7 +395,7 @@ pub struct Myllra {
 
 impl Myllra {
     pub fn bare(home: &TempDir) -> Myllra {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_myllra"));
+        let mut command = Command::new(myllra_bin());
         command
             .env_clear()
             .env("HOME", home.path())
@@ -417,45 +429,18 @@ impl Myllra {
         self
     }
 
-    pub fn run(mut self) -> Run {
-        self.command
-            .stdin(if self.stdin.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = self.command.spawn().unwrap();
-        if let Some(bytes) = self.stdin.take() {
-            let mut stdin = child.stdin.take().unwrap();
-            stdin.write_all(&bytes).unwrap();
-            // Dropping it closes the pipe, so the binary sees the end of input.
-        }
-        let output = child.wait_with_output().unwrap();
-        Run {
-            code: output.status.code(),
-            stdout: String::from_utf8(output.stdout).unwrap(),
-            stderr: String::from_utf8(output.stderr).unwrap(),
-        }
+    /// Runs the binary to its end.
+    pub fn run(self) -> Run {
+        let mut started = self.start();
+        let status = started.child.wait().unwrap();
+        started.collect(status.code())
     }
 
     /// Start the binary and leave it running. Standard input gets what [`Myllra::stdin`] set and
     /// then closes; standard output and standard error are read on threads of their own, so a
     /// full pipe cannot stall the binary.
     pub fn start(mut self) -> Started {
-        self.command
-            .stdin(if self.stdin.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = self.command.spawn().unwrap();
-        if let Some(bytes) = self.stdin.take() {
-            child.stdin.take().unwrap().write_all(&bytes).unwrap();
-        }
+        let mut child = self.launch();
         let stdout = read_all(child.stdout.take().unwrap());
         let stderr = read_all(child.stderr.take().unwrap());
         Started {
@@ -473,11 +458,26 @@ impl Myllra {
 
     /// Start the binary with standard output and standard error piped, and leave it running.
     pub fn spawn(mut self) -> Child {
+        self.launch()
+    }
+
+    /// Starts the binary with standard output and standard error piped. Standard input gets what
+    /// [`Myllra::stdin`] set and then closes, or is empty from the start.
+    fn launch(&mut self) -> Child {
         self.command
-            .stdin(Stdio::null())
+            .stdin(if self.stdin.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        self.command.spawn().unwrap()
+        let mut child = self.command.spawn().unwrap();
+        if let Some(bytes) = self.stdin.take() {
+            // Dropping the pipe closes it, so the binary sees the end of input.
+            child.stdin.take().unwrap().write_all(&bytes).unwrap();
+        }
+        child
     }
 }
 

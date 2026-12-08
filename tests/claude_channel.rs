@@ -31,7 +31,7 @@ struct Channel {
 impl Channel {
     fn start(url: &str, key: &str) -> Channel {
         let home = TempDir::new();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_myllra"))
+        let mut child = Command::new(cli_support::myllra_bin())
             .arg("claude-channel")
             .env_clear()
             .env("HOME", home.path())

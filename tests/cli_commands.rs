@@ -2560,7 +2560,7 @@ fn login_oauth_pkce_flow_end_to_end() {
     );
     fake.reply("GET", "/api/v1/me", 200, &me_value());
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_myllra"))
+    let mut child = Command::new(myllra_bin())
         .env_clear()
         .env("HOME", home.path())
         .env("MYLLRA_SESSION", SESSION)
@@ -2753,7 +2753,7 @@ fn login_oauth_remote_cli_callback_end_to_end() {
     );
     fake.reply("GET", "/api/v1/me", 200, &me_value());
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_myllra"))
+    let mut child = Command::new(myllra_bin())
         .env_clear()
         .env("HOME", home.path())
         .env("MYLLRA_SESSION", SESSION)
