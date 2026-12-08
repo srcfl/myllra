@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"os"
 	"slices"
 	"testing"
 	"time"
@@ -19,9 +18,6 @@ import (
 // become the person's fredrik-oauth agent, made at the first one, with the token's scopes; and
 // Myllra-Agent or the myllra_agent claim pick another of the person's agents.
 func TestAuthenticate(t *testing.T) {
-	if os.Getenv("TEST_DATABASE_URL") == "" {
-		t.Skip("TEST_DATABASE_URL is not set")
-	}
 	d := testkit.NewDB(t)
 	svc := core.New(core.Deps{DB: d, Log: slog.New(slog.DiscardHandler), PublicURL: testkit.PublicURL,
 		Now: func() time.Time { return extoauth.TestNow }})

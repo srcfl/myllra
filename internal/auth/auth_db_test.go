@@ -1,8 +1,7 @@
 package auth_test
 
 // The Authenticator against Postgres: what a request's headers make of a key or token, the
-// Myllra-Agent check and the client record. These need TEST_DATABASE_URL and are skipped
-// without it.
+// Myllra-Agent check and the client record. These need TEST_DATABASE_URL.
 
 import (
 	"context"

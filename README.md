@@ -472,8 +472,8 @@ TEST_DATABASE_URL=postgres://myllra:myllra@127.0.0.1:5432/myllra_test go test ./
 ```
 
 If port 5432 is taken, start the database with `MYLLRA_DB_PORT=5433` before `docker compose` and put
-that port in the URL. Without `TEST_DATABASE_URL`, the tests that need the database are skipped, so
-a run without it proves less than it seems to.
+that port in the URL. Without `TEST_DATABASE_URL`, the tests that need the database fail and say how
+to set it: a run that left them out would prove less than it seems to.
 
 CI runs the same commands, against the same Postgres image, in the `go` job of
 `.github/workflows/ci.yml`, and also checks that `go.mod` and `go.sum` match the imports

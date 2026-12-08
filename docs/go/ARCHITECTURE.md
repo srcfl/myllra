@@ -202,8 +202,9 @@ one of these must implement `String`/`LogValue` to hide it.
   Rust test names as Go names (`legacy_tests::old_prefixes_still_match` →
   `TestOldPrefixesStillMatch`) or in a comment.
 - Golden bytes beat structural comparisons for anything on the wire.
-- Tests that need Postgres use `testkit.NewDB`/`testkit.Start` and skip when `TEST_DATABASE_URL`
-  is unset. They must refuse a database whose name does not end in `_test`.
+- Tests that need Postgres use `testkit.NewDB`/`testkit.Start`, which fail (not skip) when
+  `TEST_DATABASE_URL` is unset, as the Rust harness did. They refuse a database whose name does
+  not end in `_test`.
 - The Rust integration tests in `tests/` stay the acceptance suite. Running them against the Go
   binary is not part of any unit.
 

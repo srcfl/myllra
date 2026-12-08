@@ -83,12 +83,13 @@ func CheckTestURL(raw string) (*url.URL, error) {
 	return parsed, nil
 }
 
-// baseURL is TEST_DATABASE_URL, checked. t is skipped when it is unset.
+// baseURL is TEST_DATABASE_URL, checked. t fails when it is unset: a run without the database
+// would pass while proving less than it seems to.
 func baseURL(t testing.TB) *url.URL {
 	t.Helper()
 	raw := os.Getenv("TEST_DATABASE_URL")
 	if raw == "" {
-		t.Skip("TEST_DATABASE_URL is not set. Point it at a Postgres database whose name ends in " +
+		t.Fatal("TEST_DATABASE_URL is not set. Point it at a Postgres database whose name ends in " +
 			"_test, such as postgres://myllra:myllra@127.0.0.1:5432/myllra_test; each test makes " +
 			"and drops its own database through it.")
 	}
@@ -101,7 +102,7 @@ func baseURL(t testing.TB) *url.URL {
 
 // EmptyDB makes a fresh database named myllra_<random>_test, with nothing in it, through
 // TEST_DATABASE_URL, and drops it again when t ends, also when it fails. It returns the new
-// database's URL. t is skipped when TEST_DATABASE_URL is unset.
+// database's URL. t fails when TEST_DATABASE_URL is unset.
 //
 // It never writes to the database TEST_DATABASE_URL names, and drops only databases it made.
 func EmptyDB(t testing.TB) string {
@@ -144,7 +145,7 @@ func dropDatabase(base, name string) {
 	}
 }
 
-// NewDB makes a fresh migrated database for t and drops it when t ends. t is skipped when
+// NewDB makes a fresh migrated database for t and drops it when t ends. t fails when
 // TEST_DATABASE_URL is unset.
 func NewDB(t testing.TB) *db.DB {
 	t.Helper()

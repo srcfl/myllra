@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"os"
 	"strings"
 	"testing"
 
@@ -18,8 +17,8 @@ import (
 	"github.com/srcfl/myllra/internal/testkit"
 )
 
-// The tests here run the directory, the owner API and the admin API against Postgres. They are
-// skipped without TEST_DATABASE_URL.
+// The tests here run the directory, the owner API and the admin API against Postgres. They need
+// TEST_DATABASE_URL.
 
 // dirEnv is a Service on a fresh database, and the admin proof.
 type dirEnv struct {
@@ -31,9 +30,6 @@ type dirEnv struct {
 
 func newDirEnv(t *testing.T) *dirEnv {
 	t.Helper()
-	if os.Getenv("TEST_DATABASE_URL") == "" {
-		t.Skip("TEST_DATABASE_URL is not set")
-	}
 	d := testkit.NewDB(t)
 	s := core.New(core.Deps{
 		DB:        d,

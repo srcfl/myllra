@@ -1,7 +1,7 @@
 package core_test
 
 // Tests against Postgres for callers.go, actor.go and diagnostics.go. They need
-// TEST_DATABASE_URL and are skipped without it.
+// TEST_DATABASE_URL.
 
 import (
 	"context"
