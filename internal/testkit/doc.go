@@ -44,7 +44,19 @@
 // types do not have and for what must be missing or null.
 //
 // Every method takes the test, and fails it on a broken request; call them from the test's own
-// goroutine, as t.Fatal requires, and collect results from other goroutines over a channel.
+// goroutine, as t.Fatal requires, and collect results from other goroutines over a channel. For
+// requests that must be under way at once, such as a race for one resource or a held wait while
+// the test posts, Begin sends one on a goroutine of its own, Await gives its answer and Done
+// tells whether it has come yet:
+//
+//	var racing []*testkit.Pending
+//	for _, a := range crew {
+//		racing = append(racing, a.Begin(t, "POST", "leases", map[string]any{"resource": "repo:*"}))
+//	}
+//	for _, p := range racing {
+//		answer := p.Await(t)
+//		...
+//	}
 //
 // # The myllra binary
 //
@@ -106,6 +118,8 @@
 //	resp.body["a"]["b"]                  resp.Value(t).Get("a").Get("b")
 //	resp.header("x") / resp.code()       resp.Header.Get("x") / resp.Code(t)
 //	eventually(d, || async { .. })       testkit.Eventually(d, func() bool { .. })
+//	tokio::spawn(api.get(p)), JoinSet    p := a.Begin(t, "GET", p, nil), then p.Await(t)
+//	handle.is_finished()                 p.Done()
 //	reqwest client, redirect none        a.NoRedirects()
 //	TempDir::new()                       testkit.Home(t)
 //	Myllra::bare(&home) / new(&f, &home) testkit.Myllra(t, home) / testkit.Myllra(t, home).Against(f)
