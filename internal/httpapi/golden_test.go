@@ -25,6 +25,7 @@ import (
 	"github.com/srcfl/myllra/internal/auth"
 	"github.com/srcfl/myllra/internal/core"
 	"github.com/srcfl/myllra/internal/db"
+	"github.com/srcfl/myllra/internal/limits"
 	"github.com/srcfl/myllra/internal/web"
 )
 
@@ -116,7 +117,7 @@ func testSurface(t testing.TB, logs io.Writer) *surface {
 	svc := core.New(core.Deps{DB: unreachableDB(t), Log: log})
 	return &surface{
 		svc:     svc,
-		auth:    &auth.Authenticator{},
+		auth:    auth.New(svc, auth.Config{AuthFailLimit: limits.DefaultAuthFailPerMinute}),
 		landing: web.Landing(web.LandingPage{PublicURL: "http://myllra.test", InstallLine: goldenInstallLine}),
 		log:     log,
 		router:  newRouter(table),
