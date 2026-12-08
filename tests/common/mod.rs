@@ -348,7 +348,8 @@ impl Api {
         }
     }
 
-    pub async fn send(&self, method: Method, path: &str, body: Option<Vec<u8>>) -> Resp {
+    /// A request to `path` that carries this client's key, session and name.
+    fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
         let mut req = self.http.request(method, self.url(path));
         if let Some(token) = &self.token {
             req = req.bearer_auth(token);
@@ -359,6 +360,11 @@ impl Api {
         if let Some(named) = &self.named {
             req = req.header("myllra-agent", named.as_bytes());
         }
+        req
+    }
+
+    pub async fn send(&self, method: Method, path: &str, body: Option<Vec<u8>>) -> Resp {
+        let mut req = self.request(method, path);
         if let Some(body) = body {
             req = req.header("content-type", "application/json").body(body);
         }
@@ -385,16 +391,7 @@ impl Api {
 
     /// A GET whose answer the test reads as it comes, such as `stream`. Extra headers go too.
     pub async fn open(&self, path: &str, headers: &[(&str, &str)]) -> reqwest::Response {
-        let mut req = self.http.get(self.url(path));
-        if let Some(token) = &self.token {
-            req = req.bearer_auth(token);
-        }
-        if let Some(session) = &self.session {
-            req = req.header("myllra-session", session.as_bytes());
-        }
-        if let Some(named) = &self.named {
-            req = req.header("myllra-agent", named.as_bytes());
-        }
+        let mut req = self.request(Method::GET, path);
         for (name, value) in headers {
             req = req.header(*name, *value);
         }
