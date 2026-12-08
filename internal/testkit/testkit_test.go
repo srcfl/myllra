@@ -259,3 +259,23 @@ func TestARedirectComesBackAsItCameWhenAsked(t *testing.T) {
 		t.Fatalf("%v", got.Header)
 	}
 }
+
+// The client sends no User-Agent of its own, as reqwest did, and the test's own when it sets one.
+func TestAClientSendsNoUserAgentUnlessTheTestDoes(t *testing.T) {
+	seen := make(chan []string, 2)
+	target := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		seen <- r.Header.Values("User-Agent")
+	}))
+	defer target.Close()
+	client := (&testkit.Server{URL: target.URL}).Agent("k")
+	client.Get(t, "/plain").Expect(t, http.StatusOK)
+	if got := <-seen; len(got) != 0 {
+		t.Errorf("a plain request sent User-Agent %q", got)
+	}
+	req := client.Request(t, http.MethodGet, "/mine", nil)
+	req.Header.Set("User-Agent", "myllra/0.4.0")
+	client.Do(t, req).Expect(t, http.StatusOK)
+	if got := <-seen; len(got) != 1 || got[0] != "myllra/0.4.0" {
+		t.Errorf("the test's User-Agent arrived as %q", got)
+	}
+}

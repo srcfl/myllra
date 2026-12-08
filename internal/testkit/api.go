@@ -72,8 +72,9 @@ func (a *API) URL(path string) string {
 	return a.base + api.APIPrefix + "/" + path
 }
 
-// Request is a request to path that carries this client's key, session and name. A body that is
-// not nil goes as JSON, even when empty. Change it as the test needs, then send it with Do.
+// Request is a request to path that carries this client's key, session and name, and no
+// User-Agent unless the test sets one. A body that is not nil goes as JSON, even when empty.
+// Change it as the test needs, then send it with Do.
 func (a *API) Request(t testing.TB, method, path string, body []byte) *http.Request {
 	t.Helper()
 	var reader io.Reader
@@ -84,6 +85,10 @@ func (a *API) Request(t testing.TB, method, path string, body []byte) *http.Requ
 	if err != nil {
 		t.Fatalf("a request to %s: %v", path, err)
 	}
+	// reqwest sent no User-Agent, and the server keeps what a session sends, so a test may count
+	// on there being none. Go's client sends Go-http-client/1.1 unless the header is there and
+	// empty.
+	req.Header.Set("User-Agent", "")
 	if a.key != nil {
 		req.Header.Set("Authorization", "Bearer "+*a.key)
 	}
