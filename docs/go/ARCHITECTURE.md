@@ -71,7 +71,8 @@ internal/mcp               POST /mcp (mcp/*.rs)
 internal/outbound          the webhook delivery worker (outgoing.rs, task half)
 internal/httpapi           router, middleware, route table, REST handlers (http/mod.rs, handlers.rs)
 internal/server            composition root: Config, Start, Running, Serve, Migrate
-internal/testkit           the Go test harness (tests/common/mod.rs)
+internal/testkit           the Go test harness (tests/common, tests/cli_support): test databases,
+                           the server under test and its client, the myllra binary and its runs
 internal/testkit/fake      the fake server the command line's tests run against (tests/cli_support)
 
 ── command line ────────────────────────────────────────────────────────────────────────
@@ -104,7 +105,8 @@ core                                         ← base + leaves + platform
   ↑
 httpx, web → auth, extoauth, oauthbroker, portal, mcp, outbound → httpapi → server → testkit
 
-testkit/fake                                 ← base only, so the tests of any package may use it
+testkit/fake                                 ← base only, so the tests of any package may use it;
+                                               testkit imports it to point the binary at a fake
 
 cli/cmdenv, cli/argv, render, envfile        ← base only
   ↑

@@ -213,3 +213,15 @@ func (g *globalSlots) give(n int) {
 		fmt.Fprintf(os.Stderr, "could not give back test database slot %d: %v\n", n, err)
 	}
 }
+
+// close ends the session, which gives back every slot it still holds.
+func (g *globalSlots) close() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.conn != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = g.conn.Close(ctx)
+		g.conn = nil
+	}
+}
