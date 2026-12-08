@@ -1,0 +1,15 @@
+# How Sourceful's launcher runs the team's Myllra, deployment `myller` (see deploy/launcher.py).
+# The launcher reads this file at the deployment's git_ref, `launch`, on every deploy.
+# Schema: docs/APP-SPEC.md in srcfl/srcful-launcher.
+
+[images.myllra]
+context = "."
+dockerfile = "Dockerfile"
+
+[components.web]
+image = "myllra"
+port = 8787
+health = "/healthz"
+# Also served: myller.launch.sourceful.dev, the launcher's default host.
+# DNS for this one is a grey-cloud CNAME to the launcher's ingress, made by hand.
+hosts = ["sourceful.myllra.io"]
