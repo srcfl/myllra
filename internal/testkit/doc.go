@@ -107,6 +107,8 @@
 //	resp.header("x") / resp.code()       resp.Header.Get("x") / resp.Code(t)
 //	eventually(d, || async { .. })       testkit.Eventually(d, func() bool { .. })
 //	reqwest client, redirect none        a.NoRedirects()
+//	tokio::join! / JoinSet of requests   testkit.AtOnce(t, a.Request(t, "POST", path, body), ...)
+//	an axum server for webhook posts     rx := testkit.StartReceiver(t, "/in"); rx.URL, rx.Nth(t, n, d)
 //	TempDir::new()                       testkit.Home(t)
 //	Myllra::bare(&home) / new(&f, &home) testkit.Myllra(t, home) / testkit.Myllra(t, home).Against(f)
 //	.run() / .run_within(d)              .Run() / .RunWithin(d)
