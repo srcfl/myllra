@@ -76,23 +76,32 @@ func baseURL(t testing.TB) *url.URL {
 }
 
 // EmptyDB makes a fresh database named myllra_<random>_test, with nothing in it, through
-// TEST_DATABASE_URL, and drops it again when t ends, also when it fails. It returns the new
-// database's URL. t fails when TEST_DATABASE_URL is unset.
+// TEST_DATABASE_URL, drops it when t ends, and gives the new database's URL. t fails when
+// TEST_DATABASE_URL is unset.
 //
 // It never writes to the database TEST_DATABASE_URL names, and drops only databases it made.
 // It waits while too many test databases are open (see PerProcess).
 func EmptyDB(t testing.TB) string {
 	t.Helper()
-	made, _ := emptyDB(t)
+	made, _ := newDatabase(t, false)
 	return made
 }
 
-// emptyDB is EmptyDB, which also gives the new database's name.
-func emptyDB(t testing.TB) (dbURL, name string) {
+// newDatabase makes a database for t, migrated or empty, and gives its URL and name. A migrated
+// one is a copy of the template (see templateDB).
+func newDatabase(t testing.TB, migrated bool) (dbURL, name string) {
 	t.Helper()
 	base := baseURL(t)
 	slots.take(t, base.String())
 
+	create := ""
+	if migrated {
+		template, err := templateDB(base.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		create = ` template "` + template + `"`
+	}
 	name = "myllra_" + randomHex(16) + "_test"
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -100,17 +109,24 @@ func emptyDB(t testing.TB) (dbURL, name string) {
 	if err != nil {
 		t.Fatalf("connect through TEST_DATABASE_URL: %v", err)
 	}
-	_, err = conn.Exec(ctx, `create database "`+name+`"`)
+	_, err = conn.Exec(ctx, `create database "`+name+`"`+create)
 	_ = conn.Close(ctx)
 	if err != nil {
 		t.Fatalf("create the test database: %v", err)
 	}
 	t.Cleanup(func() { dropDatabase(base.String(), name) })
+	return withDatabase(base.String(), name), name
+}
 
-	made := *base
+// withDatabase is the URL base with its database changed to name.
+func withDatabase(base, name string) string {
+	made, err := url.Parse(base)
+	if err != nil {
+		panic(err) // base passed CheckTestURL
+	}
 	made.Path = "/" + name
 	made.RawPath = ""
-	return made.String(), name
+	return made.String()
 }
 
 // dropDatabase drops a database the harness made. with (force) ends any connection left.
@@ -131,18 +147,7 @@ func dropDatabase(base, name string) {
 // TEST_DATABASE_URL is unset.
 func NewDB(t testing.TB) *db.DB {
 	t.Helper()
-	url := EmptyDB(t)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	conn, err := db.Connect(ctx, url)
-	if err != nil {
-		t.Fatalf("connect to the test database: %v", err)
-	}
-	err = db.Migrate(ctx, conn)
-	_ = conn.Close(ctx)
-	if err != nil {
-		t.Fatalf("migrate the test database: %v", err)
-	}
+	url, _ := newDatabase(t, true)
 	return open(t, url)
 }
 

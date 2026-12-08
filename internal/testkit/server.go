@@ -63,12 +63,12 @@ func (p inProcess) end()                { p.running.Shutdown(context.Background(
 // with Server.SeedAgent, which writes to the database directly.
 func WithoutAdmin(c *server.Config) { c.AdminToken = nil }
 
-// Start makes a fresh database and starts a server on it with the admin API on, and stops it
+// Start makes a fresh migrated database and starts a server on it with the admin API on, and stops it
 // and drops the database when t ends. Each customize changes the configuration first, in order:
 // WithoutAdmin, or a func of the test's own. The server's log is shown when t fails.
 func Start(t testing.TB, customize ...func(*server.Config)) *Server {
 	t.Helper()
-	url, name := emptyDB(t)
+	url, name := newDatabase(t, true)
 	token := randomText(48)
 	pool := uint32(ServerPool)
 	cfg := server.DefaultConfig()
