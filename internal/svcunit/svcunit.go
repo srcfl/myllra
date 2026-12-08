@@ -474,7 +474,7 @@ func runProgram(name string, args ...string) (ran, error) {
 func trimmed(b []byte) string {
 	text := string(b)
 	if !utf8.Valid(b) {
-		text = client.LossyUTF8(b)
+		text = rustcompat.Lossy(b)
 	}
 	return strings.TrimFunc(text, unicode.IsSpace)
 }

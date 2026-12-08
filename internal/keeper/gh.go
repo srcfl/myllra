@@ -16,6 +16,7 @@ import (
 
 	"github.com/srcfl/myllra/internal/client"
 	"github.com/srcfl/myllra/internal/jsonx"
+	"github.com/srcfl/myllra/internal/rustcompat"
 )
 
 // GhRun is one GitHub Actions run, as gh run list shows it.
@@ -84,7 +85,7 @@ func gh(ctx context.Context, ci *CIConfig, args ...string) (string, error) {
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
 		first := "no message"
-		if text := client.LossyUTF8(stderr.Bytes()); text != "" {
+		if text := rustcompat.Lossy(stderr.Bytes()); text != "" {
 			line, _, _ := strings.Cut(text, "\n")
 			first = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
 		}
@@ -93,7 +94,7 @@ func gh(ctx context.Context, ci *CIConfig, args ...string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("could not run %s: %s", bin, startError(err))
 	}
-	return client.LossyUTF8(stdout.Bytes()), nil
+	return rustcompat.Lossy(stdout.Bytes()), nil
 }
 
 // startError is why a program did not start, as Rust's io::Error said it. Go finds the program

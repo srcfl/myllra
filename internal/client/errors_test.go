@@ -52,20 +52,3 @@ func TestOSErrorsReadAsTheRustBuildPrintedThem(t *testing.T) {
 		t.Fatal(got)
 	}
 }
-
-func TestLossyUTF8ReplacesEachMaximalPartOnce(t *testing.T) {
-	for in, want := range map[string]string{
-		"ok é":                  "ok é",
-		"a\xffb":                "a\ufffdb",
-		"\xf0\x9f\x98":          "\ufffd",             // a 4-byte sequence that breaks off
-		"\xe0\x80\xaf":          "\ufffd\ufffd\ufffd", // E0 80 is never well-formed
-		"\xed\xa0\x80":          "\ufffd\ufffd\ufffd", // a surrogate
-		"\xf4\x90\x80\x80":      "\ufffd\ufffd\ufffd\ufffd",
-		"\xc3":                  "\ufffd",
-		"\xe2\x82x\xe2\x82\xac": "\ufffdx€",
-	} {
-		if got := lossyUTF8([]byte(in)); got != want {
-			t.Errorf("%q: %q, want %q", in, got, want)
-		}
-	}
-}

@@ -5,6 +5,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/srcfl/myllra/internal/apierr"
+	"github.com/srcfl/myllra/internal/rustcompat"
 )
 
 // Form is a form-encoded body as name and value pairs, in the order they came.
@@ -82,7 +83,7 @@ func (f Form) All(name string) []string {
 }
 
 func formDecode(s string) string {
-	return lossyUTF8(percentDecode(strings.ReplaceAll(s, "+", " ")))
+	return rustcompat.Lossy(percentDecode(strings.ReplaceAll(s, "+", " ")))
 }
 
 // formEncode is form_urlencoded::byte_serialize: letters, digits and *-._ as they are, a space as
@@ -104,57 +105,4 @@ func formEncode(s string) string {
 		}
 	}
 	return b.String()
-}
-
-// lossyUTF8 is String::from_utf8_lossy: each maximal ill-formed part becomes one U+FFFD.
-func lossyUTF8(b []byte) string {
-	if utf8.Valid(b) {
-		return string(b)
-	}
-	var sb strings.Builder
-	for i := 0; i < len(b); {
-		r, size := utf8.DecodeRune(b[i:])
-		if r != utf8.RuneError || size > 1 {
-			sb.Write(b[i : i+size])
-			i += size
-			continue
-		}
-		sb.WriteRune(utf8.RuneError)
-		i += illFormedLen(b[i:])
-	}
-	return sb.String()
-}
-
-// illFormedLen is the length of the maximal subpart of an ill-formed sequence at the start of b
-// (Unicode 3.9, table 3-7): a lead byte and as many continuation bytes as could still begin a
-// well-formed sequence.
-func illFormedLen(b []byte) int {
-	lo, hi := byte(0x80), byte(0xBF)
-	var need int
-	switch c := b[0]; {
-	case c >= 0xC2 && c <= 0xDF:
-		need = 1
-	case c == 0xE0:
-		need, lo = 2, 0xA0
-	case c >= 0xE1 && c <= 0xEC, c == 0xEE, c == 0xEF:
-		need = 2
-	case c == 0xED:
-		need, hi = 2, 0x9F
-	case c == 0xF0:
-		need, lo = 3, 0x90
-	case c >= 0xF1 && c <= 0xF3:
-		need = 3
-	case c == 0xF4:
-		need, hi = 3, 0x8F
-	default:
-		return 1
-	}
-	i := 1
-	for ; i <= need && i < len(b); i++ {
-		if b[i] < lo || b[i] > hi {
-			break
-		}
-		lo, hi = 0x80, 0xBF
-	}
-	return i
 }

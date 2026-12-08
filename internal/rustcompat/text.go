@@ -82,6 +82,15 @@ func Lossy(b []byte) string {
 	return out.String()
 }
 
+// LossyString is Lossy for text that came in as a Go string, which may hold any bytes: an
+// argument or a header as it arrived.
+func LossyString(s string) string {
+	if utf8.ValidString(s) {
+		return s
+	}
+	return Lossy([]byte(s))
+}
+
 // maximalSubpart is how many bytes at the start of b begin a well-formed sequence that breaks
 // off (Unicode, table 3-7), at least 1.
 func maximalSubpart(b []byte) int {

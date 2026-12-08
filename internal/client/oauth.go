@@ -746,7 +746,7 @@ func readHTTPRequest(conn net.Conn) (string, error) {
 			break
 		}
 	}
-	return lossyUTF8(buf), nil
+	return rustcompat.Lossy(buf), nil
 }
 
 func parseRequestLine(raw string) (method, target string, ok bool) {

@@ -325,20 +325,3 @@ func TestRustIntegerParsing(t *testing.T) {
 		}
 	}
 }
-
-func TestLossyIsRustsFromUTF8Lossy(t *testing.T) {
-	for in, want := range map[string]string{
-		"plain":        "plain",
-		"\xff":         "�",
-		"a\xe2\x82":    "a�", // a cut-off sequence is one replacement
-		"\xe2\x82a":    "�a",
-		"\xf0\x80":     "��", // 80 cannot follow f0
-		"\xed\xa0\x80": "���",
-		"\xf0\x9f\x98": "�",
-		"é\xc3":        "é�",
-	} {
-		if got := lossy(in); got != want {
-			t.Errorf("%q: %q, want %q", in, got, want)
-		}
-	}
-}

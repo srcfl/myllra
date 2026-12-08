@@ -79,34 +79,6 @@ func TestCleanTextReadsBytesThatAreNotUTF8AsRustDoes(t *testing.T) {
 	}
 }
 
-func TestLossyUTF8MatchesFromUTF8Lossy(t *testing.T) {
-	const r = "\uFFFD"
-	for _, tc := range []struct{ in, want string }{
-		{"plain", "plain"},
-		{"kupé", "kupé"},
-		{"\uFFFD", "\uFFFD"}, // a real replacement character is kept as it is
-		{"\xff", r},
-		{"\xff\xff", r + r},
-		{"\x80", r},
-		{"\xc0\x80", r + r},         // overlong lead bytes are never valid
-		{"\xc3", r},                 // a cut 2-byte character
-		{"\xc3A", r + "A"},          // a lead byte without its continuation
-		{"\xe2\x82", r},             // a cut 3-byte character is one
-		{"\xe2\x82A", r + "A"},      // and so is one broken off
-		{"\xe0\x80\x80", r + r + r}, // overlong 3-byte: E0 takes A0..BF only
-		{"\xed\xa0\x80", r + r + r}, // a surrogate: ED takes 80..9F only
-		{"\xf0\x90\x80", r},         // a cut 4-byte character
-		{"\xf0\x90\x80A", r + "A"},  // and one broken off
-		{"\xf4\x90\x80\x80", r + r + r + r},
-		{"\xf5\x80", r + r},
-		{"a\xf0\x9f\x98\x80b", "a😀b"},
-	} {
-		if got := lossyUTF8(tc.in); got != tc.want {
-			t.Errorf("lossyUTF8(%q) = %q, want %q", tc.in, got, tc.want)
-		}
-	}
-}
-
 // diagnostics::tests::a_text_that_holds_a_secret_is_dropped_whole
 func TestATextThatHoldsASecretIsDroppedWhole(t *testing.T) {
 	for _, bad := range []string{

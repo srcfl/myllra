@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/srcfl/myllra/internal/rustcompat"
 )
 
 // Command is one node of the command tree.
@@ -597,7 +599,7 @@ func parseLong(c *cmd, m *matcher, rest string, validArgFound *bool) (parseState
 	}
 	if a == nil {
 		_ = resolvePending(c, m)
-		return parseState{}, usageError(fmt.Sprintf("unexpected argument '--%s' found", lossy(name)))
+		return parseState{}, usageError(fmt.Sprintf("unexpected argument '--%s' found", rustcompat.LossyString(name)))
 	}
 	*validArgFound = true
 	if a.takesValue() {
@@ -606,7 +608,7 @@ func parseLong(c *cmd, m *matcher, rest string, validArgFound *bool) (parseState
 	if hasValue {
 		_ = resolvePending(c, m)
 		return parseState{}, usageError(fmt.Sprintf(
-			"unexpected value '%s' for '%s' found; no more were expected", lossy(value), a))
+			"unexpected value '%s' for '%s' found; no more were expected", rustcompat.LossyString(value), a))
 	}
 	return parseState{}, react(c, m, a, identLong, nil, true)
 }
@@ -633,7 +635,7 @@ func parseShort(c *cmd, m *matcher, rest string, validArgFound *bool) (parseStat
 	}
 	if invalid != "" {
 		_ = resolvePending(c, m)
-		return parseState{}, usageError(fmt.Sprintf("unexpected argument '-%s' found", lossy(invalid)))
+		return parseState{}, usageError(fmt.Sprintf("unexpected argument '-%s' found", rustcompat.LossyString(invalid)))
 	}
 	return parseState{}, nil
 }
@@ -715,7 +717,7 @@ func checkCount(a *arg, raw []string) error {
 		return usageError(fmt.Sprintf("%d values required by '%s'; only %d%s", a.min, a, n, were))
 	case a.max != unbounded && a.max < n:
 		return usageError(fmt.Sprintf(
-			"unexpected value '%s' for '%s' found; no more were expected", lossy(raw[n-1]), a))
+			"unexpected value '%s' for '%s' found; no more were expected", rustcompat.LossyString(raw[n-1]), a))
 	}
 	return nil
 }
@@ -741,7 +743,7 @@ func (a *arg) value(raw string) (any, error) {
 		return raw, nil
 	case len(a.Values) > 0:
 		if !slices.Contains(a.Values, raw) {
-			return nil, invalidValue(a, lossy(raw))
+			return nil, invalidValue(a, rustcompat.LossyString(raw))
 		}
 		return raw, nil
 	case !utf8.ValidString(raw):
@@ -758,7 +760,7 @@ func (a *arg) value(raw string) (any, error) {
 
 // matchArgError is the error for a word that no positional takes.
 func matchArgError(c *cmd, m *matcher, raw string, validArgFound, trailing bool) error {
-	shown := lossy(raw)
+	shown := rustcompat.LossyString(raw)
 	if trailing && possibleSub(c, raw, validArgFound) != nil {
 		return usageError(fmt.Sprintf("unexpected argument '%s' found", shown))
 	}
@@ -795,7 +797,7 @@ func helpCommand(c *cmd, names []string) error {
 			s = c.findSub(name)
 		}
 		if s == nil {
-			return usageError(fmt.Sprintf("unrecognized subcommand '%s'", lossy(name)))
+			return usageError(fmt.Sprintf("unrecognized subcommand '%s'", rustcompat.LossyString(name)))
 		}
 		c = s
 	}
@@ -1015,58 +1017,4 @@ func splitValid(s string) (valid, rest string) {
 		}
 	}
 	return s, ""
-}
-
-// lossy is Rust's String::from_utf8_lossy: each maximal invalid subpart becomes one U+FFFD.
-func lossy(s string) string {
-	if utf8.ValidString(s) {
-		return s
-	}
-	var b strings.Builder
-	for i := 0; i < len(s); {
-		r, n := utf8.DecodeRuneInString(s[i:])
-		if r != utf8.RuneError || n > 1 {
-			b.WriteString(s[i : i+n])
-			i += n
-			continue
-		}
-		b.WriteRune(utf8.RuneError)
-		i += invalidSubpart(s[i:])
-	}
-	return b.String()
-}
-
-// invalidSubpart is the length of the invalid sequence at the start of s: the longest prefix of
-// a well-formed sequence, or one byte (Unicode's "maximal subpart").
-func invalidSubpart(s string) int {
-	lo, hi := byte(0x80), byte(0xBF)
-	var need int
-	switch c := s[0]; {
-	case c >= 0xC2 && c <= 0xDF:
-		need = 1
-	case c == 0xE0:
-		need, lo = 2, 0xA0
-	case c == 0xED:
-		need, hi = 2, 0x9F
-	case c >= 0xE1 && c <= 0xEF:
-		need = 2
-	case c == 0xF0:
-		need, lo = 3, 0x90
-	case c == 0xF4:
-		need, hi = 3, 0x8F
-	case c >= 0xF1 && c <= 0xF3:
-		need = 3
-	default:
-		return 1
-	}
-	n := 1
-	for k := 0; k < need && n < len(s); k++ {
-		b := s[n]
-		if b < lo || b > hi {
-			return n
-		}
-		lo, hi = 0x80, 0xBF
-		n++
-	}
-	return n
 }

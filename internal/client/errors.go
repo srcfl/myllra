@@ -314,62 +314,6 @@ func failMessage(err error) string {
 	return err.Error()
 }
 
-// lossyUTF8 is String::from_utf8_lossy: each maximal ill-formed part becomes one U+FFFD.
-func lossyUTF8(b []byte) string {
-	if utf8.Valid(b) {
-		return string(b)
-	}
-	var out strings.Builder
-	out.Grow(len(b) + 8)
-	for len(b) > 0 {
-		r, n := utf8.DecodeRune(b)
-		if r != utf8.RuneError || n > 1 {
-			out.Write(b[:n])
-			b = b[n:]
-			continue
-		}
-		out.WriteRune(utf8.RuneError)
-		b = b[maximalSubpart(b):]
-	}
-	return out.String()
-}
-
-// maximalSubpart is how many bytes at the start of b begin a well-formed sequence that breaks
-// off (Unicode, table 3-7), at least 1.
-func maximalSubpart(b []byte) int {
-	lo, hi, need := byte(0x80), byte(0xBF), 0
-	switch c := b[0]; {
-	case c >= 0xC2 && c <= 0xDF:
-		need = 1
-	case c == 0xE0:
-		lo, need = 0xA0, 2
-	case c == 0xED:
-		hi, need = 0x9F, 2
-	case c >= 0xE1 && c <= 0xEF:
-		need = 2
-	case c == 0xF0:
-		lo, need = 0x90, 3
-	case c == 0xF4:
-		hi, need = 0x8F, 3
-	case c >= 0xF1 && c <= 0xF3:
-		need = 3
-	default:
-		return 1
-	}
-	n := 1
-	for n <= need && n < len(b) {
-		if c := b[n]; c < lo || c > hi {
-			break
-		}
-		lo, hi = 0x80, 0xBF
-		n++
-	}
-	return n
-}
-
 // IOText is ioText for the other command-line packages, so they keep one copy of Rust's
 // io::Error text.
 func IOText(err error) string { return ioText(err) }
-
-// LossyUTF8 is lossyUTF8 (String::from_utf8_lossy) for the other command-line packages.
-func LossyUTF8(b []byte) string { return lossyUTF8(b) }

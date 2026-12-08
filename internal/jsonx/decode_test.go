@@ -336,23 +336,10 @@ func TestRustIntegers(t *testing.T) {
 	}
 }
 
-func TestLossyUTF8(t *testing.T) {
-	for in, want := range map[string]string{
-		"a\xffb":           "a\uFFFDb",
-		"\xe2\x82":         "\uFFFD",
-		"\xe2\x82A":        "\uFFFDA",
-		"\xf0\x9f\x98":     "\uFFFD",
-		"\xed\xa0\x80":     "\uFFFD\uFFFD\uFFFD",
-		"\xc0\xaf":         "\uFFFD\uFFFD",
-		"\xf4\x90\x80":     "\uFFFD\uFFFD\uFFFD",
-		"ok \u20ac":        "ok \u20ac",
-		"\xe1\x80\xe1\x80": "\uFFFD\uFFFD",
-	} {
-		if got := LossyUTF8([]byte(in)); got != want {
-			t.Errorf("%q: got %q want %q", in, got, want)
-		}
-	}
-	if got := strings.Join(flatten(ParseForm("a=1&&b&c=%zz+%41&=x")), "|"); got != "a|1|b||c|%zz A||x" {
+// A form's names and values are percent-decoded, with + as a space, and mended as
+// from_utf8_lossy mends bytes; a % without two hex digits stays as it is.
+func TestParseForm(t *testing.T) {
+	if got := strings.Join(flatten(ParseForm("a=1&&b&c=%zz+%41&=x&d=%ff%e2%82")), "|"); got != "a|1|b||c|%zz A||x|d|\uFFFD\uFFFD" {
 		t.Error(got)
 	}
 }

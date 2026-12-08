@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/srcfl/myllra/internal/api"
+	"github.com/srcfl/myllra/internal/rustcompat"
 )
 
 // StreamQuiet is how long the stream may send nothing before Follow gives it up. The server
@@ -94,7 +95,7 @@ func (c *Client) openStream(ctx context.Context, lastEventID *int64, token strin
 	if err != nil {
 		return nil, networkError(err, "")
 	}
-	return nil, answerError(resp.StatusCode, lossyUTF8(raw))
+	return nil, answerError(resp.StatusCode, rustcompat.Lossy(raw))
 }
 
 type chunk struct {
@@ -145,7 +146,7 @@ func readEvents(ctx context.Context, body io.ReadCloser, quiet time.Duration, fn
 			if at < 0 {
 				break
 			}
-			block := lossyUTF8(pending[:at+2])
+			block := rustcompat.Lossy(pending[:at+2])
 			pending = pending[at+2:]
 			if id, message, ok := ParseSSEMessage(block); ok {
 				if err := fn(Event{ID: id, Message: message}); err != nil {

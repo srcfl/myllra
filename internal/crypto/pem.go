@@ -50,14 +50,14 @@ func (r *pemReader) next() (pemSection, bool, error) {
 		line, ok := r.line()
 		if !ok {
 			if open {
-				return pemSection{}, false, fmt.Errorf("section end %s missing", rustcompat.Debug(lossy(label)))
+				return pemSection{}, false, fmt.Errorf("section end %s missing", rustcompat.Debug(rustcompat.Lossy(label)))
 			}
 			return pemSection{}, false, nil
 		}
 		if bytes.HasPrefix(line, []byte("-----BEGIN ")) {
 			start, ok := beginLabel(line)
 			if !ok {
-				return pemSection{}, false, fmt.Errorf("illegal section start: %s", rustcompat.Debug(lossy(line)))
+				return pemSection{}, false, fmt.Errorf("illegal section start: %s", rustcompat.Debug(rustcompat.Lossy(line)))
 			}
 			// A second BEGIN before an END takes over the section, and keeps the base64 so far.
 			label, open = start, true
@@ -123,10 +123,6 @@ func isPEMEnd(line, label []byte) bool {
 	rest, ok = bytes.CutPrefix(rest, label)
 	return ok && bytes.HasPrefix(rest, []byte("-----"))
 }
-
-// lossy is String::from_utf8_lossy, close enough for an error text: each byte that is not part
-// of valid UTF-8 becomes U+FFFD.
-func lossy(b []byte) string { return string([]rune(string(b))) }
 
 // decodePEMBase64 is rustls-pki-types' base64 decoder: the standard alphabet, any of \t \n \v
 // \f \r and space skipped, padding only in the last block, and bits past the last byte ignored.

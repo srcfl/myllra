@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/srcfl/myllra/internal/jsonx"
+	"github.com/srcfl/myllra/internal/rustcompat"
 )
 
 // The longest each text a client says about itself may be, in characters.
@@ -107,7 +108,7 @@ func CleanText(raw string, maxChars int) (string, bool) {
 			return ' '
 		}
 		return r
-	}, lossyUTF8(raw))
+	}, rustcompat.LossyString(raw))
 	joined := strings.Join(strings.Fields(spaced), " ")
 	if joined == "" {
 		return "", false
@@ -154,7 +155,7 @@ func CleanVersion(raw string) (string, bool) {
 // version and the adapters, each nil when missing or not well formed. Adapter names are lower
 // case letters, digits, _ and -; others are left out.
 func ParseBridge(raw string) (version, adapter *string) {
-	parts := strings.Split(lossyUTF8(raw), ";")
+	parts := strings.Split(rustcompat.LossyString(raw), ";")
 	if v, ok := CleanVersion(parts[0]); ok {
 		version = &v
 	}
@@ -344,63 +345,4 @@ func asciiLower(s string) string {
 
 func isASCIIAlnum(r rune) bool {
 	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')
-}
-
-// lossyUTF8 is String::from_utf8_lossy: each maximal ill-formed subsequence becomes one U+FFFD,
-// as Unicode recommends and Rust does. Go's own conversions differ: a range loop gives one
-// U+FFFD per bad byte, strings.ToValidUTF8 one per run of bad bytes.
-func lossyUTF8(s string) string {
-	if utf8.ValidString(s) {
-		return s
-	}
-	var b strings.Builder
-	b.Grow(len(s) + 8)
-	for i := 0; i < len(s); {
-		r, size := utf8.DecodeRuneInString(s[i:])
-		if r != utf8.RuneError || size > 1 {
-			b.WriteString(s[i : i+size])
-			i += size
-			continue
-		}
-		b.WriteRune(utf8.RuneError)
-		i += illFormedLen(s[i:])
-	}
-	return b.String()
-}
-
-// illFormedLen is the length of the maximal ill-formed subsequence s starts with: the lead byte
-// and every continuation byte that could still have made a character with it.
-func illFormedLen(s string) int {
-	lead := s[0]
-	need, lo, hi := 0, byte(0x80), byte(0xBF)
-	switch {
-	case lead >= 0xC2 && lead <= 0xDF:
-		need = 1
-	case lead == 0xE0:
-		need, lo = 2, 0xA0
-	case lead >= 0xE1 && lead <= 0xEC, lead == 0xEE, lead == 0xEF:
-		need = 2
-	case lead == 0xED:
-		need, hi = 2, 0x9F
-	case lead == 0xF0:
-		need, lo = 3, 0x90
-	case lead >= 0xF1 && lead <= 0xF3:
-		need = 3
-	case lead == 0xF4:
-		need, hi = 3, 0x8F
-	default:
-		return 1
-	}
-	n := 1
-	for k := range need {
-		if n >= len(s) {
-			return n
-		}
-		c := s[n]
-		if k == 0 && (c < lo || c > hi) || k > 0 && (c < 0x80 || c > 0xBF) {
-			return n
-		}
-		n++
-	}
-	return n
 }

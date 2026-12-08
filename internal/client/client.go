@@ -366,7 +366,7 @@ func (c *Client) sendOnce(ctx context.Context, r *request, token string) (int, s
 	if err != nil {
 		return 0, "", networkError(err, "")
 	}
-	text := lossyUTF8(raw)
+	text := rustcompat.Lossy(raw)
 	if resp.StatusCode >= 200 && resp.StatusCode <= 299 {
 		return resp.StatusCode, text, nil
 	}
@@ -757,7 +757,7 @@ func formDecode(s string) string {
 			out = append(out, c)
 		}
 	}
-	return lossyUTF8(out)
+	return rustcompat.Lossy(out)
 }
 
 func isHex(c byte) bool {
