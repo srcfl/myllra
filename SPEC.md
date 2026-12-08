@@ -1214,7 +1214,10 @@ internal/httpapi/    the router, middleware and REST handlers; internal/mcp/ is 
                      internal/portal/ and internal/oauthbroker/ the Google sign-in
 internal/outbound/   posts to webhooks
 internal/db/         the pool, transactions, advisory locks, the migrator and LISTEN
+internal/testkit/    the test harness: test databases, the server under test, the binary and a
+                     fake server for the command line's tests
 migrations/          plain SQL in name order, embedded in the binary
+tests/               the acceptance suite, one package per Rust integration test file
 ```
 
 Fixed signatures in `internal/server`: `Config` with `FromLookup`, `Start(ctx, Config, logger)
@@ -1230,15 +1233,20 @@ Postgres read `TEST_DATABASE_URL`, such as `postgres://myllra:myllra@127.0.0.1:5
 They refuse a database whose name does not end in `_test`, and a URL whose query names a database
 (`dbname=`), which would override the path. Each such test makes its own database, named
 `myllra_<random>_test`, through that connection, and drops it when it ends; a test of the server
-starts a real server on a free port against it and talks to it over HTTP. Without
-`TEST_DATABASE_URL`, a test that needs the database is skipped and says why; CI always sets it.
+starts a real server on a free port against it and talks to it over HTTP. A migrated database is a
+copy of a template, `myllra_tmpl_<digest of the migrations>_test`, which the first test process
+migrates and later runs reuse. Without `TEST_DATABASE_URL`, a test that needs the database fails
+and says how to set it; CI always sets it.
 
 `internal/testkit` gives every test the same harness: `testkit.Start` with `URL`, `AdminToken`, a
 direct pool to the test database, an HTTP client bound to a key and a session, and helpers that
-make a person, an agent and a key. `testkit.NewDB` gives a migrated database alone.
+make a person, an agent and a key. `testkit.NewDB` gives a migrated database alone, and
+`testkit.EmptyDB` one with nothing in it.
 
-Until the Rust build is gone, its integration tests in `tests/` are the acceptance suite: the Go
-binary has to pass what they check.
+The acceptance suite is `tests/<file>/`: the Go port of each Rust integration test file
+`tests/<file>.rs`, one package per file, run by `go test ./...` like any other. Until the Rust build
+is gone, `tools/oracle` also runs the Rust integration tests themselves against a Go binary
+(`MYLLRA_TEST_BIN`); the Go binary has to pass what they check.
 
 ## Left out, on purpose
 

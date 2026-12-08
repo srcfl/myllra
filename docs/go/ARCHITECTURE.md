@@ -78,6 +78,8 @@ internal/server            composition root: Config, Start, Running, Serve, Migr
 internal/testkit           the Go test harness (tests/common, tests/cli_support): test databases,
                            the server under test and its client, the myllra binary and its runs
 internal/testkit/fake      the fake server the command line's tests run against (tests/cli_support)
+internal/testkit/golden    the leaves' golden cases: testdata/rust_golden.jsonl, the Rust build's
+                           answers, read and compared in one place
 
 ── command line ────────────────────────────────────────────────────────────────────────
 internal/cli/cmdenv        Global flags, Env, Run (stdio), Outcome, Fail, Emit/EmitJSON/Note
@@ -115,6 +117,7 @@ httpx, web → auth, extoauth, oauthbroker, portal, mcp, outbound → httpapi �
 
 testkit/fake                                 ← base only, so the tests of any package may use it;
                                                testkit imports it to point the binary at a fake
+testkit/golden                               ← apierr only, for the leaves' tests
 
 cli/cmdenv, cli/argv, render, envfile        ← base only
   ↑
@@ -149,6 +152,7 @@ Two rules matter most:
 | 14 | **An archtest on imports** (see above). | It keeps refactors 1–13 from coming undone. |
 | 15 | **Rust's text forms and serde's config rules live once.** `rustcompat` holds how the Rust build printed a `{:?}` string, mended bad UTF-8, worded an I/O error and joined a path, and what `url::Url::parse` accepted. `tomlx` reads TOML configs with serde's required/default/enum rules and error texts, as `jsonx` does for JSON. | Each unit that printed one of these texts was writing its own copy (the client, the bridge, the keeper, core), and the copies drift. A config typo now reads `unknown variant \`foo\`, expected one of …` in Go as it did in Rust. |
 | 16 | **One outgoing TLS and transport.** `tlsx` carries Mozilla's roots in the binary (`roots.pem`, written by `tlsx/genroots` from the webpki-roots crate the Rust build locked, with Mozilla's name constraints applied as webpki did) and trusts no others. Every outgoing client (CLI, bridge, keeper, `update --check`, webhooks, Google sign-in, external OAuth) gets its TLS from `tlsx.ClientConfig` and, except the webhook client with its own dialer, its transport from `tlsx.Transport(connect)`: HTTP/1.1, no compression, the proxy from the environment. The server's TLS (`crypto.ServerTLSConfig`) shares `tlsx.Config`. | reqwest with `rustls-tls-webpki-roots` never read the system store, and Go's default does. Left as it was, the static binary failed every HTTPS call on a host without a CA bundle (FROM scratch, Alpine without ca-certificates, some CI sandboxes), and trusted roots from the system store and `SSL_CERT_FILE` that the Rust build refused. Five clients also cloned `http.DefaultTransport` and each set HTTP/1.1, compression and the connect timeout by hand, two of them not at all. |
+| 17 | **Tests that cost the database time once.** Test databases are copies of one migrated template per set of migrations; database tests run in parallel within testkit's slots; the leaves read their golden cases through `testkit/golden`; the route table is checked against a recorded copy of the Rust router (`httpapi/testdata/rust_routes.txt`). | Each test ran all migrations on its own database, one after the other: `go test ./...` spent most of its time there, and after a change to core it took a minute. Six packages held the same golden reader word for word. Checks that parsed the Rust source would have stopped checking anything once it is gone. |
 
 ### Rejected
 
@@ -224,8 +228,20 @@ one of these must implement `String`/`LogValue` to hide it.
   not end in `_test`. A top-level test and its subtests hold one slot while they have databases
   open: at most `testkit.PerProcess` per test binary, and across all of `go test ./...` no more
   than Postgres's `max_connections` has room for (session advisory locks in the base database).
-- The Rust integration tests in `tests/` stay the acceptance suite. Running them against the Go
-  binary is not part of any unit.
+- A migrated test database is a copy of the template `myllra_tmpl_<digest>_test`, which the first
+  process to need it migrates under an advisory lock (`testkit/template.go`). The servers under
+  test therefore start on a migrated database; the migrator's own tests start from
+  `testkit.EmptyDB`.
+- Tests that take a database call `t.Parallel()` (core's world constructors do it for theirs), so
+  the slots, not the order of the file, decide how many run at once. A test that needs the process
+  to itself (`t.Setenv`, `os.Chdir`) cannot be parallel; say why next to it.
+- A check of something that happens after an answer (a cursor the stream moves after it sends, a
+  lease the webhook worker lets go after it moves the cursor) waits for it with a deadline rather
+  than reading it once.
+- The Go ports in `tests/` are the acceptance suite. Until the Rust build is gone, `tools/oracle`
+  also runs the Rust integration tests (`tests/*.rs`) against a Go binary: `go build -o
+  bin/myllra ./cmd/myllra`, `tools/oracle/build.sh`, then
+  `MYLLRA_TEST_BIN=$PWD/bin/myllra tools/oracle/run.sh`. All 415 pass.
 - A Rust integration test file `tests/<file>.rs` is ported into a test-only package of its own,
   `tests/<file>/<file>_test.go` (its package name without the underscores), as cargo built each
   file as a crate of its own: its helpers and its `TestMain` stay its own, and `go test` runs the

@@ -50,8 +50,8 @@ TEST_DATABASE_URL=${TEST_DATABASE_URL:-postgres://myllra:myllra@127.0.0.1:${MYLL
 
 If port 5432 is taken, set `MYLLRA_DB_PORT` to a free port first: the database and the test line
 both use it. If `TEST_DATABASE_URL` is already set, as the keeper sets it for its workers, the test
-line keeps it. Without it, the tests that need the database are skipped, so always give it. The
-tests refuse a database whose name does not end in `_test`. New code needs tests.
+line keeps it. Without it, the tests that need the database fail and say how to set it. The tests
+refuse a database whose name does not end in `_test`. New code needs tests.
 
 ## Working here
 
