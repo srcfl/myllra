@@ -39,12 +39,32 @@
 // An API is an HTTP client bound to one key, one session and the agent it names; Session and
 // Naming give a changed copy. A path that starts with / is sent as it is; any other path is under
 // /api/v1/. JSON bodies are written as serde_json would (struct fields in order, map keys
-// sorted). A Resp holds the status, the headers and the body as it came: Expect and ExpectError
-// check it, JSON decodes it into a type, and Value gives it as a jsonx.Value, for fields the
-// types do not have and for what must be missing or null.
+// sorted). Like reqwest, it sends no User-Agent unless the test sets one, so the server keeps
+// none for a session that sent none. A Resp holds the status, the headers and the body as it
+// came: Expect and ExpectError check it, JSON decodes it into a type, and Value gives it as a
+// jsonx.Value, for fields the types do not have and for what must be missing or null.
 //
 // Every method takes the test, and fails it on a broken request; call them from the test's own
-// goroutine, as t.Fatal requires, and collect results from other goroutines over a channel.
+// goroutine, as t.Fatal requires. To send requests at the same moment, as the Rust tests did with
+// tokio::spawn, make each with Request on the test's goroutine, send it with Try from a goroutine
+// of its own, which fails no test but gives back what went wrong, and check the answers back on
+// the test's goroutine:
+//
+//	answers := make(chan error, len(reqs))
+//	for _, req := range reqs {
+//		go func() {
+//			resp, err := a.Try(req)
+//			if err == nil && resp.Status != 200 {
+//				err = fmt.Errorf("expected 200, got %s", resp)
+//			}
+//			answers <- err
+//		}()
+//	}
+//	for range reqs {
+//		if err := <-answers; err != nil {
+//			t.Error(err)
+//		}
+//	}
 //
 // # The myllra binary
 //
@@ -106,6 +126,7 @@
 //	resp.body["a"]["b"]                  resp.Value(t).Get("a").Get("b")
 //	resp.header("x") / resp.code()       resp.Header.Get("x") / resp.Code(t)
 //	eventually(d, || async { .. })       testkit.Eventually(d, func() bool { .. })
+//	tokio::spawn(async { api.patch.. })  req := a.Request(t, ...); go func() { a.Try(req) }()
 //	reqwest client, redirect none        a.NoRedirects()
 //	tokio::join! / JoinSet of requests   testkit.AtOnce(t, a.Request(t, "POST", path, body), ...)
 //	an axum server for webhook posts     rx := testkit.StartReceiver(t, "/in"); rx.URL, rx.Nth(t, n, d)
