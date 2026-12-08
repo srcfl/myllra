@@ -58,6 +58,8 @@
 //		...
 //	}
 //
+// CallTool calls an MCP tool over POST /mcp and gives the JSON-RPC result.
+//
 // # The myllra binary
 //
 // A package whose tests run the binary needs this, which builds cmd/myllra once for the test
@@ -120,6 +122,7 @@
 //	eventually(d, || async { .. })       testkit.Eventually(d, func() bool { .. })
 //	tokio::spawn(api.get(p)), JoinSet    p := a.Begin(t, "GET", p, nil), then p.Await(t)
 //	handle.is_finished()                 p.Done()
+//	mcp_call / mcp_tool(api, name, args) a.CallTool(t, name, args)
 //	reqwest client, redirect none        a.NoRedirects()
 //	TempDir::new()                       testkit.Home(t)
 //	Myllra::bare(&home) / new(&f, &home) testkit.Myllra(t, home) / testkit.Myllra(t, home).Against(f)
