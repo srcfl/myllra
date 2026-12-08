@@ -142,6 +142,7 @@ func (p *idp) claims(now int64, aud, scope string) map[string]any {
 }
 
 func TestOAuthMetadataJWTsScopesAndOpaqueIntrospection(t *testing.T) {
+	t.Parallel()
 	idp := startIdP(t)
 	srv := testkit.Start(t, func(c *server.Config) { c.OAuthIssuer = &idp.issuer })
 	mcpURL := testkit.PublicURL + "/mcp"

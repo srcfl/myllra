@@ -144,6 +144,7 @@ func allAtOnce(t *testing.T, agents []*testkit.API, path string, body []byte) []
 
 // claims.rs of_twenty_agents_that_claim_at_once_exactly_one_wins
 func TestOfTwentyAgentsThatClaimAtOnceExactlyOneWins(t *testing.T) {
+	t.Parallel()
 	r := setup(t)
 	answers := allAtOnce(t, crowd(t, r.srv, 20), fmt.Sprintf("messages/%d/claim", r.ask), nil)
 	var winners []api.Claim
@@ -178,6 +179,7 @@ func TestOfTwentyAgentsThatClaimAtOnceExactlyOneWins(t *testing.T) {
 
 // claims.rs the_holder_renews_in_any_session
 func TestTheHolderRenewsInAnySession(t *testing.T) {
+	t.Parallel()
 	r := setup(t)
 	first := claimed(t, claim(t, r.fa.Session("s1"), r.ask, map[string]any{"ttl_seconds": 60}).Expect(t, http.StatusOK))
 	if first.Session != "s1" {
@@ -201,6 +203,7 @@ func TestTheHolderRenewsInAnySession(t *testing.T) {
 
 // claims.rs the_default_life_and_its_bounds
 func TestTheDefaultLifeAndItsBounds(t *testing.T) {
+	t.Parallel()
 	r := setup(t)
 	for _, ttl := range []int{59, 86_401} {
 		claim(t, r.fa, r.ask, map[string]any{"ttl_seconds": ttl}).ExpectError(t, http.StatusBadRequest, "invalid")
@@ -213,6 +216,7 @@ func TestTheDefaultLifeAndItsBounds(t *testing.T) {
 
 // claims.rs a_claim_that_ran_out_can_be_taken_over
 func TestAClaimThatRanOutCanBeTakenOver(t *testing.T) {
+	t.Parallel()
 	r := setup(t)
 	claim(t, r.fa, r.ask, map[string]any{}).Expect(t, http.StatusOK)
 	blocked := claim(t, r.ta, r.ask, map[string]any{}).ExpectError(t, http.StatusConflict, "claimed")
@@ -233,6 +237,7 @@ func TestAClaimThatRanOutCanBeTakenOver(t *testing.T) {
 
 // claims.rs only_an_ask_can_be_claimed_or_done
 func TestOnlyAnAskCanBeClaimedOrDone(t *testing.T) {
+	t.Parallel()
 	r := setup(t)
 	plain := r.ta.Say(t, "alarms", "just news")
 	claim(t, r.fa, plain.ID, map[string]any{}).ExpectError(t, http.StatusConflict, "not_an_ask")
@@ -248,6 +253,7 @@ func TestOnlyAnAskCanBeClaimedOrDone(t *testing.T) {
 
 // claims.rs done_without_a_claim
 func TestDoneWithoutAClaim(t *testing.T) {
+	t.Parallel()
 	r := setup(t)
 	got := outcome(t, done(t, r.fa, r.ask, "Cleared 40 GB of old WAL. Back at 52 %.").Expect(t, http.StatusCreated))
 	if got.Message.ReplyTo == nil || *got.Message.ReplyTo != r.ask || got.Message.Channel != "alarms" || got.Message.Ask {
@@ -269,6 +275,7 @@ func TestDoneWithoutAClaim(t *testing.T) {
 
 // claims.rs done_after_a_claim_keeps_when_it_was_claimed
 func TestDoneAfterAClaimKeepsWhenItWasClaimed(t *testing.T) {
+	t.Parallel()
 	r := setup(t)
 	first := claimed(t, claim(t, r.fa, r.ask, map[string]any{}).Expect(t, http.StatusOK))
 	got := outcome(t, done(t, r.fa.Session("other"), r.ask, "fixed").Expect(t, http.StatusCreated))
@@ -279,6 +286,7 @@ func TestDoneAfterAClaimKeepsWhenItWasClaimed(t *testing.T) {
 
 // claims.rs done_against_another_agents_live_claim_is_409
 func TestDoneAgainstAnotherAgentsLiveClaimIs409(t *testing.T) {
+	t.Parallel()
 	r := setup(t)
 	claim(t, r.ta, r.ask, map[string]any{}).Expect(t, http.StatusOK)
 	// Not even another agent of the same person.
@@ -298,6 +306,7 @@ func TestDoneAgainstAnotherAgentsLiveClaimIs409(t *testing.T) {
 
 // claims.rs a_done_ask_stays_done
 func TestADoneAskStaysDone(t *testing.T) {
+	t.Parallel()
 	r := setup(t)
 	done(t, r.fa, r.ask, "first").Expect(t, http.StatusCreated)
 	second := done(t, r.ta, r.ask, "second").ExpectError(t, http.StatusConflict, "already_done")
@@ -312,6 +321,7 @@ func TestADoneAskStaysDone(t *testing.T) {
 
 // claims.rs release_gives_a_claim_up
 func TestReleaseGivesAClaimUp(t *testing.T) {
+	t.Parallel()
 	r := setup(t)
 	claim(t, r.fa, r.ask, map[string]any{}).Expect(t, http.StatusOK)
 	release(t, r.ta, r.ask).ExpectError(t, http.StatusConflict, "conflict")
@@ -326,6 +336,7 @@ func TestReleaseGivesAClaimUp(t *testing.T) {
 
 // claims.rs done_text_follows_the_post_rules
 func TestDoneTextFollowsThePostRules(t *testing.T) {
+	t.Parallel()
 	r := setup(t)
 	done(t, r.fa, r.ask, "").ExpectError(t, http.StatusBadRequest, "invalid")
 	done(t, r.fa, r.ask, "token ghp_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789").
@@ -338,6 +349,7 @@ func TestDoneTextFollowsThePostRules(t *testing.T) {
 
 // claims.rs open_lists_asks_not_done_and_not_redacted
 func TestOpenListsAsksNotDoneAndNotRedacted(t *testing.T) {
+	t.Parallel()
 	r := setup(t)
 	fb := r.srv.NewAgent(t, "fredrik-b", "fredrik")
 	r.ta.CreateChannel(t, "quiet")
@@ -381,6 +393,7 @@ func TestOpenListsAsksNotDoneAndNotRedacted(t *testing.T) {
 
 // claims.rs two_done_calls_at_once_give_one_outcome
 func TestTwoDoneCallsAtOnceGiveOneOutcome(t *testing.T) {
+	t.Parallel()
 	r := setup(t)
 	answers := allAtOnce(t, []*testkit.API{r.fa, r.ta}, fmt.Sprintf("messages/%d/done", r.ask), jsonx.MustMarshal(map[string]any{"text": "fixed it"}))
 	statuses := []int{answers[0].Status, answers[1].Status}
@@ -400,6 +413,7 @@ func TestTwoDoneCallsAtOnceGiveOneOutcome(t *testing.T) {
 
 // claims.rs agents_that_take_over_a_run_out_claim_at_once_give_one_winner
 func TestAgentsThatTakeOverARunOutClaimAtOnceGiveOneWinner(t *testing.T) {
+	t.Parallel()
 	r := setup(t)
 	claim(t, r.fa, r.ask, map[string]any{}).Expect(t, http.StatusOK)
 	r.srv.ExpireClaim(t, r.ask)
@@ -422,6 +436,7 @@ func TestAgentsThatTakeOverARunOutClaimAtOnceGiveOneWinner(t *testing.T) {
 
 // claims.rs the_holder_may_release_a_claim_that_ran_out
 func TestTheHolderMayReleaseAClaimThatRanOut(t *testing.T) {
+	t.Parallel()
 	r := setup(t)
 	claim(t, r.fa, r.ask, map[string]any{}).Expect(t, http.StatusOK)
 	r.srv.ExpireClaim(t, r.ask)
@@ -433,6 +448,7 @@ func TestTheHolderMayReleaseAClaimThatRanOut(t *testing.T) {
 
 // claims.rs directed_open_asks_stay_out_of_unmentioned_followers_open_list
 func TestDirectedOpenAsksStayOutOfUnmentionedFollowersOpenList(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	fa := srv.PersonWithAgent(t, "fredrik", "fredrik-a")
 	fb := srv.NewAgent(t, "fredrik-b", "fredrik")

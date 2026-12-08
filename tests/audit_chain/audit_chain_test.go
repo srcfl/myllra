@@ -75,6 +75,7 @@ func brokenAt(t *testing.T, v api.AuditVerifyResponse, seq int64, reason api.Aud
 }
 
 func TestAnEmptyLogHoldsAndHasNoHead(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	v := verify(t, srv)
 	if !v.OK || v.Entries != 0 || v.Head != nil || v.Broken != nil {
@@ -83,6 +84,7 @@ func TestAnEmptyLogHoldsAndHasNoHead(t *testing.T) {
 }
 
 func TestEachEntryNamesTheOneBeforeAndVerifyReportsTheHead(t *testing.T) {
+	t.Parallel()
 	srv, _ := opsWithEntries(t, 5)
 	var log api.AuditResponse
 	srv.Admin().Get(t, "admin/audit").Expect(t, http.StatusOK).JSON(t, &log)
@@ -112,6 +114,7 @@ func TestEachEntryNamesTheOneBeforeAndVerifyReportsTheHead(t *testing.T) {
 }
 
 func TestWhatAWriterSendsForTheChainFieldsIsReplaced(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	ctx := context.Background()
 	if _, err := srv.DB.Pool.Exec(ctx, `insert into audit_log (action, target, seq, prev_hash, hash)
@@ -132,6 +135,7 @@ func TestWhatAWriterSendsForTheChainFieldsIsReplaced(t *testing.T) {
 }
 
 func TestAChangedEntryBreaksTheChainWhereItWas(t *testing.T) {
+	t.Parallel()
 	srv, _ := opsWithEntries(t, 5)
 	tamper(t, srv, `update audit_log set detail = '{"topic": "nothing happened"}' where seq = $1`, 3)
 	brokenAt(t, verify(t, srv), 3, api.AuditChanged)
@@ -146,12 +150,14 @@ func TestAChangedEntryBreaksTheChainWhereItWas(t *testing.T) {
 }
 
 func TestAnEntryTakenOutOfTheMiddleLeavesAGap(t *testing.T) {
+	t.Parallel()
 	srv, _ := opsWithEntries(t, 4)
 	tamper(t, srv, "delete from audit_log where seq = $1", 2)
 	brokenAt(t, verify(t, srv), 3, api.AuditGap)
 }
 
 func TestWritersAtTheSameMomentKeepOneChain(t *testing.T) {
+	t.Parallel()
 	srv, fa := opsWithEntries(t, 0)
 	before := verify(t, srv).Entries
 	const writers = 20

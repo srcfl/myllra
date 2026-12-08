@@ -81,6 +81,8 @@ var allowed = map[string][]string{
 		"internal/testkit/fake"}),
 	// The fake server of the command line's tests knows only the wire.
 	"internal/testkit/fake": base,
+	// The golden cases of the leaves, for their tests: the error shape is apierr's.
+	"internal/testkit/golden": {"internal/apierr"},
 
 	// The command line never reaches into the server's insides: only api for the wire, and
 	// server itself for myllra serve and migrate.

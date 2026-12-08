@@ -21,6 +21,7 @@ func TestMain(m *testing.M) { testkit.Main(m) }
 
 // cli_wait_pipe.rs closed_standard_output_means_no_ack
 func TestClosedStandardOutputMeansNoAck(t *testing.T) {
+	t.Parallel()
 	f := fake.Start(t)
 	gate := f.ReplyGated("GET", "/api/v1/wait", 200, api.WaitResponse{
 		Messages: []api.Message{fake.Message(6, "nobody reads this")},

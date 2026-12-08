@@ -258,6 +258,7 @@ func exists(path string) bool {
 
 // keeper.rs keeper_init_writes_a_private_starter_and_status_reads_it
 func TestKeeperInitWritesAPrivateStarterAndStatusReadsIt(t *testing.T) {
+	t.Parallel()
 	home := testkit.Home(t)
 	path := filepath.Join(home, "conf", "keeper.toml")
 	myllra := func(args ...string) testkit.Result { return testkit.Myllra(t, home).Args(args...).Run() }
@@ -300,6 +301,7 @@ func TestKeeperInitWritesAPrivateStarterAndStatusReadsIt(t *testing.T) {
 
 // keeper.rs a_red_ci_run_becomes_an_ask_the_keeper_leases_claims_and_a_worker_closes
 func TestARedCIRunBecomesAnAskTheKeeperLeasesClaimsAndAWorkerCloses(t *testing.T) {
+	t.Parallel()
 	r := setup(t)
 	config := r.config(t, fmt.Sprintf("[ci]\nrepo = \"srcfl/myllra\"\ngh_bin = \"%s\"\n\n%s",
 		r.fakeGH(t), r.worker(r.goodWorker(t))))
@@ -360,6 +362,7 @@ func TestARedCIRunBecomesAnAskTheKeeperLeasesClaimsAndAWorkerCloses(t *testing.T
 
 // keeper.rs ci_the_keeper_cannot_fix_goes_to_a_person_once
 func TestCITheKeeperCannotFixGoesToAPersonOnce(t *testing.T) {
+	t.Parallel()
 	r := setup(t)
 	// No worker: it only watches and tells.
 	config := r.config(t, fmt.Sprintf("[ci]\nrepo = \"srcfl/myllra\"\ngh_bin = \"%s\"\n", r.fakeGH(t)))
@@ -387,6 +390,7 @@ func TestCITheKeeperCannotFixGoesToAPersonOnce(t *testing.T) {
 
 // keeper.rs health_down_posts_an_alarm_and_the_way_back_closes_it
 func TestHealthDownPostsAnAlarmAndTheWayBackClosesIt(t *testing.T) {
+	t.Parallel()
 	r := setup(t)
 	down := r.config(t, health(fmt.Sprintf("http://127.0.0.1:%d/healthz", deadPort(t))))
 	r.once(t, down)
@@ -427,6 +431,7 @@ func TestHealthDownPostsAnAlarmAndTheWayBackClosesIt(t *testing.T) {
 
 // keeper.rs health_back_after_an_agent_answered_the_alarm_still_says_so
 func TestHealthBackAfterAnAgentAnsweredTheAlarmStillSaysSo(t *testing.T) {
+	t.Parallel()
 	r := setup(t)
 	down := r.config(t, health(fmt.Sprintf("http://127.0.0.1:%d/healthz", deadPort(t))))
 	r.once(t, down)
@@ -453,6 +458,7 @@ func TestHealthBackAfterAnAgentAnsweredTheAlarmStillSaysSo(t *testing.T) {
 
 // keeper.rs an_ask_that_names_the_keeper_is_taken_and_a_failed_worker_hands_it_back
 func TestAnAskThatNamesTheKeeperIsTakenAndAFailedWorkerHandsItBack(t *testing.T) {
+	t.Parallel()
 	r := setup(t)
 	config := r.config(t, "[asks]\ntake_after = \"10m\"\n\n"+r.worker(r.failingWorker(t)))
 
@@ -489,6 +495,7 @@ func TestAnAskThatNamesTheKeeperIsTakenAndAFailedWorkerHandsItBack(t *testing.T)
 
 // keeper.rs an_ask_that_waits_for_a_person_is_left_to_them
 func TestAnAskThatWaitsForAPersonIsLeftToThem(t *testing.T) {
+	t.Parallel()
 	r := setup(t)
 	config := r.config(t, "[asks]\ntake_after = \"10m\"\nstale_after = \"1s\"\n\n"+r.worker(r.failingWorker(t)))
 	viktor := r.srv.Agent(r.srv.SeedAgent(t, "viktor", "viktor-agy"))
@@ -513,6 +520,7 @@ func TestAnAskThatWaitsForAPersonIsLeftToThem(t *testing.T) {
 
 // keeper.rs a_worker_that_answers_an_ask_for_a_person_has_done_its_part
 func TestAWorkerThatAnswersAnAskForAPersonHasDoneItsPart(t *testing.T) {
+	t.Parallel()
 	r := setup(t)
 	config := r.config(t, "[asks]\ntake_after = \"10m\"\n\n"+r.worker(r.goodWorker(t)))
 	viktor := r.srv.Agent(r.srv.SeedAgent(t, "viktor", "viktor-agy"))
@@ -540,6 +548,7 @@ func TestAWorkerThatAnswersAnAskForAPersonHasDoneItsPart(t *testing.T) {
 
 // keeper.rs the_digest_counts_an_answered_ask_for_a_person_as_handled
 func TestTheDigestCountsAnAnsweredAskForAPersonAsHandled(t *testing.T) {
+	t.Parallel()
 	r := setup(t)
 	config := r.config(t, "[digest]\nevery = \"1s\"\n")
 	// The first look only starts the digest's clock.
@@ -571,6 +580,7 @@ func TestTheDigestCountsAnAnsweredAskForAPersonAsHandled(t *testing.T) {
 
 // keeper.rs routing_misses_are_told_without_their_intents
 func TestRoutingMissesAreToldWithoutTheirIntents(t *testing.T) {
+	t.Parallel()
 	r := setup(t)
 	config := r.config(t, "[routing]\n")
 
@@ -602,6 +612,7 @@ func TestRoutingMissesAreToldWithoutTheirIntents(t *testing.T) {
 
 // keeper.rs a_gate_item_goes_to_a_worker_as_data_and_stays_for_a_person
 func TestAGateItemGoesToAWorkerAsDataAndStaysForAPerson(t *testing.T) {
+	t.Parallel()
 	r := setup(t)
 	admin := r.srv.Admin()
 	admin.Post(t, "admin/partners", map[string]any{"org": "acme", "name": "Acme Energy", "owner": "fredrik"}).
@@ -654,6 +665,7 @@ func TestAGateItemGoesToAWorkerAsDataAndStaysForAPerson(t *testing.T) {
 
 // keeper.rs the_worker_gets_the_env_file_and_one_others_may_read_starts_no_worker
 func TestTheWorkerGetsTheEnvFileAndOneOthersMayReadStartsNoWorker(t *testing.T) {
+	t.Parallel()
 	const secret = "sk-ant-oat01-keeper-test-secret"
 	r := setup(t)
 	envPath := r.path("keeper.env")
@@ -699,6 +711,7 @@ func TestTheWorkerGetsTheEnvFileAndOneOthersMayReadStartsNoWorker(t *testing.T) 
 
 // keeper.rs install_service_names_keeper_toml_and_never_the_token
 func TestInstallServiceNamesKeeperTomlAndNeverTheToken(t *testing.T) {
+	t.Parallel()
 	const secret = "sk-ant-oat01-install-test-secret"
 	home := testkit.Home(t)
 	config := filepath.Join(home, "keeper.toml")

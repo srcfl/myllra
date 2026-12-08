@@ -37,6 +37,7 @@ type claimsWorld struct {
 
 func newClaimsWorld(t *testing.T) *claimsWorld {
 	t.Helper()
+	t.Parallel()
 	d := testkit.NewDB(t)
 	return &claimsWorld{t: t, ctx: context.Background(), db: d, s: core.New(core.Deps{DB: d, PublicURL: testkit.PublicURL})}
 }

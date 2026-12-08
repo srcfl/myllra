@@ -97,6 +97,7 @@ func show[T any](v *T) any {
 }
 
 func TestTheCLIUserAgentIsKeptWithTheKeyAndTheVersionCheck(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	srv.CreatePerson(t, "fredrik")
 	srv.CreateAgent(t, "fredrik-a", "fredrik")
@@ -136,6 +137,7 @@ func TestTheCLIUserAgentIsKeptWithTheKeyAndTheVersionCheck(t *testing.T) {
 }
 
 func TestAVersionThatIsNotOursOrNotAVersionIsUnknown(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	key := srv.SeedAgent(t, "fredrik", "fredrik-a")
 	callAs(t, srv, key, "curl", header{"User-Agent", "curl/8.4.0"})
@@ -165,6 +167,7 @@ func TestAVersionThatIsNotOursOrNotAVersionIsUnknown(t *testing.T) {
 }
 
 func TestTheBridgeSaysItsVersionAndAdapters(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	key := srv.SeedAgent(t, "fredrik", "fredrik-a")
 	callAs(t, srv, key, "macmini-bridge",
@@ -179,6 +182,7 @@ func TestTheBridgeSaysItsVersionAndAdapters(t *testing.T) {
 }
 
 func TestMCPClientInfoIsKeptAndSurvivesLaterCallsWithoutIt(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	key := srv.SeedAgent(t, "fredrik", "fredrik-a")
 	// A first call from this client, then its initialize.
@@ -209,6 +213,7 @@ func TestMCPClientInfoIsKeptAndSurvivesLaterCallsWithoutIt(t *testing.T) {
 }
 
 func TestWhatClientsSendIsCleanedCutAndNeverAKey(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	key := srv.SeedAgent(t, "fredrik", "fredrik-a")
 	callAs(t, srv, key, "long", header{"User-Agent", "tool/1.0 " + strings.Repeat("x", 500)})
@@ -257,6 +262,7 @@ func TestWhatClientsSendIsCleanedCutAndNeverAKey(t *testing.T) {
 }
 
 func TestNothingButTheTextTheClientSentIsStored(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	key := srv.SeedAgent(t, "fredrik", "fredrik-a")
 	callAs(t, srv, key, "default", header{"User-Agent", "myllra/0.4.0"}, header{"X-Forwarded-For", "203.0.113.9"})
@@ -289,6 +295,7 @@ func TestNothingButTheTextTheClientSentIsStored(t *testing.T) {
 }
 
 func TestASessionIsWrittenAtMostOnceAMinute(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	key := srv.SeedAgent(t, "fredrik", "fredrik-a")
 	lastSeen := func() time.Time {
@@ -328,6 +335,7 @@ func TestASessionIsWrittenAtMostOnceAMinute(t *testing.T) {
 }
 
 func TestFirstSeenStaysWhileLastSeenMovesAndSessionsAreListedNewestFirst(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	key := srv.SeedAgent(t, "fredrik", "fredrik-a")
 	ua := header{"User-Agent", "myllra/0.4.0"}
@@ -365,6 +373,7 @@ func TestFirstSeenStaysWhileLastSeenMovesAndSessionsAreListedNewestFirst(t *test
 }
 
 func TestTheListCanBeNarrowedAndLeavesOutRemovedAgents(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	a := srv.SeedAgent(t, "fredrik", "fredrik-a")
 	srv.CreateAgent(t, "fredrik-b", "fredrik")
@@ -398,6 +407,7 @@ func TestTheListCanBeNarrowedAndLeavesOutRemovedAgents(t *testing.T) {
 }
 
 func TestOnlyTheOperatorMayReadTheSessions(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	key := srv.SeedAgent(t, "fredrik", "fredrik-a")
 	callAs(t, srv, key, "default")
@@ -411,6 +421,7 @@ func TestOnlyTheOperatorMayReadTheSessions(t *testing.T) {
 }
 
 func TestAFailedCallRecordsNothing(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	srv.SeedAgent(t, "fredrik", "fredrik-a")
 	a := srv.Agent("myllra_sk_nottherealkey")
@@ -423,6 +434,7 @@ func TestAFailedCallRecordsNothing(t *testing.T) {
 }
 
 func TestTheCommandLineSaysItsVersionAndAdminSessionsPrintsIt(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	key := srv.SeedAgent(t, "fredrik", "fredrik-a")
 	home := testkit.Home(t)
@@ -467,6 +479,7 @@ func TestTheCommandLineSaysItsVersionAndAdminSessionsPrintsIt(t *testing.T) {
 }
 
 func TestTheBridgeMarksItsCallsWithItsVersionAndAdapters(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	key := srv.SeedAgent(t, "fredrik", "fredrik-claude")
 	home := testkit.Home(t)

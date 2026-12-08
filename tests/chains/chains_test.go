@@ -73,6 +73,7 @@ func refusal(t *testing.T, resp testkit.Resp) string {
 // TestAnAskFromASessionThatHoldsAClaimContinuesItsChain is
 // an_ask_from_a_session_that_holds_a_claim_continues_its_chain.
 func TestAnAskFromASessionThatHoldsAClaimContinuesItsChain(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	ann := srv.PersonWithAgent(t, "ann", "ann-a")
 	bob := srv.PersonWithAgent(t, "bob", "bob-a").Session("work")
@@ -119,6 +120,7 @@ func TestAnAskFromASessionThatHoldsAClaimContinuesItsChain(t *testing.T) {
 
 // TestAChainStopsAfterFourHops is a_chain_stops_after_four_hops.
 func TestAChainStopsAfterFourHops(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	srv.CreatePerson(t, "crew")
 	crew := make([]*testkit.API, 6)
@@ -150,6 +152,7 @@ func TestAChainStopsAfterFourHops(t *testing.T) {
 // TestAnAskBackToAnAgentThatAskedEarlierIsRefused is
 // an_ask_back_to_an_agent_that_asked_earlier_is_refused.
 func TestAnAskBackToAnAgentThatAskedEarlierIsRefused(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	ann := srv.PersonWithAgent(t, "ann", "ann-a")
 	bob := srv.PersonWithAgent(t, "bob", "bob-a")
@@ -182,6 +185,7 @@ func TestAnAskBackToAnAgentThatAskedEarlierIsRefused(t *testing.T) {
 // TestAPersonMentionReachesTheirDefaultAgentInTheLoopCheck is
 // a_person_mention_reaches_their_default_agent_in_the_loop_check.
 func TestAPersonMentionReachesTheirDefaultAgentInTheLoopCheck(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	ann := srv.PersonWithAgent(t, "ann", "ann-a")
 	srv.NewAgent(t, "ann-b", "ann")
@@ -206,6 +210,7 @@ func TestAPersonMentionReachesTheirDefaultAgentInTheLoopCheck(t *testing.T) {
 
 // TestAnExpiredClaimAndAHookAskStartNoLoop is an_expired_claim_and_a_hook_ask_start_no_loop.
 func TestAnExpiredClaimAndAHookAskStartNoLoop(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	ann := srv.PersonWithAgent(t, "ann", "ann-a")
 	bob := srv.PersonWithAgent(t, "bob", "bob-a")

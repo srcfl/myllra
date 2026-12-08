@@ -111,6 +111,14 @@ func TestWithAckTheCursorMovesAsTheStreamSends(t *testing.T) {
 		t.Fatalf("got %d, want %d", got.ID, first.ID)
 	}
 	events.Close()
+	// The stream acks after it sends, so the event can reach the client before the cursor
+	// moves. A new stream opened in that gap would start from the first again.
+	for deadline := time.Now().Add(soon); srv.AckedID(t, "fredrik-a", "s") < first.ID; {
+		if time.Now().After(deadline) {
+			t.Fatalf("the cursor stayed below %d", first.ID)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 
 	events = open(t, s, "stream", nil)
 	second := fb.Say(t, "own", "two")

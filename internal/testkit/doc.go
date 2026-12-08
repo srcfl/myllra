@@ -9,6 +9,10 @@
 // also when it fails. The harness never writes to the database TEST_DATABASE_URL names, and
 // drops only databases it made.
 //
+// A migrated database is a copy of a template, myllra_tmpl_<digest of the migrations>_test,
+// which the first test process to need it migrates and the others wait for. It stays on the
+// server for the next run; the tests of the migrator itself start from EmptyDB.
+//
 // A test that needs the database fails (it is not skipped) when TEST_DATABASE_URL is unset, and
 // the harness refuses a URL whose database name does not end in _test, or whose query names a
 // database (dbname=, database=, service=), before anything connects through it.

@@ -35,6 +35,7 @@ const dlvCipherKey = "a test key that is long enough to use, 0123456789"
 
 func newDlvWorld(t *testing.T) *dlvWorld {
 	t.Helper()
+	t.Parallel()
 	d := testkit.NewDB(t)
 	ctx := context.Background()
 	hub := db.NewHub()

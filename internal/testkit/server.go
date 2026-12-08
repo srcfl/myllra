@@ -63,12 +63,12 @@ func (p inProcess) end()                { p.running.Shutdown(context.Background(
 // with Server.SeedAgent, which writes to the database directly.
 func WithoutAdmin(c *server.Config) { c.AdminToken = nil }
 
-// Start makes a fresh database and starts a server on it with the admin API on, and stops it
+// Start makes a fresh migrated database and starts a server on it with the admin API on, and stops it
 // and drops the database when t ends. Each customize changes the configuration first, in order:
 // WithoutAdmin, or a func of the test's own. The server's log is shown when t fails.
 func Start(t testing.TB, customize ...func(*server.Config)) *Server {
 	t.Helper()
-	url, name := emptyDB(t)
+	url, name := newDatabase(t, true)
 	token := randomText(48)
 	pool := uint32(ServerPool)
 	cfg := server.DefaultConfig()
@@ -241,6 +241,19 @@ func (s *Server) HasCursor(t testing.TB, agent, session string) bool {
 		t.Fatalf("look for a cursor: %v", err)
 	}
 	return has
+}
+
+// AckedID is how far this agent's session has acked, or 0 when it has no cursor.
+func (s *Server) AckedID(t testing.TB, agent, session string) int64 {
+	t.Helper()
+	var id int64
+	err := s.DB.Pool.QueryRow(context.Background(),
+		`select coalesce((select c.acked_id from cursors c join agents a on a.id = c.agent_id
+		                   where a.handle = $1 and c.session = $2), 0)`, agent, session).Scan(&id)
+	if err != nil {
+		t.Fatalf("read a cursor: %v", err)
+	}
+	return id
 }
 
 // NewestID is the newest message id in the database, or 0.

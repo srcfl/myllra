@@ -149,6 +149,7 @@ func tamper(t *testing.T, srv *testkit.Server, sql ...string) {
 
 // audit_actor.rs the_admin_token_is_named_by_a_label_and_its_client_never_the_token
 func TestTheAdminTokenIsNamedByALabelAndItsClientNeverTheToken(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	send(t, srv.Admin(), http.MethodPost, "admin/persons", "myllra/0.7.1 (linux)",
 		map[string]any{"handle": "fredrik", "name": "Fredrik"}).Expect(t, http.StatusCreated)
@@ -168,6 +169,7 @@ func TestTheAdminTokenIsNamedByALabelAndItsClientNeverTheToken(t *testing.T) {
 
 // audit_actor.rs an_agent_is_named_with_its_session_and_client
 func TestAnAgentIsNamedWithItsSessionAndClient(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	fa := srv.PersonWithAgent(t, "fredrik", "fredrik-a")
 	fa.CreateChannel(t, "ops")
@@ -191,6 +193,7 @@ func TestAnAgentIsNamedWithItsSessionAndClient(t *testing.T) {
 
 // audit_actor.rs an_agent_that_manages_agents_is_named_not_the_admin
 func TestAnAgentThatManagesAgentsIsNamedNotTheAdmin(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	def := srv.PersonWithAgent(t, "johan", "johan-a")
 	def.Post(t, "agents", map[string]any{"handle": "johan-codex", "kind": "test"}).Expect(t, http.StatusCreated)
@@ -203,6 +206,7 @@ func TestAnAgentThatManagesAgentsIsNamedNotTheAdmin(t *testing.T) {
 
 // audit_actor.rs a_lease_that_runs_out_is_the_servers_doing
 func TestALeaseThatRunsOutIsTheServersDoing(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	ann := srv.PersonWithAgent(t, "ann", "ann-a")
 	var took api.LeaseResponse
@@ -229,6 +233,7 @@ func TestALeaseThatRunsOutIsTheServersDoing(t *testing.T) {
 
 // audit_actor.rs an_entry_without_an_actor_reads_as_unknown_and_the_chain_still_holds
 func TestAnEntryWithoutAnActorReadsAsUnknownAndTheChainStillHolds(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	exec(t, srv, oldEntry)
 	srv.CreatePerson(t, "fredrik")
@@ -246,6 +251,7 @@ func TestAnEntryWithoutAnActorReadsAsUnknownAndTheChainStillHolds(t *testing.T) 
 
 // audit_actor.rs the_log_is_filtered_by_actor_id_name_or_type
 func TestTheLogIsFilteredByActorIDNameOrType(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	fa := srv.PersonWithAgent(t, "fredrik", "fredrik-a")
 	fa.CreateChannel(t, "ops")
@@ -283,6 +289,7 @@ func TestTheLogIsFilteredByActorIDNameOrType(t *testing.T) {
 
 // audit_actor.rs changing_or_removing_the_actor_breaks_the_chain
 func TestChangingOrRemovingTheActorBreaksTheChain(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	fa := srv.PersonWithAgent(t, "fredrik", "fredrik-a")
 	fa.CreateChannel(t, "ops")
@@ -304,6 +311,7 @@ func TestChangingOrRemovingTheActorBreaksTheChain(t *testing.T) {
 
 // audit_actor.rs an_actor_cannot_be_put_on_an_entry_that_had_none
 func TestAnActorCannotBePutOnAnEntryThatHadNone(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	exec(t, srv, oldEntry)
 	srv.CreatePerson(t, "fredrik")

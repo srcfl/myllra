@@ -34,6 +34,7 @@ type fixture struct {
 // newFixture is a Service on a fresh migrated database, with no throttles: every call stamps
 // and records.
 func newFixture(t *testing.T) *fixture {
+	t.Parallel()
 	d := testkit.NewDB(t)
 	svc := core.New(core.Deps{DB: d, Log: slog.New(slog.DiscardHandler), Limits: &core.Limits{}})
 	return &fixture{t: t, ctx: context.Background(), db: d, svc: svc}

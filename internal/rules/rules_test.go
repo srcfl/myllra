@@ -8,6 +8,7 @@ import (
 
 	"github.com/srcfl/myllra/internal/api"
 	"github.com/srcfl/myllra/internal/apierr"
+	"github.com/srcfl/myllra/internal/testkit/golden"
 )
 
 func ptr[T any](v T) *T { return &v }
@@ -229,55 +230,55 @@ func TestPassingChecksReturnNil(t *testing.T) {
 	}
 }
 
-func optUint32(c goldenCase, i int) (n *uint32) { c.arg(i, &n); return n }
+func optUint32(c golden.Case, i int) (n *uint32) { c.Arg(i, &n); return n }
 
 // Every answer the Rust build gave for the oracle's cases (testdata/rust_golden.jsonl, written by
 // testdata/leaves-oracle) is the Go build's answer too: values, and errors to the word.
 func TestRustGolden(t *testing.T) {
-	for _, c := range readGolden(t) {
+	for _, c := range golden.Read(t) {
 		var got any
 		switch c.Fn {
 		case "rules.text":
-			got = unit(Text(c.str(0)))
+			got = golden.Unit(Text(c.Str(0)))
 		case "rules.no_nul":
-			got = unit(NoNul(c.str(0), c.str(1)))
+			got = golden.Unit(NoNul(c.Str(0), c.Str(1)))
 		case "rules.replace_nul":
-			got = ReplaceNul(c.str(0))
+			got = ReplaceNul(c.Str(0))
 		case "rules.cut":
-			got = Cut(c.str(0))
+			got = Cut(c.Str(0))
 		case "rules.client_id":
-			got = answer(ClientID(c.optStr(0)))
+			got = golden.Answer(ClientID(c.OptStr(0)))
 		case "rules.hook_key":
-			got = answer(HookKey(c.optStr(0)))
+			got = golden.Answer(HookKey(c.OptStr(0)))
 		case "rules.session":
-			got = answer(Session(c.optStr(0)))
+			got = golden.Answer(Session(c.OptStr(0)))
 		case "rules.claim_seconds":
-			got = answer(ClaimSeconds(optUint32(c, 0)))
+			got = golden.Answer(ClaimSeconds(optUint32(c, 0)))
 		case "rules.read_limit":
-			got = answer(ReadLimit(optUint32(c, 0)))
+			got = golden.Answer(ReadLimit(optUint32(c, 0)))
 		case "rules.wait_limit":
-			got = answer(WaitLimit(optUint32(c, 0)))
+			got = golden.Answer(WaitLimit(optUint32(c, 0)))
 		case "rules.wait_seconds":
 			var n *uint64
-			c.arg(0, &n)
-			got = answer(WaitSeconds(n))
+			c.Arg(0, &n)
+			got = golden.Answer(WaitSeconds(n))
 		case "rules.team_channel_name":
-			got = unit(TeamChannelName(c.str(0)))
+			got = golden.Unit(TeamChannelName(c.Str(0)))
 		case "rules.skill_name":
-			got = unit(SkillName(c.str(0)))
+			got = golden.Unit(SkillName(c.Str(0)))
 		case "rules.handle":
-			got = unit(Handle(c.str(0), c.str(1)))
+			got = golden.Unit(Handle(c.Str(0), c.Str(1)))
 		case "rules.topic":
-			got = unit(Topic(c.str(0)))
+			got = golden.Unit(Topic(c.Str(0)))
 		case "rules.bounded_text":
 			var max int
 			var required bool
-			c.arg(1, &max)
-			c.arg(3, &required)
-			got = unit(BoundedText(c.str(0), max, c.str(2), required))
+			c.Arg(1, &max)
+			c.Arg(3, &required)
+			got = golden.Unit(BoundedText(c.Str(0), max, c.Str(2), required))
 		default:
 			t.Fatalf("no case %s", c.Fn)
 		}
-		c.same(got)
+		c.Same(got)
 	}
 }
