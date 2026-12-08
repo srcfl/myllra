@@ -194,8 +194,10 @@ func TestLookup(t *testing.T) {
 	}
 }
 
-func TestPercentDecode(t *testing.T) {
-	for in, want := range map[string]string{
+// A parameter is decoded when it is handed over, once, as percent_encoding::percent_decode
+// did; one that is not UTF-8 waits for the handler.
+func TestPathValuesAreDecodedOnce(t *testing.T) {
+	for raw, want := range map[string]string{
 		"plain":  "plain",
 		"a%2Fb":  "a/b",
 		"a%2fb":  "a/b",
@@ -209,15 +211,15 @@ func TestPercentDecode(t *testing.T) {
 		"a+b":    "a+b",
 		"%%41":   "%A",
 		"%e2%82": "\xe2\x82",
+		"%2531":  "%31",
+		"%252F":  "%2F",
 	} {
-		if got := percentDecode(in); got != want {
-			t.Errorf("%q: %q, want %q", in, got, want)
+		r, _ := http.NewRequest("GET", "/", nil)
+		setPathValues(r, []string{"id", raw})
+		if got := r.PathValue("id"); got != want {
+			t.Errorf("%q: %q, want %q", raw, got, want)
 		}
 	}
-}
-
-// A parameter is decoded when it is handed over; one that is not UTF-8 waits for the handler.
-func TestPathValuesAreDecoded(t *testing.T) {
 	r, _ := http.NewRequest("GET", "/", nil)
 	setPathValues(r, []string{"channel", "a%2Fb", "id", "%FF"})
 	if r.PathValue("channel") != "a/b" || r.PathValue("id") != "\xff" {

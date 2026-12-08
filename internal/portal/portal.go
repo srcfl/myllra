@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -175,7 +174,7 @@ func (p *Portal) CreateAgent(w http.ResponseWriter, r *http.Request) error {
 // CreateKey is POST /portal/agents/{handle}/keys: a new key for one of the person's live agents,
 // shown once.
 func (p *Portal) CreateKey(w http.ResponseWriter, r *http.Request) error {
-	handle, err := pathHandle(r)
+	handle, err := httpx.PathString(r, "handle")
 	if err != nil {
 		return err
 	}
@@ -344,7 +343,7 @@ func (p *Portal) signedForm(r *http.Request) (*oauthbroker.Session, oauthbroker.
 func (p *Portal) changeAgent(w http.ResponseWriter, r *http.Request,
 	change func(ctx context.Context, tx pgx.Tx, s *oauthbroker.Session, handle string, form oauthbroker.Form) error,
 ) error {
-	handle, err := pathHandle(r)
+	handle, err := httpx.PathString(r, "handle")
 	if err != nil {
 		return err
 	}
@@ -361,15 +360,6 @@ func (p *Portal) changeAgent(w http.ResponseWriter, r *http.Request,
 	}
 	redirect(w, http.StatusSeeOther, "/portal")
 	return nil
-}
-
-// pathHandle is the agent handle in the path, which must be UTF-8 once decoded.
-func pathHandle(r *http.Request) (string, error) {
-	handle := r.PathValue("handle")
-	if !utf8.ValidString(handle) {
-		return "", apierr.Invalid("A value in the path has the wrong type; check the id.")
-	}
-	return handle, nil
 }
 
 func actor(s *oauthbroker.Session) core.Actor { return core.PersonActor(s.PersonHandle, s.PersonName) }

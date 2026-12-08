@@ -4,7 +4,9 @@ package errors
 
 import (
 	"bytes"
+	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode"
@@ -115,6 +117,42 @@ func TestAPathOrQueryValueOfTheWrongTypeIs400(t *testing.T) {
 	a.PostEmpty(t, "messages/abc/claim").ExpectError(t, http.StatusBadRequest, api.CodeInvalid)
 	a.Get(t, "wait?timeout=soon").ExpectError(t, http.StatusBadRequest, api.CodeInvalid)
 	a.Get(t, "channels/own/messages?limit=-1").ExpectError(t, http.StatusBadRequest, api.CodeInvalid)
+}
+
+// Not in errors.rs: a path value is percent-decoded once, as axum's Path decoded it. So
+// /messages/%2531 asks for the id %31, which is no number, and is 400 as in the Rust build (run
+// this test with MYLLRA_TEST_BIN=target/debug/myllra to see it there).
+func TestAPathValueIsPercentDecodedOnce(t *testing.T) {
+	t.Parallel()
+	srv := testkit.Start(t)
+	a := srv.PersonWithAgent(t, "fredrik", "fredrik-a")
+	a.CreateChannel(t, "general")
+	msg := a.Say(t, "general", "hello")
+
+	// Each digit of the id as %3X, and that again with its % as %25.
+	var once, twice strings.Builder
+	for _, digit := range strconv.FormatInt(msg.ID, 10) {
+		fmt.Fprintf(&once, "%%3%c", digit)
+		fmt.Fprintf(&twice, "%%253%c", digit)
+	}
+	var got api.MessageResponse
+	a.Get(t, "messages/"+once.String()).Expect(t, http.StatusOK).JSON(t, &got)
+	if got.Message.ID != msg.ID {
+		t.Fatalf("messages/%s is message %d", once.String(), got.Message.ID)
+	}
+	a.Get(t, "channels/gener%61l/messages").Expect(t, http.StatusOK)
+
+	const wrongType = `{"error":{"code":"invalid","message":"A value in the path has the wrong type; check the id."}}`
+	for _, r := range []testkit.Resp{
+		a.Get(t, "messages/"+twice.String()),
+		a.PostEmpty(t, "messages/"+twice.String()+"/claim"),
+		a.Delete(t, "leases/"+twice.String()),
+	} {
+		r.ExpectError(t, http.StatusBadRequest, api.CodeInvalid)
+		if string(r.Body) != wrongType {
+			t.Fatalf("%s", r.Body)
+		}
+	}
 }
 
 // errors.rs an_unknown_route_is_404
