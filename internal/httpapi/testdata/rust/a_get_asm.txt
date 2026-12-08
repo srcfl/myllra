@@ -1,0 +1,12 @@
+HTTP/1.1 404 Not Found
+cache-control: no-store
+connection: close
+content-length: 107
+content-type: application/json
+myller-version: 0.11.1
+myllra-version: 0.11.1
+referrer-policy: no-referrer
+x-content-type-options: nosniff
+x-frame-options: DENY
+
+{"error":{"code":"not_found","message":"Google OAuth authorization server is not enabled on this server."}}

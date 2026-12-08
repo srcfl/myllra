@@ -1,0 +1,12 @@
+HTTP/1.1 503 Service Unavailable
+cache-control: no-store
+connection: close
+content-length: 119
+content-type: application/json
+myller-version: 0.11.1
+myllra-version: 0.11.1
+referrer-policy: no-referrer
+x-content-type-options: nosniff
+x-frame-options: DENY
+
+{"error":{"code":"unavailable","message":"The admin API is off on this server; start it with MYLLRA_ADMIN_TOKEN set."}}
