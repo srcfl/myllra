@@ -293,6 +293,43 @@ func formDecode(s string) string {
 	return rustcompat.Lossy(PercentDecode(strings.ReplaceAll(s, "+", " ")))
 }
 
+// EncodeForm is form_urlencoded::Serializer, the other way from ParseForm: each pair as
+// name=value, both escaped by FormEscape, joined by &. It is how reqwest wrote a .form() body
+// and a .query() string.
+func EncodeForm(pairs [][2]string) string {
+	var b strings.Builder
+	for i, p := range pairs {
+		if i > 0 {
+			b.WriteByte('&')
+		}
+		b.WriteString(FormEscape(p[0]))
+		b.WriteByte('=')
+		b.WriteString(FormEscape(p[1]))
+	}
+	return b.String()
+}
+
+// FormEscape is form_urlencoded::byte_serialize: letters, digits and *-._ stay as they are, a
+// space becomes +, and every other byte %XX.
+func FormEscape(s string) string {
+	const upperHex = "0123456789ABCDEF"
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9',
+			c == '*', c == '-', c == '.', c == '_':
+			b.WriteByte(c)
+		case c == ' ':
+			b.WriteByte('+')
+		default:
+			b.WriteByte('%')
+			b.WriteByte(upperHex[c>>4])
+			b.WriteByte(upperHex[c&15])
+		}
+	}
+	return b.String()
+}
+
 // PercentDecode is percent_encoding::percent_decode: each % followed by two hex digits becomes
 // that byte; anything else stays as it is.
 func PercentDecode(s string) []byte {

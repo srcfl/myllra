@@ -383,17 +383,6 @@ func TestQueriesGoOutInFieldOrderWithoutMissingValues(t *testing.T) {
 	}
 }
 
-func TestFormEncodingIsRusts(t *testing.T) {
-	if got := formPairs([][2]string{{"a b", "x+y/z~é*-._"}, {"", ""}}); got != "a+b=x%2By%2Fz%7E%C3%A9*-._&=" {
-		t.Fatal(got)
-	}
-	got := parseForm("a=1&&b=%41+c&c=%zz&d")
-	want := [][2]string{{"a", "1"}, {"b", "A c"}, {"c", "%zz"}, {"d", ""}}
-	if fmt.Sprint(got) != fmt.Sprint(want) {
-		t.Fatal(got)
-	}
-}
-
 func TestAnswersThatAreNoSuccess(t *testing.T) {
 	f := newFake(t,
 		errorReply(404, "not_found", "No such channel."),

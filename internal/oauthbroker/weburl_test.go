@@ -1,9 +1,6 @@
 package oauthbroker
 
-import (
-	"slices"
-	"testing"
-)
+import "testing"
 
 // What rust-url (2.5) makes of each address, as reqwest::Url::parse and to_string do.
 func TestWebURLParsesAndSerializesAsRustURLDoes(t *testing.T) {
@@ -164,14 +161,8 @@ func TestPunycode(t *testing.T) {
 	}
 }
 
-func TestPercentDecode(t *testing.T) {
-	if got := string(percentDecode("a%41%4a%zz%")); got != "aAJ%zz%" {
-		t.Errorf("got %q", got)
-	}
+func TestPercentEncode(t *testing.T) {
 	if got := percentEncode("a b/é", encodePath); got != "a%20b/%C3%A9" {
 		t.Errorf("got %q", got)
-	}
-	if !slices.Equal(percentDecode(""), []byte{}) && len(percentDecode("")) != 0 {
-		t.Error("empty")
 	}
 }

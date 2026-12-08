@@ -387,7 +387,7 @@ func buildAuthorizeURL(endpoint, clientID, redirectURI, challenge, state, resour
 	if agent != nil {
 		pairs = append(pairs, [2]string{"requested_agent", *agent})
 	}
-	query := formPairs(pairs)
+	query := jsonx.EncodeForm(pairs)
 	if u.RawQuery != "" {
 		query = u.RawQuery + "&" + query
 	}
@@ -410,7 +410,7 @@ func tokenRequest(ctx context.Context, tokenEndpoint, clientID string, params []
 		return nil, &tokenFailure{message: failMessage(err)}
 	}
 	target := urlString(u)
-	status, answer, sent, err := oauthDo(ctx, http.MethodPost, target, []byte(formPairs(params)), "application/x-www-form-urlencoded")
+	status, answer, sent, err := oauthDo(ctx, http.MethodPost, target, []byte(jsonx.EncodeForm(params)), "application/x-www-form-urlencoded")
 	if !sent {
 		return nil, &tokenFailure{message: fmt.Sprintf("OAuth token %s failed: %s", what, sendFailed(target))}
 	}
@@ -556,7 +556,7 @@ func sameState(got, want string) bool {
 
 func extractCallbackParams(rawQuery, expectedState string) (string, *callbackError) {
 	var code, state, oauthErr, description *string
-	for _, p := range parseForm(rawQuery) {
+	for _, p := range jsonx.ParseForm(rawQuery) {
 		value := p[1]
 		switch p[0] {
 		case "code":
