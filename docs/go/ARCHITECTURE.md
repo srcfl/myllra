@@ -28,7 +28,8 @@ cmd/myllra                 main: cli.Main(os.Args[1:]) and os.Exit; catches no s
 migrations                 the SQL files, embedded (migrations.FS); unchanged from Rust
 
 ── base: no Myllra logic, imported by everything ─────────────────────────────────────────
-internal/version           Version = "0.11.1" (a test checks it against Cargo.toml)
+internal/version           Version, embedded from internal/version/VERSION, the one place the
+                           version is written (a test checks it against Cargo.toml)
 internal/jsonx             serde-compatible JSON writer/reader, Value (serde_json::Value)
 internal/api               src/api.rs: every wire type, header, prefix, code, limit
 internal/htmlx             the one HTML escaper (& < > " ')
