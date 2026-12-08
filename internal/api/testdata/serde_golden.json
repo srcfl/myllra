@@ -1,0 +1,764 @@
+[
+ {
+  "mode": "slice",
+  "target": "PostRequest",
+  "input": "{not json",
+  "err": "key must be a string at line 1 column 2"
+ },
+ {
+  "mode": "slice",
+  "target": "PostRequest",
+  "input": "",
+  "err": "EOF while parsing a value at line 1 column 0"
+ },
+ {
+  "mode": "slice",
+  "target": "PostRequest",
+  "input": "[]",
+  "err": "invalid length 0, expected struct PostRequest with 6 elements at line 1 column 2"
+ },
+ {
+  "mode": "slice",
+  "target": "PostRequest",
+  "input": "{\"text\": 5}",
+  "err": "invalid type: integer `5`, expected a string at line 1 column 10"
+ },
+ {
+  "mode": "slice",
+  "target": "PostRequest",
+  "input": "{\"up_to\": \"x\"}",
+  "err": "missing field `text` at line 1 column 14"
+ },
+ {
+  "mode": "slice",
+  "target": "PostRequest",
+  "input": "{\"text\":\"hi\",\"reply_to\":1,\"ask\":true,\"client_id\":\"c\",\"to_person\":\"p\",\"intent\":\"i\"}",
+  "ok": "{\"text\":\"hi\",\"reply_to\":1,\"ask\":true,\"client_id\":\"c\",\"to_person\":\"p\",\"intent\":\"i\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "PostRequest",
+  "input": "[\"hi\"]",
+  "ok": "{\"text\":\"hi\",\"ask\":false}"
+ },
+ {
+  "mode": "slice",
+  "target": "PostRequest",
+  "input": "\"hello\"",
+  "err": "invalid type: string \"hello\", expected struct PostRequest at line 1 column 7"
+ },
+ {
+  "mode": "slice",
+  "target": "PostRequest",
+  "input": "null",
+  "err": "invalid type: null, expected struct PostRequest at line 1 column 4"
+ },
+ {
+  "mode": "slice",
+  "target": "PostRequest",
+  "input": "{\"text\":\"hi\",\"ask\":null}",
+  "err": "invalid type: null, expected a boolean at line 1 column 23"
+ },
+ {
+  "mode": "slice",
+  "target": "PostRequest",
+  "input": "{\"text\":\"hi\",\"reply_to\":\"1\"}",
+  "err": "invalid type: string \"1\", expected i64 at line 1 column 27"
+ },
+ {
+  "mode": "slice",
+  "target": "PostRequest",
+  "input": "{\"text\":\"hi\",\"extra\":[1,2]}",
+  "ok": "{\"text\":\"hi\",\"ask\":false}"
+ },
+ {
+  "mode": "slice",
+  "target": "PostRequest",
+  "input": "{\"text\": \"a\\u0000b\"}",
+  "ok": "{\"text\":\"a\\u0000b\",\"ask\":false}"
+ },
+ {
+  "mode": "slice",
+  "target": "PostRequest",
+  "input": "{\"text\": \"fine\", \"client_id\": \"c\\u0000\"}",
+  "ok": "{\"text\":\"fine\",\"ask\":false,\"client_id\":\"c\\u0000\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "PostRequest",
+  "input": "{\"text\":\"hi\"} {\"text\":\"ho\"}",
+  "err": "trailing characters at line 1 column 15"
+ },
+ {
+  "mode": "slice",
+  "target": "PostRequest",
+  "input": "[\"hi\",null,true,null,null,null]",
+  "ok": "{\"text\":\"hi\",\"ask\":true}"
+ },
+ {
+  "mode": "slice",
+  "target": "PostRequest",
+  "input": "[\"hi\",null,true,null,null,null,1]",
+  "err": "trailing characters at line 1 column 32"
+ },
+ {
+  "mode": "slice",
+  "target": "AckRequest",
+  "input": "{}",
+  "err": "missing field `up_to` at line 1 column 2"
+ },
+ {
+  "mode": "slice",
+  "target": "AckRequest",
+  "input": "{\"up_to\":\"x\"}",
+  "err": "invalid type: string \"x\", expected i64 at line 1 column 12"
+ },
+ {
+  "mode": "slice",
+  "target": "AckRequest",
+  "input": "{\"up_to\":5}",
+  "ok": "{\"up_to\":5}"
+ },
+ {
+  "mode": "slice",
+  "target": "AckRequest",
+  "input": "{\"up_to\":-1}",
+  "ok": "{\"up_to\":-1}"
+ },
+ {
+  "mode": "slice",
+  "target": "AckRequest",
+  "input": "{\"up_to\":1.0}",
+  "err": "invalid type: floating point `1.0`, expected i64 at line 1 column 12"
+ },
+ {
+  "mode": "slice",
+  "target": "AckRequest",
+  "input": "[5]",
+  "ok": "{\"up_to\":5}"
+ },
+ {
+  "mode": "slice",
+  "target": "ClaimRequest",
+  "input": "{}",
+  "ok": "{}"
+ },
+ {
+  "mode": "slice",
+  "target": "ClaimRequest",
+  "input": "{\"ttl_seconds\":-1}",
+  "err": "invalid value: integer `-1`, expected u32 at line 1 column 17"
+ },
+ {
+  "mode": "slice",
+  "target": "ClaimRequest",
+  "input": "{\"ttl_seconds\":60}",
+  "ok": "{\"ttl_seconds\":60}"
+ },
+ {
+  "mode": "slice",
+  "target": "ClaimRequest",
+  "input": "{\"ttl_seconds\":4294967296}",
+  "err": "invalid value: integer `4294967296`, expected u32 at line 1 column 25"
+ },
+ {
+  "mode": "slice",
+  "target": "ClaimRequest",
+  "input": "[]",
+  "ok": "{}"
+ },
+ {
+  "mode": "slice",
+  "target": "ClaimRequest",
+  "input": "[null]",
+  "ok": "{}"
+ },
+ {
+  "mode": "slice",
+  "target": "DoneRequest",
+  "input": "{}",
+  "err": "missing field `text` at line 1 column 2"
+ },
+ {
+  "mode": "slice",
+  "target": "DoneRequest",
+  "input": "{\"text\":\"done\"}",
+  "ok": "{\"text\":\"done\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "CreateChannelRequest",
+  "input": "{\"name\":\"x\"}",
+  "ok": "{\"name\":\"x\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "CreateChannelRequest",
+  "input": "{\"name\":\"x\",\"topic\":null,\"restricted\":true}",
+  "ok": "{\"name\":\"x\",\"restricted\":true}"
+ },
+ {
+  "mode": "slice",
+  "target": "CreateChannelRequest",
+  "input": "{\"topic\":\"t\"}",
+  "err": "missing field `name` at line 1 column 13"
+ },
+ {
+  "mode": "slice",
+  "target": "CreateChannelRequest",
+  "input": "{\"name\":\"x\",\"restricted\":\"yes\"}",
+  "err": "invalid type: string \"yes\", expected a boolean at line 1 column 30"
+ },
+ {
+  "mode": "slice",
+  "target": "UpdateChannelRequest",
+  "input": "{}",
+  "err": "missing field `topic` at line 1 column 2"
+ },
+ {
+  "mode": "slice",
+  "target": "UpdateChannelRequest",
+  "input": "{\"topic\":\"t\"}",
+  "ok": "{\"topic\":\"t\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "UpdateChannelRequest",
+  "input": "{\"topic\":null}",
+  "err": "invalid type: null, expected a string at line 1 column 13"
+ },
+ {
+  "mode": "slice",
+  "target": "CreateHookRequest",
+  "input": "{\"name\":\"h\"}",
+  "ok": "{\"name\":\"h\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "CreateHookRequest",
+  "input": "{\"name\":\"h\",\"ask\":false}",
+  "ok": "{\"name\":\"h\",\"ask\":false}"
+ },
+ {
+  "mode": "slice",
+  "target": "CreateHookRequest",
+  "input": "{\"name\":\"h\",\"ask\":\"no\"}",
+  "err": "invalid type: string \"no\", expected a boolean at line 1 column 22"
+ },
+ {
+  "mode": "slice",
+  "target": "CreatePersonRequest",
+  "input": "{\"handle\":\"x\",\"name\":\"n\"}",
+  "ok": "{\"handle\":\"x\",\"name\":\"n\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "CreatePersonRequest",
+  "input": "{\"handle\":\"x\"}",
+  "err": "missing field `name` at line 1 column 14"
+ },
+ {
+  "mode": "slice",
+  "target": "CreatePersonRequest",
+  "input": "{\"handle\":\"x\",\"name\":\"n\",\"email\":5}",
+  "err": "invalid type: integer `5`, expected a string at line 1 column 34"
+ },
+ {
+  "mode": "slice",
+  "target": "CreatePersonRequest",
+  "input": "{\"handle\":\"x\",\"name\":\"n\",\"partner_org\":\"acme\"}",
+  "ok": "{\"handle\":\"x\",\"name\":\"n\",\"partner_org\":\"acme\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "CreateOwnedAgentRequest",
+  "input": "{\"handle\":\"x\"}",
+  "ok": "{\"handle\":\"x\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "CreateOwnedAgentRequest",
+  "input": "{\"handle\":\"x\",\"scopes\":null}",
+  "ok": "{\"handle\":\"x\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "CreateOwnedAgentRequest",
+  "input": "{\"handle\":\"x\",\"scopes\":[\"read\"]}",
+  "ok": "{\"handle\":\"x\",\"scopes\":[\"read\"]}"
+ },
+ {
+  "mode": "slice",
+  "target": "CreateOwnedAgentRequest",
+  "input": "{\"handle\":\"x\",\"scopes\":\"read\"}",
+  "err": "invalid type: string \"read\", expected a sequence at line 1 column 29"
+ },
+ {
+  "mode": "slice",
+  "target": "CreateOwnedAgentRequest",
+  "input": "{\"handle\":\"x\",\"is_default\":false,\"expires_at\":\"2026-01-01T00:00:00Z\"}",
+  "ok": "{\"handle\":\"x\",\"is_default\":false,\"expires_at\":\"2026-01-01T00:00:00Z\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "CreateOwnedAgentRequest",
+  "input": "{\"handle\":\"x\",\"expires_at\":\"2026-01-01\"}",
+  "err": "premature end of input at line 1 column 39"
+ },
+ {
+  "mode": "slice",
+  "target": "CreateOwnedAgentRequest",
+  "input": "{}",
+  "err": "missing field `handle` at line 1 column 2"
+ },
+ {
+  "mode": "slice",
+  "target": "CreateAgentRequest",
+  "input": "{\"handle\":\"x\",\"owner\":\"y\",\"expires_at\":\"2026-01-01T00:00:00Z\"}",
+  "ok": "{\"handle\":\"x\",\"owner\":\"y\",\"expires_at\":\"2026-01-01T00:00:00Z\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "CreateAgentRequest",
+  "input": "{\"handle\":\"x\",\"owner\":\"y\",\"expires_at\":\"soon\"}",
+  "err": "input contains invalid characters at line 1 column 45"
+ },
+ {
+  "mode": "slice",
+  "target": "CreateAgentRequest",
+  "input": "{\"handle\":\"x\"}",
+  "err": "missing field `owner` at line 1 column 14"
+ },
+ {
+  "mode": "slice",
+  "target": "CreateAgentRequest",
+  "input": "{\"handle\":\"x\",\"owner\":\"y\",\"is_default\":1}",
+  "err": "invalid type: integer `1`, expected a boolean at line 1 column 40"
+ },
+ {
+  "mode": "slice",
+  "target": "SetScopesRequest",
+  "input": "{\"scopes\":[\"a\"]}",
+  "ok": "{\"scopes\":[\"a\"]}"
+ },
+ {
+  "mode": "slice",
+  "target": "SetScopesRequest",
+  "input": "{}",
+  "err": "missing field `scopes` at line 1 column 2"
+ },
+ {
+  "mode": "slice",
+  "target": "SetScopesRequest",
+  "input": "{\"scopes\":null}",
+  "err": "invalid type: null, expected a sequence at line 1 column 14"
+ },
+ {
+  "mode": "slice",
+  "target": "SetScopesRequest",
+  "input": "{\"scopes\":[]}",
+  "ok": "{\"scopes\":[]}"
+ },
+ {
+  "mode": "slice",
+  "target": "CreateKeyRequest",
+  "input": "{}",
+  "ok": "{}"
+ },
+ {
+  "mode": "slice",
+  "target": "CreateKeyRequest",
+  "input": "{\"label\":\"l\",\"expires_at\":\"2026-01-01T00:00:00.5Z\"}",
+  "ok": "{\"label\":\"l\",\"expires_at\":\"2026-01-01T00:00:00.500Z\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "CreateKeyRequest",
+  "input": "{\"expires_at\":5}",
+  "err": "invalid type: integer `5`, expected an RFC 3339 formatted date and time string at line 1 column 15"
+ },
+ {
+  "mode": "slice",
+  "target": "TakeLeaseRequest",
+  "input": "{\"resource\":\"r\"}",
+  "ok": "{\"resource\":\"r\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "TakeLeaseRequest",
+  "input": "{\"resource\":\"r\",\"note\":\"n\",\"ttl_seconds\":60}",
+  "ok": "{\"resource\":\"r\",\"note\":\"n\",\"ttl_seconds\":60}"
+ },
+ {
+  "mode": "slice",
+  "target": "TakeLeaseRequest",
+  "input": "{}",
+  "err": "missing field `resource` at line 1 column 2"
+ },
+ {
+  "mode": "slice",
+  "target": "TakeLeaseRequest",
+  "input": "{\"resource\":\"r\",\"ttl_seconds\":-5}",
+  "err": "invalid value: integer `-5`, expected u32 at line 1 column 32"
+ },
+ {
+  "mode": "slice",
+  "target": "SetSkillRequest",
+  "input": "{}",
+  "ok": "{\"about\":\"\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "SetSkillRequest",
+  "input": "{\"about\":\"a\"}",
+  "ok": "{\"about\":\"a\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "SetSkillRequest",
+  "input": "{\"about\":null}",
+  "err": "invalid type: null, expected a string at line 1 column 13"
+ },
+ {
+  "mode": "slice",
+  "target": "UpdateAgentProfileRequest",
+  "input": "{\"description\":\"d\"}",
+  "ok": "{\"description\":\"d\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "UpdateAgentProfileRequest",
+  "input": "{}",
+  "err": "missing field `description` at line 1 column 2"
+ },
+ {
+  "mode": "slice",
+  "target": "SetDefaultAgentRequest",
+  "input": "{\"agent\":\"a\"}",
+  "ok": "{\"agent\":\"a\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "SetDefaultAgentRequest",
+  "input": "{}",
+  "err": "missing field `agent` at line 1 column 2"
+ },
+ {
+  "mode": "slice",
+  "target": "MergePersonRequest",
+  "input": "{\"into\":\"a\"}",
+  "ok": "{\"into\":\"a\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "MergePersonRequest",
+  "input": "{\"into\":\"a\",\"default_agent\":\"b\"}",
+  "ok": "{\"into\":\"a\",\"default_agent\":\"b\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "MergePersonRequest",
+  "input": "{}",
+  "err": "missing field `into` at line 1 column 2"
+ },
+ {
+  "mode": "slice",
+  "target": "CreateWebhookRequest",
+  "input": "{\"url\":\"x\"}",
+  "ok": "{\"url\":\"x\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "CreateWebhookRequest",
+  "input": "{\"url\":\"x\",\"allow_untrusted_external\":true,\"secret\":\"s\",\"authorization\":\"a\"}",
+  "ok": "{\"url\":\"x\",\"secret\":\"s\",\"authorization\":\"a\",\"allow_untrusted_external\":true}"
+ },
+ {
+  "mode": "slice",
+  "target": "CreateWebhookRequest",
+  "input": "{}",
+  "err": "missing field `url` at line 1 column 2"
+ },
+ {
+  "mode": "slice",
+  "target": "CreatePartnerRequest",
+  "input": "{\"org\":\"a\",\"name\":\"b\"}",
+  "ok": "{\"org\":\"a\",\"name\":\"b\",\"restricted\":true}"
+ },
+ {
+  "mode": "slice",
+  "target": "CreatePartnerRequest",
+  "input": "{\"org\":\"a\",\"name\":\"b\",\"restricted\":false}",
+  "ok": "{\"org\":\"a\",\"name\":\"b\",\"restricted\":false}"
+ },
+ {
+  "mode": "slice",
+  "target": "CreatePartnerRequest",
+  "input": "{\"org\":\"a\",\"name\":\"b\",\"allowlist\":{\"allowed_topics\":[\"x\"]}}",
+  "ok": "{\"org\":\"a\",\"name\":\"b\",\"restricted\":true,\"allowlist\":{\"allowed_topics\":[\"x\"],\"allowed_fields\":[],\"allowed_objects\":[]}}"
+ },
+ {
+  "mode": "slice",
+  "target": "CreatePartnerRequest",
+  "input": "{\"org\":\"a\",\"name\":\"b\",\"allowlist\":{\"allowed_topics\":5}}",
+  "err": "invalid type: integer `5`, expected a sequence at line 1 column 53"
+ },
+ {
+  "mode": "slice",
+  "target": "CreatePartnerRequest",
+  "input": "[\"a\",\"b\",null,null]",
+  "ok": "{\"org\":\"a\",\"name\":\"b\",\"restricted\":true}"
+ },
+ {
+  "mode": "slice",
+  "target": "CreatePartnerRequest",
+  "input": "[\"a\",\"b\",null,null,false]",
+  "ok": "{\"org\":\"a\",\"name\":\"b\",\"restricted\":false}"
+ },
+ {
+  "mode": "slice",
+  "target": "CreatePartnerRequest",
+  "input": "{\"org\":\"a\"}",
+  "err": "missing field `name` at line 1 column 11"
+ },
+ {
+  "mode": "slice",
+  "target": "PartnerAllowlist",
+  "input": "{}",
+  "ok": "{\"allowed_topics\":[],\"allowed_fields\":[],\"allowed_objects\":[]}"
+ },
+ {
+  "mode": "slice",
+  "target": "PartnerAllowlist",
+  "input": "{\"allowed_topics\":[\"a\"],\"allowed_fields\":[\"b\"],\"allowed_objects\":[\"c\"]}",
+  "ok": "{\"allowed_topics\":[\"a\"],\"allowed_fields\":[\"b\"],\"allowed_objects\":[\"c\"]}"
+ },
+ {
+  "mode": "slice",
+  "target": "PartnerAllowlist",
+  "input": "[]",
+  "ok": "{\"allowed_topics\":[],\"allowed_fields\":[],\"allowed_objects\":[]}"
+ },
+ {
+  "mode": "slice",
+  "target": "PartnerAllowlist",
+  "input": "{\"allowed_fields\":null}",
+  "err": "invalid type: null, expected a sequence at line 1 column 22"
+ },
+ {
+  "mode": "slice",
+  "target": "UpdatePartnerSideRequest",
+  "input": "{\"enabled\":true}",
+  "ok": "{\"enabled\":true}"
+ },
+ {
+  "mode": "slice",
+  "target": "UpdatePartnerSideRequest",
+  "input": "{\"enabled\":\"yes\"}",
+  "err": "invalid type: string \"yes\", expected a boolean at line 1 column 16"
+ },
+ {
+  "mode": "slice",
+  "target": "UpdatePartnerSideRequest",
+  "input": "{}",
+  "err": "missing field `enabled` at line 1 column 2"
+ },
+ {
+  "mode": "slice",
+  "target": "GateReleaseRequest",
+  "input": "{}",
+  "ok": "{}"
+ },
+ {
+  "mode": "slice",
+  "target": "GateReleaseRequest",
+  "input": "{\"note\":\"n\"}",
+  "ok": "{\"note\":\"n\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "GateMaskRequest",
+  "input": "{}",
+  "ok": "{}"
+ },
+ {
+  "mode": "slice",
+  "target": "GateMaskRequest",
+  "input": "{\"text\":\"t\",\"note\":\"n\"}",
+  "ok": "{\"text\":\"t\",\"note\":\"n\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "GateMaskRequest",
+  "input": "{\"text\":1}",
+  "err": "invalid type: integer `1`, expected a string at line 1 column 9"
+ },
+ {
+  "mode": "slice",
+  "target": "GateStopRequest",
+  "input": "{}",
+  "ok": "{}"
+ },
+ {
+  "mode": "slice",
+  "target": "GateStopRequest",
+  "input": "{\"note\":5}",
+  "err": "invalid type: integer `5`, expected a string at line 1 column 9"
+ },
+ {
+  "mode": "query",
+  "target": "ReadQuery",
+  "input": "",
+  "ok": "{}"
+ },
+ {
+  "mode": "query",
+  "target": "ReadQuery",
+  "input": "limit=-1",
+  "err": "limit: invalid digit found in string"
+ },
+ {
+  "mode": "query",
+  "target": "ReadQuery",
+  "input": "after=abc",
+  "err": "after: invalid digit found in string"
+ },
+ {
+  "mode": "query",
+  "target": "ReadQuery",
+  "input": "limit=5&after=1&before=2&query=x&author=y",
+  "ok": "{\"after\":1,\"before\":2,\"limit\":5,\"query\":\"x\",\"author\":\"y\"}"
+ },
+ {
+  "mode": "query",
+  "target": "ReadQuery",
+  "input": "limit=",
+  "err": "limit: cannot parse integer from empty string"
+ },
+ {
+  "mode": "query",
+  "target": "ReadQuery",
+  "input": "before=1&before=2",
+  "err": "duplicate field `before`"
+ },
+ {
+  "mode": "query",
+  "target": "WaitQuery",
+  "input": "",
+  "ok": "{}"
+ },
+ {
+  "mode": "query",
+  "target": "WaitQuery",
+  "input": "timeout=soon",
+  "err": "timeout: invalid digit found in string"
+ },
+ {
+  "mode": "query",
+  "target": "WaitQuery",
+  "input": "ack=yes",
+  "err": "ack: provided string was not `true` or `false`"
+ },
+ {
+  "mode": "query",
+  "target": "WaitQuery",
+  "input": "ack=true&timeout=5&limit=3",
+  "ok": "{\"timeout\":5,\"limit\":3,\"ack\":true}"
+ },
+ {
+  "mode": "query",
+  "target": "WaitQuery",
+  "input": "timeout=-1",
+  "err": "timeout: invalid digit found in string"
+ },
+ {
+  "mode": "query",
+  "target": "StreamQuery",
+  "input": "ack=1",
+  "err": "ack: provided string was not `true` or `false`"
+ },
+ {
+  "mode": "query",
+  "target": "StreamQuery",
+  "input": "ack=false",
+  "ok": "{\"ack\":false}"
+ },
+ {
+  "mode": "query",
+  "target": "OpenQuery",
+  "input": "channel=a%00b",
+  "ok": "{\"channel\":\"a\\u0000b\"}"
+ },
+ {
+  "mode": "query",
+  "target": "OpenQuery",
+  "input": "channel=general",
+  "ok": "{\"channel\":\"general\"}"
+ },
+ {
+  "mode": "query",
+  "target": "WhoQuery",
+  "input": "skill=printer",
+  "ok": "{\"skill\":\"printer\"}"
+ },
+ {
+  "mode": "query",
+  "target": "LeasesQuery",
+  "input": "resource=a%2Fb",
+  "ok": "{\"resource\":\"a/b\"}"
+ },
+ {
+  "mode": "query",
+  "target": "AuditQuery",
+  "input": "actor=x",
+  "ok": "{\"actor\":\"x\"}"
+ },
+ {
+  "mode": "query",
+  "target": "AdminSessionsQuery",
+  "input": "agent=a&limit=1001",
+  "ok": "{\"agent\":\"a\",\"limit\":1001}"
+ },
+ {
+  "mode": "query",
+  "target": "AdminSessionsQuery",
+  "input": "limit=x",
+  "err": "limit: invalid digit found in string"
+ },
+ {
+  "mode": "query",
+  "target": "RouteQuery",
+  "input": "intent=x",
+  "err": "missing field `to`"
+ },
+ {
+  "mode": "query",
+  "target": "RouteQuery",
+  "input": "to=a",
+  "ok": "{\"to\":\"a\"}"
+ },
+ {
+  "mode": "query",
+  "target": "RouteQuery",
+  "input": "to=a&intent=b",
+  "ok": "{\"to\":\"a\",\"intent\":\"b\"}"
+ },
+ {
+  "mode": "query",
+  "target": "RoutingFeedbackQuery",
+  "input": "limit=1&outcome=all",
+  "ok": "{\"limit\":1,\"outcome\":\"all\"}"
+ },
+ {
+  "mode": "query",
+  "target": "GateQueueQuery",
+  "input": "partner=acme&status=all&limit=200",
+  "ok": "{\"partner\":\"acme\",\"status\":\"all\",\"limit\":200}"
+ },
+ {
+  "mode": "query",
+  "target": "GateQueueQuery",
+  "input": "limit=-200",
+  "err": "limit: invalid digit found in string"
+ }
+]

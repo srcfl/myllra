@@ -1,0 +1,3464 @@
+[
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\"}",
+  "ok": "{\"text\":\"hi\",\"ask\":false,\"tags\":[],\"counts\":{},\"flag\":true}"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{}",
+  "err": "missing field `text` at line 1 column 2"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{ }",
+  "err": "missing field `text` at line 1 column 3"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": " \n {\n\n }",
+  "err": "missing field `text` at line 4 column 2"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":5}",
+  "err": "invalid type: integer `5`, expected a string at line 1 column 9"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":null}",
+  "err": "invalid type: null, expected a string at line 1 column 12"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":true}",
+  "err": "invalid type: boolean `true`, expected a string at line 1 column 12"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":false}",
+  "err": "invalid type: boolean `false`, expected a string at line 1 column 13"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":[1]}",
+  "err": "invalid type: sequence, expected a string at line 1 column 8"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":{}}",
+  "err": "invalid type: map, expected a string at line 1 column 8"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":-1.5}",
+  "err": "invalid type: floating point `-1.5`, expected a string at line 1 column 12"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":1e400}",
+  "err": "number out of range at line 1 column 13"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":-1e400}",
+  "err": "number out of range at line 1 column 14"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":01}",
+  "err": "invalid number at line 1 column 10"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"a\\u0000b\"}",
+  "ok": "{\"text\":\"a\\u0000b\",\"ask\":false,\"tags\":[],\"counts\":{},\"flag\":true}"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"\\ud800\"}",
+  "err": "unexpected end of hex escape at line 1 column 16"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"\\udc00\"}",
+  "err": "lone leading surrogate in hex escape at line 1 column 15"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"\\ud83d\\ude00\"}",
+  "ok": "{\"text\":\"😀\",\"ask\":false,\"tags\":[],\"counts\":{},\"flag\":true}"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"\\ud83dx\"}",
+  "err": "unexpected end of hex escape at line 1 column 16"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"\\ud83d\\x\"}",
+  "err": "unexpected end of hex escape at line 1 column 17"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"\\ud83d\\u0041\"}",
+  "err": "lone leading surrogate in hex escape at line 1 column 21"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"\\ud83d",
+  "err": "EOF while parsing a string at line 1 column 15"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"\\ud83d\\",
+  "err": "EOF while parsing a string at line 1 column 16"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"\\u12",
+  "err": "EOF while parsing a string at line 1 column 13"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"\\u12G4\"}",
+  "err": "invalid escape at line 1 column 15"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"\\x\"}",
+  "err": "invalid escape at line 1 column 11"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"abc",
+  "err": "EOF while parsing a string at line 1 column 12"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"a\nb\"}",
+  "err": "control character (\\u0000-\\u001F) found while parsing a string at line 2 column 0"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"a\tb\"}",
+  "err": "control character (\\u0000-\\u001F) found while parsing a string at line 1 column 11"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"text\":\"ho\"}",
+  "err": "duplicate field `text` at line 1 column 19"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\" , \"text\" : \"ho\"}",
+  "err": "duplicate field `text` at line 1 column 22"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",}",
+  "err": "trailing comma at line 1 column 14"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\" \"x\":1}",
+  "err": "expected `,` or `}` at line 1 column 14"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\" \"hi\"}",
+  "err": "expected `:` at line 1 column 9"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{text:\"hi\"}",
+  "err": "key must be a string at line 1 column 2"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\"} x",
+  "err": "trailing characters at line 1 column 15"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\"}   ",
+  "ok": "{\"text\":\"hi\",\"ask\":false,\"tags\":[],\"counts\":{},\"flag\":true}"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "\n\n{\"text\":5}",
+  "err": "invalid type: integer `5`, expected a string at line 3 column 9"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\"}\n,",
+  "err": "trailing characters at line 2 column 1"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "[]",
+  "err": "invalid length 0, expected struct Sample with 8 elements at line 1 column 2"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "[\"hi\"]",
+  "ok": "{\"text\":\"hi\",\"ask\":false,\"tags\":[],\"counts\":{},\"flag\":true}"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "[\"hi\", 5]",
+  "ok": "{\"text\":\"hi\",\"reply_to\":5,\"ask\":false,\"tags\":[],\"counts\":{},\"flag\":true}"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "[\"hi\",null,false,[],null,{},true,null]",
+  "ok": "{\"text\":\"hi\",\"ask\":false,\"tags\":[],\"counts\":{},\"flag\":true}"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "[\"hi\",null,false,[],null,{},true,null,9]",
+  "err": "trailing characters at line 1 column 39"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "[\"hi\",]",
+  "err": "trailing comma at line 1 column 7"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "[\"hi\" 5]",
+  "err": "expected `,` or `]` at line 1 column 7"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "[",
+  "err": "EOF while parsing a list at line 1 column 1"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "[\"hi\"",
+  "err": "EOF while parsing a list at line 1 column 5"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "\"hi\"",
+  "err": "invalid type: string \"hi\", expected struct Sample at line 1 column 4"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "null",
+  "err": "invalid type: null, expected struct Sample at line 1 column 4"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "5",
+  "err": "invalid type: integer `5`, expected struct Sample at line 1 column 1"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "-5",
+  "err": "invalid type: integer `-5`, expected struct Sample at line 1 column 2"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "1.5",
+  "err": "invalid type: floating point `1.5`, expected struct Sample at line 1 column 3"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "true",
+  "err": "invalid type: boolean `true`, expected struct Sample at line 1 column 4"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "",
+  "err": "EOF while parsing a value at line 1 column 0"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "   ",
+  "err": "EOF while parsing a value at line 1 column 3"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "x",
+  "err": "expected value at line 1 column 1"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "nul",
+  "err": "EOF while parsing a value at line 1 column 3"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "nulx",
+  "err": "expected ident at line 1 column 4"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{",
+  "err": "EOF while parsing an object at line 1 column 1"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"",
+  "err": "EOF while parsing a string at line 1 column 2"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\"",
+  "err": "EOF while parsing an object at line 1 column 7"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":",
+  "err": "EOF while parsing a value at line 1 column 8"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\"",
+  "err": "EOF while parsing an object at line 1 column 12"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",",
+  "err": "EOF while parsing a value at line 1 column 13"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{,}",
+  "err": "key must be a string at line 1 column 2"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",,}",
+  "err": "key must be a string at line 1 column 14"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"unknown\":{\"a\":[1,2,{\"b\":null}],\"c\":\"\\u0041\\n\"}}",
+  "ok": "{\"text\":\"hi\",\"ask\":false,\"tags\":[],\"counts\":{},\"flag\":true}"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"unknown\":[1,}",
+  "err": "expected value at line 1 column 27"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"unknown\":1.}",
+  "err": "invalid number at line 1 column 26"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"unknown\":1e}",
+  "err": "invalid number at line 1 column 26"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"unknown\":1e+}",
+  "err": "invalid number at line 1 column 27"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"unknown\":-}",
+  "err": "invalid number at line 1 column 25"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"unknown\":01}",
+  "err": "invalid number at line 1 column 25"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"unknown\":tru}",
+  "err": "expected ident at line 1 column 27"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"unknown\":\"\\uZZZZ\"}",
+  "err": "invalid escape at line 1 column 30"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"unknown\":\"\\q\"}",
+  "err": "invalid escape at line 1 column 26"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"unknown\":\"a\tb\"}",
+  "err": "control character (\\u0000-\\u001F) found while parsing a string at line 1 column 25"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"unknown\":1e99999999999}",
+  "ok": "{\"text\":\"hi\",\"ask\":false,\"tags\":[],\"counts\":{},\"flag\":true}"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"unknown\":[}",
+  "err": "expected value at line 1 column 25"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"unknown\":{\"a\" 1}}",
+  "err": "expected `:` at line 1 column 29"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"unknown\":{\"a\":1 \"b\":2}}",
+  "err": "expected `,` or `}` at line 1 column 31"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"unknown\":{1:2}}",
+  "err": "key must be a string at line 1 column 25"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"unknown\":[1 2]}",
+  "err": "expected `,` or `]` at line 1 column 27"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"unknown\":",
+  "err": "EOF while parsing a value at line 1 column 23"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"unknown\":[",
+  "err": "EOF while parsing a list at line 1 column 24"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"unknown\":{",
+  "err": "EOF while parsing an object at line 1 column 24"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"unknown\":{\"a\"",
+  "err": "EOF while parsing an object at line 1 column 27"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"unknown\":{\"a\":",
+  "err": "EOF while parsing a value at line 1 column 28"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"unknown\":x}",
+  "err": "expected value at line 1 column 24"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"unknown\":\"\\ud800\"}",
+  "ok": "{\"text\":\"hi\",\"ask\":false,\"tags\":[],\"counts\":{},\"flag\":true}"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"reply_to\":\"5\"}",
+  "err": "invalid type: string \"5\", expected i64 at line 1 column 27"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"reply_to\":5.0}",
+  "err": "invalid type: floating point `5.0`, expected i64 at line 1 column 27"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"reply_to\":9223372036854775807}",
+  "ok": "{\"text\":\"hi\",\"reply_to\":9223372036854775807,\"ask\":false,\"tags\":[],\"counts\":{},\"flag\":true}"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"reply_to\":9223372036854775808}",
+  "err": "invalid value: integer `9223372036854775808`, expected i64 at line 1 column 43"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"reply_to\":-9223372036854775808}",
+  "ok": "{\"text\":\"hi\",\"reply_to\":-9223372036854775808,\"ask\":false,\"tags\":[],\"counts\":{},\"flag\":true}"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"reply_to\":-9223372036854775809}",
+  "err": "invalid type: floating point `-9.223372036854776e+18`, expected i64 at line 1 column 44"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"reply_to\":null}",
+  "ok": "{\"text\":\"hi\",\"ask\":false,\"tags\":[],\"counts\":{},\"flag\":true}"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"reply_to\":nul}",
+  "err": "expected ident at line 1 column 28"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"reply_to\":-0}",
+  "err": "invalid type: floating point `-0.0`, expected i64 at line 1 column 26"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"reply_to\":[]}",
+  "err": "invalid type: sequence, expected i64 at line 1 column 24"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"reply_to\":{}}",
+  "err": "invalid type: map, expected i64 at line 1 column 24"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"ask\":\"true\"}",
+  "err": "invalid type: string \"true\", expected a boolean at line 1 column 25"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"ask\":nul}",
+  "err": "expected ident at line 1 column 23"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"ask\":tRue}",
+  "err": "expected ident at line 1 column 21"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"ask\":1}",
+  "err": "invalid type: integer `1`, expected a boolean at line 1 column 20"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"ask\":true}",
+  "ok": "{\"text\":\"hi\",\"ask\":true,\"tags\":[],\"counts\":{},\"flag\":true}"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"ask\":null}",
+  "err": "invalid type: null, expected a boolean at line 1 column 23"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"tags\":[\"a\",1]}",
+  "err": "invalid type: integer `1`, expected a string at line 1 column 26"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"tags\":\"a\"}",
+  "err": "invalid type: string \"a\", expected a sequence at line 1 column 23"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"tags\":[\"a\",]}",
+  "err": "trailing comma at line 1 column 26"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"tags\":[\"a\" \"b\"]}",
+  "err": "expected `,` or `]` at line 1 column 26"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"tags\":[]}",
+  "ok": "{\"text\":\"hi\",\"ask\":false,\"tags\":[],\"counts\":{},\"flag\":true}"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"tags\":null}",
+  "err": "invalid type: null, expected a sequence at line 1 column 24"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"tags\":[\"a\",\"b\"]}",
+  "ok": "{\"text\":\"hi\",\"ask\":false,\"tags\":[\"a\",\"b\"],\"counts\":{},\"flag\":true}"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"inner\":{\"b\":\"x\"}}",
+  "err": "missing field `a` at line 1 column 30"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"inner\":{\"b\":\"x\",\"a\":1,\"c\":2}}",
+  "ok": "{\"text\":\"hi\",\"ask\":false,\"tags\":[],\"inner\":{\"b\":\"x\",\"a\":1},\"counts\":{},\"flag\":true}"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"inner\":[]}",
+  "err": "invalid length 0, expected struct Inner with 2 elements at line 1 column 23"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"inner\":[\"x\",2]}",
+  "ok": "{\"text\":\"hi\",\"ask\":false,\"tags\":[],\"inner\":{\"b\":\"x\",\"a\":2},\"counts\":{},\"flag\":true}"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"inner\":[\"x\"]}",
+  "err": "invalid length 1, expected struct Inner with 2 elements at line 1 column 26"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"inner\":[\"x\",2,3]}",
+  "err": "trailing characters at line 1 column 29"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"inner\":null}",
+  "ok": "{\"text\":\"hi\",\"ask\":false,\"tags\":[],\"counts\":{},\"flag\":true}"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"inner\":{\"a\":1,\"a\":2}}",
+  "err": "duplicate field `a` at line 1 column 31"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"inner\":5}",
+  "err": "invalid type: integer `5`, expected struct Inner at line 1 column 22"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"counts\":{\"a\":1,\"b\":-1}}",
+  "err": "invalid value: integer `-1`, expected u32 at line 1 column 35"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"counts\":{\"b\":1,\"a\":2,\"b\":3}}",
+  "ok": "{\"text\":\"hi\",\"ask\":false,\"tags\":[],\"counts\":{\"a\":2,\"b\":3},\"flag\":true}"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"counts\":{1:2}}",
+  "err": "key must be a string at line 1 column 24"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"counts\":[]}",
+  "err": "invalid type: sequence, expected a map at line 1 column 22"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"counts\":{\"a\":1,}}",
+  "err": "trailing comma at line 1 column 30"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"flag\":false}",
+  "ok": "{\"text\":\"hi\",\"ask\":false,\"tags\":[],\"counts\":{},\"flag\":false}"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"flag\":true}",
+  "ok": "{\"text\":\"hi\",\"ask\":false,\"tags\":[],\"counts\":{},\"flag\":true}"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"at\":\"2026-01-02T03:04:05Z\"}",
+  "ok": "{\"text\":\"hi\",\"ask\":false,\"tags\":[],\"counts\":{},\"flag\":true,\"at\":\"2026-01-02T03:04:05Z\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"at\":\"tomorrow\"}",
+  "err": "input contains invalid characters at line 1 column 28"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"at\":5}",
+  "err": "invalid type: integer `5`, expected an RFC 3339 formatted date and time string at line 1 column 19"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"at\":null}",
+  "ok": "{\"text\":\"hi\",\"ask\":false,\"tags\":[],\"counts\":{},\"flag\":true}"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"at\":\"2026-01-02T03:04:05.5+01:00\"}",
+  "ok": "{\"text\":\"hi\",\"ask\":false,\"tags\":[],\"counts\":{},\"flag\":true,\"at\":\"2026-01-02T02:04:05.500Z\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"reply_to\":\"e\\u0301x\\u00a0\\u200b\\u2028\\ue000\\uffff\\ud83d\\ude00\\u00ad\\u0378\\u061c'\\\"\\\\\\t\\r\\n\\u0000\\u0007\\u007f\\u0085\"}",
+  "err": "invalid type: string \"e\\u{301}x\\u{a0}\\u{200b}\\u{2028}\\u{e000}\\u{ffff}😀\\u{ad}\\u{378}\\u{61c}'\\\"\\\\\\t\\r\\n\\0\\u{7}\\u{7f}\\u{85}\", expected i64 at line 1 column 117"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"reply_to\":\"\\u0301x\"}",
+  "err": "invalid type: string \"\\u{301}x\", expected i64 at line 1 column 21"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"reply_to\":\"\\uff9e\\u3000\\u1680\\u180e\\ufeff\\u202e\\udb40\\udc01\\ud834\\udd65\\u0e33\\u0903\\u00e9\"}",
+  "err": "invalid type: string \"\\u{ff9e}\\u{3000}\\u{1680}\\u{180e}\\u{feff}\\u{202e}\\u{e0001}\\u{1d165}ำःé\", expected i64 at line 1 column 92"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"reply_to\":\"Z\\u0308\\u20dd\\u200d\\u200c\"}",
+  "err": "invalid type: string \"Z\\u{308}\\u{20dd}\\u{200d}\\u{200c}\", expected i64 at line 1 column 39"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"\\/\\b\\f\\n\\r\\t\\\"\\\\\"}",
+  "ok": "{\"text\":\"/\\b\\f\\n\\r\\t\\\"\\\\\",\"ask\":false,\"tags\":[],\"counts\":{},\"flag\":true}"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"a\\u00e9\\u4e2d\\ud83d\\ude00\"}",
+  "ok": "{\"text\":\"aé中😀\",\"ask\":false,\"tags\":[],\"counts\":{},\"flag\":true}"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"text\":5}",
+  "err": "duplicate field `text` at line 1 column 19"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":5,\"text\":\"hi\"}",
+  "err": "invalid type: integer `5`, expected a string at line 1 column 9"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "hex": "7b2274657874223a2261ff62227d",
+  "err": "invalid unicode code point at line 1 column 11"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "hex": "7b2274657874223a22e282227d",
+  "err": "invalid unicode code point at line 1 column 10"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "hex": "7b2274657874223a2261625c6ec328227d",
+  "err": "invalid unicode code point at line 1 column 14"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "hex": "7b2274657874223a226869222c22756e6b6e6f776e223a22ff227d",
+  "ok": "{\"text\":\"hi\",\"ask\":false,\"tags\":[],\"counts\":{},\"flag\":true}"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "hex": "7b2274657874223a22eda080227d",
+  "err": "invalid unicode code point at line 1 column 10"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "hex": "7b2274657874223a22f09f98227d",
+  "err": "invalid unicode code point at line 1 column 10"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "hex": "efbbbf7b2274657874223a226869227d",
+  "err": "expected value at line 1 column 1"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "hex": "7b2274657874223a226869227d00",
+  "err": "trailing characters at line 1 column 14"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"i8\":127,\"i16\":-32768,\"i32\":2147483647,\"i64\":-9223372036854775808,\"u8\":255,\"u16\":65535,\"u32\":4294967295,\"u64\":18446744073709551615,\"f64\":1.5}",
+  "ok": "{\"i8\":127,\"i16\":-32768,\"i32\":2147483647,\"i64\":-9223372036854775808,\"u8\":255,\"u16\":65535,\"u32\":4294967295,\"u64\":18446744073709551615,\"f64\":1.5}"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"i8\":128}",
+  "err": "invalid value: integer `128`, expected i8 at line 1 column 9"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"i8\":-129}",
+  "err": "invalid value: integer `-129`, expected i8 at line 1 column 10"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"u8\":256}",
+  "err": "invalid value: integer `256`, expected u8 at line 1 column 9"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"u8\":-1}",
+  "err": "invalid value: integer `-1`, expected u8 at line 1 column 8"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"u16\":65536}",
+  "err": "invalid value: integer `65536`, expected u16 at line 1 column 12"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"i16\":-32769}",
+  "err": "invalid value: integer `-32769`, expected i16 at line 1 column 13"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"i32\":2147483648}",
+  "err": "invalid value: integer `2147483648`, expected i32 at line 1 column 17"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"i32\":-2147483649}",
+  "err": "invalid value: integer `-2147483649`, expected i32 at line 1 column 18"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"u32\":4294967296}",
+  "err": "invalid value: integer `4294967296`, expected u32 at line 1 column 17"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"u32\":-1}",
+  "err": "invalid value: integer `-1`, expected u32 at line 1 column 9"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"u64\":18446744073709551616}",
+  "err": "invalid type: floating point `1.8446744073709552e+19`, expected u64 at line 1 column 27"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"u64\":-1}",
+  "err": "invalid value: integer `-1`, expected u64 at line 1 column 9"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"i64\":-0}",
+  "err": "invalid type: floating point `-0.0`, expected i64 at line 1 column 9"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"i64\":1E2}",
+  "err": "invalid type: floating point `100.0`, expected i64 at line 1 column 10"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"i64\":1e2}",
+  "err": "invalid type: floating point `100.0`, expected i64 at line 1 column 10"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"i32\":1.0}",
+  "err": "invalid type: floating point `1.0`, expected i32 at line 1 column 10"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"u64\":0.5}",
+  "err": "invalid type: floating point `0.5`, expected u64 at line 1 column 10"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"i64\":-0.0}",
+  "err": "invalid type: floating point `-0.0`, expected i64 at line 1 column 11"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"f64\":1}",
+  "ok": "{\"i8\":0,\"i16\":0,\"i32\":0,\"i64\":0,\"u8\":0,\"u16\":0,\"u32\":0,\"u64\":0,\"f64\":1.0}"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"f64\":-0}",
+  "ok": "{\"i8\":0,\"i16\":0,\"i32\":0,\"i64\":0,\"u8\":0,\"u16\":0,\"u32\":0,\"u64\":0,\"f64\":-0.0}"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"f64\":-0.0}",
+  "ok": "{\"i8\":0,\"i16\":0,\"i32\":0,\"i64\":0,\"u8\":0,\"u16\":0,\"u32\":0,\"u64\":0,\"f64\":-0.0}"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"f64\":1.5e300}",
+  "ok": "{\"i8\":0,\"i16\":0,\"i32\":0,\"i64\":0,\"u8\":0,\"u16\":0,\"u32\":0,\"u64\":0,\"f64\":1.5e+300}"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"f64\":1e-400}",
+  "ok": "{\"i8\":0,\"i16\":0,\"i32\":0,\"i64\":0,\"u8\":0,\"u16\":0,\"u32\":0,\"u64\":0,\"f64\":0.0}"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"f64\":1e308}",
+  "ok": "{\"i8\":0,\"i16\":0,\"i32\":0,\"i64\":0,\"u8\":0,\"u16\":0,\"u32\":0,\"u64\":0,\"f64\":1e+308}"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"f64\":2e308}",
+  "err": "number out of range at line 1 column 12"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"f64\":123456789012345678901234567890}",
+  "ok": "{\"i8\":0,\"i16\":0,\"i32\":0,\"i64\":0,\"u8\":0,\"u16\":0,\"u32\":0,\"u64\":0,\"f64\":1.2345678901234568e+29}"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"f64\":0.1}",
+  "ok": "{\"i8\":0,\"i16\":0,\"i32\":0,\"i64\":0,\"u8\":0,\"u16\":0,\"u32\":0,\"u64\":0,\"f64\":0.1}"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"f64\":3.141592653589793238462643383279}",
+  "ok": "{\"i8\":0,\"i16\":0,\"i32\":0,\"i64\":0,\"u8\":0,\"u16\":0,\"u32\":0,\"u64\":0,\"f64\":3.141592653589793}"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"f64\":1e99999999999}",
+  "err": "number out of range at line 1 column 19"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"f64\":0e99999999999}",
+  "ok": "{\"i8\":0,\"i16\":0,\"i32\":0,\"i64\":0,\"u8\":0,\"u16\":0,\"u32\":0,\"u64\":0,\"f64\":0.0}"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"f64\":1e-99999999999}",
+  "ok": "{\"i8\":0,\"i16\":0,\"i32\":0,\"i64\":0,\"u8\":0,\"u16\":0,\"u32\":0,\"u64\":0,\"f64\":0.0}"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"f64\":-}",
+  "err": "invalid number at line 1 column 9"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"f64\":-a}",
+  "err": "invalid number at line 1 column 9"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"f64\":1.e5}",
+  "err": "invalid number at line 1 column 10"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"f64\":.5}",
+  "err": "expected value at line 1 column 8"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"f64\":+1}",
+  "err": "expected value at line 1 column 8"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"f64\":1.5e}",
+  "err": "invalid number at line 1 column 12"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"f64\":1.5e+}",
+  "err": "invalid number at line 1 column 13"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"f64\":1.5e-3}",
+  "ok": "{\"i8\":0,\"i16\":0,\"i32\":0,\"i64\":0,\"u8\":0,\"u16\":0,\"u32\":0,\"u64\":0,\"f64\":0.0015}"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"f64\":1E+2}",
+  "ok": "{\"i8\":0,\"i16\":0,\"i32\":0,\"i64\":0,\"u8\":0,\"u16\":0,\"u32\":0,\"u64\":0,\"f64\":100.0}"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"f64\":9007199254740993}",
+  "ok": "{\"i8\":0,\"i16\":0,\"i32\":0,\"i64\":0,\"u8\":0,\"u16\":0,\"u32\":0,\"u64\":0,\"f64\":9007199254740992.0}"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"f64\":0.30000000000000004}",
+  "ok": "{\"i8\":0,\"i16\":0,\"i32\":0,\"i64\":0,\"u8\":0,\"u16\":0,\"u32\":0,\"u64\":0,\"f64\":0.30000000000000004}"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"f64\":1.7976931348623157e308}",
+  "ok": "{\"i8\":0,\"i16\":0,\"i32\":0,\"i64\":0,\"u8\":0,\"u16\":0,\"u32\":0,\"u64\":0,\"f64\":1.7976931348623157e+308}"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"f64\":4.9e-324}",
+  "ok": "{\"i8\":0,\"i16\":0,\"i32\":0,\"i64\":0,\"u8\":0,\"u16\":0,\"u32\":0,\"u64\":0,\"f64\":5e-324}"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"f64\":2.2250738585072014e-308}",
+  "ok": "{\"i8\":0,\"i16\":0,\"i32\":0,\"i64\":0,\"u8\":0,\"u16\":0,\"u32\":0,\"u64\":0,\"f64\":2.2250738585072014e-308}"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"f64\":12345678901234567890.123}",
+  "ok": "{\"i8\":0,\"i16\":0,\"i32\":0,\"i64\":0,\"u8\":0,\"u16\":0,\"u32\":0,\"u64\":0,\"f64\":1.2345678901234567e+19}"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"f64\":0.000000000000000000000000000001}",
+  "ok": "{\"i8\":0,\"i16\":0,\"i32\":0,\"i64\":0,\"u8\":0,\"u16\":0,\"u32\":0,\"u64\":0,\"f64\":9.999999999999999e-31}"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"f64\":\"1\"}",
+  "err": "invalid type: string \"1\", expected f64 at line 1 column 10"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"f64\":true}",
+  "err": "invalid type: boolean `true`, expected f64 at line 1 column 11"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"f64\":100000000000000000000000}",
+  "ok": "{\"i8\":0,\"i16\":0,\"i32\":0,\"i64\":0,\"u8\":0,\"u16\":0,\"u32\":0,\"u64\":0,\"f64\":1e+23}"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"f64\":1e22}",
+  "ok": "{\"i8\":0,\"i16\":0,\"i32\":0,\"i64\":0,\"u8\":0,\"u16\":0,\"u32\":0,\"u64\":0,\"f64\":1e+22}"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"f64\":1e23}",
+  "ok": "{\"i8\":0,\"i16\":0,\"i32\":0,\"i64\":0,\"u8\":0,\"u16\":0,\"u32\":0,\"u64\":0,\"f64\":1e+23}"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"i64\":18446744073709551616}",
+  "err": "invalid type: floating point `1.8446744073709552e+19`, expected i64 at line 1 column 27"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"i64\":184467440737095516160}",
+  "err": "invalid type: floating point `1.844674407370955e+20`, expected i64 at line 1 column 28"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"i64\":-18446744073709551616}",
+  "err": "invalid type: floating point `-1.8446744073709552e+19`, expected i64 at line 1 column 28"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"u8\":1e2}",
+  "err": "invalid type: floating point `100.0`, expected u8 at line 1 column 9"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"i8\":-0}",
+  "err": "invalid type: floating point `-0.0`, expected i8 at line 1 column 8"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"u64\":00}",
+  "err": "invalid number at line 1 column 9"
+ },
+ {
+  "mode": "slice",
+  "target": "Numbers",
+  "input": "{\"u64\":-01}",
+  "err": "invalid number at line 1 column 10"
+ },
+ {
+  "mode": "slice",
+  "target": "Strict",
+  "input": "{\"name\":\"x\",\"extra\":1}",
+  "err": "unknown field `extra`, expected `name` or `n` at line 1 column 19"
+ },
+ {
+  "mode": "slice",
+  "target": "Strict",
+  "input": "{\"name\":\"x\" , \"extra\" : 1}",
+  "err": "unknown field `extra`, expected `name` or `n` at line 1 column 22"
+ },
+ {
+  "mode": "slice",
+  "target": "Strict",
+  "input": "{\"extra\":1}",
+  "err": "unknown field `extra`, expected `name` or `n` at line 1 column 8"
+ },
+ {
+  "mode": "slice",
+  "target": "Strict",
+  "input": "{\"name\":\"x\",\"n\":null}",
+  "ok": "{\"name\":\"x\",\"n\":null}"
+ },
+ {
+  "mode": "slice",
+  "target": "Strict",
+  "input": "{\"name\":\"x\",\"n\":5}",
+  "ok": "{\"name\":\"x\",\"n\":5}"
+ },
+ {
+  "mode": "slice",
+  "target": "Strict",
+  "input": "{\"n\":5}",
+  "err": "missing field `name` at line 1 column 7"
+ },
+ {
+  "mode": "slice",
+  "target": "Strict",
+  "input": "{\"name\":\"x\",\"name\":\"y\"}",
+  "err": "duplicate field `name` at line 1 column 18"
+ },
+ {
+  "mode": "slice",
+  "target": "Strict",
+  "input": "[\"x\"]",
+  "ok": "{\"name\":\"x\",\"n\":null}"
+ },
+ {
+  "mode": "slice",
+  "target": "Strict",
+  "input": "[\"x\",5]",
+  "ok": "{\"name\":\"x\",\"n\":5}"
+ },
+ {
+  "mode": "slice",
+  "target": "Strict",
+  "input": "[]",
+  "err": "invalid length 0, expected struct Strict with 2 elements at line 1 column 2"
+ },
+ {
+  "mode": "slice",
+  "target": "Strict",
+  "input": "{\"name\":\"x\",\"extra\":}",
+  "err": "unknown field `extra`, expected `name` or `n` at line 1 column 19"
+ },
+ {
+  "mode": "slice",
+  "target": "Lone",
+  "input": "{}",
+  "ok": "{}"
+ },
+ {
+  "mode": "slice",
+  "target": "Lone",
+  "input": "{\"a\":1}",
+  "err": "unknown field `a`, there are no fields at line 1 column 4"
+ },
+ {
+  "mode": "slice",
+  "target": "Lone",
+  "input": "[]",
+  "ok": "{}"
+ },
+ {
+  "mode": "slice",
+  "target": "Lone",
+  "input": "[1]",
+  "err": "trailing characters at line 1 column 2"
+ },
+ {
+  "mode": "slice",
+  "target": "Three",
+  "input": "{\"d\":1}",
+  "err": "unknown field `d`, expected one of `a`, `b`, `c` at line 1 column 4"
+ },
+ {
+  "mode": "slice",
+  "target": "Three",
+  "input": "{}",
+  "ok": "{\"a\":null,\"b\":null,\"c\":null}"
+ },
+ {
+  "mode": "slice",
+  "target": "Three",
+  "input": "{\"a\":1,\"b\":2,\"c\":3}",
+  "ok": "{\"a\":1,\"b\":2,\"c\":3}"
+ },
+ {
+  "mode": "slice",
+  "target": "One",
+  "input": "[]",
+  "err": "invalid length 0, expected struct One with 1 element at line 1 column 2"
+ },
+ {
+  "mode": "slice",
+  "target": "One",
+  "input": "[1,2]",
+  "err": "trailing characters at line 1 column 4"
+ },
+ {
+  "mode": "slice",
+  "target": "One",
+  "input": "[1]",
+  "ok": "{\"x\":1}"
+ },
+ {
+  "mode": "slice",
+  "target": "One",
+  "input": "[1,]",
+  "err": "trailing comma at line 1 column 4"
+ },
+ {
+  "mode": "slice",
+  "target": "One",
+  "input": "{\"x\":1}",
+  "ok": "{\"x\":1}"
+ },
+ {
+  "mode": "slice",
+  "target": "One",
+  "input": "{\"x\":\"1\"}",
+  "err": "invalid type: string \"1\", expected i64 at line 1 column 8"
+ },
+ {
+  "mode": "slice",
+  "target": "One",
+  "input": "{\"y\":1}",
+  "err": "missing field `x` at line 1 column 7"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "{\"b\":1,\"a\":[1.5,-2,\"x\",null,true],\"a\":{}}",
+  "ok": "{\"a\":{},\"b\":1}"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "1e400",
+  "err": "number out of range at line 1 column 5"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "-0",
+  "ok": "-0.0"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "-0.0",
+  "ok": "-0.0"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "18446744073709551616",
+  "ok": "1.8446744073709552e+19"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "18446744073709551615",
+  "ok": "18446744073709551615"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "-9223372036854775808",
+  "ok": "-9223372036854775808"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "-9223372036854775809",
+  "ok": "-9.223372036854776e+18"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "[1,2,]",
+  "err": "trailing comma at line 1 column 6"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "{\"a\":1,}",
+  "err": "trailing comma at line 1 column 8"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "{\"a\" 1}",
+  "err": "expected `:` at line 1 column 6"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "{1:2}",
+  "err": "key must be a string at line 1 column 2"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "nul",
+  "err": "EOF while parsing a value at line 1 column 3"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "[",
+  "err": "EOF while parsing a list at line 1 column 1"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "{",
+  "err": "EOF while parsing an object at line 1 column 1"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "\"",
+  "err": "EOF while parsing a string at line 1 column 1"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "\"\\u00\"",
+  "err": "EOF while parsing a string at line 1 column 6"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "tru",
+  "err": "EOF while parsing a value at line 1 column 3"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "-",
+  "err": "EOF while parsing a value at line 1 column 1"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "01",
+  "err": "invalid number at line 1 column 2"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "1.",
+  "err": "EOF while parsing a value at line 1 column 2"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "1e",
+  "err": "EOF while parsing a value at line 1 column 2"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "1e+",
+  "err": "EOF while parsing a value at line 1 column 3"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": " ",
+  "err": "EOF while parsing a value at line 1 column 1"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "[1 2]",
+  "err": "expected `,` or `]` at line 1 column 4"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "{\"a\":1 \"b\":2}",
+  "err": "expected `,` or `}` at line 1 column 8"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "1.5",
+  "ok": "1.5"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "0.1",
+  "ok": "0.1"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "1e21",
+  "ok": "1e+21"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "1e-7",
+  "ok": "1e-7"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "123456789012345678901234567890",
+  "ok": "1.2345678901234568e+29"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "\"a\\u0000\"",
+  "ok": "\"a\\u0000\""
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "[[[]]]",
+  "ok": "[[[]]]"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "{\"\":{\"\":[]}}",
+  "ok": "{\"\":{\"\":[]}}"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "  true  ",
+  "ok": "true"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "false x",
+  "err": "trailing characters at line 1 column 7"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "[true}",
+  "err": "expected `,` or `]` at line 1 column 6"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "{\"a\":1]",
+  "err": "expected `,` or `}` at line 1 column 7"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "[1,,2]",
+  "err": "expected value at line 1 column 4"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "{\"a\"",
+  "err": "EOF while parsing an object at line 1 column 4"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "{\"a\":",
+  "err": "EOF while parsing a value at line 1 column 5"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "{\"a\":1",
+  "err": "EOF while parsing an object at line 1 column 6"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "[1",
+  "err": "EOF while parsing a list at line 1 column 2"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "\"\\ud800\\ud800\"",
+  "err": "lone leading surrogate in hex escape at line 1 column 13"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "1E400",
+  "err": "number out of range at line 1 column 5"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "-1e-400",
+  "ok": "-0.0"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]",
+  "ok": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]",
+  "ok": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]",
+  "err": "recursion limit exceeded at line 1 column 128"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":1}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}",
+  "ok": "{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":1}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}"
+ },
+ {
+  "mode": "slice",
+  "target": "Value",
+  "input": "{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":1}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}",
+  "err": "recursion limit exceeded at line 1 column 636"
+ },
+ {
+  "mode": "slice",
+  "target": "MapValue",
+  "input": "{\"b\":1,\"a\":2}",
+  "ok": "{\"a\":2,\"b\":1}"
+ },
+ {
+  "mode": "slice",
+  "target": "MapValue",
+  "input": "[]",
+  "err": "invalid type: sequence, expected a map at line 1 column 0"
+ },
+ {
+  "mode": "slice",
+  "target": "MapValue",
+  "input": "{\"a\":1,\"a\":2}",
+  "ok": "{\"a\":2}"
+ },
+ {
+  "mode": "slice",
+  "target": "MapValue",
+  "input": "null",
+  "err": "invalid type: null, expected a map at line 1 column 4"
+ },
+ {
+  "mode": "slice",
+  "target": "VecI64",
+  "input": "[1,2,3]",
+  "ok": "[1,2,3]"
+ },
+ {
+  "mode": "slice",
+  "target": "VecI64",
+  "input": "[1,\"2\"]",
+  "err": "invalid type: string \"2\", expected i64 at line 1 column 6"
+ },
+ {
+  "mode": "slice",
+  "target": "VecI64",
+  "input": "{}",
+  "err": "invalid type: map, expected a sequence at line 1 column 0"
+ },
+ {
+  "mode": "slice",
+  "target": "VecI64",
+  "input": "[]",
+  "ok": "[]"
+ },
+ {
+  "mode": "slice",
+  "target": "VecI64",
+  "input": "null",
+  "err": "invalid type: null, expected a sequence at line 1 column 4"
+ },
+ {
+  "mode": "slice",
+  "target": "VecI64",
+  "input": "[1,2",
+  "err": "EOF while parsing a list at line 1 column 4"
+ },
+ {
+  "mode": "slice",
+  "target": "VecI64",
+  "input": "[-1,1.5]",
+  "err": "invalid type: floating point `1.5`, expected i64 at line 1 column 7"
+ },
+ {
+  "mode": "slice",
+  "target": "OptI64",
+  "input": "null",
+  "ok": "null"
+ },
+ {
+  "mode": "slice",
+  "target": "OptI64",
+  "input": "5",
+  "ok": "5"
+ },
+ {
+  "mode": "slice",
+  "target": "OptI64",
+  "input": "\"5\"",
+  "err": "invalid type: string \"5\", expected i64 at line 1 column 3"
+ },
+ {
+  "mode": "slice",
+  "target": "OptI64",
+  "input": "nul",
+  "err": "EOF while parsing a value at line 1 column 3"
+ },
+ {
+  "mode": "slice",
+  "target": "OptI64",
+  "input": "",
+  "err": "EOF while parsing a value at line 1 column 0"
+ },
+ {
+  "mode": "slice",
+  "target": "OptI64",
+  "input": "n",
+  "err": "EOF while parsing a value at line 1 column 1"
+ },
+ {
+  "mode": "slice",
+  "target": "String",
+  "input": "\"x\"",
+  "ok": "\"x\""
+ },
+ {
+  "mode": "slice",
+  "target": "String",
+  "input": "5",
+  "err": "invalid type: integer `5`, expected a string at line 1 column 1"
+ },
+ {
+  "mode": "slice",
+  "target": "String",
+  "input": "\"\\u00e9\"",
+  "ok": "\"é\""
+ },
+ {
+  "mode": "slice",
+  "target": "String",
+  "input": "null",
+  "err": "invalid type: null, expected a string at line 1 column 4"
+ },
+ {
+  "mode": "slice",
+  "target": "Bool",
+  "input": "true",
+  "ok": "true"
+ },
+ {
+  "mode": "slice",
+  "target": "Bool",
+  "input": "false",
+  "ok": "false"
+ },
+ {
+  "mode": "slice",
+  "target": "Bool",
+  "input": "null",
+  "err": "invalid type: null, expected a boolean at line 1 column 4"
+ },
+ {
+  "mode": "slice",
+  "target": "Bool",
+  "input": "\"true\"",
+  "err": "invalid type: string \"true\", expected a boolean at line 1 column 6"
+ },
+ {
+  "mode": "slice",
+  "target": "Bool",
+  "input": "TRUE",
+  "err": "expected value at line 1 column 1"
+ },
+ {
+  "mode": "slice",
+  "target": "Bool",
+  "input": "t",
+  "err": "EOF while parsing a value at line 1 column 1"
+ },
+ {
+  "mode": "slice",
+  "target": "F64",
+  "input": "1",
+  "ok": "1.0"
+ },
+ {
+  "mode": "slice",
+  "target": "F64",
+  "input": "1.5",
+  "ok": "1.5"
+ },
+ {
+  "mode": "slice",
+  "target": "F64",
+  "input": "-0",
+  "ok": "-0.0"
+ },
+ {
+  "mode": "slice",
+  "target": "F64",
+  "input": "\"x\"",
+  "err": "invalid type: string \"x\", expected f64 at line 1 column 3"
+ },
+ {
+  "mode": "slice",
+  "target": "F64",
+  "input": "1e400",
+  "err": "number out of range at line 1 column 5"
+ },
+ {
+  "mode": "slice",
+  "target": "U8",
+  "input": "255",
+  "ok": "255"
+ },
+ {
+  "mode": "slice",
+  "target": "U8",
+  "input": "256",
+  "err": "invalid value: integer `256`, expected u8 at line 1 column 3"
+ },
+ {
+  "mode": "slice",
+  "target": "U8",
+  "input": "-1",
+  "err": "invalid value: integer `-1`, expected u8 at line 1 column 2"
+ },
+ {
+  "mode": "slice",
+  "target": "U8",
+  "input": "1.5",
+  "err": "invalid type: floating point `1.5`, expected u8 at line 1 column 3"
+ },
+ {
+  "mode": "slice",
+  "target": "U8",
+  "input": "\"1\"",
+  "err": "invalid type: string \"1\", expected u8 at line 1 column 3"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"aaaaaaaaaa\"}",
+  "ok": "{\"text\":\"aaaaaaaaaa\",\"ask\":false,\"tags\":[],\"counts\":{},\"flag\":true}"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"deep\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}",
+  "ok": "{\"text\":\"hi\",\"ask\":false,\"tags\":[],\"counts\":{},\"flag\":true}"
+ },
+ {
+  "mode": "slice",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"inner\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[}",
+  "err": "invalid type: sequence, expected a string at line 1 column 22"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02T03:04:05Z\"}",
+  "ok": "{\"at\":\"2026-01-02T03:04:05Z\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02t03:04:05z\"}",
+  "ok": "{\"at\":\"2026-01-02T03:04:05Z\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02 03:04:05Z\"}",
+  "ok": "{\"at\":\"2026-01-02T03:04:05Z\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02T03:04:05.123Z\"}",
+  "ok": "{\"at\":\"2026-01-02T03:04:05.123Z\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02T03:04:05.123456789123Z\"}",
+  "ok": "{\"at\":\"2026-01-02T03:04:05.123456789Z\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02T03:04:05.000000001Z\"}",
+  "ok": "{\"at\":\"2026-01-02T03:04:05.000000001Z\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02T03:04:05.1Z\"}",
+  "ok": "{\"at\":\"2026-01-02T03:04:05.100Z\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02T03:04:05+01:00\"}",
+  "ok": "{\"at\":\"2026-01-02T02:04:05Z\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02T03:04:05+0100\"}",
+  "ok": "{\"at\":\"2026-01-02T02:04:05Z\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02T03:04:05 +01:00\"}",
+  "ok": "{\"at\":\"2026-01-02T02:04:05Z\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02T03:04:05-01:30\"}",
+  "ok": "{\"at\":\"2026-01-02T04:34:05Z\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02T03:04:05\\u221201:00\"}",
+  "ok": "{\"at\":\"2026-01-02T04:04:05Z\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02T03:04:05UTC\"}",
+  "ok": "{\"at\":\"2026-01-02T03:04:05Z\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02T03:04:05utc\"}",
+  "ok": "{\"at\":\"2026-01-02T03:04:05Z\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02T03:04:05\"}",
+  "err": "premature end of input at line 1 column 28"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02\"}",
+  "err": "premature end of input at line 1 column 19"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02T\"}",
+  "err": "premature end of input at line 1 column 20"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-1-2T3:4:5Z\"}",
+  "ok": "{\"at\":\"2026-01-02T03:04:05Z\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \" 2026-01-02T03:04:05Z \"}",
+  "ok": "{\"at\":\"2026-01-02T03:04:05Z\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02T03:04:05Z x\"}",
+  "err": "trailing input at line 1 column 31"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-13-02T03:04:05Z\"}",
+  "err": "input is out of range at line 1 column 29"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-02-30T03:04:05Z\"}",
+  "err": "input is out of range at line 1 column 29"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-02-29T03:04:05Z\"}",
+  "err": "input is out of range at line 1 column 29"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2024-02-29T03:04:05Z\"}",
+  "ok": "{\"at\":\"2024-02-29T03:04:05Z\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02T24:00:00Z\"}",
+  "err": "input is out of range at line 1 column 29"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02T23:60:00Z\"}",
+  "err": "input is out of range at line 1 column 29"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02T03:04:05+24:00\"}",
+  "err": "input is out of range at line 1 column 34"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02T03:04:05+23:59\"}",
+  "ok": "{\"at\":\"2026-01-01T03:05:05Z\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02T03:04:05+01:60\"}",
+  "err": "input is out of range at line 1 column 34"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02T03:04:05+01\"}",
+  "err": "premature end of input at line 1 column 31"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02T03:04:05+1:00\"}",
+  "err": "input contains invalid characters at line 1 column 33"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"+12026-01-02T03:04:05Z\"}",
+  "ok": "{\"at\":\"+12026-01-02T03:04:05Z\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"-0001-01-02T03:04:05Z\"}",
+  "ok": "{\"at\":\"-0001-01-02T03:04:05Z\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"+262142-12-31T23:59:59Z\"}",
+  "ok": "{\"at\":\"+262142-12-31T23:59:59Z\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"+262142-12-31T23:59:59-01:00\"}",
+  "err": "no possible date and time matching input at line 1 column 37"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"-262143-01-01T00:00:00+01:00\"}",
+  "err": "no possible date and time matching input at line 1 column 37"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"-262143-01-01T00:00:00Z\"}",
+  "ok": "{\"at\":\"-262143-01-01T00:00:00Z\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"+262143-01-01T00:00:00Z\"}",
+  "err": "input is out of range at line 1 column 32"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"20260-01-01T00:00:00Z\"}",
+  "err": "input contains invalid characters at line 1 column 30"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02T03:04:05.Z\"}",
+  "err": "input contains invalid characters at line 1 column 30"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02T03:04:05,5Z\"}",
+  "err": "input contains invalid characters at line 1 column 31"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"\"}",
+  "err": "premature end of input at line 1 column 9"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"tomorrow\"}",
+  "err": "input contains invalid characters at line 1 column 17"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02X03:04:05Z\"}",
+  "err": "input contains invalid characters at line 1 column 29"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026 - 01 - 02T03 : 04 : 05Z\"}",
+  "ok": "{\"at\":\"2026-01-02T03:04:05Z\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02T03:04Z\"}",
+  "err": "input contains invalid characters at line 1 column 26"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02T03:04:05.123456789Z\"}",
+  "ok": "{\"at\":\"2026-01-02T03:04:05.123456789Z\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02T03:04:05 Z\"}",
+  "ok": "{\"at\":\"2026-01-02T03:04:05Z\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02T03:04:05+01:00:00\"}",
+  "err": "trailing input at line 1 column 37"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02T03:04:05+01 00\"}",
+  "ok": "{\"at\":\"2026-01-02T02:04:05Z\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02T03:04:05+01::00\"}",
+  "ok": "{\"at\":\"2026-01-02T02:04:05Z\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02T03:04:05+\"}",
+  "err": "premature end of input at line 1 column 29"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02T03:04:05Zz\"}",
+  "err": "trailing input at line 1 column 30"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"99999999999999999999-01-01T00:00:00Z\"}",
+  "err": "input contains invalid characters at line 1 column 45"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"+99999999999-01-01T00:00:00Z\"}",
+  "err": "input is out of range at line 1 column 37"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-001-02T03:04:05Z\"}",
+  "err": "input is out of range at line 1 column 30"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02T003:04:05Z\"}",
+  "err": "input contains invalid characters at line 1 column 30"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02T03:04:05\\u00a0Z\"}",
+  "ok": "{\"at\":\"2026-01-02T03:04:05Z\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02T03:04:05+01:0\"}",
+  "err": "premature end of input at line 1 column 33"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02T03:04:05+0a:00\"}",
+  "err": "input contains invalid characters at line 1 column 34"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02T03:04:05+01:a0\"}",
+  "err": "input contains invalid characters at line 1 column 34"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02T03:04:05+01:7a\"}",
+  "err": "input contains invalid characters at line 1 column 34"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02T03:04:05.1234567891234567891234Z\"}",
+  "ok": "{\"at\":\"2026-01-02T03:04:05.123456789Z\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"1970-01-01T00:00:00Z\"}",
+  "ok": "{\"at\":\"1970-01-01T00:00:00Z\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-12-31T23:59:59.999999999-23:59\"}",
+  "ok": "{\"at\":\"2027-01-01T23:58:59.999999999Z\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Times",
+  "input": "{\"at\": \"2026-01-02T03:04:05-00:00\"}",
+  "ok": "{\"at\":\"2026-01-02T03:04:05Z\"}"
+ },
+ {
+  "mode": "value",
+  "target": "Sample",
+  "input": "{\"text\":5}",
+  "err": "invalid type: integer `5`, expected a string"
+ },
+ {
+  "mode": "value",
+  "target": "Sample",
+  "input": "{\"b\":1,\"text\":2}",
+  "err": "invalid type: integer `2`, expected a string"
+ },
+ {
+  "mode": "value",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"zz\":1,\"aa\":true}",
+  "ok": "{\"text\":\"hi\",\"ask\":false,\"tags\":[],\"counts\":{},\"flag\":true}"
+ },
+ {
+  "mode": "value",
+  "target": "Sample",
+  "input": "[\"hi\"]",
+  "ok": "{\"text\":\"hi\",\"ask\":false,\"tags\":[],\"counts\":{},\"flag\":true}"
+ },
+ {
+  "mode": "value",
+  "target": "Sample",
+  "input": "[\"hi\",null,false,[],null,{},true,null,\"x\"]",
+  "err": "invalid length 9, expected fewer elements in array"
+ },
+ {
+  "mode": "value",
+  "target": "Sample",
+  "input": "[]",
+  "err": "invalid length 0, expected struct Sample with 8 elements"
+ },
+ {
+  "mode": "value",
+  "target": "Sample",
+  "input": "{\"reply_to\":\"x\",\"ask\":\"y\"}",
+  "err": "invalid type: string \"y\", expected a boolean"
+ },
+ {
+  "mode": "value",
+  "target": "Sample",
+  "input": "{}",
+  "err": "missing field `text`"
+ },
+ {
+  "mode": "value",
+  "target": "Sample",
+  "input": "\"x\"",
+  "err": "invalid type: string \"x\", expected struct Sample"
+ },
+ {
+  "mode": "value",
+  "target": "Sample",
+  "input": "null",
+  "err": "invalid type: null, expected struct Sample"
+ },
+ {
+  "mode": "value",
+  "target": "Sample",
+  "input": "5",
+  "err": "invalid type: integer `5`, expected struct Sample"
+ },
+ {
+  "mode": "value",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"reply_to\":1.5}",
+  "err": "invalid type: floating point `1.5`, expected i64"
+ },
+ {
+  "mode": "value",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"reply_to\":18446744073709551615}",
+  "err": "invalid value: integer `18446744073709551615`, expected i64"
+ },
+ {
+  "mode": "value",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"at\":\"nope\"}",
+  "err": "input contains invalid characters"
+ },
+ {
+  "mode": "value",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"inner\":{\"b\":\"x\",\"a\":1}}",
+  "ok": "{\"text\":\"hi\",\"ask\":false,\"tags\":[],\"inner\":{\"b\":\"x\",\"a\":1},\"counts\":{},\"flag\":true}"
+ },
+ {
+  "mode": "value",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"inner\":[\"x\",1,2]}",
+  "err": "invalid length 3, expected fewer elements in array"
+ },
+ {
+  "mode": "value",
+  "target": "Sample",
+  "input": "{\"text\":\"hi\",\"counts\":{\"a\":-1}}",
+  "err": "invalid value: integer `-1`, expected u32"
+ },
+ {
+  "mode": "value",
+  "target": "Sample",
+  "input": "{\"text\":\"\\u0301\"}",
+  "ok": "{\"text\":\"́\",\"ask\":false,\"tags\":[],\"counts\":{},\"flag\":true}"
+ },
+ {
+  "mode": "value",
+  "target": "Sample",
+  "input": "{\"text\":[1]}",
+  "err": "invalid type: sequence, expected a string"
+ },
+ {
+  "mode": "value",
+  "target": "Sample",
+  "input": "{\"text\":{}}",
+  "err": "invalid type: map, expected a string"
+ },
+ {
+  "mode": "value",
+  "target": "Sample",
+  "input": "{\"text\":true}",
+  "err": "invalid type: boolean `true`, expected a string"
+ },
+ {
+  "mode": "value",
+  "target": "Sample",
+  "input": "{\"text\":null}",
+  "err": "invalid type: null, expected a string"
+ },
+ {
+  "mode": "value",
+  "target": "Sample",
+  "input": "{\"text\":-0.0}",
+  "err": "invalid type: floating point `-0.0`, expected a string"
+ },
+ {
+  "mode": "value",
+  "target": "Strict",
+  "input": "{\"zeta\":1,\"alpha\":2,\"name\":\"x\"}",
+  "err": "unknown field `alpha`, expected `name` or `n`"
+ },
+ {
+  "mode": "value",
+  "target": "Strict",
+  "input": "{\"name\":\"x\"}",
+  "ok": "{\"name\":\"x\",\"n\":null}"
+ },
+ {
+  "mode": "value",
+  "target": "Strict",
+  "input": "{\"n\":-1,\"name\":\"x\"}",
+  "err": "invalid value: integer `-1`, expected u32"
+ },
+ {
+  "mode": "value",
+  "target": "Strict",
+  "input": "{\"name\":\"x\",\"n\":\"5\"}",
+  "err": "invalid type: string \"5\", expected u32"
+ },
+ {
+  "mode": "value",
+  "target": "Strict",
+  "input": "[]",
+  "err": "invalid length 0, expected struct Strict with 2 elements"
+ },
+ {
+  "mode": "value",
+  "target": "Strict",
+  "input": "[\"x\",1,2]",
+  "err": "invalid length 3, expected fewer elements in array"
+ },
+ {
+  "mode": "value",
+  "target": "Three",
+  "input": "{\"d\":1}",
+  "err": "unknown field `d`, expected one of `a`, `b`, `c`"
+ },
+ {
+  "mode": "value",
+  "target": "Lone",
+  "input": "{\"a\":1}",
+  "err": "unknown field `a`, there are no fields"
+ },
+ {
+  "mode": "value",
+  "target": "Numbers",
+  "input": "{\"u8\":256}",
+  "err": "invalid value: integer `256`, expected u8"
+ },
+ {
+  "mode": "value",
+  "target": "Numbers",
+  "input": "{\"i64\":1.5}",
+  "err": "invalid type: floating point `1.5`, expected i64"
+ },
+ {
+  "mode": "value",
+  "target": "Numbers",
+  "input": "{\"i8\":-129}",
+  "err": "invalid value: integer `-129`, expected i8"
+ },
+ {
+  "mode": "value",
+  "target": "Numbers",
+  "input": "{\"u64\":-1}",
+  "err": "invalid value: integer `-1`, expected u64"
+ },
+ {
+  "mode": "value",
+  "target": "Numbers",
+  "input": "{\"f64\":1}",
+  "ok": "{\"i8\":0,\"i16\":0,\"i32\":0,\"i64\":0,\"u8\":0,\"u16\":0,\"u32\":0,\"u64\":0,\"f64\":1.0}"
+ },
+ {
+  "mode": "value",
+  "target": "One",
+  "input": "[]",
+  "err": "invalid length 0, expected struct One with 1 element"
+ },
+ {
+  "mode": "value",
+  "target": "One",
+  "input": "[1,2]",
+  "err": "invalid length 2, expected fewer elements in array"
+ },
+ {
+  "mode": "value",
+  "target": "One",
+  "input": "{\"x\":1,\"y\":2}",
+  "ok": "{\"x\":1}"
+ },
+ {
+  "mode": "value",
+  "target": "Times",
+  "input": "{\"at\":\"2026-01-02T03:04:05Z\"}",
+  "ok": "{\"at\":\"2026-01-02T03:04:05Z\"}"
+ },
+ {
+  "mode": "value",
+  "target": "Times",
+  "input": "{\"at\":\"x\"}",
+  "err": "input contains invalid characters"
+ },
+ {
+  "mode": "value",
+  "target": "Times",
+  "input": "{\"at\":1}",
+  "err": "invalid type: integer `1`, expected an RFC 3339 formatted date and time string"
+ },
+ {
+  "mode": "value",
+  "target": "VecI64",
+  "input": "[1,\"x\"]",
+  "err": "invalid type: string \"x\", expected i64"
+ },
+ {
+  "mode": "value",
+  "target": "VecI64",
+  "input": "{}",
+  "err": "invalid type: map, expected a sequence"
+ },
+ {
+  "mode": "value",
+  "target": "MapValue",
+  "input": "[]",
+  "err": "invalid type: sequence, expected a map"
+ },
+ {
+  "mode": "value",
+  "target": "MapValue",
+  "input": "{\"a\":[1]}",
+  "ok": "{\"a\":[1]}"
+ },
+ {
+  "mode": "value",
+  "target": "Value",
+  "input": "{\"a\":[1,{\"b\":null}]}",
+  "ok": "{\"a\":[1,{\"b\":null}]}"
+ },
+ {
+  "mode": "value",
+  "target": "OptI64",
+  "input": "null",
+  "ok": "null"
+ },
+ {
+  "mode": "value",
+  "target": "OptI64",
+  "input": "\"x\"",
+  "err": "invalid type: string \"x\", expected i64"
+ },
+ {
+  "mode": "slice",
+  "target": "Tagged",
+  "input": "{\"kind\":\"open\"}",
+  "ok": "{\"kind\":\"open\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Tagged",
+  "input": "{\"kind\":\"weird\"}",
+  "ok": "{\"kind\":\"unknown\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Tagged",
+  "input": "{\"kind\":5}",
+  "err": "expected value at line 1 column 9"
+ },
+ {
+  "mode": "slice",
+  "target": "Tagged",
+  "input": "{\"kind\":null}",
+  "err": "expected value at line 1 column 9"
+ },
+ {
+  "mode": "slice",
+  "target": "Tagged",
+  "input": "{\"kind\":true}",
+  "err": "expected value at line 1 column 9"
+ },
+ {
+  "mode": "slice",
+  "target": "Tagged",
+  "input": "{\"kind\":[]}",
+  "err": "expected value at line 1 column 9"
+ },
+ {
+  "mode": "slice",
+  "target": "Tagged",
+  "input": "{\"kind\":{\"open\":null}}",
+  "ok": "{\"kind\":\"open\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Tagged",
+  "input": "{\"kind\": { \"closed\" : null } }",
+  "ok": "{\"kind\":\"closed\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Tagged",
+  "input": "{\"kind\":{\"open\":5}}",
+  "err": "invalid type: integer `5`, expected unit at line 1 column 17"
+ },
+ {
+  "mode": "slice",
+  "target": "Tagged",
+  "input": "{\"kind\":{\"open\":{}}}",
+  "err": "invalid type: map, expected unit at line 1 column 16"
+ },
+ {
+  "mode": "slice",
+  "target": "Tagged",
+  "input": "{\"kind\":{\"open\":null,\"x\":1}}",
+  "err": "expected value at line 1 column 20"
+ },
+ {
+  "mode": "slice",
+  "target": "Tagged",
+  "input": "{\"kind\":{}}",
+  "err": "expected value at line 1 column 10"
+ },
+ {
+  "mode": "slice",
+  "target": "Tagged",
+  "input": "{\"kind\":{5:null}}",
+  "err": "key must be a string at line 1 column 10"
+ },
+ {
+  "mode": "slice",
+  "target": "Tagged",
+  "input": "{\"kind\":{\"open\" null}}",
+  "err": "expected `:` at line 1 column 17"
+ },
+ {
+  "mode": "slice",
+  "target": "Tagged",
+  "input": "{\"kind\":{\"open\":null",
+  "err": "EOF while parsing an object at line 1 column 20"
+ },
+ {
+  "mode": "slice",
+  "target": "Tagged",
+  "input": "{\"kind\":{\"open\":",
+  "err": "EOF while parsing a value at line 1 column 16"
+ },
+ {
+  "mode": "slice",
+  "target": "Tagged",
+  "input": "{\"kind\":{\"open\"",
+  "err": "EOF while parsing an object at line 1 column 15"
+ },
+ {
+  "mode": "slice",
+  "target": "Tagged",
+  "input": "{\"kind\":{",
+  "err": "EOF while parsing an object at line 1 column 9"
+ },
+ {
+  "mode": "slice",
+  "target": "Tagged",
+  "input": "{\"kind\":",
+  "err": "EOF while parsing a value at line 1 column 8"
+ },
+ {
+  "mode": "slice",
+  "target": "Tagged",
+  "input": "{\"kind\":{\"open\":nul}}",
+  "err": "expected ident at line 1 column 20"
+ },
+ {
+  "mode": "slice",
+  "target": "Tagged",
+  "input": "{\"kind\":\"op\\u0065n\"}",
+  "ok": "{\"kind\":\"open\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Tagged",
+  "input": "{\"kind\":{\"weird\":null}}",
+  "ok": "{\"kind\":\"unknown\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Tagged",
+  "input": "{\"kind\":\"open\",\"pick\":\"a\"}",
+  "ok": "{\"kind\":\"open\",\"pick\":\"a\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Tagged",
+  "input": "{\"kind\":\"open\",\"pick\":\"c\"}",
+  "err": "unknown variant `c`, expected `a` or `b` at line 1 column 25"
+ },
+ {
+  "mode": "slice",
+  "target": "Tagged",
+  "input": "{\"kind\":\"open\",\"pick\":{\"c\":null}}",
+  "err": "unknown variant `c`, expected `a` or `b` at line 1 column 26"
+ },
+ {
+  "mode": "slice",
+  "target": "Tagged",
+  "input": "{\"kind\":\"open\",\"pick\":{\"b\":null}}",
+  "ok": "{\"kind\":\"open\",\"pick\":\"b\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Tagged",
+  "input": "{\"kind\":\"open\",\"pick\":null}",
+  "ok": "{\"kind\":\"open\"}"
+ },
+ {
+  "mode": "slice",
+  "target": "Tagged",
+  "input": "{\"kind\":\"open\",\"pick\":7}",
+  "err": "expected value at line 1 column 23"
+ },
+ {
+  "mode": "slice",
+  "target": "Tagged",
+  "input": "{\"kind\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":{\"open\":null}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}",
+  "err": "invalid type: map, expected unit at line 1 column 16"
+ },
+ {
+  "mode": "value",
+  "target": "Tagged",
+  "input": "{\"kind\":\"open\"}",
+  "ok": "{\"kind\":\"open\"}"
+ },
+ {
+  "mode": "value",
+  "target": "Tagged",
+  "input": "{\"kind\":\"weird\"}",
+  "ok": "{\"kind\":\"unknown\"}"
+ },
+ {
+  "mode": "value",
+  "target": "Tagged",
+  "input": "{\"kind\":5}",
+  "err": "invalid type: integer `5`, expected string or map"
+ },
+ {
+  "mode": "value",
+  "target": "Tagged",
+  "input": "{\"kind\":null}",
+  "err": "invalid type: null, expected string or map"
+ },
+ {
+  "mode": "value",
+  "target": "Tagged",
+  "input": "{\"kind\":[1]}",
+  "err": "invalid type: sequence, expected string or map"
+ },
+ {
+  "mode": "value",
+  "target": "Tagged",
+  "input": "{\"kind\":{\"open\":null}}",
+  "ok": "{\"kind\":\"open\"}"
+ },
+ {
+  "mode": "value",
+  "target": "Tagged",
+  "input": "{\"kind\":{\"open\":1}}",
+  "err": "invalid type: integer `1`, expected unit"
+ },
+ {
+  "mode": "value",
+  "target": "Tagged",
+  "input": "{\"kind\":{\"open\":{}}}",
+  "err": "invalid type: map, expected unit"
+ },
+ {
+  "mode": "value",
+  "target": "Tagged",
+  "input": "{\"kind\":{}}",
+  "err": "invalid value: map, expected map with a single key"
+ },
+ {
+  "mode": "value",
+  "target": "Tagged",
+  "input": "{\"kind\":{\"a\":null,\"b\":null}}",
+  "err": "invalid value: map, expected map with a single key"
+ },
+ {
+  "mode": "value",
+  "target": "Tagged",
+  "input": "{\"kind\":\"open\",\"pick\":\"c\"}",
+  "err": "unknown variant `c`, expected `a` or `b`"
+ },
+ {
+  "mode": "value",
+  "target": "Tagged",
+  "input": "{\"kind\":\"open\",\"pick\":{\"c\":1}}",
+  "err": "unknown variant `c`, expected `a` or `b`"
+ },
+ {
+  "mode": "value",
+  "target": "Tagged",
+  "input": "{\"kind\":\"open\",\"pick\":{\"b\":null}}",
+  "ok": "{\"kind\":\"open\",\"pick\":\"b\"}"
+ },
+ {
+  "mode": "query",
+  "target": "Tagged",
+  "input": "kind=open",
+  "ok": "{\"kind\":\"open\"}"
+ },
+ {
+  "mode": "query",
+  "target": "Tagged",
+  "input": "kind=weird",
+  "ok": "{\"kind\":\"unknown\"}"
+ },
+ {
+  "mode": "query",
+  "target": "Tagged",
+  "input": "kind=open&pick=c",
+  "err": "pick: unknown variant `c`, expected `a` or `b`"
+ },
+ {
+  "mode": "query",
+  "target": "Tagged",
+  "input": "kind=open&pick=b",
+  "ok": "{\"kind\":\"open\",\"pick\":\"b\"}"
+ },
+ {
+  "mode": "query",
+  "target": "Tagged",
+  "input": "pick=a",
+  "err": "missing field `kind`"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "",
+  "ok": "{}"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "size=10",
+  "ok": "{\"size\":10}"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "size=10&page=2",
+  "ok": "{\"size\":10,\"page\":2}"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "size=-1",
+  "err": "size: invalid digit found in string"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "size=",
+  "err": "size: cannot parse integer from empty string"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "size=abc",
+  "err": "size: invalid digit found in string"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "size=+5",
+  "err": "size: invalid digit found in string"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "size=1&size=2",
+  "err": "duplicate field `size`"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "page=4294967296",
+  "err": "page: number too large to fit in target type"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "page=99999999999999999999x",
+  "err": "page: number too large to fit in target type"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "page=9x9999999999999999999",
+  "err": "page: invalid digit found in string"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "n=-129",
+  "err": "n: number too small to fit in target type"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "n=-128",
+  "ok": "{\"n\":-128}"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "n=+",
+  "err": "n: invalid digit found in string"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "n=-",
+  "err": "n: invalid digit found in string"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "n=+-1",
+  "err": "n: invalid digit found in string"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "n=--1",
+  "err": "n: invalid digit found in string"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "n=1-",
+  "err": "n: invalid digit found in string"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "q=a+b%20c%2B",
+  "ok": "{\"q\":\"a b c+\"}"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "q=%E2%82",
+  "ok": "{\"q\":\"�\"}"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "q=%E2%82%AC",
+  "ok": "{\"q\":\"€\"}"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "q=%ZZ",
+  "ok": "{\"q\":\"%ZZ\"}"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "q=%",
+  "ok": "{\"q\":\"%\"}"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "q=%4",
+  "ok": "{\"q\":\"%4\"}"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "q",
+  "ok": "{\"q\":\"\"}"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "on=true",
+  "ok": "{\"on\":true}"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "on=1",
+  "err": "on: provided string was not `true` or `false`"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "on=",
+  "err": "on: provided string was not `true` or `false`"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "on=TRUE",
+  "err": "on: provided string was not `true` or `false`"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "f=1.5",
+  "ok": "{\"f\":1.5}"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "f=abc",
+  "err": "f: invalid float literal"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "f=",
+  "err": "f: cannot parse float from empty string"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "f=inf",
+  "ok": "{\"f\":null}"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "f=-inf",
+  "ok": "{\"f\":null}"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "f=NaN",
+  "ok": "{\"f\":null}"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "f=1e5",
+  "ok": "{\"f\":100000.0}"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "f=.5",
+  "ok": "{\"f\":0.5}"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "f=1.",
+  "ok": "{\"f\":1.0}"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "f=+1",
+  "err": "f: invalid float literal"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "f=1e",
+  "err": "f: invalid float literal"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "f=0x10",
+  "err": "f: invalid float literal"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "f=1_0",
+  "err": "f: invalid float literal"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "&&size=1&&",
+  "ok": "{\"size\":1}"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "unknown=x&size=1",
+  "ok": "{\"size\":1}"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "size=1=2",
+  "err": "size: invalid digit found in string"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "si%7Ae=3",
+  "ok": "{\"size\":3}"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "size=%31",
+  "ok": "{\"size\":1}"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "q=%F0%9F%98",
+  "ok": "{\"q\":\"�\"}"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "q=%F0%9F%98%80",
+  "ok": "{\"q\":\"😀\"}"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "q=%C0%AF",
+  "ok": "{\"q\":\"��\"}"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "q=%ED%A0%80",
+  "ok": "{\"q\":\"���\"}"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "q=%F4%90%80%80",
+  "ok": "{\"q\":\"����\"}"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "q=%E0%80%AF",
+  "ok": "{\"q\":\"���\"}"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "q=a%FFb%FEc",
+  "ok": "{\"q\":\"a�b�c\"}"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "q=%F0%90%80",
+  "ok": "{\"q\":\"�\"}"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "q=%E1%80%41",
+  "ok": "{\"q\":\"�A\"}"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "at=2026-01-02T03:04:05Z",
+  "ok": "{\"at\":\"2026-01-02T03:04:05Z\"}"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "at=nope",
+  "err": "at: input contains invalid characters"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "at=",
+  "err": "at: premature end of input"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "size=1&q=x&size=2",
+  "err": "duplicate field `size`"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "size= 1",
+  "err": "size: invalid digit found in string"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "size=1 ",
+  "err": "size: invalid digit found in string"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "size=%2B1",
+  "ok": "{\"size\":1}"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "size=18446744073709551615",
+  "ok": "{\"size\":18446744073709551615}"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "size=18446744073709551616",
+  "err": "size: number too large to fit in target type"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "n=-0",
+  "ok": "{\"n\":0}"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "on=false&on=true",
+  "err": "duplicate field `on`"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "=x",
+  "ok": "{}"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "=",
+  "ok": "{}"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "q==",
+  "ok": "{\"q\":\"=\"}"
+ },
+ {
+  "mode": "query",
+  "target": "Page",
+  "input": "size=0x10",
+  "err": "size: invalid digit found in string"
+ },
+ {
+  "mode": "query",
+  "target": "Route",
+  "input": "",
+  "err": "missing field `to`"
+ },
+ {
+  "mode": "query",
+  "target": "Route",
+  "input": "intent=x",
+  "err": "missing field `to`"
+ },
+ {
+  "mode": "query",
+  "target": "Route",
+  "input": "to=a&to=b",
+  "err": "duplicate field `to`"
+ },
+ {
+  "mode": "query",
+  "target": "Route",
+  "input": "to=",
+  "ok": "{\"to\":\"\"}"
+ },
+ {
+  "mode": "query",
+  "target": "Route",
+  "input": "to=a&intent=",
+  "ok": "{\"to\":\"a\",\"intent\":\"\"}"
+ },
+ {
+  "mode": "query",
+  "target": "Route",
+  "input": "intent=x&to=a",
+  "ok": "{\"to\":\"a\",\"intent\":\"x\"}"
+ },
+ {
+  "mode": "query",
+  "target": "Route",
+  "input": "to",
+  "ok": "{\"to\":\"\"}"
+ },
+ {
+  "mode": "query",
+  "target": "Route",
+  "input": "to=a&size=1&to=b",
+  "err": "duplicate field `to`"
+ },
+ {
+  "mode": "query",
+  "target": "Plain",
+  "input": "name=x&count=5",
+  "ok": "{\"name\":\"x\",\"count\":5,\"flag\":false,\"tags\":[]}"
+ },
+ {
+  "mode": "query",
+  "target": "Plain",
+  "input": "count=5",
+  "err": "missing field `name`"
+ },
+ {
+  "mode": "query",
+  "target": "Plain",
+  "input": "name=x&count=x",
+  "err": "count: invalid digit found in string"
+ },
+ {
+  "mode": "query",
+  "target": "Plain",
+  "input": "name=x&flag=yes",
+  "err": "flag: provided string was not `true` or `false`"
+ },
+ {
+  "mode": "query",
+  "target": "Plain",
+  "input": "name=x&tags=a",
+  "err": "tags: invalid type: string \"a\", expected a sequence"
+ },
+ {
+  "mode": "query",
+  "target": "Plain",
+  "input": "name=x&count=",
+  "err": "count: cannot parse integer from empty string"
+ },
+ {
+  "mode": "query",
+  "target": "Plain",
+  "input": "count=x&name=y",
+  "err": "count: invalid digit found in string"
+ },
+ {
+  "mode": "query",
+  "target": "Plain",
+  "input": "count=x",
+  "err": "count: invalid digit found in string"
+ }
+]
