@@ -3,7 +3,6 @@ package claims
 
 import (
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"testing"
@@ -132,45 +131,15 @@ func openAsks(t *testing.T, a *testkit.API) int64 {
 // seconds is how long a claim lasts, in whole seconds.
 func seconds(c api.Claim) int64 { return int64(c.ExpiresAt.Sub(c.ClaimedAt) / time.Second) }
 
-// concurrent is the client the requests of allAtOnce go out on: they cannot go through
-// testkit.API, whose calls belong to the test's own goroutine. A zero Transport goes through no
-// proxy, like testkit's own client.
-var concurrent = &http.Client{Timeout: time.Minute, Transport: &http.Transport{}}
-
-// allAtOnce posts the same body from each agent at once, and gives the answers in the order they
-// came. A nil body sends none at all, as PostEmpty does.
+// allAtOnce posts the same body from each agent at the same moment, and gives the answers in the
+// order of the agents. A nil body sends none at all, as PostEmpty does.
 func allAtOnce(t *testing.T, agents []*testkit.API, path string, body []byte) []testkit.Resp {
 	t.Helper()
 	requests := make([]*http.Request, len(agents))
 	for i, a := range agents {
 		requests[i] = a.Request(t, http.MethodPost, path, body)
 	}
-	type answer struct {
-		resp testkit.Resp
-		err  error
-	}
-	answers := make(chan answer, len(requests))
-	for _, req := range requests {
-		go func() {
-			res, err := concurrent.Do(req)
-			if err != nil {
-				answers <- answer{err: err}
-				return
-			}
-			defer res.Body.Close()
-			data, err := io.ReadAll(res.Body)
-			answers <- answer{resp: testkit.Resp{Status: res.StatusCode, Header: res.Header, Body: data}, err: err}
-		}()
-	}
-	got := make([]testkit.Resp, 0, len(requests))
-	for range requests {
-		a := <-answers
-		if a.err != nil {
-			t.Fatalf("a request at once: %v", a.err)
-		}
-		got = append(got, a.resp)
-	}
-	return got
+	return testkit.AtOnce(t, requests...)
 }
 
 // claims.rs of_twenty_agents_that_claim_at_once_exactly_one_wins
