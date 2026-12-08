@@ -402,3 +402,13 @@ func maximalSubpart(b []byte) int {
 	}
 	return n
 }
+
+// IOText is ioText for the other command-line packages, so they keep one copy of Rust's
+// io::Error text.
+func IOText(err error) string { return ioText(err) }
+
+// DebugString is debugString (Rust's {:?} of a string) for the other command-line packages.
+func DebugString(s string) string { return debugString(s) }
+
+// LossyUTF8 is lossyUTF8 (String::from_utf8_lossy) for the other command-line packages.
+func LossyUTF8(b []byte) string { return lossyUTF8(b) }
