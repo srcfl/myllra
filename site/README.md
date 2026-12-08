@@ -2,7 +2,10 @@
 
 The landing page for Myllra, served by a Cloudflare Worker with static assets.
 
-- `index.html`, `src/style.css`, `src/copy.js`: the page.
+- `index.html`, `src/style.css`, `src/copy.js`, `src/spinner.js`: the page, in the look of
+  Sourceful Energy's design system (design.sourceful.energy). Geist and JetBrains Mono come from
+  npm and ship with the page, both under the OFL; the page loads nothing from other hosts.
+- `public/sourceful-energy.svg`: Sourceful Energy's logo, white, for the ink grounds.
 - `src/worker.ts`: sends reserved names to the apex, serves `/install.sh`, adds security headers.
 - `src/route.ts`: the redirect rule, tested by `src/route.test.ts`.
 - `cloudflare.config.ts`: the Worker and its custom domains.

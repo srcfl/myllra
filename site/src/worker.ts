@@ -12,7 +12,7 @@ const SECURITY_HEADERS: Record<string, string> = {
 
 // Vite's dev server injects inline styles, so the policy applies to built pages only.
 const CSP =
-	"default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; " +
+	"default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; font-src 'self'; " +
 	"base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 function redirect(location: string): Response {
