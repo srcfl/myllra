@@ -1,8 +1,10 @@
 //! `myllra admin`: people, agents, keys and redaction, with the admin token.
 
+use std::io::IsTerminal;
+
 use crate::api::{
     AdminSessionsQuery, AuditQuery, CreateAgentRequest, CreateKeyRequest, CreatePersonRequest,
-    MergePersonRequest, SetDefaultAgentRequest,
+    GoogleLinkRequest, MergePersonRequest, SetDefaultAgentRequest,
 };
 use crate::cli::client::Client;
 use crate::cli::config::{self, Env};
@@ -49,6 +51,30 @@ pub(crate) async fn run(global: &Global, env: Env<'_>, command: AdminCommand) ->
         AdminCommand::Person(PersonCommand::List) => {
             let reply = client.admin_persons().await;
             show_reply(global, reply, |who| render::persons(&who.persons))
+        }
+        AdminCommand::Person(PersonCommand::GoogleLink { person, replace }) => {
+            let stdin = std::io::stdin();
+            if stdin.is_terminal() {
+                note("Enter the person's one-time Google link code.");
+            }
+            let mut code = String::new();
+            stdin
+                .read_line(&mut code)
+                .map_err(|err| Fail(format!("could not read the Google link code: {err}")))?;
+            let code = code.trim().to_owned();
+            if code.is_empty() {
+                return Err(Fail("the Google link code is empty".into()));
+            }
+            client
+                .admin_google_link_person(&person, &GoogleLinkRequest { code, replace })
+                .await?;
+            show_done(
+                global,
+                format!(
+                    "linked Google sign-in for {}\n",
+                    render::clean_line(&person)
+                ),
+            )
         }
         AdminCommand::Person(PersonCommand::DefaultAgent { person, agent }) => {
             let reply = client
@@ -133,6 +159,7 @@ pub(crate) async fn run(global: &Global, env: Env<'_>, command: AdminCommand) ->
             agent,
             label,
             expires_in,
+            gate_approval,
         }) => {
             let expires_at = expires_in.map(|secs| {
                 chrono::Utc::now()
@@ -142,7 +169,13 @@ pub(crate) async fn run(global: &Global, env: Env<'_>, command: AdminCommand) ->
                 label: non_empty(label),
                 expires_at,
             };
-            let reply = client.admin_create_key(&agent, &request).await;
+            let reply = if gate_approval {
+                client
+                    .admin_create_gate_approval_key(&agent, &request)
+                    .await
+            } else {
+                client.admin_create_key(&agent, &request).await
+            };
             if global.json {
                 return show_reply(global, reply, |_| String::new());
             }

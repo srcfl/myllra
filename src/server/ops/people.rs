@@ -424,6 +424,7 @@ pub async fn me(state: &AppState, caller: &Caller) -> ApiResult<Me> {
     Ok(Me {
         agent,
         owner,
+        gate_approval: caller.gate_approval,
         session: caller.session.clone(),
         own_channel: caller.own_channel.clone(),
         follows,

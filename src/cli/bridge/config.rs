@@ -77,6 +77,7 @@ pub enum Lifecycle {
 
 /// One message-to-adapter route.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RouteConfig {
     pub name: String,
     #[serde(default)]
@@ -87,6 +88,9 @@ pub struct RouteConfig {
     pub match_skill: Option<String>,
     #[serde(default)]
     pub match_channel: Option<String>,
+    /// Match the owner of the authenticated sending agent. Hooks do not pass this filter.
+    #[serde(default)]
+    pub match_sender_owner: Option<String>,
     #[serde(default)]
     pub only_asks: bool,
     /// Security boundary: external partner messages are blocked unless explicitly opted in.
@@ -237,6 +241,15 @@ impl RouteConfig {
         if let Some(ttl) = route.idle_ttl.as_deref() {
             parse_duration_secs(ttl).map_err(|err| format!("route {name:?} idle_ttl: {err}"))?;
         }
+        if route
+            .match_sender_owner
+            .as_deref()
+            .is_some_and(|owner| owner.is_empty() || owner.chars().any(char::is_whitespace))
+        {
+            return Err(format!(
+                "route {name:?} match_sender_owner needs a person handle"
+            ));
+        }
         let mc = route.max_concurrent();
         if !(1..=MAX_CONCURRENT_LIMIT).contains(&mc) {
             return Err(format!(
@@ -304,14 +317,30 @@ impl RouteConfig {
         self.worktree.as_deref().map(|raw| expand_tilde(raw, home))
     }
 
+    /// The configured Antigravity HTTP endpoint or the environment fallback. A worktree needs
+    /// the local `agy` CLI, and an explicit `agy_bin` takes precedence over the fallback.
+    pub fn antigravity_http_endpoint<'a>(
+        &'a self,
+        env_endpoint: Option<&'a str>,
+    ) -> Option<&'a str> {
+        if self.adapter != AdapterKind::Antigravity || self.worktree.is_some() {
+            return None;
+        }
+        self.antigravity_endpoint
+            .as_deref()
+            .or(env_endpoint.filter(|_| self.agy_bin.is_none()))
+    }
+
     /// True when each dispatch starts one process that is the whole worker: the process ends,
     /// the work ends. `ephemeral` with `exec`, `claude`, or `antigravity` through the `agy` CLI.
     /// `herdr` and Antigravity over HTTP hand the message to something that keeps running.
-    pub fn runs_one_process_per_message(&self) -> bool {
+    pub fn runs_one_process_per_message(&self, env_antigravity_ls: Option<&str>) -> bool {
         self.lifecycle == Lifecycle::Ephemeral
             && match self.adapter {
                 AdapterKind::Exec | AdapterKind::Claude => true,
-                AdapterKind::Antigravity => self.antigravity_endpoint.is_none(),
+                AdapterKind::Antigravity => {
+                    self.antigravity_http_endpoint(env_antigravity_ls).is_none()
+                }
                 AdapterKind::Herdr => false,
             }
     }
@@ -455,20 +484,24 @@ pub fn starter_toml() -> &'static str {
     r#"# Myllra local bridge daemon configuration (`myllra bridge run`)
 # Keeps a persistent SSE connection outside any coding harness and dispatches
 # incoming messages to local threads on demand. See docs/LOCAL_BRIDGE_RFC.md.
+# Set a logged-in agent handle, its owner's person handle and a work directory before running this.
 
 default_idle_ttl = "30m"
 
 [[listeners]]
-agent = "fredrik-claude"
-session = "macmini-bridge"
+agent = "your-agent"
+session = "local-bridge"
 skills = [
-  { name = "macmini-claude", about = "Headless Claude Code runner on Mac Mini" },
+  { name = "local-claude", about = "Local Claude Code runner" },
 ]
 
 # Warm Claude Code thread: hibernates with 0 CPU/RAM when idle and wakes with --resume
 [[routes]]
 name = "claude-warm"
-match_skill = "macmini-claude"
+match_skill = "local-claude"
+match_channel = "own"
+match_sender_owner = "your-handle"
+only_asks = true
 adapter = "claude"
 lifecycle = "warm"
 idle_ttl = "45m"
@@ -476,7 +509,7 @@ workdir = "~/repositories/myllra"
 auto_claim = true
 max_concurrent = 1
 max_dispatches_per_minute = 12
-allowed_tools = ["Bash", "Read", "Edit"]
+# Only approve tools that this route needs.
 
 # Example: warm Antigravity thread via `agy` CLI (`--resume`) or local ConversationService HTTP
 # [[routes]]
@@ -513,6 +546,8 @@ allowed_tools = ["Bash", "Read", "Edit"]
 # [[routes]]
 # name = "claude-per-ask"
 # match_skill = "macmini-fixer"
+# match_channel = "own"
+# match_sender_owner = "your-handle"
 # only_asks = true
 # adapter = "claude"
 # lifecycle = "ephemeral"
@@ -520,7 +555,6 @@ allowed_tools = ["Bash", "Read", "Edit"]
 # auto_claim = true
 # max_concurrent = 2
 # timeout_seconds = 1800
-# allowed_tools = ["Bash", "Read", "Edit"]
 "#
 }
 
@@ -537,7 +571,23 @@ mod tests {
         assert_eq!(cfg.listeners.len(), 1);
         assert_eq!(cfg.routes.len(), 1);
         assert_eq!(cfg.routes[0].adapter, AdapterKind::Claude);
-        assert_eq!(cfg.routes[0].lifecycle, Lifecycle::Warm);
+        let route = &cfg.routes[0];
+        assert_eq!(route.lifecycle, Lifecycle::Warm);
+        assert!(route.only_asks);
+        assert_eq!(route.match_channel.as_deref(), Some("own"));
+        assert_eq!(route.match_sender_owner.as_deref(), Some("your-handle"));
+        assert!(route.allowed_tools.is_empty());
+    }
+
+    #[test]
+    fn rejects_unknown_route_settings_and_empty_sender_owners() {
+        let typo = starter_toml().replace("match_sender_owner", "match_sender_ownr");
+        let err = toml::from_str::<BridgeConfig>(&typo).unwrap_err();
+        assert!(err.message().contains("unknown field"));
+
+        let blank = starter_toml().replace("your-handle", " ");
+        let cfg = toml::from_str::<BridgeConfig>(&blank).unwrap();
+        assert!(cfg.validate().unwrap_err().contains("match_sender_owner"));
     }
 
     #[test]
@@ -648,17 +698,39 @@ mod tests {
 
         let mut route = base.routes[0].clone();
         assert!(
-            !route.runs_one_process_per_message(),
+            !route.runs_one_process_per_message(None),
             "warm is not one process"
         );
         route.lifecycle = Lifecycle::Ephemeral;
-        assert!(route.runs_one_process_per_message());
+        assert!(route.runs_one_process_per_message(None));
         route.adapter = AdapterKind::Herdr;
-        assert!(!route.runs_one_process_per_message());
+        assert!(!route.runs_one_process_per_message(None));
         route.worktree = Some("~/src/repo".to_owned());
         assert_eq!(
             route.resolved_worktree_repo(Some("/Users/fredde")),
             Some(PathBuf::from("/Users/fredde/src/repo"))
         );
+    }
+
+    #[test]
+    fn antigravity_claim_lifetime_uses_the_effective_transport() {
+        let cfg: BridgeConfig = toml::from_str(starter_toml()).unwrap();
+        let mut route = cfg.routes.into_iter().next().unwrap();
+        route.adapter = AdapterKind::Antigravity;
+        route.lifecycle = Lifecycle::Ephemeral;
+        let endpoint = Some("127.0.0.1:4242");
+
+        assert_eq!(route.antigravity_http_endpoint(endpoint), endpoint);
+        assert!(!route.runs_one_process_per_message(endpoint));
+
+        route.agy_bin = Some("agy".to_owned());
+        assert_eq!(route.antigravity_http_endpoint(endpoint), None);
+        assert!(route.runs_one_process_per_message(endpoint));
+
+        route.agy_bin = None;
+        route.workdir = None;
+        route.worktree = Some("/repo".to_owned());
+        assert_eq!(route.antigravity_http_endpoint(endpoint), None);
+        assert!(route.runs_one_process_per_message(endpoint));
     }
 }

@@ -148,6 +148,34 @@ fn by_keeper(msg: &Message) -> bool {
 }
 
 #[tokio::test]
+async fn keeper_requires_an_ordinary_agent_key() {
+    let srv = TestServer::start().await;
+    let home = TempDir::new();
+    keeper_setup(&srv, &home).await;
+    let key = srv
+        .admin()
+        .post(
+            &format!("admin/agents/{KEEPER}/gate-approval-keys"),
+            json!({ "label": "person who approves" }),
+        )
+        .await
+        .expect(201)
+        .json::<myllra::api::KeyResponse>()
+        .secret
+        .unwrap();
+    let config = write_config(&srv, &home, "");
+    let run = Myllra::bare(&home)
+        .args(&[
+            "--key", &key, "keeper", "run", "--once", "--config", &config,
+        ])
+        .run_within(LIMIT)
+        .await;
+    assert_eq!(run.code, Some(1), "{run:#?}");
+    assert!(run.stderr.contains("keeper needs an ordinary agent key"));
+    assert!(!home.path().join("keeper-state.json").exists());
+}
+
+#[tokio::test]
 async fn keeper_init_writes_a_private_starter_and_status_reads_it() {
     let home = TempDir::new();
     let path = home.path().join("conf").join("keeper.toml");
@@ -230,9 +258,8 @@ async fn a_red_ci_run_becomes_an_ask_the_keeper_leases_claims_and_a_worker_close
     assert_eq!(asks.len(), 1, "{ops:#?}");
     let ask = asks[0];
     assert!(
-        ask.text.starts_with(
-            "CI on main failed: run 101 at abc1234 (Change something), failed jobs: rust."
-        ),
+        ask.text
+            .starts_with("CI on main failed: run 101 at abc1234. GitHub lists 1 failed job(s)."),
         "{}",
         ask.text
     );
@@ -251,11 +278,20 @@ async fn a_red_ci_run_becomes_an_ask_the_keeper_leases_claims_and_a_worker_close
         "{brief}"
     );
     assert!(brief.contains("srcfl/myllra"), "{brief}");
-    assert!(brief.contains("rust"), "{brief}");
+    assert!(
+        brief.contains("gh run view 101 --repo srcfl/myllra"),
+        "{brief}"
+    );
+    assert!(!ask.text.contains("Change something"));
     let leases = fs::read_to_string(dir.join(format!("leases-{}.txt", ask.id))).unwrap();
     assert!(leases.contains("myllra:ci"), "{leases}");
     let session = fs::read_to_string(dir.join(format!("session-{}.txt", ask.id))).unwrap();
-    assert_eq!(session.trim(), format!("keeper/ci-{}", ask.id));
+    assert!(
+        session
+            .trim()
+            .starts_with(&format!("keeper/ci-{}-", ask.id))
+    );
+    assert_eq!(session.trim(), claim.session);
 
     // The lease went with the work.
     let live = srv
@@ -285,6 +321,74 @@ async fn a_red_ci_run_becomes_an_ask_the_keeper_leases_claims_and_a_worker_close
             .any(|m| by_keeper(m) && m.text.starts_with("CI on main is green again at abc1234")),
         "{green:#?}"
     );
+}
+
+#[tokio::test]
+async fn two_keeper_processes_with_one_agent_start_one_worker_for_the_same_run() {
+    let srv = TestServer::start().await;
+    let home = TempDir::new();
+    let second_home = TempDir::new();
+    keeper_setup(&srv, &home).await;
+    let gh = fake_gh(&home);
+    set_run(&home, 108, "failure", &["rust"]);
+    let first_worker = home.path().join("first-worker.sh");
+    let first_started = home.path().join("first-started");
+    let first_continue = home.path().join("first-continue");
+    write_executable(
+        &first_worker,
+        &format!(
+            "#!/bin/sh\n: > '{}'\nwhile [ ! -e '{}' ]; do /bin/sleep 0.05; done\n",
+            first_started.display(),
+            first_continue.display(),
+        ),
+    );
+    let second_worker = second_home.path().join("second-worker.sh");
+    let second_started = second_home.path().join("second-started");
+    write_executable(
+        &second_worker,
+        &format!("#!/bin/sh\n: > '{}'\n", second_started.display()),
+    );
+    let config_for = |home, program: &Path| {
+        write_config(
+            &srv,
+            home,
+            &format!(
+                "[ci]\nrepo = \"srcfl/myllra\"\ngh_bin = \"{gh}\"\n\n{}",
+                worker_section(home, program.to_str().unwrap()),
+            ),
+        )
+    };
+    let first_config = config_for(&home, &first_worker);
+    let second_config = config_for(&second_home, &second_worker);
+    let first = Myllra::bare(&home)
+        .args(&["keeper", "run", "--once", "--config", &first_config])
+        .start();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !first_started.exists() {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("first keeper started its worker");
+
+    // Both keepers load the same key. Their configurations, worker paths and state differ.
+    let second = keeper_once(&home, &second_config).await;
+    fs::write(&first_continue, "").unwrap();
+    let first_run = first.finish_within(LIMIT).await;
+    assert_eq!(first_run.code, Some(0), "{first_run:#?}");
+    assert!(
+        first_run.stderr.contains("the ask is open"),
+        "{first_run:#?}"
+    );
+    assert!(
+        second.stderr.contains("another run leases myllra:ci"),
+        "{second:?}"
+    );
+    assert!(!second_started.exists());
+
+    // The second keeper left the job pending, so it can take over once the lease is free.
+    keeper_once(&home, &second_config).await;
+    assert!(second_started.exists());
 }
 
 #[tokio::test]
@@ -361,6 +465,21 @@ async fn health_down_posts_an_alarm_and_the_way_back_closes_it() {
         &home,
         &format!("[health]\nurl = \"{}/healthz\"\ndown_after = 1\n", srv.url),
     );
+    let scopes_path = format!("admin/agents/{KEEPER}/scopes");
+    srv.admin()
+        .put_json(&scopes_path, json!({ "scopes": ["read"] }))
+        .await
+        .expect(204);
+    keeper_once(&home, &up).await;
+    let state: Value =
+        serde_json::from_slice(&fs::read(home.path().join("keeper-state.json")).unwrap()).unwrap();
+    assert_eq!(state["health"]["alarm_id"], alarm.id);
+    assert!(state["health"]["recovered_at"].is_string());
+
+    srv.admin()
+        .put_json(&scopes_path, json!({ "scopes": ["read", "write"] }))
+        .await
+        .expect(204);
     keeper_once(&home, &up).await;
     let ops = messages(&srv, &fredrik, "ops").await;
     let alarm = ops.iter().find(|m| m.id == alarm.id).unwrap();
@@ -665,10 +784,11 @@ async fn routing_misses_are_told_without_their_intents() {
     assert_eq!(told.len(), 1, "{ops:#?}");
     assert_eq!(
         told[0].text,
-        "Routing missed 1 time(s) since my last look: 1 unroutable (for nobody-here). \
+        "Routing missed 1 time(s) since my last look: 1 unroutable. \
          `myllra route --feedback` lists them."
     );
     assert!(!told[0].text.contains("secret-plan-x"));
+    assert!(!told[0].text.contains("nobody-here"));
 }
 
 #[tokio::test]

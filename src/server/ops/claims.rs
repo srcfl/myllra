@@ -362,14 +362,29 @@ pub async fn done(
 /// done. An answered claim keeps its answer while the ask waits for a person. Anything else is
 /// 409 `conflict`.
 pub async fn release(state: &AppState, caller: &Caller, id: i64) -> ApiResult<()> {
+    release_inner(state, caller, id, None).await
+}
+
+pub async fn release_in_session(state: &AppState, caller: &Caller, id: i64) -> ApiResult<()> {
+    release_inner(state, caller, id, Some(&caller.session)).await
+}
+
+async fn release_inner(
+    state: &AppState,
+    caller: &Caller,
+    id: i64,
+    session: Option<&str>,
+) -> ApiResult<()> {
     caller.require_scope("write")?;
     access::message(state, caller, id).await?;
     let gone = sqlx::query(
         "delete from claims
-          where message_id = $1 and agent_id = $2 and done_at is null and answered_at is null",
+          where message_id = $1 and agent_id = $2 and done_at is null and answered_at is null
+            and ($3::text is null or session = $3)",
     )
     .bind(id)
     .bind(caller.agent_id)
+    .bind(session)
     .execute(&state.db)
     .await?;
     if gone.rows_affected() == 0 {

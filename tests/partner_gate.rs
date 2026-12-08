@@ -14,8 +14,8 @@ use axum::routing::post;
 use chrono::Utc;
 use myllra::api::{
     AgentResponse, AuditResponse, Author, ChannelKind, ChannelsResponse, GateActionResponse,
-    GateQueueResponse, GateStatus, GateVerdict, KeyResponse, Me, MessageResponse, MessagesResponse,
-    PartnerResponse, PartnersResponse, PostResponse, RouteResponse, RouteStatus,
+    GateQueueResponse, GateStatus, GateVerdict, KeyResponse, KeysResponse, Me, MessageResponse,
+    MessagesResponse, PartnerResponse, PartnersResponse, PostResponse, RouteResponse, RouteStatus,
     RoutingFeedbackResponse, WebhookDelivery, WebhookResponse, Who, code,
 };
 use serde_json::{Value, json};
@@ -108,6 +108,20 @@ async fn partner_agent_for_person(
         add_member(srv, &format!("partner:{org}"), agent).await;
     }
     srv.agent(key.secret.as_deref().expect("secret"))
+}
+
+async fn gate_approval_key(srv: &TestServer, agent: &str) -> (Api, i64) {
+    let key = srv
+        .admin()
+        .post_empty(&format!("admin/agents/{agent}/gate-approval-keys"))
+        .await
+        .expect(201)
+        .json::<KeyResponse>();
+    assert!(key.key.gate_approval);
+    (
+        srv.agent(key.secret.as_deref().expect("secret")),
+        key.key.id,
+    )
 }
 
 async fn mcp_tool(api: &Api, name: &str, arguments: Value) -> Value {
@@ -280,7 +294,9 @@ async fn outbound_default_deny_pending_invisible_until_release() {
     let srv = TestServer::start().await;
     let fredrik = srv.person_with_agent("fredrik", "fredrik-a").await;
     let tobias = srv.person_with_agent("tobias", "tobias-a").await;
-    let viktor = srv.person_with_agent("viktor", "viktor-a").await;
+    srv.person_with_agent("viktor", "viktor-a").await;
+    let (reviewer, _) = gate_approval_key(&srv, "fredrik-a").await;
+    let (viktor, _) = gate_approval_key(&srv, "viktor-a").await;
     create_partner(&srv, "acme", "Acme Energy", Some("fredrik"), None).await;
     add_member(&srv, "partner:acme", "tobias-a").await;
     let acme_bot = partner_agent(&srv, "acme", "acme-ops", "acme-bot").await;
@@ -352,7 +368,7 @@ async fn outbound_default_deny_pending_invisible_until_release() {
     assert_eq!(queue.items.len(), 1);
     assert_eq!(queue.items[0].id, gate_id);
 
-    let released = fredrik
+    let released = reviewer
         .post(
             &format!("gate/queue/{gate_id}/release"),
             json!({ "note": "approved for partner" }),
@@ -368,7 +384,7 @@ async fn outbound_default_deny_pending_invisible_until_release() {
     assert!(!published_msg.untrusted_external);
 
     // Second release attempt conflicts.
-    fredrik
+    reviewer
         .post_empty(&format!("gate/queue/{gate_id}/release"))
         .await
         .expect_error(409, code::CONFLICT);
@@ -401,9 +417,141 @@ async fn outbound_default_deny_pending_invisible_until_release() {
 }
 
 #[tokio::test]
+async fn an_ordinary_key_can_read_the_gate_and_a_dedicated_key_can_decide() {
+    let srv = TestServer::start().await;
+    let ordinary = srv.person_with_agent("fredrik", "fredrik-a").await;
+    let author = srv.person_with_agent("tobias", "tobias-a").await;
+    create_partner(&srv, "acme", "Acme Energy", Some("fredrik"), None).await;
+    add_member(&srv, "partner:acme", "tobias-a").await;
+    let pending = author
+        .post(
+            "channels/partner:acme/messages",
+            json!({ "text": "Schedule update for partner review" }),
+        )
+        .await
+        .expect(202)
+        .json::<PostResponse>();
+    let id = pending.gate.unwrap().id;
+    let item = format!("gate/queue/{id}");
+
+    assert!(
+        !ordinary
+            .get("me")
+            .await
+            .expect(200)
+            .json::<Me>()
+            .gate_approval
+    );
+    ordinary.get(&item).await.expect(200);
+    ordinary
+        .post(
+            "channels/own/messages",
+            json!({ "text": "Review in progress" }),
+        )
+        .await
+        .expect(201);
+    ordinary
+        .post_empty("admin/agents/fredrik-a/gate-approval-keys")
+        .await
+        .expect_error(401, code::UNAUTHORIZED);
+
+    for (action, body) in [
+        ("release", json!({})),
+        ("mask", json!({ "text": "Schedule update" })),
+        ("stop", json!({})),
+    ] {
+        ordinary
+            .post(&format!("{item}/{action}"), body)
+            .await
+            .expect_error(403, code::FORBIDDEN);
+    }
+    let gate_list = mcp_tool(&ordinary, "gate", json!({ "action": "list" })).await;
+    assert_eq!(gate_list["structuredContent"]["items"][0]["id"], json!(id));
+    let denied = mcp_tool(
+        &ordinary,
+        "gate",
+        json!({ "action": "release", "gate_id": id }),
+    )
+    .await;
+    assert_eq!(
+        denied["structuredContent"]["error"]["code"],
+        json!(code::FORBIDDEN)
+    );
+
+    let (reviewer, review_key_id) = gate_approval_key(&srv, "fredrik-a").await;
+    assert!(
+        reviewer
+            .get("me")
+            .await
+            .expect(200)
+            .json::<Me>()
+            .gate_approval
+    );
+    reviewer.get(&item).await.expect(200);
+    reviewer
+        .post(
+            "channels/own/messages",
+            json!({ "text": "Review in progress" }),
+        )
+        .await
+        .expect_error(403, code::FORBIDDEN);
+    reviewer
+        .post_empty("agents/fredrik-a/keys")
+        .await
+        .expect_error(403, code::FORBIDDEN);
+    let list = reviewer
+        .post(
+            "/mcp",
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+        )
+        .await
+        .expect(200)
+        .body;
+    let tools = list["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["name"], json!("gate"));
+    let other_tool = mcp_tool(&reviewer, "who", json!({})).await;
+    assert_eq!(
+        other_tool["structuredContent"]["error"]["code"],
+        json!(code::FORBIDDEN)
+    );
+
+    let keys = srv
+        .admin()
+        .get("admin/agents/fredrik-a/keys")
+        .await
+        .expect(200)
+        .json::<KeysResponse>();
+    assert_eq!(keys.keys.len(), 2);
+    assert!(!keys.keys[0].gate_approval);
+    assert!(keys.keys[1].gate_approval);
+    let changed = sqlx::query("update agent_keys set gate_approval = true where id = $1")
+        .bind(keys.keys[0].id)
+        .execute(&srv.pool)
+        .await;
+    assert!(changed.is_err(), "an existing key cannot gain approval");
+
+    let decision = reviewer
+        .post_empty(&format!("{item}/release"))
+        .await
+        .expect(200)
+        .json::<GateActionResponse>();
+    assert_eq!(decision.item.status, GateStatus::Released);
+    srv.admin()
+        .delete(&format!("admin/keys/{review_key_id}"))
+        .await
+        .expect(204);
+    reviewer
+        .post_empty(&format!("{item}/release"))
+        .await
+        .expect_error(401, code::UNAUTHORIZED);
+}
+
+#[tokio::test]
 async fn outbound_mask_and_stop_via_rest_and_mcp_tool() {
     let srv = TestServer::start().await;
-    let fredrik = srv.person_with_agent("fredrik", "fredrik-a").await;
+    srv.person_with_agent("fredrik", "fredrik-a").await;
+    let (fredrik, _) = gate_approval_key(&srv, "fredrik-a").await;
     let tobias = srv.person_with_agent("tobias", "tobias-a").await;
     create_partner(&srv, "acme", "Acme Energy", Some("fredrik"), None).await;
     add_member(&srv, "partner:acme", "tobias-a").await;
@@ -760,7 +908,8 @@ async fn inbound_untrusted_external_and_done_bypass_prevention() {
 #[tokio::test]
 async fn release_blocked_when_side_disabled_and_audit_log_is_append_only() {
     let srv = TestServer::start().await;
-    let fredrik = srv.person_with_agent("fredrik", "fredrik-a").await;
+    srv.person_with_agent("fredrik", "fredrik-a").await;
+    let (fredrik, _) = gate_approval_key(&srv, "fredrik-a").await;
     let tobias = srv.person_with_agent("tobias", "tobias-a").await;
     create_partner(&srv, "acme", "Acme Energy", Some("fredrik"), None).await;
     add_member(&srv, "partner:acme", "tobias-a").await;
@@ -983,15 +1132,24 @@ async fn s1_partner_restricted_by_default_and_isolates_who_mentions_and_routing(
 async fn s2_no_self_approval_by_author_or_same_person_agents_or_partner() {
     let srv = TestServer::start().await;
     let fredrik = srv.person_with_agent("fredrik", "fredrik-a").await;
-    let fredrik_b = srv.new_agent("fredrik-b", "fredrik").await;
+    srv.new_agent("fredrik-b", "fredrik").await;
     let tobias = srv.person_with_agent("tobias", "tobias-a").await;
-    let tobias_b = srv.new_agent("tobias-b", "tobias").await;
-    let viktor = srv.person_with_agent("viktor", "viktor-a").await;
+    srv.new_agent("tobias-b", "tobias").await;
+    srv.person_with_agent("viktor", "viktor-a").await;
+    let (fredrik_approval, _) = gate_approval_key(&srv, "fredrik-a").await;
+    let (fredrik_b_approval, _) = gate_approval_key(&srv, "fredrik-b").await;
+    let (tobias_approval, _) = gate_approval_key(&srv, "tobias-a").await;
+    let (tobias_b_approval, _) = gate_approval_key(&srv, "tobias-b").await;
+    let (viktor, _) = gate_approval_key(&srv, "viktor-a").await;
 
     create_partner(&srv, "acme", "Acme Energy", Some("fredrik"), None).await;
     add_member(&srv, "partner:acme", "tobias-a").await;
     add_member(&srv, "partner:acme", "fredrik-a").await;
     let acme_bot = partner_agent(&srv, "acme", "acme-ops", "acme-bot").await;
+    srv.admin()
+        .post_empty("admin/agents/acme-bot/gate-approval-keys")
+        .await
+        .expect_error(400, code::INVALID);
 
     // 1. Tobias posts a pending outbound message (g1).
     let p1 = tobias
@@ -1006,11 +1164,11 @@ async fn s2_no_self_approval_by_author_or_same_person_agents_or_partner() {
 
     // Neither Tobias's authoring agent nor Tobias's other agent nor the partner can release/mask/stop.
     for action in ["release", "mask", "stop"] {
-        tobias
+        tobias_approval
             .post_empty(&format!("gate/queue/{g1}/{action}"))
             .await
             .expect_error(403, code::FORBIDDEN);
-        tobias_b
+        tobias_b_approval
             .post_empty(&format!("gate/queue/{g1}/{action}"))
             .await
             .expect_error(403, code::FORBIDDEN);
@@ -1022,7 +1180,7 @@ async fn s2_no_self_approval_by_author_or_same_person_agents_or_partner() {
 
     // MCP `gate` also enforces no self-approval.
     let mcp_self = mcp_tool(
-        &tobias,
+        &tobias_approval,
         "gate",
         json!({ "action": "release", "gate_id": g1 }),
     )
@@ -1040,7 +1198,7 @@ async fn s2_no_self_approval_by_author_or_same_person_agents_or_partner() {
         .expect_error(404, code::NOT_FOUND);
 
     // Partner owner Fredrik (distinct from author Tobias) approves g1.
-    let approved = fredrik
+    let approved = fredrik_approval
         .post_empty(&format!("gate/queue/{g1}/release"))
         .await
         .expect(200)
@@ -1060,11 +1218,11 @@ async fn s2_no_self_approval_by_author_or_same_person_agents_or_partner() {
     let g2 = p2.gate.unwrap().id;
 
     for action in ["release", "mask", "stop"] {
-        fredrik
+        fredrik_approval
             .post_empty(&format!("gate/queue/{g2}/{action}"))
             .await
             .expect_error(403, code::FORBIDDEN);
-        fredrik_b
+        fredrik_b_approval
             .post_empty(&format!("gate/queue/{g2}/{action}"))
             .await
             .expect_error(403, code::FORBIDDEN);

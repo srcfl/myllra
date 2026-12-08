@@ -621,6 +621,9 @@ fn is_zero_i64(n: &i64) -> bool {
 pub struct Me {
     pub agent: AgentInfo,
     pub owner: PersonInfo,
+    /// This request used a dedicated partner gate approval credential.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub gate_approval: bool,
     /// The session this request came from.
     pub session: String,
     /// The real name of the caller's own channel.
@@ -667,6 +670,9 @@ pub const MIN_LEASE_SECONDS: u32 = 60;
 pub const MAX_LEASE_SECONDS: u32 = 86_400;
 pub const DEFAULT_LEASE_SECONDS: u32 = 3_600;
 
+/// Run-specific proof used only on the guarded lease routes.
+pub const LEASE_TOKEN_HEADER: &str = "myllra-lease-token";
+
 /// An agent's word that it has taken a resource for a while. Advisory. SPEC.md, "Work leases".
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Lease {
@@ -691,6 +697,13 @@ pub struct TakeLeaseRequest {
     pub resource: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// 60 to 86400; 3600 when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttl_seconds: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct RenewLeaseRequest {
     /// 60 to 86400; 3600 when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl_seconds: Option<u32>,
@@ -942,6 +955,9 @@ pub struct CreateKeyRequest {
 pub struct KeyInfo {
     pub id: i64,
     pub agent: String,
+    /// The key can only read and decide eligible partner gate items.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub gate_approval: bool,
     /// The first characters of the key, enough to tell keys apart.
     pub prefix: String,
     pub label: String,
@@ -1255,6 +1271,14 @@ pub struct MergePersonResponse {
     pub person: PersonInfo,
     pub moved_agents: Vec<String>,
     pub email_transferred: bool,
+}
+
+/// `POST /api/v1/admin/persons/{handle}/google-link`
+#[derive(Clone, Serialize, Deserialize)]
+pub struct GoogleLinkRequest {
+    pub code: String,
+    #[serde(default)]
+    pub replace: bool,
 }
 
 // ---- webhooks -------------------------------------------------------------------------------

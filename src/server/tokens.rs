@@ -55,6 +55,11 @@ pub fn new_webhook_secret() -> Result<Secret, rand::rand_core::OsError> {
     new_secret(WEBHOOK_SECRET_PREFIX)
 }
 
+/// A guarded lease proof. Only the worker supervisor holds the value.
+pub fn new_lease_proof() -> Result<Secret, rand::rand_core::OsError> {
+    new_secret("")
+}
+
 fn new_secret(prefix: &str) -> Result<Secret, rand::rand_core::OsError> {
     let mut bytes = [0u8; 32];
     OsRng.try_fill_bytes(&mut bytes)?;

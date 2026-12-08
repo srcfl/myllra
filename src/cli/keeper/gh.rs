@@ -24,8 +24,6 @@ pub struct Run {
     pub event: String,
     #[serde(default)]
     pub url: String,
-    #[serde(rename = "displayTitle", default)]
-    pub title: String,
 }
 
 impl Run {
@@ -92,7 +90,7 @@ pub fn runs(ci: &CiConfig) -> Result<Vec<Run>, String> {
             "--limit",
             "10",
             "--json",
-            "databaseId,headSha,status,conclusion,event,url,displayTitle",
+            "databaseId,headSha,status,conclusion,event,url",
         ],
     )?;
     serde_json::from_str(&out).map_err(|err| format!("gh run list gave no runs: {err}"))
@@ -136,9 +134,9 @@ mod tests {
     fn runs_parse_from_what_gh_prints() {
         let out = r#"[
           {"databaseId": 3, "headSha": "abcdef1234", "status": "in_progress", "conclusion": "",
-           "event": "pull_request", "url": "u3", "displayTitle": "PR"},
+           "event": "pull_request", "url": "u3"},
           {"databaseId": 2, "headSha": "1234567890", "status": "completed", "conclusion": "failure",
-           "event": "push", "url": "u2", "displayTitle": "Break it"}
+           "event": "push", "url": "u2"}
         ]"#;
         let runs: Vec<Run> = serde_json::from_str(out).unwrap();
         let run = newest(&runs).unwrap();

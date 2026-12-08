@@ -2,20 +2,19 @@
 //! webhook's address, signed with its secret. SPEC.md, "Webhooks", gives the rules.
 //!
 //! One task per process looks for webhooks with something to do: at start, each time a message
-//! lands (the same wake-up `wait` uses), and every 5 seconds. Each webhook then gets a task of its
-//! own, so a slow address holds up no other. A lease on the webhook's row keeps a second server
-//! process off it while one posts.
+//! lands (the same wake-up `wait` uses), when a worker finishes, and every 5 seconds. The
+//! dispatcher keeps at most 16 jobs in flight. A lease on each webhook keeps other server
+//! processes off it while one posts.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use reqwest::Url;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
-use tokio::sync::{Notify, Semaphore};
-use tokio::task::{JoinHandle, JoinSet};
+use tokio::task::{Id, JoinHandle, JoinSet};
 
 use crate::api::{
     LEGACY_WEBHOOK_ID_HEADER, LEGACY_WEBHOOK_SIGNATURE_512_HEADER, LEGACY_WEBHOOK_SIGNATURE_HEADER,
@@ -240,52 +239,49 @@ pub fn spawn(state: AppState, local: bool) -> JoinHandle<()> {
                 return;
             }
         };
-        let busy: Arc<Mutex<HashSet<i64>>> = Arc::default();
-        let permits = Arc::new(Semaphore::new(MAX_CONCURRENT_DELIVERIES));
-        let again = Arc::new(Notify::new());
+        let mut busy = HashMap::<Id, i64>::new();
         let mut shutdown = state.shutdown.subscribe();
         let mut tasks = JoinSet::new();
         loop {
-            // Subscribe before looking: a message that lands during the look still wakes us.
+            // Subscribe before looking so a message that lands during the query wakes us.
             let mut wake = state.wake.subscribe();
-            let wake_seq = wake.borrow().seq;
-            while tasks.try_join_next().is_some() {}
-            match due(&state).await {
-                Ok(ids) => {
-                    for id in ids {
-                        let fresh = busy.lock().map(|mut b| b.insert(id)).unwrap_or(false);
-                        if fresh {
+            let free = MAX_CONCURRENT_DELIVERIES - busy.len();
+            if free > 0 {
+                let excluded: Vec<i64> = busy.values().copied().collect();
+                match due(&state, &excluded, free as i64).await {
+                    Ok(ids) => {
+                        for id in ids {
                             let job = Job {
                                 state: state.clone(),
                                 client: client.clone(),
                                 local,
                                 id,
                             };
-                            let (busy, again, permits) =
-                                (busy.clone(), again.clone(), permits.clone());
-                            tasks.spawn(async move {
-                                let _permit = permits.acquire_owned().await;
+                            let task = tasks.spawn(async move {
                                 if let Err(err) = job.run().await {
                                     tracing::warn!(webhook = id, error = %err.message, "a webhook round failed");
-                                }
-                                if let Ok(mut b) = busy.lock() {
-                                    b.remove(&id);
-                                }
-                                // Only re-notify if a new message arrived while this job ran;
-                                // otherwise an idle webhook would spin indefinitely.
-                                if job.state.wake.borrow().seq != wake_seq {
-                                    again.notify_one();
+                                    tokio::time::sleep(WEBHOOK_RECHECK_EVERY).await;
                                 }
                             });
+                            busy.insert(task.id(), id);
                         }
                     }
+                    Err(err) => tracing::warn!(error = %err.message, "could not list the webhooks"),
                 }
-                Err(err) => tracing::warn!(error = %err.message, "could not list the webhooks"),
             }
             tokio::select! {
-                _ = wake.changed() => {}
-                () = again.notified() => {}
-                () = tokio::time::sleep(WEBHOOK_RECHECK_EVERY) => {}
+                Some(result) = tasks.join_next_with_id() => {
+                    let id = match result {
+                        Ok((id, ())) => id,
+                        Err(err) => {
+                            tracing::warn!(error = %err, "a webhook task stopped");
+                            err.id()
+                        }
+                    };
+                    busy.remove(&id);
+                }
+                _ = wake.changed(), if busy.len() < MAX_CONCURRENT_DELIVERIES => {}
+                () = tokio::time::sleep(WEBHOOK_RECHECK_EVERY), if busy.len() < MAX_CONCURRENT_DELIVERIES => {}
                 () = stopped(&mut shutdown) => break,
             }
         }
@@ -295,7 +291,7 @@ pub fn spawn(state: AppState, local: bool) -> JoinHandle<()> {
 
 /// Webhooks of live agents whose pause is over, that no process holds, and that either have
 /// undelivered messages above their session cursor or need a periodic `last_seen_at` heartbeat.
-async fn due(state: &AppState) -> ApiResult<Vec<i64>> {
+async fn due(state: &AppState, busy: &[i64], limit: i64) -> ApiResult<Vec<i64>> {
     Ok(sqlx::query_scalar(
         "select w.id from webhooks w
            join agents a on a.id = w.agent_id
@@ -308,9 +304,13 @@ async fn due(state: &AppState) -> ApiResult<Vec<i64>> {
             and (c.acked_id is null
                  or c.acked_id < (select coalesce(max(id), 0) from messages)
                  or (w.failures = 0 and c.last_seen_at < now() - make_interval(secs => $1)))
-          order by w.id",
+            and w.id <> all($2)
+          order by c.acked_id nulls first, w.last_delivered_at nulls first, w.id
+          limit $3",
     )
     .bind(SEEN_EVERY_SECONDS)
+    .bind(busy)
+    .bind(limit)
     .fetch_all(&state.db)
     .await?)
 }
@@ -336,45 +336,35 @@ struct Job {
 }
 
 impl Job {
-    /// Posts batch after batch until nothing waits, a post fails, or another process holds it.
+    /// Posts one batch. The dispatcher can then give the slot to another webhook.
     async fn run(&self) -> ApiResult<()> {
-        loop {
-            let Some(hook) = self.lease().await? else {
-                return Ok(());
-            };
-            let reader = Reader {
-                agent_id: hook.agent_id,
-                owner_id: hook.owner_id,
-                session: &hook.session,
-                // Safe default (S4): webhooks skip `untrusted_external` messages unless explicitly opted in.
-                allow_untrusted_external: hook.allow_untrusted_external,
-            };
-            let cursor = delivery::cursor_of(&self.state.db, hook.agent_id, &hook.session).await?;
-            let found = delivery::look(&self.state.db, &reader, cursor, BATCH).await?;
-            let Some(last) = found.messages.last().map(|m| m.id) else {
-                self.quiet(&hook, found.top).await?;
-                return Ok(());
-            };
-            let body = WebhookDelivery {
-                webhook_id: self.id,
-                agent: hook.agent.clone(),
-                session: hook.session.clone(),
-                messages: found.messages,
-                more: found.more,
-            };
-            match self.post(&hook, &body).await {
-                Ok(()) => {
-                    let woke = body.messages.iter().find(|m| wakes(m)).map(|m| m.id);
-                    self.delivered(&hook, last, woke).await?;
-                }
-                Err(why) => {
-                    self.failed(&hook, &why).await?;
-                    return Ok(());
-                }
+        let Some(hook) = self.lease().await? else {
+            return Ok(());
+        };
+        let reader = Reader {
+            agent_id: hook.agent_id,
+            owner_id: hook.owner_id,
+            session: &hook.session,
+            allow_untrusted_external: hook.allow_untrusted_external,
+        };
+        let cursor = delivery::cursor_of(&self.state.db, hook.agent_id, &hook.session).await?;
+        let found = delivery::look(&self.state.db, &reader, cursor, BATCH).await?;
+        let Some(last) = found.messages.last().map(|m| m.id) else {
+            return self.quiet(&hook, found.top).await;
+        };
+        let body = WebhookDelivery {
+            webhook_id: self.id,
+            agent: hook.agent.clone(),
+            session: hook.session.clone(),
+            messages: found.messages,
+            more: found.more,
+        };
+        match self.post(&hook, &body).await {
+            Ok(()) => {
+                let woke = body.messages.iter().find(|m| wakes(m)).map(|m| m.id);
+                self.delivered(&hook, last, woke).await
             }
-            if !found.more {
-                return Ok(());
-            }
+            Err(why) => self.failed(&hook, &why).await,
         }
     }
 

@@ -71,7 +71,7 @@ pub async fn endpoint(
         }
     };
     if method == Method::GET {
-        return stream_notifications(state, caller, &headers, query.ack.unwrap_or(false)).await;
+        return stream_notifications(state, caller, headers, query.ack.unwrap_or(false)).await;
     }
     let body = match Bytes::from_request(request, &state).await {
         Ok(body) => body,
@@ -89,10 +89,10 @@ pub async fn endpoint(
 async fn stream_notifications(
     state: AppState,
     caller: Caller,
-    headers: &HeaderMap,
+    headers: HeaderMap,
     ack: bool,
 ) -> Response {
-    if !accepts_sse(headers) {
+    if !accepts_sse(&headers) {
         let mut err =
             ApiError::invalid("Send Accept: text/event-stream to open an MCP notification stream.");
         err.status = StatusCode::NOT_ACCEPTABLE;
@@ -115,7 +115,7 @@ async fn stream_notifications(
     let (tx, rx) = tokio::sync::mpsc::channel(64);
     tokio::spawn(async move {
         let _guard = guard;
-        ops::delivery::run_stream(state, caller, start, ack, tx).await;
+        ops::delivery::run_stream(state, caller, headers, start, ack, tx).await;
     });
     let events = futures_util::stream::unfold(
         (rx, VecDeque::<Event>::new()),
@@ -385,6 +385,7 @@ mod tests {
             own_channel_id: 1,
             own_channel: "own-fredrik".into(),
             key_id: 1,
+            gate_approval: false,
             session: "default".into(),
             scopes: crate::server::auth::default_scopes(),
             partner_org_id: None,

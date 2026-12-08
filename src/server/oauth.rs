@@ -11,7 +11,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::PgPool;
+use sqlx::{PgExecutor, PgPool};
 use tokio::sync::Mutex;
 
 use super::auth::{self, Caller, DEFAULT_SCOPES};
@@ -329,9 +329,11 @@ impl OAuthValidator {
         {
             return Err(ApiError::unauthorized("OAuth token issuer does not match."));
         }
-        if let Some(aud) = &info.aud
-            && !audience_matches(aud, &self.cfg)
-        {
+        let aud = info
+            .aud
+            .as_ref()
+            .ok_or_else(|| ApiError::unauthorized("OAuth token is missing its audience."))?;
+        if !audience_matches(aud, &self.cfg) {
             return Err(ApiError::unauthorized(
                 "OAuth token audience does not match.",
             ));
@@ -673,19 +675,15 @@ fn parse_oauth_scopes(raw: &str) -> Option<Vec<String>> {
     let mut mapped = Vec::new();
     let mut saw_myllra_scope = false;
     for item in raw.split_whitespace() {
-        let internal = match item {
-            "myllra:read" | "myller:read" => Some("read"),
-            "myllra:write" | "myller:write" => Some("write"),
-            "myllra:hooks" | "myller:hooks" => Some("hooks"),
-            "myllra:channels" | "myller:channels" => Some("channels"),
-            "myllra:agents" | "myller:agents" => Some("agents"),
-            _ => None,
+        let Some(scope) = item
+            .strip_prefix("myllra:")
+            .or_else(|| item.strip_prefix("myller:"))
+        else {
+            continue;
         };
-        if let Some(scope) = internal {
-            saw_myllra_scope = true;
-            if !mapped.iter().any(|s| s == scope) {
-                mapped.push(scope.to_owned());
-            }
+        saw_myllra_scope = true;
+        if auth::KNOWN_SCOPES.contains(&scope) && !mapped.iter().any(|s| s == scope) {
+            mapped.push(scope.to_owned());
         }
     }
     saw_myllra_scope.then_some(mapped)
@@ -739,21 +737,14 @@ async fn resolve_caller(
     let agent = match requested_agent {
         Some(handle) => {
             rules::no_nul(&handle, "agent")?;
-            sqlx::query_as::<_, AgentLookup>(
-                "select id, handle, name, kind, scopes from agents
-                  where handle = $1 and owner_id = $2 and removed_at is null
-                    and (expires_at is null or expires_at > now())",
-            )
-            .bind(&handle)
-            .bind(person.id)
-            .fetch_optional(db)
-            .await?
-            .ok_or_else(|| {
-                ApiError::forbidden(format!(
-                    "No live agent named \"{handle}\" belongs to {}.",
-                    person.handle
-                ))
-            })?
+            live_oauth_agent(db, &person, &handle)
+                .await?
+                .ok_or_else(|| {
+                    ApiError::forbidden(format!(
+                        "No live agent named \"{handle}\" belongs to {}.",
+                        person.handle
+                    ))
+                })?
         }
         None => resolve_or_create_oauth_agent(db, &person).await?,
     };
@@ -781,11 +772,31 @@ async fn resolve_caller(
         own_channel_id: person.own_channel_id,
         own_channel: person.own_channel,
         key_id: 0,
+        gate_approval: false,
         session: session.to_owned(),
         scopes,
         partner_org_id: person.partner_org_id,
         partner_org: person.partner_org,
     })
+}
+
+async fn live_oauth_agent<'e>(
+    db: impl PgExecutor<'e>,
+    person: &PersonLookup,
+    handle: &str,
+) -> ApiResult<Option<AgentLookup>> {
+    let agent = sqlx::query_as(
+        "select id, handle, name, kind, scopes from agents
+          where handle = $1 and owner_id = $2 and removed_at is null
+            and (expires_at is null or expires_at > now())
+            and ($3::boolean or expires_at is not null)",
+    )
+    .bind(handle)
+    .bind(person.id)
+    .bind(person.partner_org_id.is_none())
+    .fetch_optional(db)
+    .await?;
+    Ok(agent)
 }
 
 async fn resolve_or_create_oauth_agent(
@@ -794,33 +805,18 @@ async fn resolve_or_create_oauth_agent(
 ) -> ApiResult<AgentLookup> {
     let default_handle = format!("{}-oauth", person.handle);
     if default_handle.len() <= 32
-        && let Some(existing) = sqlx::query_as::<_, AgentLookup>(
-            "select id, handle, name, kind, scopes from agents
-              where handle = $1 and owner_id = $2 and removed_at is null
-                and (expires_at is null or expires_at > now())",
-        )
-        .bind(&default_handle)
-        .bind(person.id)
-        .fetch_optional(db)
-        .await?
+        && let Some(existing) = live_oauth_agent(db, person, &default_handle).await?
     {
         return Ok(existing);
     }
-    if default_handle.len() <= 32 {
+    // Partner agents get their scopes and expiry from the administrator.
+    if default_handle.len() <= 32 && person.partner_org_id.is_none() {
         let mut tx = db.begin().await?;
         sqlx::query("select pg_advisory_xact_lock($1)")
             .bind(HANDLES_LOCK)
             .execute(&mut *tx)
             .await?;
-        if let Some(existing) = sqlx::query_as::<_, AgentLookup>(
-            "select id, handle, name, kind, scopes from agents
-              where handle = $1 and owner_id = $2 and removed_at is null",
-        )
-        .bind(&default_handle)
-        .bind(person.id)
-        .fetch_optional(&mut *tx)
-        .await?
-        {
+        if let Some(existing) = live_oauth_agent(&mut *tx, person, &default_handle).await? {
             return Ok(existing);
         }
         let taken: bool = sqlx::query_scalar(
@@ -851,9 +847,12 @@ async fn resolve_or_create_oauth_agent(
     sqlx::query_as::<_, AgentLookup>(
         "select id, handle, name, kind, scopes from agents
           where owner_id = $1 and removed_at is null
+            and (expires_at is null or expires_at > now())
+            and ($2::boolean or expires_at is not null)
           order by id limit 1",
     )
     .bind(person.id)
+    .bind(person.partner_org_id.is_none())
     .fetch_optional(db)
     .await?
     .ok_or_else(|| {
@@ -900,6 +899,16 @@ mod tests {
             public_url: "https://myllra.example.com".into(),
             allowed_domains: Vec::new(),
         }
+    }
+
+    #[test]
+    fn explicit_myllra_scopes_stay_an_allowlist() {
+        assert_eq!(parse_oauth_scopes("openid email"), None);
+        assert_eq!(
+            parse_oauth_scopes("openid myller:read myllra:read myllra:example"),
+            Some(vec!["read".into()])
+        );
+        assert_eq!(parse_oauth_scopes("openid myllra:example"), Some(vec![]));
     }
 
     #[test]

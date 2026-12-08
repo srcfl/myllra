@@ -295,6 +295,7 @@ impl KeeperConfig {
             match_agent: None,
             match_skill: None,
             match_channel: None,
+            match_sender_owner: None,
             only_asks: true,
             allow_untrusted_external: false,
             allow_relayed: false,
@@ -470,7 +471,7 @@ mod tests {
         let route = cfg.worker_route().unwrap();
         assert_eq!(route.adapter, AdapterKind::Claude);
         assert_eq!(route.lifecycle, Lifecycle::Ephemeral);
-        assert!(route.runs_one_process_per_message());
+        assert!(route.runs_one_process_per_message(None));
         assert_eq!(route.timeout_seconds(), 3600);
         let vars = HashMap::from([("HOME", "/home/k")]);
         let env = |k: &str| vars.get(k).map(|v| (*v).to_owned());

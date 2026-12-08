@@ -105,6 +105,10 @@ pub fn router(state: AppState) -> Router {
         .route(&api("/messages/{id}/claim"), post(h::claim))
         .route(&api("/messages/{id}/done"), post(h::done))
         .route(&api("/messages/{id}/release"), post(h::release))
+        .route(
+            &api("/messages/{id}/release/session"),
+            post(h::release_claim_in_session),
+        )
         .route(&api("/wait"), get(h::wait))
         .route(&api("/ack"), post(h::ack))
         .route(&api("/stream"), get(h::stream))
@@ -112,6 +116,11 @@ pub fn router(state: AppState) -> Router {
         .route(&api("/hooks/{id}"), delete(h::revoke_hook))
         .route(&api("/leases"), get(h::list_leases).post(h::take_lease))
         .route(&api("/leases/{id}"), delete(h::release_lease))
+        .route(&api("/leases/guarded"), post(h::take_guarded_lease))
+        .route(
+            &api("/leases/guarded/{id}"),
+            patch(h::renew_guarded_lease).delete(h::release_guarded_lease),
+        )
         .route(
             &api("/webhooks"),
             get(h::list_webhooks).post(h::create_webhook),
@@ -148,6 +157,10 @@ pub fn router(state: AppState) -> Router {
             &api("/admin/persons/{handle}/merge"),
             post(h::admin_merge_person),
         )
+        .route(
+            &api("/admin/persons/{handle}/google-link"),
+            post(h::admin_google_link_person),
+        )
         .route(&api("/admin/agents"), post(h::admin_create_agent))
         .route(
             &api("/admin/agents/{handle}"),
@@ -156,6 +169,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             &api("/admin/agents/{handle}/keys"),
             get(h::admin_list_keys).post(h::admin_create_key),
+        )
+        .route(
+            &api("/admin/agents/{handle}/gate-approval-keys"),
+            post(h::admin_create_gate_approval_key),
         )
         .route(&api("/admin/keys/{id}"), delete(h::admin_revoke_key))
         .route(&api("/admin/leases/{id}"), delete(h::admin_release_lease))

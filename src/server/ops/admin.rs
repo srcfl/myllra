@@ -19,6 +19,7 @@ use super::super::actor::{self, write_audit};
 use super::super::auth::{self, Admin};
 use super::super::diagnostics;
 use super::super::error::{ApiError, ApiResult, is_unique_violation};
+use super::super::google_oauth;
 use super::super::limits::{AgentChange, Denial};
 use super::super::rules::{
     self, MAX_DESCRIPTION_CHARS, MAX_EMAIL_CHARS, MAX_KIND_CHARS, MAX_LABEL_CHARS, MAX_NAME_CHARS,
@@ -374,7 +375,7 @@ pub async fn merge_person(
 
     let from_row: Option<MergePersonRow> = sqlx::query_as(
         "select id, email, default_agent_id, partner_org_id from persons
-          where handle = $1 and removed_at is null",
+          where handle = $1 and removed_at is null for update",
     )
     .bind(from_handle)
     .fetch_optional(&mut *tx)
@@ -391,7 +392,7 @@ pub async fn merge_person(
 
     let into_row: Option<MergePersonRow> = sqlx::query_as(
         "select id, email, default_agent_id, partner_org_id from persons
-          where handle = $1 and removed_at is null",
+          where handle = $1 and removed_at is null for update",
     )
     .bind(&req.into)
     .fetch_optional(&mut *tx)
@@ -431,21 +432,7 @@ pub async fn merge_person(
     .execute(&mut *tx)
     .await?;
 
-    sqlx::query("update web_sessions set person_id = $1 where person_id = $2")
-        .bind(into_id)
-        .bind(from_id)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("update oauth_codes set person_id = $1 where person_id = $2")
-        .bind(into_id)
-        .bind(from_id)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("update oauth_tokens set person_id = $1 where person_id = $2")
-        .bind(into_id)
-        .bind(from_id)
-        .execute(&mut *tx)
-        .await?;
+    let google_identity_moved = merge_google_login(&mut tx, from_id, into_id).await?;
     sqlx::query("update routing_events set target_person_id = $1 where target_person_id = $2")
         .bind(into_id)
         .bind(from_id)
@@ -553,6 +540,7 @@ pub async fn merge_person(
             "from": from_handle,
             "moved_agents": moved_agents,
             "email_transferred": email_transferred,
+            "google_identity_moved": google_identity_moved,
             "default_agent": req.default_agent,
             "closed_asks": closed_asks,
         }),
@@ -568,9 +556,50 @@ pub async fn merge_person(
     })
 }
 
+async fn merge_google_login(tx: &mut PgConnection, from_id: i64, into_id: i64) -> ApiResult<bool> {
+    let (from_linked, into_linked): (bool, bool) = sqlx::query_as(
+        "select exists (select 1 from google_identities where person_id = $1),
+                exists (select 1 from google_identities where person_id = $2)",
+    )
+    .bind(from_id)
+    .bind(into_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    google_oauth::clear_identity_links(tx, from_id).await?;
+    google_oauth::clear_identity_links(tx, into_id).await?;
+    sqlx::query("delete from oauth_agent_choices where person_id in ($1, $2)")
+        .bind(from_id)
+        .bind(into_id)
+        .execute(&mut *tx)
+        .await?;
+
+    if !from_linked || into_linked {
+        google_oauth::revoke_google_credentials(tx, from_id).await?;
+        // A linked source stays bound to its removed person, so it cannot sign in again.
+        return Ok(false);
+    }
+
+    // Drop email-only legacy grants for the destination before transferring a verified login.
+    google_oauth::revoke_google_credentials(tx, into_id).await?;
+    for query in [
+        "update google_identities set person_id = $1 where person_id = $2",
+        "update web_sessions set person_id = $1 where person_id = $2",
+        "update oauth_codes set person_id = $1 where person_id = $2",
+        "update oauth_tokens set person_id = $1 where person_id = $2",
+    ] {
+        sqlx::query(query)
+            .bind(into_id)
+            .bind(from_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    Ok(true)
+}
+
 #[derive(sqlx::FromRow)]
 struct KeyRow {
     id: i64,
+    gate_approval: bool,
     prefix: String,
     label: String,
     created_at: DateTime<Utc>,
@@ -584,6 +613,7 @@ impl KeyRow {
         KeyInfo {
             id: self.id,
             agent: agent.to_owned(),
+            gate_approval: self.gate_approval,
             prefix: self.prefix,
             label: self.label,
             created_at: self.created_at,
@@ -605,7 +635,7 @@ pub async fn list_keys(state: &AppState, _: Admin, handle: &str) -> ApiResult<Ke
     let agent_id = agent_id
         .ok_or_else(|| ApiError::not_found(format!("No agent has the handle \"{handle}\".")))?;
     let rows: Vec<KeyRow> = sqlx::query_as(
-        "select id, prefix, label, created_at, last_used_at, revoked_at, expires_at
+        "select id, gate_approval, prefix, label, created_at, last_used_at, revoked_at, expires_at
            from agent_keys where agent_id = $1 order by id",
     )
     .bind(agent_id)
@@ -616,12 +646,14 @@ pub async fn list_keys(state: &AppState, _: Admin, handle: &str) -> ApiResult<Ke
     })
 }
 
-/// `POST /api/v1/admin/agents/{handle}/keys`: the answer holds the key, this one time.
+/// Mints an ordinary agent key or a dedicated gate approval key from the admin API.
+/// The answer holds the secret this one time.
 pub async fn create_key(
     state: &AppState,
     admin: Admin,
     handle: &str,
     req: CreateKeyRequest,
+    gate_approval: bool,
 ) -> ApiResult<KeyResponse> {
     rules::no_nul(handle, "The handle")?;
     let label = req.label.unwrap_or_default();
@@ -644,6 +676,11 @@ pub async fn create_key(
         ApiError::not_found(format!("No live agent has the handle \"{handle}\"."))
     })?;
     if owner_partner_org_id.is_some() {
+        if gate_approval {
+            return Err(ApiError::invalid(
+                "Gate approval keys can only be made for host agents.",
+            ));
+        }
         if agent_expires_at.is_none() {
             return Err(ApiError::invalid("Partner agent has no expires_at."));
         }
@@ -674,22 +711,27 @@ pub async fn create_key(
     })?;
     let mut tx = state.db.begin().await?;
     let row: KeyRow = sqlx::query_as(
-        "insert into agent_keys (agent_id, hash, prefix, label, expires_at)
-         values ($1, $2, $3, $4, $5)
-         returning id, prefix, label, created_at, last_used_at, revoked_at, expires_at",
+        "insert into agent_keys (agent_id, hash, prefix, label, expires_at, gate_approval)
+         values ($1, $2, $3, $4, $5, $6)
+         returning id, gate_approval, prefix, label, created_at, last_used_at, revoked_at, expires_at",
     )
     .bind(agent_id)
     .bind(key.hash.as_slice())
     .bind(key.prefix())
     .bind(&label)
     .bind(effective_expires_at)
+    .bind(gate_approval)
     .fetch_one(&mut *tx)
     .await?;
     write_audit(
-        &mut tx, &admin.actor(),
+        &mut tx,
+        &admin.actor(),
         "key.create",
         handle,
-        json!({ "key_id": row.id, "prefix": row.prefix, "label": label, "expires_at": effective_expires_at }),
+        json!({
+            "key_id": row.id, "prefix": row.prefix, "label": label,
+            "expires_at": effective_expires_at, "gate_approval": gate_approval
+        }),
     )
     .await?;
     tx.commit().await?;

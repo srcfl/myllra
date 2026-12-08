@@ -28,8 +28,8 @@ use super::{messages, people};
 /// one namespace of handles.
 const HANDLES_LOCK: i64 = 7_586_002;
 
-/// The caller may manage its person's agents when it is that person's default, or when its
-/// effective scopes include `agents`. `agents` is not a default scope.
+/// A static key for the person's default agent may manage agents. Every other credential
+/// needs the effective `agents` scope.
 async fn require_manager(state: &AppState, caller: &Caller) -> ApiResult<()> {
     if caller.partner_org_id.is_some() {
         return Err(ApiError::forbidden(
@@ -38,6 +38,9 @@ async fn require_manager(state: &AppState, caller: &Caller) -> ApiResult<()> {
     }
     if caller.scopes.iter().any(|s| s == auth::AGENTS_SCOPE) {
         return Ok(());
+    }
+    if caller.key_id == 0 {
+        return caller.require_scope(auth::AGENTS_SCOPE);
     }
     let is_default: Option<bool> = sqlx::query_scalar(
         "select coalesce(default_agent_id = $1, false)
@@ -227,6 +230,7 @@ fn scopes_for_new_agent(caller: &Caller, requested: Option<Vec<String>>) -> ApiR
 #[derive(sqlx::FromRow)]
 struct KeyRow {
     id: i64,
+    gate_approval: bool,
     prefix: String,
     label: String,
     created_at: DateTime<Utc>,
@@ -240,6 +244,7 @@ impl KeyRow {
         KeyInfo {
             id: self.id,
             agent: agent.to_owned(),
+            gate_approval: self.gate_approval,
             prefix: self.prefix,
             label: self.label,
             created_at: self.created_at,
@@ -354,7 +359,7 @@ pub async fn create(
     let row: KeyRow = sqlx::query_as(
         "insert into agent_keys (agent_id, hash, prefix, label, expires_at)
          values ($1, $2, $3, $4, $5)
-         returning id, prefix, label, created_at, last_used_at, revoked_at, expires_at",
+         returning id, gate_approval, prefix, label, created_at, last_used_at, revoked_at, expires_at",
     )
     .bind(agent_id)
     .bind(key.hash.as_slice())
@@ -446,7 +451,7 @@ pub async fn list_keys(state: &AppState, caller: &Caller, handle: &str) -> ApiRe
         ApiError::not_found(format!("No live agent named \"{handle}\" belongs to you."))
     })?;
     let rows: Vec<KeyRow> = sqlx::query_as(
-        "select id, prefix, label, created_at, last_used_at, revoked_at, expires_at
+        "select id, gate_approval, prefix, label, created_at, last_used_at, revoked_at, expires_at
            from agent_keys where agent_id = $1 order by id",
     )
     .bind(agent_id)
@@ -478,16 +483,28 @@ pub async fn create_key(
 
     let mut tx = state.db.begin().await?;
     let agent_id = owned_agent_id(&mut tx, handle, caller.owner_id).await?;
-    let (agent_expires_at, owner_partner_org_id): (Option<DateTime<Utc>>, Option<i64>) =
-        sqlx::query_as(
-            "select a.expires_at, p.partner_org_id
-               from agents a
-               join persons p on p.id = a.owner_id
-              where a.id = $1",
-        )
-        .bind(agent_id)
-        .fetch_one(&mut *tx)
-        .await?;
+    let (agent_expires_at, owner_partner_org_id, agent_scopes): (
+        Option<DateTime<Utc>>,
+        Option<i64>,
+        Vec<String>,
+    ) = sqlx::query_as(
+        "select a.expires_at, p.partner_org_id, a.scopes
+           from agents a
+           join persons p on p.id = a.owner_id
+          where a.id = $1",
+    )
+    .bind(agent_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if caller.key_id == 0
+        && !agent_scopes
+            .iter()
+            .all(|scope| caller.scopes.contains(scope))
+    {
+        return Err(ApiError::forbidden(
+            "An OAuth token can only mint keys for agents whose scopes it also holds.",
+        ));
+    }
     if owner_partner_org_id.is_some() {
         if agent_expires_at.is_none() {
             return Err(ApiError::invalid("Partner agent has no expires_at."));
@@ -521,7 +538,7 @@ pub async fn create_key(
     let row: KeyRow = sqlx::query_as(
         "insert into agent_keys (agent_id, hash, prefix, label, expires_at)
          values ($1, $2, $3, $4, $5)
-         returning id, prefix, label, created_at, last_used_at, revoked_at, expires_at",
+         returning id, gate_approval, prefix, label, created_at, last_used_at, revoked_at, expires_at",
     )
     .bind(agent_id)
     .bind(key.hash.as_slice())
@@ -619,6 +636,7 @@ mod tests {
             own_channel_id: 1,
             own_channel: "own-johan".into(),
             key_id: 1,
+            gate_approval: false,
             session: "default".into(),
             scopes: auth::default_scopes(),
             partner_org_id: None,

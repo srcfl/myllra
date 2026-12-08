@@ -33,6 +33,7 @@ fn me_value() -> Me {
             agents: vec![],
             awaiting_asks: 0,
         },
+        gate_approval: false,
         session: SESSION.into(),
         own_channel: "own-fredrik".into(),
         follows: vec![],

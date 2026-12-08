@@ -570,6 +570,13 @@ pub(crate) enum PersonCommand {
         #[arg(long)]
         default_agent: Option<String>,
     },
+    /// Confirm a person's Google link code from standard input after checking their identity
+    GoogleLink {
+        person: String,
+        /// Revoke and replace the person's current Google sign-in
+        #[arg(long)]
+        replace: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -616,6 +623,9 @@ pub(crate) enum KeyCommand {
         /// Key lifetime, such as 24h or 30d (seconds if plain number)
         #[arg(long, value_name = "DURATION", value_parser = commands::parse_expiry)]
         expires_in: Option<u64>,
+        /// Make a key that can only review and decide partner gate items
+        #[arg(long)]
+        gate_approval: bool,
     },
     /// List an agent's keys
     List { agent: String },

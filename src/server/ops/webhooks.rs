@@ -8,7 +8,6 @@ use super::super::auth::Caller;
 use super::super::error::{ApiError, ApiResult, is_unique_violation};
 use super::super::state::AppState;
 use super::super::{outgoing, rules, tokens};
-use super::delivery;
 
 /// Webhooks one agent may have at most.
 pub const MAX_PER_AGENT: i64 = 10;
@@ -203,13 +202,21 @@ pub async fn create(
         }
         Err(err) => return Err(err.into()),
     };
-    tx.commit().await?;
-    // A session that never waited starts from now, as it would with `wait`.
-    delivery::cursor_of(&state.db, caller.agent_id, &caller.session).await?;
+    // Publish the webhook with its cursor so delivery cannot see one without the other.
+    sqlx::query(
+        "insert into cursors (agent_id, session, acked_id)
+         values ($1, $2, (select coalesce(max(id), 0) from messages))
+         on conflict (agent_id, session) do nothing",
+    )
+    .bind(caller.agent_id)
+    .bind(&caller.session)
+    .execute(&mut *tx)
+    .await?;
     let row: Row = sqlx::query_as(&format!("{SELECT} where w.id = $1"))
         .bind(id)
-        .fetch_one(&state.db)
+        .fetch_one(&mut *tx)
         .await?;
+    tx.commit().await?;
     Ok(WebhookResponse {
         webhook: row.into(),
         secret: Some(secret),

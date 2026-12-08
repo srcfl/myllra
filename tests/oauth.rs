@@ -17,7 +17,7 @@ use axum::{Form, Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use common::{PUBLIC_URL, TestServer};
-use myllra::api::{Me, PostResponse};
+use myllra::api::{KeyResponse, Me, PostResponse};
 use serde_json::{Value, json};
 
 #[derive(Clone)]
@@ -277,4 +277,101 @@ async fn oauth_metadata_jwts_scopes_and_opaque_introspection() {
         .post("channels/own/messages", json!({ "text": "blocked" }))
         .await
         .expect_error(403, "forbidden");
+
+    // When the usual OAuth agent's lifetime ends, selection falls back to a live agent.
+    srv.create_agent("fredrik-live", "fredrik").await;
+    sqlx::query("update agents set expires_at = now() where handle = 'fredrik-oauth'")
+        .execute(&srv.pool)
+        .await
+        .unwrap();
+    let me: Me = srv.agent(&es256_jwt).get("me").await.expect(200).json();
+    assert_eq!(me.agent.handle, "fredrik-live");
+
+    srv.admin()
+        .put_json(
+            "admin/agents/fredrik-live/scopes",
+            json!({ "scopes": ["read", "agents"] }),
+        )
+        .await
+        .expect(204);
+    let manager = idp.sign_es256(json!({
+        "iss": idp.issuer,
+        "aud": format!("{PUBLIC_URL}/mcp"),
+        "iat": now,
+        "exp": now + 600,
+        "email": "fredrik@sourceful.energy",
+        "email_verified": true,
+        "scope": "myllra:read myllra:agents",
+    }));
+    let manager = srv.agent(&manager);
+    manager
+        .post(
+            "agents",
+            json!({ "handle": "fredrik-reader", "scopes": ["read"] }),
+        )
+        .await
+        .expect(201);
+    let key = manager
+        .post("agents/fredrik-reader/keys", json!({}))
+        .await
+        .expect(201)
+        .json::<KeyResponse>()
+        .secret
+        .unwrap();
+    let reader: Me = srv.agent(&key).get("me").await.expect(200).json();
+    assert_eq!(reader.agent.scopes, vec!["read"]);
+}
+
+#[tokio::test]
+async fn external_oauth_selects_an_existing_partner_agent() {
+    let idp = MockIdp::start().await;
+    let srv = TestServer::start_with_config(|cfg| {
+        cfg.oauth_issuer = Some(idp.issuer.clone());
+    })
+    .await;
+    srv.admin()
+        .post(
+            "admin/partners",
+            json!({ "org": "partner-co", "name": "Partner Co" }),
+        )
+        .await
+        .expect(201);
+    srv.admin()
+        .post(
+            "admin/persons",
+            json!({
+                "handle": "partner-user",
+                "name": "Partner User",
+                "email": "person@example.com",
+                "partner_org": "partner-co",
+            }),
+        )
+        .await
+        .expect(201);
+    srv.admin()
+        .post(
+            "admin/agents",
+            json!({
+                "handle": "partner-agent",
+                "owner": "partner-user",
+                "kind": "test",
+                "expires_at": chrono::Utc::now() + chrono::Duration::days(1),
+            }),
+        )
+        .await
+        .expect(201);
+
+    let now = chrono::Utc::now().timestamp();
+    let jwt = idp.sign_es256(json!({
+        "iss": idp.issuer,
+        "aud": format!("{PUBLIC_URL}/mcp"),
+        "iat": now,
+        "exp": now + 600,
+        "email": "person@example.com",
+        "email_verified": true,
+        "scope": "myllra:read",
+    }));
+    let me: Me = srv.agent(&jwt).get("me").await.expect(200).json();
+    assert_eq!(me.agent.handle, "partner-agent");
+    assert_eq!(me.owner.partner_org.as_deref(), Some("partner-co"));
 }

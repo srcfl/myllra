@@ -14,16 +14,16 @@ use crate::api::{
     CreateOwnedAgentRequest, CreatePartnerRequest, CreatePersonRequest, CreateWebhookRequest,
     CreatedOwnedAgentResponse, DoneRequest, GateActionResponse, GateItemResponse, GateMaskRequest,
     GateQueueQuery, GateQueueResponse, GateReleaseRequest, GateStatus, GateStopRequest,
-    HookResponse, HooksResponse, KeyResponse, KeysResponse, Me, MergePersonRequest,
-    MergePersonResponse, MessageResponse, MessagesResponse, OpenQuery, PartnerAllowlist,
-    PartnerResponse, PartnersResponse, PersonAgents, PersonResponse, PostRequest, ReadQuery,
-    RouteQuery, RouteResponse, RoutingFeedbackQuery, RoutingFeedbackResponse,
+    GoogleLinkRequest, HookResponse, HooksResponse, KeyResponse, KeysResponse, Me,
+    MergePersonRequest, MergePersonResponse, MessageResponse, MessagesResponse, OpenQuery,
+    PartnerAllowlist, PartnerResponse, PartnersResponse, PersonAgents, PersonResponse, PostRequest,
+    ReadQuery, RouteQuery, RouteResponse, RoutingFeedbackQuery, RoutingFeedbackResponse,
     SetDefaultAgentRequest, SetScopesRequest, SetSkillRequest, SkillsResponse, StreamQuery,
     UpdateAgentProfileRequest, UpdateChannelRequest, UpdatePartnerSideRequest, WaitQuery,
     WaitResponse, WebhookResponse, WebhooksResponse, Who, WhoQuery,
 };
 
-use super::super::auth::{self, Admin, Caller, ClientIp};
+use super::super::auth::{self, Admin, Caller, ClientIp, GateOrAgentCaller};
 use super::super::error::{ApiError, ApiResult};
 use super::super::google_oauth::{self, AuthorizeQuery, CallbackQuery, RegisterClientRequest};
 use super::super::landing;
@@ -93,9 +93,12 @@ pub async fn oauth_authorize(
 
 pub async fn oauth_callback(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(query): Query<CallbackQuery>,
 ) -> Response {
-    google_oauth::callback(&state, query).await.into_response()
+    google_oauth::callback(&state, &headers, query)
+        .await
+        .into_response()
 }
 
 pub async fn oauth_choose(State(state): State<AppState>, Body(body): Body) -> Response {
@@ -195,7 +198,10 @@ pub async fn portal_set_notify(
     google_oauth::portal_set_notify(&state, &headers, body).await
 }
 
-pub async fn me(State(state): State<AppState>, caller: Caller) -> Answer<Me> {
+pub async fn me(
+    State(state): State<AppState>,
+    GateOrAgentCaller(caller): GateOrAgentCaller,
+) -> Answer<Me> {
     Ok(JsonBody(ops::people::me(&state, &caller).await?))
 }
 
@@ -401,6 +407,15 @@ pub async fn release(
     Ok(StatusCode::NO_CONTENT)
 }
 
+pub async fn release_claim_in_session(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(id): Path<i64>,
+) -> ApiResult<StatusCode> {
+    ops::claims::release_in_session(&state, &caller, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub async fn open(
     State(state): State<AppState>,
     caller: Caller,
@@ -458,6 +473,42 @@ pub async fn take_lease(
     })
 }
 
+pub async fn take_guarded_lease(
+    State(state): State<AppState>,
+    caller: Caller,
+    headers: HeaderMap,
+    Json(req): Json<crate::api::TakeLeaseRequest>,
+) -> ApiResult<Response> {
+    let guard = ops::leases::Guard::from_headers(&headers)?;
+    Ok(created(
+        ops::leases::take_guarded(&state, &caller, req, guard).await?,
+    ))
+}
+
+pub async fn renew_guarded_lease(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+    Json(req): Json<crate::api::RenewLeaseRequest>,
+) -> Answer<crate::api::LeaseResponse> {
+    let guard = ops::leases::Guard::from_headers(&headers)?;
+    Ok(JsonBody(
+        ops::leases::renew_guarded(&state, &caller, id, req, guard).await?,
+    ))
+}
+
+pub async fn release_guarded_lease(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+) -> ApiResult<StatusCode> {
+    let guard = ops::leases::Guard::from_headers(&headers)?;
+    ops::leases::release_guarded(&state, &caller, id, guard).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub async fn release_lease(
     State(state): State<AppState>,
     caller: Caller,
@@ -499,8 +550,15 @@ pub async fn stream(
     let (tx, rx) = tokio::sync::mpsc::channel(64);
     tokio::spawn(async move {
         let _guard = guard;
-        ops::delivery::run_stream(state.clone(), caller, start, query.ack.unwrap_or(false), tx)
-            .await;
+        ops::delivery::run_stream(
+            state,
+            caller,
+            headers,
+            start,
+            query.ack.unwrap_or(false),
+            tx,
+        )
+        .await;
     });
     let events = futures_util::stream::unfold(rx, |mut rx| async move {
         let message = rx.recv().await?;
@@ -651,7 +709,7 @@ pub async fn set_partner_side(
 
 pub async fn list_gate_queue(
     State(state): State<AppState>,
-    caller: Caller,
+    GateOrAgentCaller(caller): GateOrAgentCaller,
     Query(query): Query<GateQueueQuery>,
 ) -> Answer<GateQueueResponse> {
     Ok(JsonBody(
@@ -661,7 +719,7 @@ pub async fn list_gate_queue(
 
 pub async fn get_gate_item(
     State(state): State<AppState>,
-    caller: Caller,
+    GateOrAgentCaller(caller): GateOrAgentCaller,
     Path(id): Path<i64>,
 ) -> Answer<GateItemResponse> {
     Ok(JsonBody(
@@ -671,7 +729,7 @@ pub async fn get_gate_item(
 
 pub async fn release_gate_item(
     State(state): State<AppState>,
-    caller: Caller,
+    GateOrAgentCaller(caller): GateOrAgentCaller,
     Path(id): Path<i64>,
     OptionalJson(req): OptionalJson<GateReleaseRequest>,
 ) -> Answer<GateActionResponse> {
@@ -682,7 +740,7 @@ pub async fn release_gate_item(
 
 pub async fn mask_gate_item(
     State(state): State<AppState>,
-    caller: Caller,
+    GateOrAgentCaller(caller): GateOrAgentCaller,
     Path(id): Path<i64>,
     OptionalJson(req): OptionalJson<GateMaskRequest>,
 ) -> Answer<GateActionResponse> {
@@ -693,7 +751,7 @@ pub async fn mask_gate_item(
 
 pub async fn stop_gate_item(
     State(state): State<AppState>,
-    caller: Caller,
+    GateOrAgentCaller(caller): GateOrAgentCaller,
     Path(id): Path<i64>,
     OptionalJson(req): OptionalJson<GateStopRequest>,
 ) -> Answer<GateActionResponse> {
@@ -739,6 +797,16 @@ pub async fn admin_merge_person(
     ))
 }
 
+pub async fn admin_google_link_person(
+    State(state): State<AppState>,
+    admin: Admin,
+    Path(handle): Path<String>,
+    Json(req): Json<GoogleLinkRequest>,
+) -> ApiResult<StatusCode> {
+    google_oauth::confirm_identity_link(&state, admin, &handle, req).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub async fn admin_create_agent(
     State(state): State<AppState>,
     admin: Admin,
@@ -773,7 +841,17 @@ pub async fn admin_create_key(
     Path(handle): Path<String>,
     OptionalJson(req): OptionalJson<CreateKeyRequest>,
 ) -> ApiResult<Response> {
-    let body: KeyResponse = ops::admin::create_key(&state, admin, &handle, req).await?;
+    let body = ops::admin::create_key(&state, admin, &handle, req, false).await?;
+    Ok(created(body))
+}
+
+pub async fn admin_create_gate_approval_key(
+    State(state): State<AppState>,
+    admin: Admin,
+    Path(handle): Path<String>,
+    OptionalJson(req): OptionalJson<CreateKeyRequest>,
+) -> ApiResult<Response> {
+    let body = ops::admin::create_key(&state, admin, &handle, req, true).await?;
     Ok(created(body))
 }
 

@@ -48,12 +48,11 @@ fn common(who: &Who<'_>, playbook: &str) -> String {
 }
 
 /// A run of CI on the branch failed.
-pub fn ci(who: &Who<'_>, repo: &str, run_id: i64, url: &str, sha: &str, failed: &str) -> String {
+pub fn ci(who: &Who<'_>, repo: &str, run_id: i64, url: &str, sha: &str) -> String {
     common(
         who,
         &format!(
             "Playbook: ci. The CI run {run_id} of {repo} failed at commit {sha}: {url}\n\
-             Failed jobs: {failed}.\n\
              1. Look at the newest runs (`gh run list --repo {repo} --branch main --limit 5`). \
                 If a newer run is green, someone fixed it: close the ask and say so.\n\
              2. Find why: `gh run view {run_id} --repo {repo} --log-failed`.\n\
@@ -173,7 +172,7 @@ mod tests {
     #[test]
     fn every_brief_names_the_ask_the_rules_and_its_playbook() {
         let briefs = [
-            ci(&who(), "srcfl/myllra", 7, "https://x/7", "abc1234", "rust"),
+            ci(&who(), "srcfl/myllra", 7, "https://x/7", "abc1234"),
             deploy(
                 &who(),
                 "srcfl/myllra",

@@ -12,6 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use tokio::sync::watch;
 
 use crate::api::{Author, Message};
 use crate::cli::config::write_private_bytes;
@@ -21,6 +22,9 @@ use super::config::{AdapterKind, RouteConfig, normalize_antigravity_endpoint};
 
 /// How long the bridge waits for a worker's output pipes to close once its process group is gone.
 const PIPE_GRACE: Duration = Duration::from_secs(2);
+/// Keep room for structured worker results while bounding memory per running worker.
+const MAX_STDOUT_BYTES: u64 = 1024 * 1024;
+const MAX_STDERR_BYTES: u64 = 128 * 1024;
 
 /// How a dispatch's process ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +33,8 @@ pub enum WorkerEnd {
     Exited(Option<i32>),
     /// The bridge killed the process group after this many seconds.
     TimedOut(u64),
+    /// The caller stopped the worker and its process group.
+    Cancelled,
     /// No process ran to its end: it could not start, the worktree could not be made, or the
     /// adapter spoke HTTP.
     NotRun,
@@ -41,6 +47,7 @@ impl WorkerEnd {
             WorkerEnd::Exited(Some(code)) => format!("exit code {code}"),
             WorkerEnd::Exited(None) => "killed by a signal".to_owned(),
             WorkerEnd::TimedOut(secs) => format!("timed out after {secs} s"),
+            WorkerEnd::Cancelled => "cancelled".to_owned(),
             WorkerEnd::NotRun => "did not run".to_owned(),
         }
     }
@@ -171,27 +178,33 @@ pub struct DispatchRequest {
 /// Dispatches a matched message via `req.route` with a hard timeout. A process that runs past it
 /// is killed with its whole process group.
 pub async fn dispatch(req: DispatchRequest) -> Result<DispatchOutcome, DispatchFailure> {
+    let (_keep_running, stop) = watch::channel(false);
+    dispatch_with_cancel(req, stop).await
+}
+
+/// Runs a dispatch until it ends or the caller cancels it. On cancellation, wait for the local
+/// process group and worktree cleanup before the caller gives up its lease.
+pub(crate) async fn dispatch_with_cancel(
+    req: DispatchRequest,
+    mut stop: watch::Receiver<bool>,
+) -> Result<DispatchOutcome, DispatchFailure> {
     let timeout = Duration::from_secs(req.route.timeout_seconds());
-    // A worktree route always runs the `agy` CLI: over HTTP the conversation would not run in
-    // the worktree.
-    if req.route.adapter == AdapterKind::Antigravity && req.route.worktree.is_none() {
-        let http_endpoint = req.route.antigravity_endpoint.clone().or_else(|| {
-            if req.route.agy_bin.is_none() {
-                req.env_antigravity_ls.clone()
-            } else {
-                None
+    if let Some(raw_ep) = req
+        .route
+        .antigravity_http_endpoint(req.env_antigravity_ls.as_deref())
+    {
+        return tokio::select! {
+            biased;
+            _ = stop.wait_for(|stopped| *stopped) => Err(cancelled()),
+            result = dispatch_antigravity_http(&req, raw_ep, timeout) => {
+                result.map_err(DispatchFailure::from)
             }
-        });
-        if let Some(raw_ep) = http_endpoint {
-            return dispatch_antigravity_http(&req, &raw_ep, timeout)
-                .await
-                .map_err(DispatchFailure::from);
-        }
+        };
     }
 
     let route_name = req.route.name.clone();
     let msg_id = req.msg.id;
-    let handle = tokio::task::spawn_blocking(move || dispatch_blocking(&req, timeout));
+    let handle = tokio::task::spawn_blocking(move || dispatch_blocking(&req, timeout, &stop));
     // The blocking side kills the worker at `timeout`; this only guards against a hang in git or
     // in a pipe.
     match tokio::time::timeout(timeout + Duration::from_secs(60), handle).await {
@@ -278,6 +291,8 @@ async fn dispatch_antigravity_http(
     }
 
     let client = reqwest::Client::builder()
+        // The configured endpoint gets the CSRF token and the message. Do not forward them.
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(10))
         .timeout(timeout)
         .build()
@@ -323,10 +338,26 @@ async fn dispatch_antigravity_http(
     })
 }
 
+fn cancelled() -> DispatchFailure {
+    DispatchFailure {
+        message: "worker cancelled".to_owned(),
+        end: WorkerEnd::Cancelled,
+        kept_worktree: None,
+    }
+}
+
+fn stop_requested(stop: &watch::Receiver<bool>) -> bool {
+    *stop.borrow() || stop.has_changed().is_err()
+}
+
 fn dispatch_blocking(
     req: &DispatchRequest,
     timeout: Duration,
+    stop: &watch::Receiver<bool>,
 ) -> Result<DispatchOutcome, DispatchFailure> {
+    if stop_requested(stop) {
+        return Err(cancelled());
+    }
     let repo = req.route.resolved_worktree_repo(req.home.as_deref());
     let worktree = match repo.as_deref() {
         Some(repo) => Some(Worktree::create(
@@ -341,7 +372,7 @@ fn dispatch_blocking(
         .as_ref()
         .map(|w| w.path.clone())
         .or_else(|| req.workdir.clone());
-    let result = run_worker(req, workdir.as_deref(), timeout);
+    let result = run_worker(req, workdir.as_deref(), timeout, stop);
     let kept_worktree = worktree.and_then(Worktree::finish);
     match result {
         Ok(mut outcome) => {
@@ -359,7 +390,11 @@ fn run_worker(
     req: &DispatchRequest,
     workdir: Option<&Path>,
     timeout: Duration,
+    stop: &watch::Receiver<bool>,
 ) -> Result<DispatchOutcome, DispatchFailure> {
+    if stop_requested(stop) {
+        return Err(cancelled());
+    }
     let route = &req.route;
     let msg = &req.msg;
     let listener_agent = req.listener_agent.as_str();
@@ -540,9 +575,12 @@ fn run_worker(
     if let Some(dir) = workdir {
         cmd.current_dir(dir);
     }
-    let run = run_child(cmd, stdin_bytes, timeout)
+    let run = run_child(cmd, stdin_bytes, timeout, stop)
         .map_err(|err| format!("could not run {bin:?} for route {:?}: {err}", route.name))?;
 
+    if run.end == WorkerEnd::Cancelled {
+        return Err(cancelled());
+    }
     if run.end != WorkerEnd::Exited(Some(0)) {
         let stderr = String::from_utf8_lossy(&run.stderr);
         // `claude -p --output-format json` says why it failed on standard output, not standard
@@ -597,14 +635,21 @@ struct ChildRun {
     stderr: Vec<u8>,
 }
 
-/// Runs `cmd` in a process group of its own, feeding it `stdin_bytes`. At `timeout` the whole
-/// group is killed. Once the process exits, whatever it left running in its group is killed too,
-/// so nothing outlives the dispatch.
+/// Runs `cmd` in a process group of its own, feeding it `stdin_bytes`. The process group is killed
+/// on timeout, cancellation, or normal exit so its children do not outlive the dispatch.
 fn run_child(
     mut cmd: Command,
     stdin_bytes: Option<Vec<u8>>,
     timeout: Duration,
+    stop: &watch::Receiver<bool>,
 ) -> std::io::Result<ChildRun> {
+    if stop_requested(stop) {
+        return Ok(ChildRun {
+            end: WorkerEnd::Cancelled,
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        });
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -626,13 +671,18 @@ fn run_child(
             let _ = stdin.write_all(&bytes);
         });
     }
-    let stdout = drain(child.stdout.take());
-    let stderr = drain(child.stderr.take());
+    let stdout = drain(child.stdout.take(), MAX_STDOUT_BYTES);
+    let stderr = drain(child.stderr.take(), MAX_STDERR_BYTES);
 
     let deadline = Instant::now() + timeout;
     let end = loop {
         match child.try_wait()? {
             Some(status) => break WorkerEnd::Exited(status.code()),
+            None if stop_requested(stop) => {
+                kill_group(&mut child);
+                let _ = child.wait();
+                break WorkerEnd::Cancelled;
+            }
             None if Instant::now() >= deadline => {
                 kill_group(&mut child);
                 let _ = child.wait();
@@ -649,14 +699,15 @@ fn run_child(
     })
 }
 
-/// Reads a pipe to its end on a thread of its own and sends what it read.
-fn drain(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> {
+/// Consumes the full pipe so the worker can finish, retaining just its first `limit` bytes.
+fn drain(pipe: Option<impl Read + Send + 'static>, limit: u64) -> mpsc::Receiver<Vec<u8>> {
     let (tx, rx) = mpsc::channel();
     match pipe {
         Some(mut pipe) => {
             thread::spawn(move || {
                 let mut buf = Vec::new();
-                let _ = pipe.read_to_end(&mut buf);
+                let _ = (&mut pipe).take(limit).read_to_end(&mut buf);
+                let _ = std::io::copy(&mut pipe, &mut std::io::sink());
                 let _ = tx.send(buf);
             });
         }
@@ -986,7 +1037,8 @@ mod tests {
         let mut cmd = Command::new("/bin/sh");
         cmd.args(["-c", "sleep 60 & echo $!; wait"]);
         let started = Instant::now();
-        let run = run_child(cmd, None, Duration::from_secs(1)).unwrap();
+        let (_keep_running, stop) = watch::channel(false);
+        let run = run_child(cmd, None, Duration::from_secs(1), &stop).unwrap();
         assert_eq!(run.end, WorkerEnd::TimedOut(1));
         assert!(started.elapsed() < Duration::from_secs(10));
         let pid = String::from_utf8(run.stdout).unwrap().trim().to_owned();
@@ -1003,7 +1055,14 @@ mod tests {
         let mut cmd = Command::new("/bin/sh");
         cmd.args(["-c", "sleep 60 & echo $!; exit 4"]);
         let started = Instant::now();
-        let run = run_child(cmd, Some(b"ignored".to_vec()), Duration::from_secs(30)).unwrap();
+        let (_keep_running, stop) = watch::channel(false);
+        let run = run_child(
+            cmd,
+            Some(b"ignored".to_vec()),
+            Duration::from_secs(30),
+            &stop,
+        )
+        .unwrap();
         assert_eq!(run.end, WorkerEnd::Exited(Some(4)));
         assert!(
             started.elapsed() < Duration::from_secs(10),
@@ -1014,6 +1073,46 @@ mod tests {
             gone_soon(&pid),
             "the background sleep {pid} outlived its worker"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancelling_a_worker_kills_its_process_group() {
+        let scratch = Scratch::new("cancel");
+        let marker = scratch.0.join("child-pid");
+        let (cancel, stop) = watch::channel(false);
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args([
+            "-c",
+            r#"sleep 60 & printf '%s\n' "$!" > "$1"; wait"#,
+            "worker",
+        ]);
+        cmd.arg(&marker);
+        let worker =
+            thread::spawn(move || run_child(cmd, None, Duration::from_secs(15), &stop).unwrap());
+        let until = Instant::now() + Duration::from_secs(3);
+        let pid = loop {
+            if let Ok(contents) = fs::read_to_string(&marker)
+                && !contents.trim().is_empty()
+            {
+                break contents.trim().to_owned();
+            }
+            assert!(Instant::now() < until, "the test worker did not start");
+            thread::sleep(Duration::from_millis(20));
+        };
+        cancel.send_replace(true);
+        assert_eq!(worker.join().unwrap().end, WorkerEnd::Cancelled);
+        assert!(
+            gone_soon(&pid),
+            "the background process survived cancellation"
+        );
+    }
+
+    #[test]
+    fn draining_a_pipe_keeps_only_the_start() {
+        let input = std::io::Cursor::new(b"worker output");
+        let captured = drain(Some(input), 6).recv().unwrap();
+        assert_eq!(captured, b"worker");
     }
 
     #[test]

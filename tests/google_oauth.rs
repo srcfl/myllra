@@ -56,7 +56,14 @@ impl MockGoogle {
         state
     }
 
-    fn sign_id_token(&self, payload: Value) -> String {
+    fn sign_id_token(&self, mut payload: Value) -> String {
+        let email = payload["email"].as_str().unwrap().to_owned();
+        if payload["sub"].is_null() {
+            payload["sub"] = json!(subject_for(&email));
+        }
+        if payload["hd"].is_null() && email.ends_with("@sourceful.energy") {
+            payload["hd"] = json!("sourceful.energy");
+        }
         let rng = SystemRandom::new();
         let kp =
             EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &self.ec_pkcs8).unwrap();
@@ -109,6 +116,76 @@ async fn google_token(
     }
 }
 
+fn subject_for(email: &str) -> String {
+    format!("fixture-{}", email.to_ascii_lowercase())
+}
+
+async fn seed_google_binding(srv: &TestServer, issuer: &str, handle: &str, email: &str) {
+    sqlx::query(
+        "insert into google_identities (issuer, subject, person_id)
+         select $1, $2, id from persons where handle = $3",
+    )
+    .bind(issuer)
+    .bind(subject_for(email))
+    .bind(handle)
+    .execute(&srv.pool)
+    .await
+    .unwrap();
+}
+
+async fn portal_login_response(
+    srv: &TestServer,
+    http: &reqwest::Client,
+    google: &MockGoogle,
+    audience: &str,
+    email: &str,
+    subject: Option<&str>,
+) -> reqwest::Response {
+    let started = http
+        .get(format!("{}/portal/login", srv.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(started.status(), StatusCode::FOUND);
+    let to_google = location(&started);
+    let state = extract_query_param(&to_google, "state").unwrap();
+    let nonce = extract_query_param(&to_google, "nonce").unwrap();
+    let code = format!("g-code-{state}");
+    let subject = subject
+        .map(str::to_owned)
+        .unwrap_or_else(|| subject_for(email));
+    google.register_code(
+        &code,
+        google.sign_id_token(json!({
+            "iss": google.issuer,
+            "sub": subject,
+            "hd": "sourceful.energy",
+            "aud": audience,
+            "nonce": nonce,
+            "exp": chrono::Utc::now().timestamp() + 300,
+            "email": email,
+            "email_verified": true,
+        })),
+    );
+    http.get(format!("{}/oauth/callback", srv.url))
+        .header(header::COOKIE, portal_binding_cookie(&started, false))
+        .query(&[("code", code.as_str()), ("state", state.as_str())])
+        .send()
+        .await
+        .unwrap()
+}
+
+async fn google_link_code(response: reqwest::Response) -> String {
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert!(response.headers().get(header::SET_COOKIE).is_none());
+    let html = response.text().await.unwrap();
+    let start = html.find("myllra_link_").expect("link code");
+    html[start..]
+        .chars()
+        .take("myllra_link_".len() + 43)
+        .collect()
+}
+
 fn no_redirect_client() -> reqwest::Client {
     myllra::crypto::init_pqc_tls();
     reqwest::Client::builder()
@@ -128,6 +205,19 @@ fn extract_query_param(url: &str, key: &str) -> Option<String> {
         .query_pairs()
         .find(|(k, _)| k == key)
         .map(|(_, v)| v.into_owned())
+}
+
+fn portal_binding_cookie(login: &reqwest::Response, secure: bool) -> &str {
+    let cookie = login.headers()[header::SET_COOKIE].to_str().unwrap();
+    let prefix = if secure {
+        "__Host-myllra_portal_login="
+    } else {
+        "myllra_portal_login="
+    };
+    assert!(cookie.starts_with(prefix));
+    assert!(cookie.contains("; HttpOnly; SameSite=Lax; Path=/"));
+    assert_eq!(cookie.ends_with("; Secure"), secure);
+    cookie.split(';').next().unwrap()
 }
 
 fn extract_csrf_token(html: &str) -> Option<String> {
@@ -351,6 +441,7 @@ async fn google_oauth_broker_full_pkce_flow_and_refresh_reuse_detection() {
             "exp": now + 300,
             "email": "Alice.Smith@sourceful.energy",
             "email_verified": true,
+            "hd": "sourceful.energy",
             "name": "Alice Smith",
         })),
     );
@@ -502,6 +593,7 @@ async fn google_oauth_broker_full_pkce_flow_and_refresh_reuse_detection() {
 async fn google_oauth_portal_self_service_and_ownership_isolation() {
     let google = MockGoogle::start().await;
     let srv = TestServer::start_with_config(|cfg| {
+        cfg.public_url = "https://myllra.test".to_owned();
         cfg.google_client_id = Some("google-portal-1".into());
         cfg.google_allowed_domains = vec!["sourceful.energy".into()];
         cfg.google_issuer_url = google.issuer.clone();
@@ -560,11 +652,13 @@ async fn google_oauth_portal_self_service_and_ownership_isolation() {
             "exp": now + 300,
             "email": "bob@sourceful.energy",
             "email_verified": true,
+            "hd": "sourceful.energy",
             "name": "Bob Builder",
         })),
     );
     let cb = http
         .get(format!("{}/oauth/callback", srv.url))
+        .header(header::COOKIE, portal_binding_cookie(&start_login, true))
         .query(&[("code", "g-code-bob"), ("state", &flow_state)])
         .send()
         .await
@@ -587,6 +681,16 @@ async fn google_oauth_portal_self_service_and_ownership_isolation() {
         .to_owned();
     assert!(set_cookie.contains("HttpOnly"));
     assert!(set_cookie.contains("SameSite=Lax"));
+    assert!(
+        cb.headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .any(|cookie| {
+                let cookie = cookie.to_str().unwrap();
+                cookie.starts_with("__Host-myllra_portal_login=;")
+                    && cookie.contains("; Max-Age=0;")
+            })
+    );
     let cookie_pair = set_cookie.split(';').next().unwrap().to_owned();
 
     // 3. Authenticated /portal lists Bob's profile & CSRF token.
@@ -765,7 +869,7 @@ async fn portal_without_google_oauth_shows_setup_instructions() {
 }
 
 #[tokio::test]
-async fn google_oauth_claims_preprovisioned_person_without_email() {
+async fn google_oauth_links_preprovisioned_person_after_admin_approval() {
     let google = MockGoogle::start().await;
     let srv = TestServer::start_with_config(|cfg| {
         cfg.google_client_id = Some("google-claim-1".into());
@@ -783,41 +887,32 @@ async fn google_oauth_claims_preprovisioned_person_without_email() {
     srv.person_with_agent("alice", "alice-claude").await;
 
     let http = no_redirect_client();
-    let start_login = http
-        .get(format!("{}/portal/login", srv.url))
-        .send()
+    let login = || {
+        portal_login_response(
+            &srv,
+            &http,
+            &google,
+            "google-claim-1",
+            "alice@sourceful.energy",
+            None,
+        )
+    };
+    let code = google_link_code(login().await).await;
+    let stored_email: Option<String> =
+        sqlx::query_scalar("select email from persons where handle = 'alice'")
+            .fetch_one(&srv.pool)
+            .await
+            .unwrap();
+    assert_eq!(stored_email, None);
+    srv.admin()
+        .post("admin/persons/alice/google-link", json!({"code": &code}))
         .await
-        .unwrap();
-    assert_eq!(start_login.status(), StatusCode::FOUND);
-    let google_loc = start_login
-        .headers()
-        .get(header::LOCATION)
-        .unwrap()
-        .to_str()
-        .unwrap();
-    let flow_state = extract_query_param(google_loc, "state").unwrap();
-    let nonce = extract_query_param(google_loc, "nonce").unwrap();
-
-    let now = chrono::Utc::now().timestamp();
-    google.register_code(
-        "g-code-alice",
-        google.sign_id_token(json!({
-            "iss": google.issuer,
-            "aud": "google-claim-1",
-            "nonce": nonce,
-            "iat": now,
-            "exp": now + 300,
-            "email": "alice@sourceful.energy",
-            "email_verified": true,
-            "name": "Alice Pre",
-        })),
-    );
-    let cb = http
-        .get(format!("{}/oauth/callback", srv.url))
-        .query(&[("code", "g-code-alice"), ("state", &flow_state)])
-        .send()
+        .expect(204);
+    srv.admin()
+        .post("admin/persons/alice/google-link", json!({"code": &code}))
         .await
-        .unwrap();
+        .expect_error(404, "not_found");
+    let cb = login().await;
     assert_eq!(cb.status(), StatusCode::FOUND);
     let cookie_pair = cb
         .headers()
@@ -887,6 +982,14 @@ async fn admin_merge_person_moves_agents_email_sessions_and_sets_default() {
         .secret
         .unwrap();
 
+    seed_google_binding(
+        &srv,
+        &google.issuer,
+        "dana-2",
+        "dana.other@sourceful.energy",
+    )
+    .await;
+
     // Log in via Google as dana.other@sourceful.energy -> lands on dana-2 session.
     let http = no_redirect_client();
     let start_login = http
@@ -913,11 +1016,13 @@ async fn admin_merge_person_moves_agents_email_sessions_and_sets_default() {
             "exp": now + 300,
             "email": "dana.other@sourceful.energy",
             "email_verified": true,
+            "hd": "sourceful.energy",
             "name": "Dana Two",
         })),
     );
     let cb = http
         .get(format!("{}/oauth/callback", srv.url))
+        .header(header::COOKIE, portal_binding_cookie(&start_login, false))
         .query(&[("code", "g-code-dana2"), ("state", &flow_state)])
         .send()
         .await
@@ -1108,6 +1213,7 @@ async fn google_oauth_cli_callback_supports_headless_remote_pkce_and_escapes_htm
             "exp": now + 300,
             "email": "eve@sourceful.energy",
             "email_verified": true,
+            "hd": "sourceful.energy",
             "name": "Eve Remote",
         })),
     );
@@ -1240,6 +1346,17 @@ impl Broker {
         }
     }
 
+    async fn create_linked_person(&self, handle: &str) {
+        self.srv.create_person(handle).await;
+        seed_google_binding(
+            &self.srv,
+            &self.google.issuer,
+            handle,
+            &format!("{handle}@sourceful.energy"),
+        )
+        .await;
+    }
+
     /// `/oauth/authorize`, with these query pairs besides the usual ones.
     async fn authorize(&self, extra: &[(&str, &str)]) -> reqwest::Response {
         let challenge = pkce_challenge(&self.verifier);
@@ -1262,6 +1379,15 @@ impl Broker {
 
     /// Google signs `email` in through a fresh flow; the callback's answer.
     async fn sign_in(&self, email: &str, extra: &[(&str, &str)]) -> reqwest::Response {
+        self.sign_in_as(email, None, extra).await
+    }
+
+    async fn sign_in_as(
+        &self,
+        email: &str,
+        subject: Option<&str>,
+        extra: &[(&str, &str)],
+    ) -> reqwest::Response {
         let started = self.authorize(extra).await;
         assert_eq!(started.status(), StatusCode::FOUND);
         let to_google = location(&started);
@@ -1278,6 +1404,7 @@ impl Broker {
                 "iat": now,
                 "exp": now + 300,
                 "email": email,
+                "sub": subject,
                 "email_verified": true,
             })),
         );
@@ -1453,7 +1580,7 @@ async fn a_requested_agent_must_be_ones_own_and_stays_through_refresh() {
     // The CLI's way back: a named agent's code comes without a page.
     let mut b = Broker::start().await;
     b.redirect = LOOPBACK_REDIRECT.to_owned();
-    b.srv.create_person("viktor").await;
+    b.create_linked_person("viktor").await;
     b.srv.create_agent("viktor-mcp", "viktor").await;
     b.srv.create_agent("viktor-claude-ai", "viktor").await;
     b.srv.create_agent("viktor-old", "viktor").await;
@@ -1542,6 +1669,106 @@ async fn a_requested_agent_must_be_ones_own_and_stays_through_refresh() {
 }
 
 #[tokio::test]
+async fn replacing_a_google_link_revokes_google_grants_and_keeps_static_keys() {
+    let mut b = Broker::start().await;
+    b.redirect = LOOPBACK_REDIRECT.to_owned();
+    let email = "lena@sourceful.energy";
+    let named = [("requested_agent", "lena-mcp")];
+    let pending_code = b.sign_in_as(email, Some("original-subject"), &named).await;
+    let grant = b.sign_in_as(email, Some("original-subject"), &named).await;
+    let tokens = b.exchange(&grant).await;
+    b.redirect = CHOICE_REDIRECT.to_owned();
+    let choice = b.sign_in_as(email, Some("original-subject"), &named).await;
+    assert_eq!(choice.status(), StatusCode::OK);
+    let pending_choice = choice_form(&choice.text().await.unwrap());
+    b.redirect = LOOPBACK_REDIRECT.to_owned();
+    let static_key = b.srv.create_key("lena-mcp").await;
+    let login = portal_login_response(
+        &b.srv,
+        &b.http,
+        &b.google,
+        "google-choice-1",
+        email,
+        Some("original-subject"),
+    )
+    .await;
+    assert_eq!(login.status(), StatusCode::FOUND);
+    let cookie_pair = login.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+
+    let code = google_link_code(
+        b.sign_in_as(email, Some("replacement-subject"), &named)
+            .await,
+    )
+    .await;
+    b.srv
+        .admin()
+        .post("admin/persons/lena/google-link", json!({"code": &code}))
+        .await
+        .expect_error(409, "conflict");
+    b.srv
+        .admin()
+        .post(
+            "admin/persons/lena/google-link",
+            json!({"code": &code, "replace": true}),
+        )
+        .await
+        .expect(204);
+
+    assert_eq!(
+        b.try_exchange(&pending_code).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        b.pick(&pending_choice, "lena-mcp").await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        b.try_refresh(&tokens).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    b.srv
+        .agent(tokens["access_token"].as_str().unwrap())
+        .get("me")
+        .await
+        .expect(401);
+    b.srv.agent(&static_key).get("me").await.expect(200);
+    let old_portal = b
+        .http
+        .get(format!("{}/portal", b.srv.url))
+        .header(header::COOKIE, cookie_pair)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(old_portal.contains("Sign in with Google Workspace"));
+
+    // The verified subject keeps its account when Google reports a different email.
+    b.srv.create_person("other-person").await;
+    sqlx::query(
+        "update persons set email = 'renamed@sourceful.energy' where handle = 'other-person'",
+    )
+    .execute(&b.srv.pool)
+    .await
+    .unwrap();
+    let back = b
+        .sign_in_as(
+            "renamed@sourceful.energy",
+            Some("replacement-subject"),
+            &named,
+        )
+        .await;
+    let new_tokens = b.exchange(&back).await;
+    assert_eq!(b.agent_of(&new_tokens).await, "lena-mcp");
+}
+
+#[tokio::test]
 async fn a_new_person_may_name_their_mcp_agent_before_it_exists() {
     let mut b = Broker::start().await;
     b.redirect = LOOPBACK_REDIRECT.to_owned();
@@ -1562,7 +1789,7 @@ async fn a_new_person_may_name_their_mcp_agent_before_it_exists() {
 #[tokio::test]
 async fn a_named_agent_goes_to_any_other_client_only_once_the_person_confirms_it() {
     let mut b = Broker::start().await;
-    b.srv.create_person("viktor").await;
+    b.create_linked_person("viktor").await;
     b.srv.create_agent("viktor-admin", "viktor").await;
     let email = "viktor@sourceful.energy";
 
@@ -1647,7 +1874,7 @@ async fn a_named_agent_goes_to_any_other_client_only_once_the_person_confirms_it
 #[tokio::test]
 async fn the_actor_of_a_sign_in_is_named_alike_however_the_agent_was_had() {
     let mut b = Broker::start().await;
-    b.srv.create_person("viktor").await;
+    b.create_linked_person("viktor").await;
     sqlx::query("update persons set name = 'Viktor in Myllra' where handle = 'viktor'")
         .execute(&b.srv.pool)
         .await
@@ -1700,7 +1927,7 @@ async fn without_a_choice_a_sign_in_gets_the_mcp_agent_as_before() {
 
     // One agent of their own and no `-mcp` yet: nothing to pick, so no page; `-mcp` is made and
     // used, as it was before there were picks.
-    b.srv.create_person("dana").await;
+    b.create_linked_person("dana").await;
     b.srv.create_agent("dana-claude", "dana").await;
     let back = b.sign_in("dana@sourceful.energy", &[]).await;
     assert_eq!(back.status(), StatusCode::FOUND);
@@ -1724,7 +1951,7 @@ async fn without_a_choice_a_sign_in_gets_the_mcp_agent_as_before() {
 #[tokio::test]
 async fn a_person_with_several_agents_picks_one_and_the_pick_is_checked() {
     let b = Broker::start().await;
-    b.srv.create_person("viktor").await;
+    b.create_linked_person("viktor").await;
     b.srv.create_agent("viktor-claude-ai", "viktor").await;
     b.srv.create_agent("viktor-mcp", "viktor").await;
     b.srv.person_with_agent("carol", "carol-bot").await;
@@ -1879,7 +2106,7 @@ async fn run_out(srv: &TestServer, handle: &str) {
 async fn an_agent_that_ran_out_gets_no_more_tokens() {
     let mut b = Broker::start().await;
     b.redirect = LOOPBACK_REDIRECT.to_owned();
-    b.srv.create_person("viktor").await;
+    b.create_linked_person("viktor").await;
     b.srv.create_agent("viktor-claude-ai", "viktor").await;
     let email = "viktor@sourceful.energy";
     let named = [("requested_agent", "viktor-claude-ai")];
@@ -1905,7 +2132,7 @@ async fn an_agent_that_ran_out_gets_no_more_tokens() {
 #[tokio::test]
 async fn an_agent_that_ran_out_is_neither_offered_nor_counted() {
     let b = Broker::start().await;
-    b.srv.create_person("dana").await;
+    b.create_linked_person("dana").await;
     b.srv.create_agent("dana-mcp", "dana").await;
     b.srv.create_agent("dana-old", "dana").await;
     run_out(&b.srv, "dana-old").await;
@@ -1946,7 +2173,7 @@ async fn a_mcp_agent_that_ran_out_gives_way_to_the_oldest_live_agent() {
     // no agent and has nothing to pick gets the oldest live agent instead, as it does when `-mcp`
     // was removed.
     let b = Broker::start().await;
-    b.srv.create_person("erik").await;
+    b.create_linked_person("erik").await;
     b.srv.create_agent("erik-mcp", "erik").await;
     b.srv.create_agent("erik-lab", "erik").await;
     run_out(&b.srv, "erik-mcp").await;
@@ -1962,7 +2189,7 @@ async fn a_mcp_agent_that_ran_out_gives_way_to_the_oldest_live_agent() {
 #[tokio::test]
 async fn what_changed_while_the_page_was_open_is_checked_again() {
     let b = Broker::start().await;
-    b.srv.create_person("viktor").await;
+    b.create_linked_person("viktor").await;
     for handle in ["viktor-mcp", "viktor-lab", "viktor-temp", "viktor-codex"] {
         b.srv.create_agent(handle, "viktor").await;
     }
@@ -1999,7 +2226,7 @@ async fn what_changed_while_the_page_was_open_is_checked_again() {
     assert!(description.contains("removed"), "{description}");
 
     // A person moved to a partner organisation is told so, not that they were removed.
-    b.srv.create_person("petra").await;
+    b.create_linked_person("petra").await;
     b.srv.create_agent("petra-mcp", "petra").await;
     b.srv.create_agent("petra-lab", "petra").await;
     let form = choice_form(&b.choice_page("petra@sourceful.energy").await);

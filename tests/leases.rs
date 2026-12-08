@@ -4,7 +4,12 @@
 mod common;
 
 use common::{Api, TestServer};
-use myllra::api::{AuditResponse, AuditVerifyResponse, ErrorBody, LeaseResponse, LeasesResponse};
+use myllra::api::{
+    AuditResponse, AuditVerifyResponse, ClaimRequest, ErrorBody, LeaseResponse, LeasesResponse,
+    PostResponse, RenewLeaseRequest, TakeLeaseRequest,
+};
+use myllra::cli::client::Client;
+use myllra::server::tokens::new_lease_proof;
 use serde_json::{Value, json};
 
 async fn take(api: &Api, resource: &str, extra: Value) -> common::Resp {
@@ -174,6 +179,164 @@ async fn only_the_holder_releases_its_lease_and_an_admin_any() {
         .expect(200)
         .json();
     assert!(verify.ok);
+}
+
+#[tokio::test]
+async fn guarded_leases_exclude_other_runs_of_the_same_agent() {
+    let srv = TestServer::start().await;
+    let key = srv.seed_agent("ann", "ann-a").await;
+    let one = Client::new(&srv.url, &key, "worker-one").unwrap();
+    let two = Client::new(&srv.url, &key, "worker-two").unwrap();
+    let proof_one = new_lease_proof().unwrap();
+    let proof_two = new_lease_proof().unwrap();
+    let lease = TakeLeaseRequest {
+        resource: "work:main/*".to_owned(),
+        ..TakeLeaseRequest::default()
+    };
+
+    let (a, b) = tokio::join!(
+        one.take_guarded_lease(&lease, &proof_one.value),
+        two.take_guarded_lease(&lease, &proof_two.value),
+    );
+    let (first, holder, holder_proof, other, other_proof) = match (a, b) {
+        (Ok(a), Err(b)) => {
+            assert_eq!(b.code(), Some("leased"));
+            (a, &one, &proof_one, &two, &proof_two)
+        }
+        (Err(a), Ok(b)) => {
+            assert_eq!(a.code(), Some("leased"));
+            (b, &two, &proof_two, &one, &proof_one)
+        }
+        other => panic!("expected exactly one guarded lease: {other:?}"),
+    };
+    let id = first.value.lease.id;
+    assert!(!first.body.contains(&holder_proof.value));
+    let repeat = holder
+        .take_guarded_lease(&lease, &holder_proof.value)
+        .await
+        .unwrap();
+    assert_eq!(repeat.value, first.value);
+    let ordinary = TakeLeaseRequest {
+        resource: "work:main/server".to_owned(),
+        ..TakeLeaseRequest::default()
+    };
+    assert_eq!(
+        other.take_lease(&ordinary).await.unwrap_err().code(),
+        Some("leased")
+    );
+    assert_eq!(
+        other.release_lease(id).await.unwrap_err().code(),
+        Some("forbidden")
+    );
+
+    let extend = RenewLeaseRequest {
+        ttl_seconds: Some(60),
+    };
+    assert_eq!(
+        other
+            .renew_guarded_lease(id, &extend, &other_proof.value)
+            .await
+            .unwrap_err()
+            .code(),
+        Some("forbidden")
+    );
+    assert_eq!(
+        other
+            .release_guarded_lease(id, &other_proof.value)
+            .await
+            .unwrap_err()
+            .code(),
+        Some("forbidden")
+    );
+    let renewed = holder
+        .renew_guarded_lease(id, &extend, &holder_proof.value)
+        .await
+        .unwrap()
+        .value;
+    assert!(renewed.renewed);
+    assert_eq!(renewed.lease.id, id);
+    assert!(renewed.lease.expires_at < first.value.lease.expires_at);
+
+    sqlx::query(
+        "update leases set taken_at = now() - interval '2 hours',
+                renewed_at = now() - interval '2 hours',
+                expires_at = now() - interval '1 second'
+          where id = $1",
+    )
+    .bind(id)
+    .execute(&srv.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        holder
+            .renew_guarded_lease(id, &extend, &holder_proof.value)
+            .await
+            .unwrap_err()
+            .code(),
+        Some("not_found")
+    );
+    let replacement = other
+        .take_guarded_lease(&lease, &other_proof.value)
+        .await
+        .unwrap()
+        .value;
+    assert!(replacement.lease.id > id);
+    assert_eq!(
+        holder
+            .release_guarded_lease(id, &holder_proof.value)
+            .await
+            .unwrap_err()
+            .code(),
+        Some("not_found")
+    );
+    other
+        .release_guarded_lease(replacement.lease.id, &other_proof.value)
+        .await
+        .unwrap();
+    let ordinary = other.take_lease(&ordinary).await.unwrap().value;
+    assert_eq!(
+        holder
+            .take_guarded_lease(&lease, &holder_proof.value)
+            .await
+            .unwrap_err()
+            .code(),
+        Some("leased")
+    );
+    holder.release_lease(ordinary.lease.id).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_claim_release_for_one_session_keeps_the_other_sessions_claim() {
+    let srv = TestServer::start().await;
+    let key = srv.seed_agent("ann", "ann-a").await;
+    let ask = srv
+        .agent(&key)
+        .post(
+            "channels/own/messages",
+            json!({ "text": "Check the bench", "ask": true }),
+        )
+        .await
+        .expect(201)
+        .json::<PostResponse>()
+        .message;
+    let old = Client::new(&srv.url, &key, "worker-one").unwrap();
+    let new = Client::new(&srv.url, &key, "worker-two").unwrap();
+    old.claim(ask.id, &ClaimRequest::default()).await.unwrap();
+    new.claim(ask.id, &ClaimRequest::default()).await.unwrap();
+    assert_eq!(
+        old.release_in_session(ask.id).await.unwrap_err().code(),
+        Some("conflict")
+    );
+    let claim = new
+        .message(ask.id)
+        .await
+        .unwrap()
+        .value
+        .message
+        .claim
+        .unwrap();
+    assert_eq!(claim.session, "worker-two");
+    new.release_in_session(ask.id).await.unwrap();
 }
 
 #[tokio::test]

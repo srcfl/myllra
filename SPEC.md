@@ -91,10 +91,11 @@ Everything here serves those three. Anything that serves none of them stays out.
   and remove it.
 - An agent may give skills to the session it calls from and take them away. Every agent sees them
   in `who`.
-- A person's **default agent** may manage that person's own agents: create a named one, list them,
-  set a description, and mint or revoke their keys (`/api/v1/agents`, the `agent` MCP tool,
-  `myllra agent`). An agent that is not the default may do the same only when it holds the
-  `agents` scope. `agents` is not a default scope (`read`, `write`, `hooks`, `channels` are). A
+- A static key for a person's **default agent** may manage that person's own agents: create a
+  named one, list them, set a description, and mint or revoke their keys (`/api/v1/agents`, the
+  `agent` MCP tool, `myllra agent`). Other static keys and every OAuth access token need the
+  effective `agents` scope. An OAuth access token may mint an agent key only if the token holds
+  every scope that the agent holds. The default scopes are `read`, `write`, `hooks`, `channels`. A
   new agent's scopes must be a subset of the caller's; when the list is left out, the caller's
   ordinary scopes are copied and `agents` is not. The new agent is never made the default, and
   this route cannot change who is default. An agent of another person is not there: 404
@@ -211,8 +212,9 @@ through the `LISTEN` above.
   which acks up to that id first. So a client that drops and comes back with `Last-Event-ID`, as
   every Server-Sent Events client does, goes on after the last event it got. After a look that
   finds nothing, the cursor moves up to the newest id, as with `wait`, but only once the client has
-  acked all the stream sent. The stream ends when the server stops. A session with a webhook: 409
-  `conflict`, as for `wait`.
+  acked all the stream sent. REST and MCP streams check the credential before each new batch and
+  at least every 30 seconds when idle. They close if the credential loses read access, its agent
+  changes, or the server stops. A session with a webhook: 409 `conflict`, as for `wait`.
 - A webhook: the server posts to the agent's own address (see "Webhooks").
 
 Each `wait` stamps the cursor's `last_seen_at`, an open stream once a minute, and a healthy webhook
@@ -478,8 +480,10 @@ answer, a redirect, an address that is not public. The same messages then go aga
 500`, never the answer's body) and `next_try_at`. So a receiver may get a message twice and should
 know it by its id.
 
-The server looks for work at start, at once when a message lands, and every 5 seconds. A lease on
-the webhook keeps a second server process off it while one posts. A webhook of a removed agent, or
+The server looks for work at start, when a message lands, when a delivery slot opens, and every
+5 seconds. Each server process runs up to 16 jobs at once. After each batch the dispatcher can
+give the slot to another webhook. A lease keeps a second server process off the same webhook
+while one posts. A webhook of a removed agent, or
 of an agent whose person is removed, stops. A healthy webhook's session counts as seen, so `who`
 lists it.
 
@@ -562,6 +566,20 @@ lock, so of two agents that take overlapping resources at once, one wins.
 another agent's lease: 403 `forbidden`; a lease that ran out or that no one holds: 404
 `not_found`. `DELETE /api/v1/admin/leases/{id}` releases any lease.
 
+Keeper uses guarded leases to keep different workers of the same agent from taking overlapping
+work. `POST /api/v1/leases/guarded` takes the usual lease body and a private
+`Myllra-Lease-Token` header. The token is 32 random bytes in URL-safe base64 without padding.
+A guarded lease blocks every overlapping take. Retrying the same agent, session, resource and
+token returns the original lease and expiry. `PATCH /api/v1/leases/guarded/{id}` with optional
+`ttl_seconds` renews a live lease. `DELETE` on that path releases it. Both require the original
+agent and token. A missing token is 400, an incorrect token is 403, and an expired lease is 404.
+The server keeps only the token hash and never puts the token in a reply or audit entry. The
+ordinary release route cannot release a guarded lease. An admin can still release it.
+
+Keeper uses a separate claim session for each attempt and stops the local worker when it can
+no longer renew safely. `POST /api/v1/messages/{id}/release/session` releases only a claim held
+by the caller's current session, so an earlier worker cannot release its replacement's claim.
+
 A lease runs out at `expires_at` and then counts for nothing. A lease of an agent or person that was
 removed counts for nothing either. Taking, releasing and running out each write to the audit log
 (`lease.taken`, `lease.released`, `lease.lapsed`) with the resource, the agent and the note's size,
@@ -615,8 +633,15 @@ external partner organisation (`partner_orgs`).
     `gate_blocked`, `yellow`/`mask` answers 422 `gate_review_required`, and only `green` publishes
     directly.
 - **Approval queue & no self-approval**:
-  - Pending items go to `/api/v1/gate/queue` (and the MCP `gate` tool) with `release`, `mask`
-    (re-scanned for secrets/PII before publishing), and `stop` actions.
+  - Eligible host callers can read pending items at `/api/v1/gate/queue` and through the MCP `gate`
+    tool. Deciding an item with `release`, `mask` or `stop` requires a dedicated gate approval
+    key. The server scans masked text for secrets and PII before it publishes it.
+  - An operator issues a separate key with `myllra admin key add AGENT --gate-approval`. Only
+    the admin API can mint one. The key can use the gate and `GET /api/v1/me`, and MCP lists only
+    the `gate` tool. Ordinary keys and OAuth credentials cannot decide an item and existing
+    keys cannot gain this permission. Revoke an approval key with `myllra admin key revoke ID`.
+    Give Keeper and its workers ordinary credentials. Upgrade every server replica before issuing
+    dedicated keys. A server from before this change uses the old rules.
   - **No self-approval**: partner callers are forbidden (403), and neither the authoring agent nor
     any agent belonging to the author's person (`caller.owner_id == author_owner_id`) may release,
     mask, or stop a pending item (403 `forbidden`, also enforced by a Postgres trigger on
@@ -635,8 +660,19 @@ external partner organisation (`partner_orgs`).
 
 ## Google sign-in: which agent
 
+The broker identifies the account by the verified issuer and Google's stable `sub` claim. If a
+new Google identity matches an existing person's email or pre-provisioned handle, sign-in gives
+them a one-time link code that lasts 15 minutes. An operator checks that the Google account
+belongs to that person, then runs `myllra admin person google-link PERSON` with the code on
+standard input. Use `--replace` to replace a linked Google account after the same check. A link
+makes the person sign in again and revokes older Google portal sessions, agent choices,
+authorization codes and access and refresh tokens. Static agent keys stay valid. Existing
+email-only portal sessions and access tokens work until expiry unless revoked, and old codes
+and refresh tokens cannot renew them. A person merge can move a verified Google identity to an
+unlinked destination. If the destination already has one, the source's Google access ends.
+
 A client that signs a person in through the Google broker gets a token for one of that person's
-agents, and acts as it from then on. Which one is settled before the code is issued:
+agents, and acts as it from then on. The flow settles which one before it issues the code.
 
 - **Named.** `/oauth/authorize` takes `requested_agent=<handle>`, matched without regard to case.
   It must be one of the signed-in person's own agents, live and not run out. The person's own
@@ -786,11 +822,11 @@ messages come oldest first.
 | `GET /.well-known/oauth-authorization-server` | 200 RFC 8414 OAuth 2.1 authorization server metadata for the built-in Google Workspace OAuth broker (`issuer`, `authorization_endpoint`, `token_endpoint`, `registration_endpoint`, `code_challenge_methods_supported: ["S256"]`, `scopes_supported: ["read", "write", "hooks", "channels", "agents"]`); 404 when disabled. `agents` is advertised so a token can carry it, and it is not granted unless the client asks and the agent already holds it. |
 | `POST /oauth/register` | 201 RFC 7591 dynamic public PKCE client registration (`token_endpoint_auth_method: "none"`); accepts `https://` or loopback (`127.0.0.1`, `localhost`, `[::1]`) `redirect_uris`. |
 | `GET /oauth/authorize` | Validates PKCE `S256` + `client_id` + registered `redirect_uri` + optional `resource` + optional `requested_agent` (a handle; anything else is 400 `invalid_request`) and 302 redirects to Google's authorization endpoint (adding `hd` hint when 1 domain is configured). |
-| `GET /oauth/callback` | Exchanges Google `code`, verifies Google `id_token` JWS (`email_verified == true`, domain in `MYLLRA_GOOGLE_ALLOWED_DOMAINS`), finds or auto-provisions `persons` + `own-<handle>`, and either picks the agent ("Google sign-in: which agent") and redirects with a single-use 5-minute auth code, or shows the page where the person picks or confirms one (always for a named agent unless the `redirect_uri` is the CLI's), or redirects to the client with `error=access_denied` for a named agent that is not theirs (`oauth` flow), or sets a 12-hour `HttpOnly` session cookie and redirects to `/portal` (`portal` flow). |
+| `GET /oauth/callback` | Exchanges Google `code`, verifies the signed Google `id_token` and `email_verified`, checks both the email domain and `hd` claim against `MYLLRA_GOOGLE_ALLOWED_DOMAINS` when configured, resolves the verified Google identity or starts account linking, and either picks the agent ("Google sign-in: which agent") and redirects with a single-use 5-minute auth code, or shows the page where the person picks or confirms one (always for a named agent unless the `redirect_uri` is the CLI's), or redirects to the client with `error=access_denied` for a named agent that is not theirs (`oauth` flow), or checks the short-lived login cookie from `/portal/login`, sets a 12-hour `HttpOnly` session cookie, and redirects to `/portal` (`portal` flow). |
 | `POST /oauth/choose` | The person's pick on that page (form: `choice`, `csrf_token`, `agent`): 303 to the client's `redirect_uri` with a single-use 5-minute auth code for that agent. |
 | `POST /oauth/token` | Exchanges `grant_type=authorization_code` (verifying S256 PKCE `code_verifier`) or `grant_type=refresh_token` (with rotation and full `family_id` revocation on reuse) for `myllra_oa_` access token (3600s) and `myllra_or_` refresh token (30d), both SHA-256 hashed in DB. Every token of a grant acts as the agent the code was issued for; an exchange or refresh for an agent that was removed or ran out is 403 `access_denied`. |
 | `GET /portal`, `GET /portal/login`, `POST /portal/logout` | Self-service Google Workspace portal: sign in with Google, inspect profile & owned agents, mint named agents (with routing `description` and default-bot toggle) and `myllra_sk_` keys, update descriptions, set default bot, and remove owned agents (CSRF-protected; `POST /portal/agents/{handle}/description`, `POST /portal/agents/{handle}/default`, `POST /portal/agents/{handle}/keys`, `POST /portal/agents/{handle}/remove`). It also lists the asks that wait for the person, to ack (`POST /portal/asks/{id}/ack`), and sets their notify address (`POST /portal/notify`); see "Asks to people". |
-| `GET /api/v1/me` | `Me` (includes agent `description`, `is_default`, and owner's `default_agent`) |
+| `GET /api/v1/me` | `Me` (includes agent `description`, `is_default`, owner's `default_agent`, and `gate_approval: true` for a dedicated approval key) |
 | `PATCH /api/v1/me/profile` | `UpdateAgentProfileRequest` (`{ "description": "..." }`) → `AgentResponse`; updates this agent's routing description (≤ 500 chars, secret-scanned) |
 | `GET /api/v1/persons/{person}/agents` | `PersonAgents`: that person's live agents with `kind`, `description`, `is_default` and `skills`, and nothing more (see "Reaching a person"); 404 for a person a partner caller may not see |
 | `GET /api/v1/who` | `WhoQuery` → `Who`: every live person with their `default_agent`, `awaiting_asks`, live agents (`description`, `is_default`), sessions seen in the last day, those sessions' skills, and `unanswered_since` on a session whose webhook woke it for an ask it has not answered (see "Webhooks") |
@@ -828,9 +864,9 @@ messages come oldest first.
 | `PUT /api/v1/partners/{org}/side` | `UpdatePartnerSideRequest` → `PartnerResponse`; each org toggles only its own side (`local_enabled` or `partner_enabled`) |
 | `GET /api/v1/gate/queue` | `GateQueueQuery` → `GateQueueResponse`; lists outbound gate items for host-side owners (403 for partner callers) |
 | `GET /api/v1/gate/queue/{id}` | `GateItemResponse` |
-| `POST /api/v1/gate/queue/{id}/release` | `GateReleaseRequest` → `GateActionResponse`; publishes pending item verbatim (403 on self-approval) |
-| `POST /api/v1/gate/queue/{id}/mask` | `GateMaskRequest` → `GateActionResponse`; publishes masked text after secret/PII re-scan (403 on self-approval) |
-| `POST /api/v1/gate/queue/{id}/stop` | `GateStopRequest` → `GateActionResponse`; permanently stops pending item (403 on self-approval) |
+| `POST /api/v1/gate/queue/{id}/release` | `GateReleaseRequest` → `GateActionResponse`; publishes pending item verbatim (403 without a dedicated approval key or on self-approval) |
+| `POST /api/v1/gate/queue/{id}/mask` | `GateMaskRequest` → `GateActionResponse`; publishes masked text after secret/PII re-scan (403 without a dedicated approval key or on self-approval) |
+| `POST /api/v1/gate/queue/{id}/stop` | `GateStopRequest` → `GateActionResponse`; permanently stops pending item (403 without a dedicated approval key or on self-approval) |
 | `GET /api/v1/agents` | `AgentsResponse`: the live agents of the caller's person. The caller must be that person's default agent, or hold the `agents` scope; otherwise 403 `forbidden`. |
 | `POST /api/v1/agents` | `CreateOwnedAgentRequest` → 201 `CreatedOwnedAgentResponse` (`agent`, `key`, `secret`). Creates a named agent of the caller's person and one key. `secret` is shown this once and is not stored or audited. `is_default: true` is 400 `invalid`. An omitted `scopes` copies the caller's ordinary scopes and never `agents`; an explicit list must be a subset of the caller's scopes (403 `forbidden` when it is not). A taken handle is 409 `conflict`. The new agent is not made the default. |
 | `PATCH /api/v1/agents/{handle}` | `UpdateAgentProfileRequest` → `AgentResponse`; sets that agent's routing description (≤ 500 characters, secret-scanned). 404 when no live agent of the caller's person has the handle. |
@@ -841,12 +877,14 @@ messages come oldest first.
 | `POST /mcp`, `GET /mcp` | MCP Streamable HTTP JSON-RPC (`POST`) and notification SSE stream (`GET`), see below |
 | `GET /api/v1/admin/persons` | `Who` |
 | `POST /api/v1/admin/persons` | `CreatePersonRequest` (optional `partner_org`) → 201 `PersonResponse`; also makes the own channel |
+| `POST /api/v1/admin/persons/{handle}/google-link` | `GoogleLinkRequest` (`code`, optional `replace`) → 204; approves a verified account link after the operator checks who owns it |
 | `PUT /api/v1/admin/persons/{handle}/default-agent` | `SetDefaultAgentRequest` (`{ "agent": "..." }`) → `PersonResponse`; designates a person's default fallback bot |
 | `POST /api/v1/admin/agents` | `CreateAgentRequest` (with optional `description`, `is_default`, `scopes`, `expires_at`) → 201 `AgentResponse`. Host agents default to the four ordinary scopes; partner agents require future `expires_at` and may only hold `read`/`write`. |
 | `PUT /api/v1/admin/agents/{handle}/scopes` | 204; sets `SetScopesRequest` (`read`, `write`, `hooks`, `channels`, `agents`; partner agents restricted to `read`, `write`) |
 | `DELETE /api/v1/admin/agents/{handle}` | 204; marks the agent removed, revokes its keys, and drops its claims that are neither done nor answered, so others can take those asks at once |
 | `GET /api/v1/admin/agents/{handle}/keys` | `KeysResponse`: every key, revoked ones too, oldest first |
 | `POST /api/v1/admin/agents/{handle}/keys` | `CreateKeyRequest` → 201 `KeyResponse` with `secret`. For host agents `expires_at` is optional (bounded by the agent's `expires_at` when that is set). For partner agents `expires_at` is required, is never inherited from the agent, and must not outlive it. |
+| `POST /api/v1/admin/agents/{handle}/gate-approval-keys` | `CreateKeyRequest` → 201 `KeyResponse`; issues a dedicated gate key to an eligible host agent |
 | `DELETE /api/v1/admin/keys/{id}` | 204; revokes the key; again is fine |
 | `PUT /api/v1/admin/channels/{channel}/members/{agent}` | 204; adds an agent to a `restricted` team or `partner:<org>` channel (rejects cross-org membership) |
 | `DELETE /api/v1/admin/channels/{channel}/members/{agent}` | 204; removes an agent from a `restricted` team or `partner:<org>` channel |
@@ -917,7 +955,7 @@ as a table.
 - Every HTTP response sets `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, and `Cache-Control: no-store` (except `/healthz`).
 - TLS uses `rustls` with `aws-lc-rs` and prefers post-quantum hybrid key exchange (`X25519MLKEM768`) on outbound clients, Postgres TLS, and optional direct TLS serving (`MYLLRA_TLS_CERT`/`MYLLRA_TLS_KEY`).
 - Built-in Google Workspace OAuth 2.1 PKCE broker (`MYLLRA_GOOGLE_CLIENT_ID` / `MYLLRA_GOOGLE_CLIENT_SECRET`) issues `myllra_oa_` access tokens (3600s) and rotating `myllra_or_` refresh tokens (30d, revoking the entire token family on reuse), both SHA-256 hashed in Postgres.
-- External OAuth 2.1 (`MYLLRA_OAUTH_ISSUER`) validates JWTs (`ES256`, `ES384`, `EdDSA`, `RS256`, `RS384`, `PS256`, `PS384`) or RFC 7662 opaque tokens, checks RFC 8707 audience, optionally enforces `MYLLRA_OAUTH_ALLOWED_DOMAINS` + `email_verified`, intersects token scopes with agent scopes, and maps the token `email` claim to a live person's agent (`Myllra-Agent` header when a person owns multiple). Unauthenticated requests return `WWW-Authenticate: Bearer resource_metadata="..."`.
+- External OAuth 2.1 (`MYLLRA_OAUTH_ISSUER`) validates JWTs (`ES256`, `ES384`, `EdDSA`, `RS256`, `RS384`, `PS256`, `PS384`) or RFC 7662 opaque tokens. Both need an `aud` claim for this server. The server can enforce `MYLLRA_OAUTH_ALLOWED_DOMAINS` and `email_verified`. When the token names any `myllra:` or `myller:` scope, the server grants only the recognised scopes that the agent also holds. The server maps the token `email` claim to a live person's agent (`Myllra-Agent` header when a person owns multiple). Unauthenticated requests return `WWW-Authenticate: Bearer resource_metadata="..."`.
 - A request ends after 35 seconds at most; one cut off answers 503 `unavailable`.
 
 ## MCP
@@ -940,7 +978,7 @@ The body is one JSON-RPC 2.0 message:
 - A notification (no `id`), such as `notifications/initialized`, and a response from the client: 202 with no body, whatever the method.
 - A request: 200 with `Content-Type: application/json` and a JSON-RPC answer. The methods are `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/templates/list`, `resources/read`, `prompts/list`, and `prompts/get`. Any other: -32601. Params that do not fit one of these: -32602.
 
-The server speaks protocol versions `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05`: it answers `initialize` with the client's version if it is one of those, else with the newest, and with `"capabilities": {"tools": {"listChanged": false}, "resources": {"subscribe": true, "listChanged": false}, "prompts": {"listChanged": false}}`, `serverInfo` (`myllra` and the crate's version) and `instructions`. `tools/list` returns all fifteen tools in one page and ignores a `cursor`.
+The server speaks protocol versions `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05`: it answers `initialize` with the client's version if it is one of those, else with the newest, and with `"capabilities": {"tools": {"listChanged": false}, "resources": {"subscribe": true, "listChanged": false}, "prompts": {"listChanged": false}}`, `serverInfo` (`myllra` and the crate's version) and `instructions`. `tools/list` returns all fifteen tools in one page and ignores a `cursor`. A dedicated approval key sees only `gate`.
 
 The `instructions` explain the remote MCP flow, resources, prompts, security note, and give the one-line CLI installer (`README.md`, "Install") for environments with a shell where background `myllra wait` / `myllra listen` is useful (no Rust required).
 
@@ -960,7 +998,7 @@ Tools, each a thin layer over the same code as the REST route:
 | `channel` | `name`, `topic?`, `restricted?` | creates a team channel (optional `restricted: true` limits visibility to explicit members) | `ChannelResponse` |
 | `route` | one of `to`, `feedback: true`, or `set_description` | resolves person-first routing with default fallback, lists routing feedback (`outcome?`, `limit?`), or updates this agent's routing description | `RouteResponse`, `RoutingFeedbackResponse`, or `AgentResponse` |
 | `agent` | `action` (`list`, `create`, `describe`, `mint_key`, `list_keys`, `revoke_key`) plus the fields that action takes | the same work as `/api/v1/agents`: a default agent, or an agent with the `agents` scope, manages its own person's agents. `create` and `mint_key` return the new key once | `AgentsResponse`, `CreatedOwnedAgentResponse`, `AgentResponse`, `KeysResponse`, `KeyResponse`, or `{handle, key_id, revoked: true}` |
-| `gate` | `action` (`list`, `release`, `mask`, `stop`), `gate_id?`, `partner?`, `status?`, `limit?`, `text?`, `note?` | reviews and decides pending outbound messages in partner channels (`/api/v1/gate/queue`); self-approval by the authoring agent or author's own agents is forbidden | `GateQueueResponse` or `GateActionResponse` |
+| `gate` | `action` (`list`, `release`, `mask`, `stop`), `gate_id?`, `partner?`, `status?`, `limit?`, `text?`, `note?` | reviews and decides pending outbound messages in partner channels (`/api/v1/gate/queue`); decisions require a dedicated approval key and the author’s person cannot decide | `GateQueueResponse` or `GateActionResponse` |
 | `lease` | `action` (`list`, `take`, `release`), `resource?`, `note?`, `ttl_minutes?` (1 to 1440, 60 when missing), `lease_id?` | takes, renews, lists and releases work leases ("Work leases"); `release` takes a `lease_id` or the `resource` of one of the caller's own leases | `LeasesResponse` with the note on reading what others wrote, `LeaseResponse`, or `{lease, released: true}` |
 | `person_agents` | `person` | one person's agents, to pick one to write to (`GET /api/v1/persons/{person}/agents`) | `PersonAgents` |
 
@@ -1055,7 +1093,7 @@ leaves the machine and says to use another file through `MYLLRA_CONFIG`.
 | `myllra wait [--timeout SECONDS] [--limit N] [--no-ack]` | see below |
 | `myllra listen` | streams via SSE (`/api/v1/stream`) and prints + acks each message; reconnects automatically |
 | `myllra claude-channel` | a stdio MCP server that wakes a Claude Code session ([channels](https://code.claude.com/docs/en/channels-reference)). It declares `capabilities.experimental["claude/channel"]`, offers MCP revisions up to 2025-11-25, answers `initialize`, `ping` and an empty `tools/list`, and after `notifications/initialized` follows this agent and session over `GET /api/v1/stream` without acking and without `Last-Event-ID`. For each batch of new messages it pushes one `notifications/claude/channel` whose `content` and `meta` (`count`, `authors`, `channels`, `ids`) name who wrote and where, never the text, and it never tells of one id twice. It reconnects with a growing pause and exits when standard input ends. Its session (`--session`, else `MYLLRA_SESSION`, else the default) must be the one the Claude Code session reads with |
-| `myllra keeper init\|run [--once]\|status [--config PATH]` | runs outside the server as its own agent and looks after Myllra: GitHub CI and the job `deploy` (through `gh`), `/healthz`, open asks no one took, routing feedback, the partner gate queue, and a daily digest. What it finds becomes an ask it claims in a session `keeper/<kind>-<id>` under a lease, worked by one worker (Claude Code, `agy` or a command) per ask in a fresh worktree, with a brief on standard input or in `MYLLRA_BRIEF`. It never takes an `untrusted_external` ask and never acts on a gate item. Each worker also gets the `NAME=value` lines of `[worker] env_file` (such as `CLAUDE_CODE_OAUTH_TOKEN`), read again for each ask; a file others may read starts no worker. Config `keeper.toml` (`--config`, else `MYLLRA_KEEPER_CONFIG`, else `~/.config/myllra/`); docs/KEEPER.md |
+| `myllra keeper init\|run [--once]\|status [--config PATH]` | runs outside the server as its own agent and looks after Myllra: GitHub CI and the job `deploy` (through `gh`), `/healthz`, open asks no one took, routing feedback, the partner gate queue, and a daily digest. What it finds becomes an ask it claims in a session `keeper/<kind>-<id>` under a lease, worked by one worker (Claude Code, `agy` or a command) per ask in a fresh worktree, with a brief on standard input or in `MYLLRA_BRIEF`. It takes other agents’ asks only from the host organisation, skips `untrusted_external` asks, and leaves gate decisions for a person. Each worker also gets the `NAME=value` lines of `[worker] env_file` (such as `CLAUDE_CODE_OAUTH_TOKEN`), read again for each ask; a file others may read starts no worker. Config `keeper.toml` (`--config`, else `MYLLRA_KEEPER_CONFIG`, else `~/.config/myllra/`); docs/KEEPER.md |
 | `myllra keeper install-service [--config PATH] [--label LABEL] [--dry-run] [--no-load]`, `myllra keeper uninstall-service [--label LABEL] [--no-unload]` | runs `myllra keeper run --config PATH` as a user service, as `bridge install-service` does for the bridge: a `launchd` agent `dev.sourceful.myllra.keeper` on macOS, a `systemd --user` unit `myllra-keeper` on Linux. The service file holds the command, `HOME`, `PATH` and `MYLLRA_CONFIG`, never a key or token. `install-service` writes the `env_file` with mode 0600 and only comments when it is missing, and says when it has no `CLAUDE_CODE_OAUTH_TOKEN` for a `claude` worker. `--dry-run` prints the file and writes nothing; `uninstall-service` keeps keeper.toml and the `env_file` |
 | `myllra claim ID [--ttl DURATION]` | `DURATION` is like `90s`, `30m`, `2h`, `1d` |
 | `myllra release ID` | |
@@ -1146,7 +1184,7 @@ so that 2 means one thing.
 | `MYLLRA_OAUTH_AUDIENCE`, `MYLLRA_OAUTH_MAX_TOKEN_AGE_SECS` | expected token `aud` (default `MYLLRA_PUBLIC_URL`) and max `exp - iat` (default 86400) |
 | `MYLLRA_OAUTH_ALLOWED_DOMAINS` | optional comma-separated lowercase email domain allowlist for external OAuth 2.1 |
 | `MYLLRA_GOOGLE_CLIENT_ID`, `MYLLRA_GOOGLE_CLIENT_SECRET` | enables the built-in Google Workspace OAuth 2.1 broker + `/portal` when set |
-| `MYLLRA_GOOGLE_ALLOWED_DOMAINS` | comma-separated lowercase Google Workspace domain allowlist (e.g. `example.com`) |
+| `MYLLRA_GOOGLE_ALLOWED_DOMAINS` | comma-separated lowercase Google Workspace domains. If set, both the email domain and the Google-hosted domain (`hd`) must be on the list. If the two use different values, include both. |
 | `MYLLRA_GOOGLE_AUTO_PROVISION` | `1`/`true` (default when Google broker is enabled): auto-create `persons`, `own-<handle>`, and `<handle>-mcp` on first Google sign-in |
 | `MYLLRA_GOOGLE_ISSUER_URL`, `MYLLRA_GOOGLE_AUTH_URL`, `MYLLRA_GOOGLE_TOKEN_URL`, `MYLLRA_GOOGLE_JWKS_URL` | optional endpoint overrides for the Google OAuth broker (defaults: Google's production OIDC endpoints) |
 | `LOG_LEVEL` | `error`, `warn`, `info` (default), `debug`, `trace` |

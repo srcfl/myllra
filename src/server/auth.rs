@@ -90,6 +90,7 @@ pub struct Caller {
     /// The real name of the owner's own channel, `own-<handle>`.
     pub own_channel: String,
     pub key_id: i64,
+    pub gate_approval: bool,
     pub session: String,
     pub scopes: Vec<String>,
     /// `None` for the host org; `Some(...)` when this agent's owner belongs to a partner org.
@@ -194,6 +195,7 @@ pub async fn authenticate(state: &AppState, headers: &HeaderMap) -> ApiResult<Ca
 #[derive(sqlx::FromRow)]
 struct CallerRow {
     key_id: i64,
+    gate_approval: bool,
     agent_id: i64,
     handle: String,
     name: String,
@@ -221,7 +223,11 @@ pub async fn authenticate_with_session(
     Ok(caller)
 }
 
-async fn identify(state: &AppState, headers: &HeaderMap, session: &str) -> ApiResult<Caller> {
+pub(super) async fn identify(
+    state: &AppState,
+    headers: &HeaderMap,
+    session: &str,
+) -> ApiResult<Caller> {
     let token = bearer(headers);
     let named = headers
         .get(AGENT_HEADER)
@@ -315,6 +321,7 @@ pub async fn caller_for_oauth_access(
         own_channel_id: row.own_channel_id,
         own_channel: row.own_channel,
         key_id: 0,
+        gate_approval: false,
         session: session.to_owned(),
         scopes,
         partner_org_id: row.partner_org_id,
@@ -337,7 +344,7 @@ pub async fn caller_for_key(
     })?;
     let hash = tokens::hash(key);
     let row: Option<CallerRow> = sqlx::query_as(
-        "select k.id as key_id, a.id as agent_id, a.handle, a.name, a.kind,
+        "select k.id as key_id, k.gate_approval, a.id as agent_id, a.handle, a.name, a.kind,
                 p.id as owner_id, p.handle as owner_handle, p.name as owner_name,
                 c.id as own_channel_id, c.name as own_channel, a.scopes,
                 p.partner_org_id, po.slug as partner_org
@@ -374,8 +381,13 @@ pub async fn caller_for_key(
         own_channel_id: row.own_channel_id,
         own_channel: row.own_channel,
         key_id: row.key_id,
+        gate_approval: row.gate_approval,
         session: session.to_owned(),
-        scopes: row.scopes,
+        scopes: if row.gate_approval {
+            Vec::new()
+        } else {
+            row.scopes
+        },
         partner_org_id: row.partner_org_id,
         partner_org: row.partner_org,
     })
@@ -434,9 +446,26 @@ impl FromRequestParts<AppState> for Caller {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> ApiResult<Self> {
+        let GateOrAgentCaller(caller) = GateOrAgentCaller::from_request_parts(parts, state).await?;
+        if caller.gate_approval {
+            return Err(ApiError::forbidden(
+                "A gate approval key can only use the partner gate and GET /api/v1/me.",
+            ));
+        }
+        Ok(caller)
+    }
+}
+
+/// REST handlers that accept both regular agent credentials and dedicated gate approval keys.
+pub struct GateOrAgentCaller(pub Caller);
+
+impl FromRequestParts<AppState> for GateOrAgentCaller {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> ApiResult<Self> {
         let ip = client_ip(&parts.headers, peer_ip(parts), state.trust_proxy);
         match authenticate(state, &parts.headers).await {
-            Ok(caller) => Ok(caller),
+            Ok(caller) => Ok(Self(caller)),
             Err(err) if err.status == axum::http::StatusCode::UNAUTHORIZED => {
                 if let Some(limited) = record_auth_failure(state, ip) {
                     return Err(limited);

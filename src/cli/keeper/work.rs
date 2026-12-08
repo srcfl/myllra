@@ -4,18 +4,27 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::api::{ClaimRequest, ClaimState, Message, PostRequest, TakeLeaseRequest, code};
+use tokio::sync::watch;
+use tokio::time::{Instant, sleep_until, timeout_at};
+
+use crate::api::{
+    ClaimRequest, ClaimState, MAX_SESSION_CHARS, Message, PostRequest, RenewLeaseRequest,
+    TakeLeaseRequest, code,
+};
 use crate::cli::bridge::adapters::{self, DispatchFailure, DispatchRequest, WorkerEnd};
 use crate::cli::bridge::config::RouteConfig;
 use crate::cli::bridge::runner::CLAIM_RENEW_EVERY;
 use crate::cli::bridge::state::new_uuid_v4;
-use crate::cli::client::Client;
+use crate::cli::client::{Client, Error};
 use crate::cli::env_file::{self, EnvVars};
 use crate::cli::{note, render};
+use crate::server::tokens::{self, Secret};
 
 /// A lease runs this long and is renewed with the claim, so one the keeper lost hold of goes
 /// away by itself soon.
 const LEASE_SECONDS: u32 = 30 * 60;
+const LEASE_WINDOW: Duration = Duration::from_secs((LEASE_SECONDS - 5) as u64);
+const RENEW_RETRY: Duration = Duration::from_secs(30);
 
 /// What the keeper wants done.
 #[derive(Debug, Clone)]
@@ -33,9 +42,11 @@ pub struct Job {
 /// Why a job did not start.
 #[derive(Debug)]
 pub enum Skip {
-    /// Another agent holds a lease that overlaps; the text names it.
+    /// Another run holds a lease that overlaps; the text names it.
     Leased(String),
-    /// Another agent holds the ask, or it is done.
+    /// Another agent currently holds the claim.
+    Busy,
+    /// Someone closed or answered the ask.
     Taken,
     /// Anything else, such as the server not answering.
     Failed(String),
@@ -46,7 +57,13 @@ pub struct Begun {
     job: Job,
     client: Client,
     session: String,
-    lease_id: i64,
+    lease: GuardedLease,
+}
+
+struct GuardedLease {
+    id: i64,
+    proof: Secret,
+    valid_until: Instant,
 }
 
 /// How a job ended.
@@ -55,22 +72,34 @@ pub struct Report {
     pub kind: &'static str,
     pub ask_id: i64,
     pub done: bool,
+    pub lease_lost: bool,
     pub end: WorkerEnd,
 }
 
-/// The session a job's worker speaks for: below the keeper's own, one per job.
-pub fn session_for(base: &str, job: &Job) -> String {
-    format!("{base}/{}-{}", job.kind, job.ask.id)
+/// Every attempt gets a separate session, irrespective of how many keepers share an identity.
+fn session_for(base: &str, job: &Job, attempt: &str) -> String {
+    let suffix = format!("/{}-{}-{attempt}", job.kind, job.ask.id);
+    let prefix_end = base.floor_char_boundary(MAX_SESSION_CHARS - suffix.len());
+    format!("{}{suffix}", &base[..prefix_end])
 }
 
 /// Takes the lease, then claims the ask in the job's own session. The claim is there, not in the
 /// keeper's session, so an ask the worker posts continues this one's chain.
 pub async fn begin(client: &Client, base_session: &str, job: Job) -> Result<Begun, Skip> {
-    let session = session_for(base_session, &job);
+    let attempt = tokens::random_label(12).map_err(|err| Skip::Failed(err.to_string()))?;
+    let proof = tokens::new_lease_proof().map_err(|err| Skip::Failed(err.to_string()))?;
+    let session = session_for(base_session, &job, &attempt);
     let client = client
         .with_session(&session)
         .map_err(|err| Skip::Failed(err.to_string()))?;
-    let lease = match client.take_lease(&lease_request(&job)).await {
+    let valid_until = Instant::now() + LEASE_WINDOW;
+    let req = lease_request(&job);
+    let first = client.take_guarded_lease(&req, &proof.value).await;
+    let result = match first {
+        Err(Error::Network(_)) => client.take_guarded_lease(&req, &proof.value).await,
+        other => other,
+    };
+    let lease = match result {
         Ok(reply) => reply.value.lease,
         Err(err) if err.code() == Some(code::LEASED) => {
             return Err(Skip::Leased(render::clean_line(&err.to_string())));
@@ -82,18 +111,18 @@ pub async fn begin(client: &Client, base_session: &str, job: Job) -> Result<Begu
             job,
             client,
             session,
-            lease_id: lease.id,
+            lease: GuardedLease {
+                id: lease.id,
+                proof,
+                valid_until,
+            },
         }),
         Err(err) => {
-            let _ = client.release_lease(lease.id).await;
-            // Someone holds it, closed it, or answered it for the person it names.
-            if matches!(
-                err.code(),
-                Some(code::CLAIMED) | Some(code::ALREADY_DONE) | Some(code::AWAITING_PERSON)
-            ) {
-                Err(Skip::Taken)
-            } else {
-                Err(Skip::Failed(err.to_string()))
+            let _ = client.release_guarded_lease(lease.id, &proof.value).await;
+            match err.code() {
+                Some(code::CLAIMED) => Err(Skip::Busy),
+                Some(code::ALREADY_DONE | code::AWAITING_PERSON) => Err(Skip::Taken),
+                _ => Err(Skip::Failed(err.to_string())),
             }
         }
     }
@@ -133,20 +162,22 @@ pub async fn run(begun: Begun, place: Place) -> Report {
         job,
         client,
         session,
-        lease_id,
+        mut lease,
     } = begun;
-    let result = match worker_env(place.env_file.as_deref()) {
+    let (result, lease_lost) = match worker_env(place.env_file.as_deref()) {
         Ok(env) => {
             let request = dispatch_request(&place, &job, &session, env);
+            let (cancel, cancelled) = watch::channel(false);
             keep_up(
                 &client,
                 &job,
-                CLAIM_RENEW_EVERY,
-                adapters::dispatch(request),
+                &mut lease,
+                &cancel,
+                adapters::dispatch_with_cancel(request, cancelled),
             )
             .await
         }
-        Err(err) => Err(DispatchFailure::from(err)),
+        Err(err) => (Err(DispatchFailure::from(err)), false),
     };
     let (end, kept) = match result {
         Ok(outcome) => (outcome.end, outcome.kept_worktree),
@@ -166,16 +197,24 @@ pub async fn run(begun: Begun, place: Place) -> Report {
             path.display()
         ));
     }
-    let done = settle(
-        &client,
-        &place.agent,
-        &session,
-        &job.ask,
-        &end,
-        kept.as_deref(),
-    )
-    .await;
-    if let Err(err) = client.release_lease(lease_id).await {
+    let done = if lease_lost {
+        false
+    } else {
+        settle(
+            &client,
+            &place.agent,
+            &session,
+            &job.ask,
+            &end,
+            kept.as_deref(),
+        )
+        .await
+    };
+    if let Err(err) = client
+        .release_guarded_lease(lease.id, &lease.proof.value)
+        .await
+        && !matches!(err.code(), Some(code::NOT_FOUND | code::FORBIDDEN))
+    {
         note(&format!(
             "myllra keeper: could not release the lease on {}: {}",
             job.lease,
@@ -186,6 +225,7 @@ pub async fn run(begun: Begun, place: Place) -> Report {
         kind: job.kind,
         ask_id: job.ask.id,
         done,
+        lease_lost,
         end,
     }
 }
@@ -210,36 +250,63 @@ fn dispatch_request(place: &Place, job: &Job, session: &str, env: EnvVars) -> Di
     }
 }
 
-/// Awaits `work` and, every `every` until it is done, renews the claim and the lease.
+/// Keeps the guarded lease live until the process exits, or cancels and reaps it on ownership loss.
 async fn keep_up<F: std::future::Future>(
     client: &Client,
     job: &Job,
-    every: Duration,
+    lease: &mut GuardedLease,
+    cancel: &watch::Sender<bool>,
     work: F,
-) -> F::Output {
+) -> (F::Output, bool) {
     tokio::pin!(work);
-    let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+    let mut next = Instant::now() + CLAIM_RENEW_EVERY;
     loop {
         tokio::select! {
-            out = &mut work => return out,
-            _ = ticks.tick() => {
-                if let Err(err) = client.claim(job.ask.id, &ClaimRequest::default()).await {
-                    note(&format!(
-                        "myllra keeper: could not renew the claim on #{}: {}",
-                        job.ask.id,
-                        render::clean_line(&err.to_string())
-                    ));
-                }
-                if let Err(err) = client.take_lease(&lease_request(job)).await {
+            biased;
+            _ = sleep_until(lease.valid_until) => break,
+            out = &mut work => return (out, false),
+            _ = sleep_until(next) => {
+                let sent = Instant::now();
+                let request = RenewLeaseRequest { ttl_seconds: Some(LEASE_SECONDS) };
+                let renew = client.renew_guarded_lease(lease.id, &request, &lease.proof.value);
+                let Ok(result) = timeout_at(lease.valid_until, renew).await else {
+                    break;
+                };
+                if let Err(err) = result {
                     note(&format!(
                         "myllra keeper: could not renew the lease on {}: {}",
                         job.lease,
                         render::clean_line(&err.to_string())
                     ));
+                    if matches!(err.code(), Some(code::NOT_FOUND | code::FORBIDDEN)) {
+                        break;
+                    }
+                    next = Instant::now() + RENEW_RETRY;
+                    continue;
+                }
+                lease.valid_until = sent + LEASE_WINDOW;
+                next = Instant::now() + CLAIM_RENEW_EVERY;
+                let claim_request = ClaimRequest::default();
+                let claim = client.claim(job.ask.id, &claim_request);
+                match timeout_at(lease.valid_until, claim).await {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(err)) if err.code() == Some(code::ALREADY_DONE) => {}
+                    Ok(Err(err)) => note(&format!(
+                        "myllra keeper: could not renew the claim on #{}: {}",
+                        job.ask.id,
+                        render::clean_line(&err.to_string())
+                    )),
+                    Err(_) => break,
                 }
             }
         }
     }
+    note(&format!(
+        "myllra keeper: stopping worker for #{} after losing its lease",
+        job.ask.id
+    ));
+    cancel.send_replace(true);
+    (work.await, true)
 }
 
 /// After the worker: true when the ask is done. When this agent still holds it open, releases it
@@ -274,10 +341,10 @@ async fn settle(
     if matches!(claim.state, ClaimState::Done | ClaimState::AwaitingPerson) {
         return true;
     }
-    if !claim.agent.eq_ignore_ascii_case(agent) {
+    if !claim.agent.eq_ignore_ascii_case(agent) || claim.session != session {
         return false;
     }
-    if let Err(err) = client.release(ask.id).await {
+    if let Err(err) = client.release_in_session(ask.id).await {
         note(&format!(
             "myllra keeper: could not release #{}: {}",
             ask.id,

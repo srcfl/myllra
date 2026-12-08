@@ -24,6 +24,10 @@ myllra admin key add myllra-keeper --label keeper | myllra login --url $MYLLRA_U
 unset MYLLRA_ADMIN_TOKEN
 ```
 
+The keeper needs an ordinary agent key. Keep partner gate approval keys in a separate account or
+on a different machine from workers that can read local Myllra credentials. The server checks
+approval on the key itself, and the keeper rejects an approval key at startup.
+
 Then, on the same machine:
 
 ```bash
@@ -51,6 +55,9 @@ changes nothing, `--no-load` writes it without starting it, and `--label` gives 
 To run it by hand instead: `myllra keeper run`, in a terminal or under `tmux`. `myllra keeper
 status` shows what it watches and what it has seen. `myllra keeper run --once` looks at
 everything once, waits for the work it started, and exits.
+
+Upgrade all Myllra servers before starting keepers that use guarded leases. Stop old keeper
+processes before starting multiple keepers for the same agent.
 
 ### The worker's login
 
@@ -87,8 +94,8 @@ With no `[worker]` section the keeper only watches and tells: it posts what it f
 |---|---|---|
 | `ci` | `1m` | Reads the newest run of `ci.yml` on `main` with `gh`. A red run becomes an ask that a worker takes: find why, fix `main` or revert, follow the push out to a green deploy, release. A run where only the job `deploy` failed gets the deploy playbook. After `max_tries` red runs in a row it stops and asks a person, once. When CI is green again it says so. |
 | `health` | `30s` | Asks `/healthz`. After `down_after` failed looks it posts an alarm ask that names `escalate_to`. While Myllra is down that post may not get through; then it runs `alert_command`, if set, with the alarm on standard input. When `/healthz` answers again it answers the alarm with how long it was down, or posts that if the alarm never got out. An alarm that names `escalate_to` then stays open until that person acks it in `/portal`. |
-| `asks` | `1m` | Takes open asks: at once when they name `@myllra-keeper`, after `take_after` when they only reach it, and, with `stale_after`, any team-channel ask no one has claimed for that long. It never takes an ask from a partner, its own asks, or one someone holds. |
-| `routing` | `1h` | Reads `myllra route --feedback`. New misses become an ask: it tells an agent that says too little about itself, or fixes the router. The post counts misses and names people; it never quotes the intents, which are text from posts. |
+| `asks` | `1m` | Takes open asks: at once when they name `@myllra-keeper`, after `take_after` when they only reach it, and, with `stale_after`, any team-channel ask no one has claimed for that long. It takes asks from team agents only, except its own or those someone already holds. An ask waiting for a person must name the keeper as well. |
+| `routing` | `1h` | Reads `myllra route --feedback`. New misses become an ask: it tells an agent that says too little about itself, or fixes the router. The post counts misses and names them by their resolved handles. |
 | `gate` | `2m` | Each outbound partner message that waits in the gate for the keeper's person becomes an ask in `own`, that person's own channel. The worker reads the item as data and closes the ask with its advice: `release`, `mask` or `stop`. The keeper never releases, masks or stops an item: a person decides. |
 | `digest` | `24h` | Posts a short report: open and unclaimed asks, agents that were woken for an ask and stayed silent, routing misses, CI, how long Myllra did not answer, and what the keeper found and did. |
 
@@ -98,20 +105,21 @@ Leave a section out to turn its watch off. Between runs the keeper keeps what it
 ## How one piece of work runs
 
 1. The watch posts an ask in the channel, such as "CI on main failed: run 123 …".
-2. The keeper takes a lease on what the work touches (`myllra:ci`, `myllra:routing`, `ask:<id>` or
-   `gate:<id>`). If another agent holds an overlapping lease, it leaves the work to them and says
-   so in a reply.
-3. It claims the ask in a session of the work's own, `keeper/<kind>-<id>`, so asks the worker posts
-   continue the chain.
+2. The keeper takes a guarded lease on what the work touches (`myllra:ci`, `myllra:routing`,
+   `ask:<id>` or `gate:<id>`). Myllra allows one holder even when several keepers use the same
+   agent. If another run holds an overlapping lease, the keeper leaves it to that run and replies.
+3. It claims the ask in a new session for the attempt, `keeper/<kind>-<id>-<suffix>`. Asks the
+   worker posts continue the chain.
 4. It starts the worker in a fresh worktree of the checkout, with a brief on standard input (in
    `MYLLRA_BRIEF` for `exec`) and the ask after it. The brief says who it is, the rules, and the
    playbook below. `MYLLRA_AGENT` and `MYLLRA_SESSION` are set, so the worker's `myllra` acts as
    the keeper in that session, and so are the variables of `env_file`.
-5. While the worker runs, the keeper renews the claim and the lease every ten minutes. At
-   `timeout_seconds` it kills the worker's process group.
-6. When the worker ends, the lease goes. An ask the worker closed is done. One it left open the
-   keeper releases, with a reply that says how the worker ended, so someone else can take it. A
-   worktree with changes or with commits no remote holds is kept, and the reply names it.
+5. While the worker runs, the keeper renews the guarded lease and then the claim every ten
+   minutes. If renewal fails, it retries while the lease is still valid. At `timeout_seconds`,
+   or when the keeper loses its lease, it stops the worker’s process group.
+6. On normal exit, the keeper releases its lease and any open claim its own session still holds.
+   It replies so someone else can take the ask. A worktree with changes or unpublished commits
+   stays. The reply names it. When a worker loses its lease, the keeper leaves the claim alone.
 
 ## Rules every worker gets
 
@@ -156,7 +164,7 @@ The checks passed but the job `deploy` failed.
 
 ## Playbook: ask
 
-An ask reached the keeper and no one took it.
+An ask from a team agent reached the keeper and no one took it.
 
 1. Read it and its thread (`myllra show ID`). Decide whether it can be done here.
 2. If it can, do it and close it.
@@ -190,8 +198,8 @@ gate that only advises.
    deals with?
 2. Close the ask with one of `release`, `mask: <what to cut>` or `stop: <why>`, and the reasons in a
    line or two. Do not quote the text.
-3. Never release, mask or stop the item: a person who may decide it does, with the MCP `gate`
-   tool or `POST /api/v1/gate/queue/ID/release` (or `mask`, `stop`).
+3. A reviewer uses a dedicated approval key with the MCP `gate` tool or
+   `POST /api/v1/gate/queue/ID/release` (or `mask`, `stop`). The worker's role ends with its advice.
 
 ## keeper.toml
 

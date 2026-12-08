@@ -6,7 +6,11 @@
 //! file and the line number, never what the line says.
 
 use std::fmt;
+use std::fs::OpenOptions;
+use std::io::Read;
 use std::path::Path;
+
+const MAX_ENV_FILE_BYTES: u64 = 64 * 1024;
 
 /// Variables for a worker's environment. `Debug` shows the names only.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -76,15 +80,29 @@ pub fn parse(text: &str) -> Result<EnvVars, String> {
     Ok(EnvVars(vars))
 }
 
-/// Reads the file at `path`. Refuses one that others than its owner may read or write.
+/// Reads a regular file at `path`. Refuses one that others than its owner may read or write.
 pub fn read(path: &Path) -> Result<EnvVars, String> {
-    let meta = std::fs::metadata(path).map_err(|err| {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // Opening a pipe must not block before we can check the file type.
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path).map_err(|err| {
         if err.kind() == std::io::ErrorKind::NotFound {
             format!("{} does not exist", path.display())
         } else {
             format!("could not read {}: {err}", path.display())
         }
     })?;
+    let meta = file
+        .metadata()
+        .map_err(|err| format!("could not inspect {}: {err}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("{} is not a regular file", path.display()));
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -97,11 +115,16 @@ pub fn read(path: &Path) -> Result<EnvVars, String> {
             ));
         }
     }
-    #[cfg(not(unix))]
-    let _ = meta;
-    let text = std::fs::read_to_string(path)
+    let mut bytes = Vec::new();
+    file.take(MAX_ENV_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
         .map_err(|err| format!("could not read {}: {err}", path.display()))?;
-    parse(&text).map_err(|err| format!("{}: {err}", path.display()))
+    if bytes.len() as u64 > MAX_ENV_FILE_BYTES {
+        return Err(format!("{} is larger than 64 KiB", path.display()));
+    }
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|_| format!("{} is not valid UTF-8", path.display()))?;
+    parse(text).map_err(|err| format!("{}: {err}", path.display()))
 }
 
 #[cfg(test)]
@@ -173,6 +196,12 @@ mod tests {
             vars.iter().collect::<Vec<_>>(),
             [("TOKEN", "sk-ant-secret")]
         );
+        std::fs::write(&path, " ".repeat(MAX_ENV_FILE_BYTES as usize + 1)).unwrap();
+        let err = read(&path).unwrap_err();
+        assert!(err.contains("larger than 64 KiB"), "{err}");
+
+        let err = read(&dir).unwrap_err();
+        assert!(err.contains("is not a regular file"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
