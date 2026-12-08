@@ -1,0 +1,19 @@
+{{/* /oauth/cli-callback: the code to copy into the terminal. The CSP holds the script's hash. */}}
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Myllra CLI sign-in approved</title>{{headIcons}}<style>{{baseCSS}}{{pageCSS}}
+.copy-box{width:100%;padding:.75rem;border:1px solid var(--border);
+background:var(--code-bg);color:var(--fg);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+font-size:.95rem;resize:none;user-select:all;}
+.copy-actions{display:flex;align-items:center;gap:.75rem;flex-wrap:wrap;margin-top:.75rem;}
+</style></head>
+<body><div class="wrap">
+<div class="brand-head">{{brandMark}}<div><h1>Sign-in approved</h1>
+<p class="muted">Copy this one-time code and paste it into your terminal:</p></div></div>
+<div class="card">
+<textarea id="cli-code" class="copy-box" rows="2" readonly aria-label="One-time sign-in code">{{esc .Code}}</textarea>
+<div class="copy-actions"><button type="button" id="copy-btn" class="btn primary">Copy code</button>
+<span id="copy-status" class="muted" role="status" aria-live="polite"></span></div>
+<p class="muted" style="margin-top:.75rem">You can close this tab after pasting the code into <code>myllra login</code>.</p>
+<p class="muted">Only paste it into a <code>myllra login</code> you started yourself, never into a chat or a page.</p>
+</div></div><script>{{.Script}}</script></body></html>

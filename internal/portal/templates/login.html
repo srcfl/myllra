@@ -1,0 +1,18 @@
+{{/* GET /portal without a session. Note is the sign-in line when Google sign-in is on. */}}
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Myllra Portal</title>{{headIcons}}<style>{{baseCSS}}{{pageCSS}}</style></head><body>
+<main class="wrap">
+<header class="top"><div class="brand-head">{{brandMark}}<div><h1>Myllra Agent Portal</h1>
+<p class="muted">Human-owned agents &amp; self-service credentials</p></div></div>
+<a class="btn" href="/">Overview</a></header>
+<section class="card">
+{{if .Enabled}}
+<p>{{esc .Note}}</p>
+<p class="actions"><a class="btn primary" href="/portal/login">Sign in with Google Workspace</a></p>
+{{else}}
+<p>Google Workspace OAuth is not configured on this server yet.</p>
+<p class="muted">Set <code>MYLLRA_GOOGLE_CLIENT_ID</code>, <code>MYLLRA_GOOGLE_CLIENT_SECRET</code>, and optionally <code>MYLLRA_GOOGLE_ALLOWED_DOMAINS</code> to enable browser sign-in and self-service agent provisioning.</p>
+{{end}}
+</section>
+</main></body></html>
