@@ -45,7 +45,9 @@ const GateLimit = 30 * time.Second
 // Seen is one request the fake got.
 type Seen struct {
 	Method string
-	Path   string
+	// Path is the path as it came, still percent-encoded, so a test sees how the command line
+	// wrote each segment; the queued answers are keyed on it too.
+	Path string
 	// Query is the query as it came, without the ?; empty when there was none.
 	Query  string
 	Header http.Header
@@ -180,8 +182,11 @@ func (s *Server) Only(t testing.TB) Seen {
 
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
-	key := r.Method + " " + r.URL.Path
-	seen := Seen{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, Header: r.Header.Clone(), Body: string(body)}
+	// net/http decodes URL.Path, which would make a%20b%2Fc into a b/c; Rust's fake keyed on
+	// the path as sent.
+	path := r.URL.EscapedPath()
+	key := r.Method + " " + path
+	seen := Seen{Method: r.Method, Path: path, Query: r.URL.RawQuery, Header: r.Header.Clone(), Body: string(body)}
 	s.mu.Lock()
 	s.seen = append(s.seen, seen)
 	index := len(s.seen) - 1
