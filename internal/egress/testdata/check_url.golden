@@ -1,0 +1,218 @@
+url	"https://bots.example.com/myllra?x=1"	ok	"https://bots.example.com/myllra?x=1"	"/myllra?x=1"
+url	"https://1.1.1.1/hook"	ok	"https://1.1.1.1/hook"	"/hook"
+url	"http://bots.example.com/"	err	"A webhook address starts with https://."
+url	"ftp://bots.example.com/"	err	"A webhook address starts with https://."
+url	"https://user:pass@bots.example.com/"	err	"A webhook address holds no user name or password."
+url	"https://localhost/"	err	"A webhook address must reach a public host, not this machine or a private network."
+url	"https://api.localhost./"	err	"A webhook address must reach a public host, not this machine or a private network."
+url	"https://127.0.0.1/"	err	"A webhook address must reach a public host, not this machine or a private network."
+url	"https://10.0.0.5:8443/"	err	"A webhook address must reach a public host, not this machine or a private network."
+url	"https://[::1]/"	err	"A webhook address must reach a public host, not this machine or a private network."
+url	"https://[fd00::1]/"	err	"A webhook address must reach a public host, not this machine or a private network."
+url	"https://169.254.169.254/latest"	err	"A webhook address must reach a public host, not this machine or a private network."
+url	"not a url"	err	"The webhook address is not a URL: relative URL without a base."
+url	""	err	"The webhook address is not a URL: relative URL without a base."
+url	"https://Example.COM"	ok	"https://example.com/"	"/"
+url	"HTTPS://EXAMPLE.com:443/A/B"	ok	"https://example.com/A/B"	"/A/B"
+url	"https://example.com:444/a"	ok	"https://example.com:444/a"	"/a"
+url	"https://example.com:0/"	ok	"https://example.com:0/"	"/"
+url	"https://example.com:65535/"	ok	"https://example.com:65535/"	"/"
+url	"https://example.com:65536/"	err	"The webhook address is not a URL: invalid port number."
+url	"https://example.com:99999999999/"	err	"The webhook address is not a URL: invalid port number."
+url	"https://example.com:/x"	ok	"https://example.com/x"	"/x"
+url	"https://example.com:12a/"	err	"The webhook address is not a URL: invalid port number."
+url	"https://example.com:0443/"	ok	"https://example.com/"	"/"
+url	"https:example.com/x"	ok	"https://example.com/x"	"/x"
+url	"https:///example.com/x"	ok	"https://example.com/x"	"/x"
+url	"https:\\\\example.com\\a\\b"	ok	"https://example.com/a/b"	"/a/b"
+url	"https://example.com\\a\\..\\b"	ok	"https://example.com/b"	"/b"
+url	"https://example.com/a/../b"	ok	"https://example.com/b"	"/b"
+url	"https://example.com/a/./b"	ok	"https://example.com/a/b"	"/a/b"
+url	"https://example.com/a/.."	ok	"https://example.com/"	"/"
+url	"https://example.com/a/."	ok	"https://example.com/a/"	"/a/"
+url	"https://example.com/.."	ok	"https://example.com/"	"/"
+url	"https://example.com/../../x"	ok	"https://example.com/x"	"/x"
+url	"https://example.com/a/%2e%2E/b"	ok	"https://example.com/b"	"/b"
+url	"https://example.com/a/.%2e"	ok	"https://example.com/"	"/"
+url	"https://example.com/a/%2e"	ok	"https://example.com/a/"	"/a/"
+url	"https://example.com/a//b//"	ok	"https://example.com/a//b//"	"/a//b//"
+url	"https://example.com/a b"	ok	"https://example.com/a%20b"	"/a%20b"
+url	"https://example.com/a\"b<c>d`e{f}g^h|i[j]k"	ok	"https://example.com/a%22b%3Cc%3Ed%60e%7Bf%7Dg%5Eh|i[j]k"	"/a%22b%3Cc%3Ed%60e%7Bf%7Dg%5Eh|i[j]k"
+url	"https://example.com/a?b c\"d<e>f'g`h{i}j"	ok	"https://example.com/a?b%20c%22d%3Ce%3Ef%27g`h{i}j"	"/a?b%20c%22d%3Ce%3Ef%27g`h{i}j"
+url	"https://example.com/a#b c\"d<e>f'g`h{i}j#k"	ok	"https://example.com/a#b%20c%22d%3Ce%3Ef'g%60h{i}j#k"	"/a"
+url	"https://example.com/p%zz/q%4"	ok	"https://example.com/p%zz/q%4"	"/p%zz/q%4"
+url	"https://example.com/\u00e5\u00e4\u00f6?\u00e5=\u00e4#\u00f6"	ok	"https://example.com/%C3%A5%C3%A4%C3%B6?%C3%A5=%C3%A4#%C3%B6"	"/%C3%A5%C3%A4%C3%B6?%C3%A5=%C3%A4"
+url	"https://example.com/\u0001\u007f"	ok	"https://example.com/%01%7F"	"/%01%7F"
+url	"  https://example.com/  "	ok	"https://example.com/"	"/"
+url	"\u0000https://example.com/\u0001"	ok	"https://example.com/"	"/"
+url	"ht\u0009tps://exa\u000ample.com/p\u000dath"	ok	"https://example.com/path"	"/path"
+url	"https://example.com?"	ok	"https://example.com/?"	"/?"
+url	"https://example.com#"	ok	"https://example.com/#"	"/"
+url	"https://example.com/?#"	ok	"https://example.com/?#"	"/?"
+url	"https://@example.com/"	ok	"https://example.com/"	"/"
+url	"https://:@example.com/"	ok	"https://example.com/"	"/"
+url	"https://a@example.com/"	err	"A webhook address holds no user name or password."
+url	"https://:b@example.com/"	err	"A webhook address holds no user name or password."
+url	"https://a:@example.com/"	err	"A webhook address holds no user name or password."
+url	"https://::@example.com/"	err	"A webhook address holds no user name or password."
+url	"https://a@b@example.com/"	err	"A webhook address holds no user name or password."
+url	"https://@/x"	err	"The webhook address is not a URL: empty host."
+url	"https://@"	err	"The webhook address is not a URL: empty host."
+url	"https://"	err	"The webhook address is not a URL: empty host."
+url	"https:"	err	"The webhook address is not a URL: empty host."
+url	"https://:443/"	err	"The webhook address is not a URL: empty host."
+url	"https://exa mple.com/"	err	"The webhook address is not a URL: invalid international domain name."
+url	"https://exa%20mple.com/"	err	"The webhook address is not a URL: invalid international domain name."
+url	"https://ex%61mple.com/"	ok	"https://example.com/"	"/"
+url	"https://exa%mple.com/"	err	"The webhook address is not a URL: invalid international domain name."
+url	"https://exa<mple.com/"	err	"The webhook address is not a URL: invalid international domain name."
+url	"https://exa^mple.com/"	err	"The webhook address is not a URL: invalid international domain name."
+url	"https://exa|mple.com/"	err	"The webhook address is not a URL: invalid international domain name."
+url	"https://exa_mple.com/"	ok	"https://exa_mple.com/"	"/"
+url	"https://exa!$&'()*+,;=mple.com/"	ok	"https://exa!$&'()*+,;=mple.com/"	"/"
+url	"https://exa`{}~mple.com/"	ok	"https://exa`{}~mple.com/"	"/"
+url	"https://exa\"mple.com/"	ok	"https://exa\"mple.com/"	"/"
+url	"https://0x7f.1/"	err	"A webhook address must reach a public host, not this machine or a private network."
+url	"https://0x7F.0.0.1/"	err	"A webhook address must reach a public host, not this machine or a private network."
+url	"https://0177.0.0.1/"	err	"A webhook address must reach a public host, not this machine or a private network."
+url	"https://2130706433/"	err	"A webhook address must reach a public host, not this machine or a private network."
+url	"https://1.2.3.4.5/"	err	"The webhook address is not a URL: invalid IPv4 address."
+url	"https://999.1.1.1/"	err	"The webhook address is not a URL: invalid IPv4 address."
+url	"https://1.2.3.256/"	err	"The webhook address is not a URL: invalid IPv4 address."
+url	"https://1.2.65535/"	ok	"https://1.2.255.255/"	"/"
+url	"https://1.2.65536/"	err	"The webhook address is not a URL: invalid IPv4 address."
+url	"https://example.1/"	err	"The webhook address is not a URL: invalid IPv4 address."
+url	"https://1.1.1.1./"	ok	"https://1.1.1.1/"	"/"
+url	"https://8.8.8.08/"	err	"The webhook address is not a URL: invalid IPv4 address."
+url	"https://8.8.8.09/"	err	"The webhook address is not a URL: invalid IPv4 address."
+url	"https://0x/"	err	"A webhook address must reach a public host, not this machine or a private network."
+url	"https://4294967295/"	err	"A webhook address must reach a public host, not this machine or a private network."
+url	"https://4294967296/"	err	"The webhook address is not a URL: invalid IPv4 address."
+url	"https://./"	ok	"https://./"	"/"
+url	"https://../"	ok	"https://../"	"/"
+url	"https://a..b/"	ok	"https://a..b/"	"/"
+url	"https://[::ffff:10.0.0.1]/"	err	"A webhook address must reach a public host, not this machine or a private network."
+url	"https://[::ffff:1.1.1.1]/"	ok	"https://[::ffff:101:101]/"	"/"
+url	"https://[2606:4700::1111]/"	ok	"https://[2606:4700::1111]/"	"/"
+url	"https://[2606:4700:0:0:0:0:0:1111]:8443/x"	ok	"https://[2606:4700::1111]:8443/x"	"/x"
+url	"https://[2606:4700:0:0:1:0:0:1111]/"	ok	"https://[2606:4700::1:0:0:1111]/"	"/"
+url	"https://[2606:4700::1111/"	err	"The webhook address is not a URL: invalid IPv6 address."
+url	"https://[2606:4700::111111]/"	err	"The webhook address is not a URL: invalid IPv6 address."
+url	"https://[::1.2.3.4]/"	err	"A webhook address must reach a public host, not this machine or a private network."
+url	"https://[1:2:3:4:5:6:1.2.3.4]/"	ok	"https://[1:2:3:4:5:6:102:304]/"	"/"
+url	"https://[1:2:3:4:5:6:7:1.2.3.4]/"	err	"The webhook address is not a URL: invalid IPv6 address."
+url	"https://[1::2::3]/"	err	"The webhook address is not a URL: invalid IPv6 address."
+url	"https://[1:2:3:4:5:6:7:8:9]/"	err	"The webhook address is not a URL: invalid IPv6 address."
+url	"https://[:1]/"	err	"The webhook address is not a URL: invalid IPv6 address."
+url	"https://[]/"	err	"The webhook address is not a URL: invalid IPv6 address."
+url	"https://[1:2:3:4:5:6:7:8]/"	ok	"https://[1:2:3:4:5:6:7:8]/"	"/"
+url	"https://[0:0:0:0:0:0:0:0]/"	err	"A webhook address must reach a public host, not this machine or a private network."
+url	"https://[1:0:0:2:0:0:0:3]/"	ok	"https://[1:0:0:2::3]/"	"/"
+url	"https://[1:0:0:2:0:0:3:4]/"	ok	"https://[1::2:0:0:3:4]/"	"/"
+url	"https://[2001:db8::1]/"	err	"A webhook address must reach a public host, not this machine or a private network."
+url	"https://[64:ff9b::a00:1]/"	err	"A webhook address must reach a public host, not this machine or a private network."
+url	"https://[fe80::1%25eth0]/"	err	"The webhook address is not a URL: invalid IPv6 address."
+url	"https://[::1.2.3.04]/"	err	"The webhook address is not a URL: invalid IPv6 address."
+url	"https://xn--bcher-kva.example/"	ok	"https://xn--bcher-kva.example/"	"/"
+url	"https://XN--BCHER-KVA.example/"	ok	"https://xn--bcher-kva.example/"	"/"
+url	"https://xn--/"	err	"The webhook address is not a URL: invalid international domain name."
+url	"https://xn--a/"	err	"The webhook address is not a URL: invalid international domain name."
+url	"https://xn--abc-/"	err	"The webhook address is not a URL: invalid international domain name."
+url	"https://xn--zz-zzz/"	ok	"https://xn--zz-zzz/"	"/"
+url	"https://b\u00fccher.example/"	ok	"https://xn--bcher-kva.example/"	"/"
+url	"https://B\u00dcCHER.example/"	ok	"https://xn--bcher-kva.example/"	"/"
+url	"https://\u00e9xample.com/"	ok	"https://xn--xample-9ua.com/"	"/"
+url	"https://\u4f8b\u3048.\u30c6\u30b9\u30c8/"	ok	"https://xn--r8jz45g.xn--zckzah/"	"/"
+url	"https://\uff45\uff58\uff41\uff4d\uff50\uff4c\uff45\uff0e\uff43\uff4f\uff4d/"	ok	"https://example.com/"	"/"
+url	"https://example\u3002com/"	ok	"https://example.com/"	"/"
+url	"https://m\u00fcnchen.de/path"	ok	"https://xn--mnchen-3ya.de/path"	"/path"
+url	"https://\u043f\u0440\u0438\u043c\u0435\u0440.\u0440\u0444/"	ok	"https://xn--e1afmkfd.xn--p1ai/"	"/"
+url	"https://ab--cd.example/"	ok	"https://ab--cd.example/"	"/"
+url	"https://-x-.example/"	ok	"https://-x-.example/"	"/"
+url	"mailto:someone@example.com"	err	"A webhook address starts with https://."
+url	"foo://bar baz/"	err	"The webhook address is not a URL: invalid domain character."
+url	"foo://[bad/"	err	"The webhook address is not a URL: invalid IPv6 address."
+url	"foo://h:x/"	err	"The webhook address is not a URL: invalid port number."
+url	"foo://h:99999/"	err	"The webhook address is not a URL: invalid port number."
+url	"foo://a@/x"	err	"The webhook address is not a URL: empty host."
+url	"foo://@/x"	err	"The webhook address is not a URL: empty host."
+url	"foo://:1/"	err	"The webhook address is not a URL: empty host."
+url	"foo:///x"	err	"A webhook address starts with https://."
+url	"foo://h\\x/"	err	"The webhook address is not a URL: invalid domain character."
+url	"file:///etc/passwd"	err	"A webhook address starts with https://."
+url	"file://[bad/"	err	"The webhook address is not a URL: invalid IPv6 address."
+url	"file://exa mple/"	err	"The webhook address is not a URL: invalid international domain name."
+url	"file://localhost/x"	err	"A webhook address starts with https://."
+url	"file://C:/x"	err	"A webhook address starts with https://."
+url	"file://host:80/x"	err	"The webhook address is not a URL: invalid international domain name."
+url	"javascript:alert(1)"	err	"A webhook address starts with https://."
+url	"1https://x/"	err	"The webhook address is not a URL: relative URL without a base."
+url	"ht~tp://x/"	err	"The webhook address is not a URL: relative URL without a base."
+url	"//example.com/x"	err	"The webhook address is not a URL: relative URL without a base."
+url	"/relative"	err	"The webhook address is not a URL: relative URL without a base."
+url	"wss://example.com/"	err	"A webhook address starts with https://."
+url	"ws://example.com:x/"	err	"The webhook address is not a URL: invalid port number."
+url	"ftp://example.com:21/"	err	"A webhook address starts with https://."
+url	"https://example.com/a?b#c?d#e"	ok	"https://example.com/a?b#c?d#e"	"/a?b"
+url	"https://example.com/%2F%2f/x"	ok	"https://example.com/%2F%2f/x"	"/%2F%2f/x"
+url	"https://example.com//x"	ok	"https://example.com//x"	"//x"
+url	"https://example.com/../..//x"	ok	"https://example.com//x"	"//x"
+url	"https://user%40x:p@example.com/"	err	"A webhook address holds no user name or password."
+url	"https://example.com:8443"	ok	"https://example.com:8443/"	"/"
+url	"https://example.com:8443?q"	ok	"https://example.com:8443/?q"	"/?q"
+url	"https://example.com\\?x"	ok	"https://example.com/?x"	"/?x"
+url	"https://\u00ad.example/"	ok	"https://.example/"	"/"
+url	"https://example.com/\u00a0x"	ok	"https://example.com/%C2%A0x"	"/%C2%A0x"
+local	"http://127.0.0.1:9000/in"	ok	"http://127.0.0.1:9000/in"	"/in"
+local	"http://localhost/in"	ok	"http://localhost/in"	"/in"
+local	"ftp://localhost/in"	err	"A webhook address starts with https:// or http://."
+local	"http://u:p@localhost/in"	err	"A webhook address holds no user name or password."
+local	"https://10.0.0.1/"	ok	"https://10.0.0.1/"	"/"
+local	"http://[::1]:8080/in?x=1"	ok	"http://[::1]:8080/in?x=1"	"/in?x=1"
+local	"mailto:x"	err	"A webhook address starts with https:// or http://."
+local	"not a url"	err	"The webhook address is not a URL: relative URL without a base."
+ip	"1.1.1.1"	ok	true
+ip	"8.8.8.8"	ok	true
+ip	"100.128.0.1"	ok	true
+ip	"2606:4700::1111"	ok	true
+ip	"::ffff:1.1.1.1"	ok	true
+ip	"127.0.0.1"	ok	false
+ip	"10.1.2.3"	ok	false
+ip	"172.16.0.1"	ok	false
+ip	"172.31.255.255"	ok	false
+ip	"172.32.0.1"	ok	true
+ip	"192.168.1.1"	ok	false
+ip	"169.254.169.254"	ok	false
+ip	"100.64.0.1"	ok	false
+ip	"100.127.255.255"	ok	false
+ip	"0.0.0.0"	ok	false
+ip	"0.1.2.3"	ok	false
+ip	"192.0.0.8"	ok	false
+ip	"192.0.2.1"	ok	false
+ip	"198.51.100.7"	ok	false
+ip	"203.0.113.9"	ok	false
+ip	"198.18.0.1"	ok	false
+ip	"198.19.255.255"	ok	false
+ip	"198.20.0.1"	ok	true
+ip	"224.0.0.1"	ok	false
+ip	"239.255.255.255"	ok	false
+ip	"240.0.0.1"	ok	false
+ip	"255.255.255.255"	ok	false
+ip	"::"	ok	false
+ip	"::1"	ok	false
+ip	"fc00::1"	ok	false
+ip	"fd12::1"	ok	false
+ip	"fe80::1"	ok	false
+ip	"febf::1"	ok	false
+ip	"fec0::1"	ok	false
+ip	"ff02::1"	ok	false
+ip	"2001:db8::1"	ok	false
+ip	"2001:db9::1"	ok	true
+ip	"64:ff9b::a00:1"	ok	false
+ip	"64:ff9b:1::1"	ok	false
+ip	"::ffff:10.0.0.1"	ok	false
+ip	"::ffff:127.0.0.1"	ok	false
+ip	"::10.0.0.1"	ok	false
+ip	"::1.1.1.1"	ok	false
+ip	"1::"	ok	true
+ip	"2a00:1450::1"	ok	true
