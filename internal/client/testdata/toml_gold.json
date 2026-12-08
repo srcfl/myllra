@@ -1,0 +1,370 @@
+{
+  "agents-only": {
+    "cfg": {
+      "agents": {
+        "a": {
+          "key": "k"
+        },
+        "b": {
+          "key": "k2"
+        }
+      }
+    },
+    "text": "[agents.a]\nkey = \"k\"\n\n[agents.b]\nkey = \"k2\"\n"
+  },
+  "empty": {
+    "cfg": {},
+    "text": ""
+  },
+  "full": {
+    "cfg": {
+      "agents": {
+        "fredrik-claude": {
+          "key": "myllra_sk_def"
+        },
+        "fredrik-cli": {
+          "client_id": "c1",
+          "expires_at": -1700000000,
+          "key": "myllra_oa_x",
+          "refresh_token": "myllra_or_y",
+          "token_endpoint": "http://file/oauth/token"
+        }
+      },
+      "key": "myllra_sk_abc",
+      "url": "http://x"
+    },
+    "text": "url = \"http://x\"\nkey = \"myllra_sk_abc\"\n\n[agents.fredrik-claude]\nkey = \"myllra_sk_def\"\n\n[agents.fredrik-cli]\nkey = \"myllra_oa_x\"\nrefresh_token = \"myllra_or_y\"\nclient_id = \"c1\"\ntoken_endpoint = \"http://file/oauth/token\"\nexpires_at = -1700000000\n"
+  },
+  "odd-keys": {
+    "cfg": {
+      "agents": {
+        "": {
+          "key": "k"
+        },
+        "A_Z-09": {
+          "key": "k"
+        },
+        "a.b": {
+          "key": "k"
+        },
+        "bs\\x": {
+          "key": "k"
+        },
+        "c\u0001x": {
+          "key": "k"
+        },
+        "nl\nx": {
+          "key": "k"
+        },
+        "q\"t": {
+          "key": "k"
+        },
+        "sp ace": {
+          "key": "k"
+        },
+        "sq'x": {
+          "key": "k"
+        },
+        "t\tx": {
+          "key": "k"
+        },
+        "é": {
+          "key": "k"
+        }
+      }
+    },
+    "text": "[agents.\"\"]\nkey = \"k\"\n\n[agents.A_Z-09]\nkey = \"k\"\n\n[agents.\"a.b\"]\nkey = \"k\"\n\n[agents.'bs\\x']\nkey = \"k\"\n\n[agents.\"c\\u0001x\"]\nkey = \"k\"\n\n[agents.\"nl\\nx\"]\nkey = \"k\"\n\n[agents.'q\"t']\nkey = \"k\"\n\n[agents.\"sp ace\"]\nkey = \"k\"\n\n[agents.\"sq'x\"]\nkey = \"k\"\n\n[agents.\"t\\tx\"]\nkey = \"k\"\n\n[agents.\"é\"]\nkey = \"k\"\n"
+  },
+  "str00": {
+    "cfg": {
+      "agents": {
+        "a": {
+          "key": "plain"
+        }
+      },
+      "url": "plain"
+    },
+    "text": "url = \"plain\"\n\n[agents.a]\nkey = \"plain\"\n"
+  },
+  "str01": {
+    "cfg": {
+      "agents": {
+        "a": {
+          "key": ""
+        }
+      },
+      "url": ""
+    },
+    "text": "url = \"\"\n\n[agents.a]\nkey = \"\"\n"
+  },
+  "str02": {
+    "cfg": {
+      "agents": {
+        "a": {
+          "key": "a\"b"
+        }
+      },
+      "url": "a\"b"
+    },
+    "text": "url = 'a\"b'\n\n[agents.a]\nkey = 'a\"b'\n"
+  },
+  "str03": {
+    "cfg": {
+      "agents": {
+        "a": {
+          "key": "a\\b"
+        }
+      },
+      "url": "a\\b"
+    },
+    "text": "url = 'a\\b'\n\n[agents.a]\nkey = 'a\\b'\n"
+  },
+  "str04": {
+    "cfg": {
+      "agents": {
+        "a": {
+          "key": "a'b"
+        }
+      },
+      "url": "a'b"
+    },
+    "text": "url = \"a'b\"\n\n[agents.a]\nkey = \"a'b\"\n"
+  },
+  "str05": {
+    "cfg": {
+      "agents": {
+        "a": {
+          "key": "it's \\ x"
+        }
+      },
+      "url": "it's \\ x"
+    },
+    "text": "url = '''it's \\ x'''\n\n[agents.a]\nkey = '''it's \\ x'''\n"
+  },
+  "str06": {
+    "cfg": {
+      "agents": {
+        "a": {
+          "key": "a\nb"
+        }
+      },
+      "url": "a\nb"
+    },
+    "text": "url = \"\"\"\na\nb\"\"\"\n\n[agents.a]\nkey = \"\"\"\na\nb\"\"\"\n"
+  },
+  "str07": {
+    "cfg": {
+      "agents": {
+        "a": {
+          "key": "a\\\nb"
+        }
+      },
+      "url": "a\\\nb"
+    },
+    "text": "url = '''\na\\\nb'''\n\n[agents.a]\nkey = '''\na\\\nb'''\n"
+  },
+  "str08": {
+    "cfg": {
+      "agents": {
+        "a": {
+          "key": "tab\there"
+        }
+      },
+      "url": "tab\there"
+    },
+    "text": "url = \"tab\\there\"\n\n[agents.a]\nkey = \"tab\\there\"\n"
+  },
+  "str09": {
+    "cfg": {
+      "agents": {
+        "a": {
+          "key": "ctl\u0001x"
+        }
+      },
+      "url": "ctl\u0001x"
+    },
+    "text": "url = \"ctl\\u0001x\"\n\n[agents.a]\nkey = \"ctl\\u0001x\"\n"
+  },
+  "str10": {
+    "cfg": {
+      "agents": {
+        "a": {
+          "key": "delx"
+        }
+      },
+      "url": "delx"
+    },
+    "text": "url = \"del\\u007Fx\"\n\n[agents.a]\nkey = \"del\\u007Fx\"\n"
+  },
+  "str11": {
+    "cfg": {
+      "agents": {
+        "a": {
+          "key": "é ü 😀"
+        }
+      },
+      "url": "é ü 😀"
+    },
+    "text": "url = \"é ü 😀\"\n\n[agents.a]\nkey = \"é ü 😀\"\n"
+  },
+  "str12": {
+    "cfg": {
+      "agents": {
+        "a": {
+          "key": "'''"
+        }
+      },
+      "url": "'''"
+    },
+    "text": "url = \"'''\"\n\n[agents.a]\nkey = \"'''\"\n"
+  },
+  "str13": {
+    "cfg": {
+      "agents": {
+        "a": {
+          "key": "a''b\\"
+        }
+      },
+      "url": "a''b\\"
+    },
+    "text": "url = '''a''b\\'''\n\n[agents.a]\nkey = '''a''b\\'''\n"
+  },
+  "str14": {
+    "cfg": {
+      "agents": {
+        "a": {
+          "key": "end'\\"
+        }
+      },
+      "url": "end'\\"
+    },
+    "text": "url = '''end'\\'''\n\n[agents.a]\nkey = '''end'\\'''\n"
+  },
+  "str15": {
+    "cfg": {
+      "agents": {
+        "a": {
+          "key": " "
+        }
+      },
+      "url": " "
+    },
+    "text": "url = \" \"\n\n[agents.a]\nkey = \" \"\n"
+  },
+  "str16": {
+    "cfg": {
+      "agents": {
+        "a": {
+          "key": "a\rb"
+        }
+      },
+      "url": "a\rb"
+    },
+    "text": "url = \"a\\rb\"\n\n[agents.a]\nkey = \"a\\rb\"\n"
+  },
+  "str17": {
+    "cfg": {
+      "agents": {
+        "a": {
+          "key": "\\'''"
+        }
+      },
+      "url": "\\'''"
+    },
+    "text": "url = \"\\\\'''\"\n\n[agents.a]\nkey = \"\\\\'''\"\n"
+  },
+  "str18": {
+    "cfg": {
+      "agents": {
+        "a": {
+          "key": "xy"
+        }
+      },
+      "url": "xy"
+    },
+    "text": "url = \"xy\"\n\n[agents.a]\nkey = \"xy\"\n"
+  },
+  "str19": {
+    "cfg": {
+      "agents": {
+        "a": {
+          "key": "ab"
+        }
+      },
+      "url": "ab"
+    },
+    "text": "url = \"ab\"\n\n[agents.a]\nkey = \"ab\"\n"
+  },
+  "str20": {
+    "cfg": {
+      "agents": {
+        "a": {
+          "key": "q\"\\'"
+        }
+      },
+      "url": "q\"\\'"
+    },
+    "text": "url = '''q\"\\''''\n\n[agents.a]\nkey = '''q\"\\''''\n"
+  },
+  "str21": {
+    "cfg": {
+      "agents": {
+        "a": {
+          "key": "a\n"
+        }
+      },
+      "url": "a\n"
+    },
+    "text": "url = \"\"\"\na\n\"\"\"\n\n[agents.a]\nkey = \"\"\"\na\n\"\"\"\n"
+  },
+  "str22": {
+    "cfg": {
+      "agents": {
+        "a": {
+          "key": "\n"
+        }
+      },
+      "url": "\n"
+    },
+    "text": "url = \"\"\"\n\n\"\"\"\n\n[agents.a]\nkey = \"\"\"\n\n\"\"\"\n"
+  },
+  "str23": {
+    "cfg": {
+      "agents": {
+        "a": {
+          "key": "x\"\"\"y\n"
+        }
+      },
+      "url": "x\"\"\"y\n"
+    },
+    "text": "url = '''\nx\"\"\"y\n'''\n\n[agents.a]\nkey = '''\nx\"\"\"y\n'''\n"
+  },
+  "str24": {
+    "cfg": {
+      "agents": {
+        "a": {
+          "key": "\\\n'"
+        }
+      },
+      "url": "\\\n'"
+    },
+    "text": "url = '''\n\\\n''''\n\n[agents.a]\nkey = '''\n\\\n''''\n"
+  },
+  "str25": {
+    "cfg": {
+      "agents": {
+        "a": {
+          "key": "a\b\fb"
+        }
+      },
+      "url": "a\b\fb"
+    },
+    "text": "url = \"a\\b\\fb\"\n\n[agents.a]\nkey = \"a\\b\\fb\"\n"
+  },
+  "url": {
+    "cfg": {
+      "url": "http://x"
+    },
+    "text": "url = \"http://x\"\n"
+  }
+}
