@@ -9,7 +9,8 @@ import (
 )
 
 // serdeCase is one case of testdata/serde_golden.json, written by jsonx's serde oracle
-// (internal/jsonx/testdata/serde-oracle) from src/api.rs itself: what serde_json::from_slice, or
+// (internal/jsonx/testdata/serde-oracle at the tag go-port-rust-oracle) from src/api.rs itself:
+// what serde_json::from_slice, or
 // axum's Query, made of the input, as the value written back by serde_json or the error's text.
 type serdeCase struct {
 	Mode   string  `json:"mode"`

@@ -4,6 +4,9 @@
 //
 //	go run ./internal/tlsx/genroots <webpki-roots crate folder> > internal/tlsx/roots.pem
 //
+// The crate folder needs no Rust: it is the unpacked .crate file, a gzipped tar, from
+// https://static.crates.io/crates/webpki-roots/webpki-roots-<version>.crate.
+//
 // The crate's src/lib.rs holds each root twice: the certificate, in a comment, and the trust
 // anchor webpki used (subject, public key, Mozilla's name constraints). genroots writes each
 // certificate whose subject and key are those of its anchor, in the crate's order, with its

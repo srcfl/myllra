@@ -12,8 +12,9 @@ import (
 	"time"
 )
 
-// The types below mirror the Rust types of the serde oracle (testdata/serde-oracle), field for
-// field, so that both sides read the same input into the same shape.
+// The types below mirror the Rust types of the serde oracle (testdata/serde-oracle at the tag
+// go-port-rust-oracle), field for field, so that both sides read the same input into the same
+// shape.
 
 type Inner struct {
 	B string `json:"b"`
@@ -240,7 +241,7 @@ var goldenTargets = map[string]func() (any, DecodeOptions){
 }
 
 // TestDecodeMatchesSerde holds jsonx's readers to what serde_json, serde_urlencoded and chrono
-// made of the same inputs (testdata/serde_golden.json, written by testdata/serde-oracle).
+// made of the same inputs (testdata/serde_golden.json, written by the serde oracle).
 func TestDecodeMatchesSerde(t *testing.T) {
 	runGolden(t, "testdata/serde_golden.json", goldenTargets)
 }

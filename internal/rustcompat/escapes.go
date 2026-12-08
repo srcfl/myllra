@@ -1,4 +1,4 @@
-// Code generated from testdata/rust_debug_escapes.json by ../jsonx/testdata/serde-oracle; DO NOT EDIT.
+// Code generated from testdata/rust_debug_escapes.json by ../jsonx/testdata/serde-oracle at the tag go-port-rust-oracle; DO NOT EDIT.
 
 package rustcompat
 

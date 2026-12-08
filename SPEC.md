@@ -1217,7 +1217,7 @@ internal/db/         the pool, transactions, advisory locks, the migrator and LI
 internal/testkit/    the test harness: test databases, the server under test, the binary and a
                      fake server for the command line's tests
 migrations/          plain SQL in name order, embedded in the binary
-tests/               the acceptance suite, one package per Rust integration test file
+tests/               the acceptance suite, one package per integration test file of the Rust build
 ```
 
 Fixed signatures in `internal/server`: `Config` with `FromLookup`, `Start(ctx, Config, logger)
@@ -1243,10 +1243,10 @@ direct pool to the test database, an HTTP client bound to a key and a session, a
 make a person, an agent and a key. `testkit.NewDB` gives a migrated database alone, and
 `testkit.EmptyDB` one with nothing in it.
 
-The acceptance suite is `tests/<file>/`: the Go port of each Rust integration test file
-`tests/<file>.rs`, one package per file, run by `go test ./...` like any other. Until the Rust build
-is gone, `tools/oracle` also runs the Rust integration tests themselves against a Go binary
-(`MYLLRA_TEST_BIN`); the Go binary has to pass what they check.
+The acceptance suite is `tests/<file>/`: the Go port of each integration test file of the Rust
+build, one package per file, run by `go test ./...` like any other. The Rust build and its tests
+are at the tag `go-port-rust-oracle`, the last commit that has them; there the Go binary passed
+every one of them (`tools/oracle`).
 
 ## Left out, on purpose
 

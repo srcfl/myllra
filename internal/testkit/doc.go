@@ -100,9 +100,10 @@
 //
 // With MYLLRA_TEST_BIN naming a myllra binary (a relative path is taken from the root of the
 // checkout), the tests run that binary as the command line, and Start runs it as myllra serve in
-// a process of its own, set up through the environment SPEC.md describes. So
+// a process of its own, set up through the environment SPEC.md describes. So, with a Rust build
+// of the tag go-port-rust-oracle (the last commit that has one, cargo build --locked there),
 //
-//	cargo build && MYLLRA_TEST_BIN=target/debug/myllra go test ./...
+//	MYLLRA_TEST_BIN=/path/to/target/debug/myllra go test ./tests/...
 //
 // checks the Go tests against the Rust build they were ported from. A server.Config change that
 // myllra serve would read differently from the environment fails the test, naming the variable.

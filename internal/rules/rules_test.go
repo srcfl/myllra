@@ -233,7 +233,8 @@ func TestPassingChecksReturnNil(t *testing.T) {
 func optUint32(c golden.Case, i int) (n *uint32) { c.Arg(i, &n); return n }
 
 // Every answer the Rust build gave for the oracle's cases (testdata/rust_golden.jsonl, written by
-// testdata/leaves-oracle) is the Go build's answer too: values, and errors to the word.
+// the leaves oracle, testdata/leaves-oracle at the tag go-port-rust-oracle) is the Go build's
+// answer too: values, and errors to the word.
 func TestRustGolden(t *testing.T) {
 	for _, c := range golden.Read(t) {
 		var got any

@@ -169,7 +169,7 @@ func TestPrintingHidesTheText(t *testing.T) {
 }
 
 // Every answer the Rust build gave for the oracle's hook bodies (testdata/rust_golden.jsonl,
-// written by internal/rules/testdata/leaves-oracle): which bodies count as JSON, the
+// written by the leaves oracle; see internal/testkit/golden): which bodies count as JSON, the
 // pretty-printed text, the masking and the key, and each refusal to the word.
 func TestRustGolden(t *testing.T) {
 	for _, c := range golden.Read(t) {

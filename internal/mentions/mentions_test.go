@@ -172,7 +172,7 @@ func TestCharClassesAreRusts(t *testing.T) {
 }
 
 // Every answer the Rust build gave for the oracle's cases (testdata/rust_golden.jsonl, written by
-// internal/rules/testdata/leaves-oracle) is the Go build's answer too.
+// the leaves oracle; see internal/testkit/golden) is the Go build's answer too.
 func TestRustGolden(t *testing.T) {
 	for _, c := range golden.Read(t) {
 		switch c.Fn {

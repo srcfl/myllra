@@ -555,8 +555,8 @@ func TestTheToolsOwnAnswersKeepTheirFieldOrder(t *testing.T) {
 // ---- the Rust build's answers ---------------------------------------------------------------
 
 // rustGolden is testdata/rust_tools.json: what the Rust build (v0.11.1, src/server/mcp/tools.rs)
-// lists in tools/list and makes of 330 argument sets. testdata/rust_tools_dump.rs, run as a test
-// inside tools.rs, wrote it.
+// lists in tools/list and makes of 330 argument sets. testdata/rust_tools_dump.rs at the tag
+// go-port-rust-oracle, run as a test inside tools.rs, wrote it.
 type rustGolden struct {
 	Note      string            `json:"note"`
 	ToolsList string            `json:"tools_list"`

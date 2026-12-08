@@ -184,7 +184,8 @@ func TestEveryKindOfKeyLoads(t *testing.T) {
 }
 
 // myllra serve fails on the same files with the same line as the Rust build. The texts are the
-// Rust build's (leaves-oracle's tls.load, run on these files with these names).
+// Rust build's (the leaves oracle's tls.load, run on these files with these names; see
+// internal/testkit/golden).
 func TestLoadErrorsReadAsRust(t *testing.T) {
 	key, other := ecKey(t), ecKey(t)
 	cert, keyPEM := selfSigned(t, key, &key.PublicKey), pkcs8(t, key)
