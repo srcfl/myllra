@@ -20,6 +20,16 @@ type TokenSource interface {
 	Renew(ctx context.Context, used string) (token string, expiresAt int64, err error)
 }
 
+// Refresher is the TokenSource of a login that can renew its token (Client::renewing_from with
+// oauth::refresh_stored). *RefreshSource is one already; this names it for callers that want
+// the interface. A nil src gives a nil TokenSource.
+func Refresher(src *RefreshSource) TokenSource {
+	if src == nil {
+		return nil
+	}
+	return src
+}
+
 // Expiry is when the token the file held at the start stops working; 0 when the file did not
 // say.
 func (s *RefreshSource) Expiry() int64 {

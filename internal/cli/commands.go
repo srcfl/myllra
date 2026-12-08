@@ -220,7 +220,8 @@ func Login(ctx context.Context, r *cmdenv.Run, a LoginArgs) (cmdenv.Outcome, err
 	if agents == nil {
 		agents = map[string]client.AgentKey{}
 	}
-	unnamed, dropped := nameOlderKey(ctx, url, session, old.UnnamedKey(), key, agents)
+	older, _ := old.UnnamedKey()
+	unnamed, dropped := nameOlderKey(ctx, url, session, older, key, agents)
 	// A sign-in through the browser keeps what it takes to renew its hour-long token; a key
 	// given with --key has nothing to renew and replaces any that was there.
 	if signedIn != nil {
