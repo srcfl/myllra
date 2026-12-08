@@ -43,3 +43,9 @@ func MySlots() []int32 {
 
 // SlotClass is the first key of the slots' advisory locks.
 const SlotClass = slotClass
+
+// ToEnv is toEnv, and NamesThatDiffer namesThatDiffer, for the tests.
+var (
+	ToEnv           = toEnv
+	NamesThatDiffer = namesThatDiffer
+)

@@ -214,6 +214,10 @@ one of these must implement `String`/`LogValue` to hide it.
   than Postgres's `max_connections` has room for (session advisory locks in the base database).
 - The Rust integration tests in `tests/` stay the acceptance suite. Running them against the Go
   binary is not part of any unit.
+- `MYLLRA_TEST_BIN=<a myllra binary>` turns the tables: the Go tests that use `testkit` then run
+  that binary as `myllra serve` (a child process set up through the environment) and as the
+  command line. With `MYLLRA_TEST_BIN=target/debug/myllra`, a ported test is checked against the
+  Rust build it was ported from.
 
 **Style.** Use `gofmt`, keep doc comments on everything exported, and write comments in the plain
 style of the Rust source. Dependencies: the standard library, `github.com/jackc/pgx/v5`, and

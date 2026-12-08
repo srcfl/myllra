@@ -39,10 +39,25 @@ type Server struct {
 
 	// config is what the server was started with, and after the first start its real address,
 	// so Restart comes back on the same port.
-	config  server.Config
-	running *server.Running
-	log     *testLog
+	config server.Config
+	proc   serverProcess
+	log    *testLog
 }
+
+// serverProcess is the server under test: this build's, in the test's process, or the binary
+// MYLLRA_TEST_BIN names, as myllra serve in a process of its own.
+type serverProcess interface {
+	// shutdown stops the server the way SIGTERM does, and waits until it has.
+	shutdown(t testing.TB)
+	// end ends it when the test does: a child is killed, as the Rust harness's Drop did.
+	end()
+}
+
+// inProcess is this build's server, running in the test's process.
+type inProcess struct{ running *server.Running }
+
+func (p inProcess) shutdown(testing.TB) { p.running.Shutdown(context.Background()) }
+func (p inProcess) end()                { p.running.Shutdown(context.Background()) }
 
 // WithoutAdmin starts a server whose admin API is off. People, agents and keys can still be made
 // with Server.SeedAgent, which writes to the database directly.
@@ -72,10 +87,14 @@ func Start(t testing.TB, customize ...func(*server.Config)) *Server {
 			t.Logf("the server's log:\n%s", s.log.String())
 		}
 	})
+	t.Cleanup(func() {
+		if s.proc != nil {
+			s.proc.end()
+		}
+	})
 	s.start(t, "the server starts")
 	s.URL = "http://" + s.config.Bind.String()
 	s.DB = open(t, url)
-	t.Cleanup(func() { s.Shutdown(t) })
 	return s
 }
 
@@ -83,22 +102,27 @@ func Start(t testing.TB, customize ...func(*server.Config)) *Server {
 // into it. expect is what t says when the server does not start.
 func (s *Server) start(t testing.TB, expect string) {
 	t.Helper()
+	if bin := externalBinary(t); bin != "" {
+		s.proc = startChild(t, bin, &s.config, s.log)
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	running, err := server.Start(ctx, s.config, slog.New(slog.NewJSONHandler(s.log, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	if err != nil {
 		t.Fatalf("%s: %v", expect, err)
 	}
-	s.running = running
+	s.proc = inProcess{running}
 	s.config.Bind = running.Addr
 }
 
 // Shutdown stops the server the way SIGTERM would, and waits until it has. The database stays.
+// A server in a process of its own must exit, successfully, within 15 seconds, or t fails.
 func (s *Server) Shutdown(t testing.TB) {
 	t.Helper()
-	if s.running != nil {
-		s.running.Shutdown(context.Background())
-		s.running = nil
+	if s.proc != nil {
+		s.proc.shutdown(t)
+		s.proc = nil
 	}
 }
 
@@ -251,10 +275,20 @@ func (l *testLog) Write(p []byte) (int, error) {
 	return l.buf.Write(p)
 }
 
-func (l *testLog) String() string {
+func (l *testLog) String() string { return l.since(0) }
+
+// len is how much has been logged so far.
+func (l *testLog) len() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.buf.String()
+	return l.buf.Len()
+}
+
+// since is what was logged from byte from on.
+func (l *testLog) since(from int) string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return string(l.buf.Bytes()[from:])
 }
 
 // randomText is chars letters and digits.
