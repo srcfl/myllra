@@ -43,6 +43,12 @@ const STOP_WORDS: &[&str] = &[
     "hans", "hennes", "honom", "henne", "deras", "dess", "vår", "våra", "vårt", "er", "era", "ert",
 ];
 
+/// Words that say an agent does not take what follows them in the sentence: "Skicka inte frågor
+/// hit", "Ingen strategi, ekonomi, inkorg", "not for invoices". "n't" counts as well.
+const NEGATIONS: &[&str] = &[
+    "inte", "ej", "ingen", "inget", "inga", "aldrig", "not", "no", "never", "nor",
+];
+
 const SCORE_THRESHOLD: i32 = 20;
 const CLEAR_MARGIN: i32 = 15;
 const MAX_STORED_QUERY_CHARS: usize = 120;
@@ -156,6 +162,51 @@ fn letter_and_digit_runs(word: &str) -> Vec<String> {
     runs
 }
 
+/// What a description says an agent takes: each sentence up to a word that negates it. "Ingen
+/// strategi, ekonomi, inkorg eller sociala medier" names what an agent does not take, so a post
+/// about the inbox must not go to it; and "lyssnar inte på inkommande, utom svar i trådar" made
+/// "svara" tie an agent that takes no asks with the one meant (routing miss #33). A sentence ends
+/// at `.`, `!` or `?` before a space, at `;` and at a line break; a negation counts only before a
+/// space, so "no-reply" negates nothing.
+fn affirmed(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut word = String::new();
+    let mut negated = false;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c.is_alphanumeric() || c == '\'' || c == '’' {
+            word.push(c);
+            continue;
+        }
+        if !negated {
+            let lower = word.to_lowercase();
+            if c.is_whitespace()
+                && (NEGATIONS.contains(&lower.as_str())
+                    || lower.ends_with("n't")
+                    || lower.ends_with("n’t"))
+            {
+                negated = true;
+            } else {
+                out.push_str(&word);
+            }
+        }
+        word.clear();
+        let sentence_end = match c {
+            '.' | '!' | '?' => chars.peek().is_none_or(|n| n.is_whitespace()),
+            ';' | '\n' => true,
+            _ => false,
+        };
+        if sentence_end {
+            negated = false;
+        }
+        out.push(c);
+    }
+    if !negated {
+        out.push_str(&word);
+    }
+    out
+}
+
 /// The tokens that name the person a route is for: their handle, each word of their name, and the
 /// Swedish genitive of each (`johans`). Every agent of the person carries that name, so it says
 /// nothing about which of them is meant. Scored, it lifted every candidate alike, and a clear
@@ -240,12 +291,12 @@ fn score_agent(
             identity_tokens.push(t);
         }
     }
-    let desc_tokens = not_own(tokenize(&agent.description));
+    let desc_tokens = not_own(tokenize(&affirmed(&agent.description)));
 
     let skill_names = not_own(agent.skills.iter().map(|s| s.name.to_lowercase()).collect());
     let mut skill_about_tokens = Vec::new();
     for s in &agent.skills {
-        for t in not_own(tokenize(&s.about)) {
+        for t in not_own(tokenize(&affirmed(&s.about))) {
             if !skill_about_tokens.contains(&t) {
                 skill_about_tokens.push(t);
             }
@@ -1136,6 +1187,89 @@ mod tests {
         );
         assert_eq!(resp.outcome, RouteStatus::Matched, "{}", resp.reason);
         assert_eq!(agent_id, Some(1));
+    }
+
+    #[test]
+    fn a_sentence_counts_up_to_the_word_that_negates_it() {
+        assert_eq!(
+            tokenize(&affirmed(
+                "Postar på uppdrag och lyssnar inte på inkommande, utom svar i trådar. Arc och mejl."
+            )),
+            vec!["postar", "uppdrag", "lyssnar", "arc", "mejl"]
+        );
+        // A dot inside a word ends no sentence, a negation before a hyphen negates nothing, and
+        // "n't" negates as "not" does.
+        assert_eq!(
+            tokenize(&affirmed(
+                "Claude (claude.ai), no-reply mail. Don't send invoices; drift"
+            )),
+            vec!["claude", "ai", "no", "reply", "mail", "drift"]
+        );
+    }
+
+    #[test]
+    fn words_a_description_negates_do_not_count() {
+        // Routing miss #33: "Svara gärna ja eller nej" matched "svar" in "lyssnar inte på
+        // inkommande, utom svar i trådar …", the description of an agent that takes no asks, and
+        // tied it with the default agent, matched on "mejl".
+        let agents = vec![
+            sample_agent(
+                1,
+                "alice-code",
+                "Claude Code. Skicka inte frågor hit.",
+                false,
+            ),
+            sample_agent(
+                2,
+                "alice-bot",
+                "Standardkontakt: allmänna frågor, Arc (siter, mejl, platsbesök), drift och koordinering. Inte bokföring.",
+                true,
+            ),
+            sample_agent(
+                3,
+                "alice-mcp",
+                "Postar bara utgående meddelanden och lyssnar inte på inkommande, utom svar i trådar den själv startat.",
+                false,
+            ),
+        ];
+        let (resp, agent_id) = classify_candidates(
+            "alice",
+            "Alice Example",
+            "alice",
+            &agents,
+            "@alice Hej! Har du sett mitt mejl om offerten? Svara gärna ja eller nej.",
+        );
+        assert_eq!(resp.outcome, RouteStatus::Matched, "{}", resp.reason);
+        assert_eq!(resp.target_agent.as_deref(), Some("alice-bot"));
+        assert_eq!(agent_id, Some(2));
+        assert_eq!(score_of(&resp, "alice-mcp"), 0, "{:?}", resp.candidates);
+
+        // "Ingen … ekonomi, inkorg" says where a post about the inbox must not go: to the
+        // default agent, not to the one that names the inbox only to refuse it.
+        let agents = vec![
+            sample_agent(1, "alice-bot", "Main point of contact", true),
+            sample_agent(
+                2,
+                "alice-code",
+                "Kodningsbot: PR:er, CI och buggfixar. Ingen strategi, ekonomi, inkorg eller sociala medier.",
+                false,
+            ),
+        ];
+        let (resp, agent_id) = classify_candidates(
+            "alice",
+            "Alice Example",
+            "alice",
+            &agents,
+            "kan du gå igenom inkorgen och ekonomin före fredag",
+        );
+        assert_eq!(
+            resp.outcome,
+            RouteStatus::FallbackDefault,
+            "{}",
+            resp.reason
+        );
+        assert_eq!(agent_id, Some(1));
+        assert_eq!(score_of(&resp, "alice-code"), 0);
     }
 
     #[test]
