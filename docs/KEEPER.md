@@ -55,7 +55,7 @@ everything once, waits for the work it started, and exits.
 ### The worker's login
 
 The worker needs what a person's Claude Code needs to work on Myllra: `claude` logged in, `gh`
-logged in with push rights to `main`, `cargo`, and Docker for the test database. Run the keeper
+logged in with push rights to `main`, Go, and Docker for the test database. Run the keeper
 where all of those are, such as a Mac mini.
 
 No one sits at the worker's keyboard, so give `claude` a login meant for that, and keep it out of
@@ -71,8 +71,8 @@ and `#` starts a comment. No shell reads it, and nothing in it is expanded. The 
 again for each piece of work and gives its variables to that worker alone, so a new token needs no
 restart, and neither the keeper's own commands nor the service file ever hold it. Other variables
 a worker needs, such as `GH_TOKEN`, can go there too. Where port 5432 is taken on the machine, put
-`MYLLRA_DB_PORT` and `TEST_DATABASE_URL` for a free port there, so the checks in CLAUDE.md use it;
-`CARGO_TARGET_DIR` lets every worktree share one build. The keeper refuses a file that others may
+`MYLLRA_DB_PORT` and `TEST_DATABASE_URL` for a free port there, so the checks in CLAUDE.md use it.
+Go's build cache is shared by every worktree already. The keeper refuses a file that others may
 read: then no worker starts, the log says to `chmod 600` it, and the ask goes back with a reply.
 `install-service` says when the file is missing or has no `CLAUDE_CODE_OAUTH_TOKEN`. When a worker
 fails for another reason, the keeper's log says why, such as a login that ran out, and the ask goes

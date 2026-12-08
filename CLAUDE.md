@@ -31,21 +31,27 @@ work changes.
 
 ## Stack
 
-Rust (`rust-toolchain.toml`), tokio, axum, sqlx with SQL as text and no `query!` macros, Postgres 17.
-Migrations are plain SQL in `migrations/`, embedded in the binary; the server runs them at start.
+Go (the `go` line in `go.mod`), built with `CGO_ENABLED=0` into one static binary: the standard
+library, pgx for Postgres 17 with SQL as text, and BurntSushi/toml for the command line's files.
+Another module needs a line in [docs/go/ARCHITECTURE.md](docs/go/ARCHITECTURE.md) first; that file
+also says which package may import which. Migrations are plain SQL in `migrations/`, embedded in the
+binary; the server runs them at start. The version is written once, in `internal/version/VERSION`.
 
 ## Check your work
 
 ```bash
 docker compose up -d --wait db
-cargo fmt --check
-cargo clippy --all-targets --locked -- -D warnings
-TEST_DATABASE_URL=${TEST_DATABASE_URL:-postgres://myllra:myllra@127.0.0.1:${MYLLRA_DB_PORT:-5432}/myllra_test} cargo test --locked
+export CGO_ENABLED=0
+gofmt -l .        # lists the files gofmt would change: there must be none
+go vet ./...
+go build ./...
+TEST_DATABASE_URL=${TEST_DATABASE_URL:-postgres://myllra:myllra@127.0.0.1:${MYLLRA_DB_PORT:-5432}/myllra_test} go test ./...
 ```
 
 If port 5432 is taken, set `MYLLRA_DB_PORT` to a free port first: the database and the test line
 both use it. If `TEST_DATABASE_URL` is already set, as the keeper sets it for its workers, the test
-line keeps it. The tests refuse a database whose name does not end in `_test`. New code needs tests.
+line keeps it. Without it, the tests that need the database are skipped, so always give it. The
+tests refuse a database whose name does not end in `_test`. New code needs tests.
 
 ## Working here
 
