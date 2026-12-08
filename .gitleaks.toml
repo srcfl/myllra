@@ -10,22 +10,22 @@ useDefault = true
 description = "Made-up Slack bot token in the scrubber's tests"
 condition = "AND"
 targetRules = ["slack-bot-token", "generic-api-key"]
-paths = ['''^(src/server/secrets\.rs|internal/secrets/[^/]+_test\.go|tests/hooks\.rs)$''']
+paths = ['''^(src/server/secrets\.rs|internal/secrets/[^/]+_test\.go|tests/hooks\.rs|tests/hooks/hooks_test\.go|internal/secrets/testdata/rust_golden\.jsonl|internal/rules/testdata/leaves-oracle/cases\.py)$''']
 regexes = ['''xoxb-1234567890-1234567890123-AbCdEfGhIjKl[A-Za-z0-9]*''']
 
 [[allowlists]]
 description = "Made-up Google API key in the scrubber's tests"
 condition = "AND"
 targetRules = ["gcp-api-key"]
-paths = ['''^(src/server/secrets\.rs|internal/secrets/[^/]+_test\.go)$''']
+paths = ['''^(src/server/secrets\.rs|internal/secrets/[^/]+_test\.go|internal/secrets/testdata/rust_golden\.jsonl|internal/rules/testdata/leaves-oracle/cases\.py)$''']
 regexes = ['''AIzaSyA1234567890_abcdefghijklmnopqrstu[A-Za-z0-9_-]*''']
 
 [[allowlists]]
 description = "Made-up Stripe key in the scrubber's tests"
 condition = "AND"
 targetRules = ["stripe-access-token"]
-paths = ['''^(src/server/secrets\.rs|internal/secrets/[^/]+_test\.go)$''']
-regexes = ['''sk_live_51AbCdEfGhIjKlMnOpQr[A-Za-z0-9]*''']
+paths = ['''^(src/server/secrets\.rs|internal/secrets/[^/]+_test\.go|internal/secrets/testdata/rust_golden\.jsonl|internal/rules/testdata/leaves-oracle/cases\.py)$''']
+regexes = ['''[sr]k_live_(?:51AbCdEfGhIjKlMnOpQr|AbCdEfGhIjKlMnOp0123)[A-Za-z0-9]*''']
 
 [[allowlists]]
 description = "Made-up PEM block (not a key) in the scrubber's tests"
@@ -33,3 +33,31 @@ condition = "AND"
 targetRules = ["private-key"]
 paths = ['''^(src/server/secrets\.rs|internal/secrets/[^/]+_test\.go)$''']
 regexes = ['''-----BEGIN RSA PRIVATE KEY-----\\nMIIabc\\ndef\\n-----END RSA PRIVATE KEY-----''']
+
+[[allowlists]]
+description = "Made-up Myllra, Myller and GitHub tokens in the scrubber's recorded answers"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''^(internal/secrets/testdata/rust_golden\.jsonl|internal/rules/testdata/leaves-oracle/cases\.py)$''']
+regexes = ['''^(?:myllra_sk_|myller_sk_|ghp_)AbCdEfGhIjKlMnOp0123$''']
+
+[[allowlists]]
+description = "Made-up encryption key in the webhook tests"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''^tests/webhooks/webhooks_test\.go$''']
+regexes = ['''^test-encryption-key-with-plenty-of-entropy-1234$''']
+
+[[allowlists]]
+description = "Made-up PEM blocks (not keys) in the scrubber's recorded answers: only lines that are one of its cases"
+condition = "AND"
+targetRules = ["private-key"]
+paths = ['''^internal/secrets/testdata/rust_golden\.jsonl$''']
+regexTarget = "line"
+regexes = ['''"pkg":"secrets"''']
+
+[[allowlists]]
+description = "Made-up PEM blocks (not keys) in the case list of the Rust build's oracle, a file only in the history"
+condition = "AND"
+targetRules = ["private-key"]
+paths = ['''^internal/rules/testdata/leaves-oracle/cases\.py$''']
