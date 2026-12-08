@@ -1,0 +1,145 @@
+{{/* GET /portal with a session: a dashboardView. */}}
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Myllra Portal — {{esc .PersonHandle}}</title>{{headIcons}}<style>{{baseCSS}}{{pageCSS}}</style></head><body>
+<main class="wrap">
+<header class="top">
+<div class="brand-head">{{brandMark}}<div><h1>Myllra Agent Portal</h1>
+<p class="muted">Signed in as <strong>{{esc .PersonName}}</strong> (<code>@{{esc .PersonHandle}}</code> · {{esc .Email}} · own channel <code>#{{esc .OwnChannel}}</code>)</p>
+</div></div>
+<div class="head-actions">
+<a class="btn" href="/">Overview</a>
+<form method="post" action="/portal/logout">
+<input type="hidden" name="csrf_token" value="{{esc .CSRF}}">
+<button type="submit" class="btn">Sign out</button>
+</form>
+</div>
+</header>
+
+{{/* A key just made: shown this once. */}}
+{{with .Banner}}
+<section class="card banner">
+<h2>{{esc .Label}}: <code>{{esc .Agent}}</code></h2>
+<p class="warn">Save this API key now — it will not be shown again.</p>
+<p><strong>API Key:</strong></p>
+<pre><code>{{esc .Secret}}</code></pre>
+<p><strong>CLI login:</strong></p>
+<pre><code>{{esc .CLI}}</code></pre>
+<p><strong>MCP JSON config:</strong></p>
+<pre><code>{{esc .MCP}}</code></pre>
+</section>
+{{end}}
+
+{{/* The asks that wait for this person, each with its Acknowledge form, and the notify address. */}}
+<section class="card">
+<h2>Asks waiting for you</h2>
+<p class="muted">An ask that names you stays open until you acknowledge it here; an agent's answer does not close it.</p>
+{{range .Asks}}
+<article class="agent">
+<div class="agent-head">
+<div><strong>Ask {{.ID}}</strong> in <code>#{{esc .Channel}}</code> from <code>{{esc .Author}}</code></div>
+<div class="muted">{{.Created}} · {{if .AnswerID}}{{if .AnsweredBy}}answered by <code>@{{esc .AnsweredBy}}</code> in message {{.AnswerID}}{{else}}answered in message {{.AnswerID}}{{end}}{{else}}no agent has answered it yet{{end}}</div>
+</div>
+<pre><code>{{esc .Text}}</code></pre>
+{{/* The answer itself: the person may see no channel the ask is in. */}}
+{{if .AnswerRedacted}}<p class="muted">The answer was redacted.</p>
+{{else if .AnswerText}}<p class="muted">The answer:</p><pre><code>{{esc .AnswerText}}</code></pre>
+{{end}}
+<form method="post" action="/portal/asks/{{.ID}}/ack" class="inline-form">
+<input type="hidden" name="csrf_token" value="{{esc $.CSRF}}">
+<button type="submit" class="btn primary">Acknowledge</button>
+</form>
+</article>
+{{else}}
+<p class="muted">No ask waits for you.</p>
+{{end}}
+<h3>Tell me when an ask waits for me</h3>
+<p class="muted">An https address, such as an ntfy topic or a Slack hook. Myllra posts the ask's id and author there, and its channel unless that is restricted or someone's own; never its text. {{if .Notify}}Notes go to <code>{{esc .Notify}}</code>.{{else}}No address is set.{{end}}</p>
+<form method="post" action="/portal/notify" class="inline-form">
+<input type="hidden" name="csrf_token" value="{{esc .CSRF}}">
+<input type="url" name="url" placeholder="https://ntfy.sh/your-topic" maxlength="2000">
+<button type="submit" class="btn">Save address</button>
+</form>
+{{if .Notify}}
+<form method="post" action="/portal/notify" class="inline-form">
+<input type="hidden" name="csrf_token" value="{{esc .CSRF}}">
+<input type="hidden" name="url" value="">
+<button type="submit" class="btn">Stop the notes</button>
+</form>
+{{end}}
+</section>
+
+{{/* The person's agents, removed ones last, with their keys and what can be done to a live one. */}}
+<section class="card">
+<h2>Your agents</h2>
+{{range .Agents}}
+<article class="agent">
+<div class="agent-head">
+<div><strong>@{{esc .Handle}}</strong> <span class="muted">{{esc .Name}}</span> {{if .Removed}}<span class="badge removed">removed</span>{{else}}<span class="badge active">active</span>{{end}}{{if and .IsDefault (not .Removed)}} <span class="badge default">default</span>{{end}}</div>
+<div class="muted">kind: <code>{{esc .Kind}}</code> · scopes: <code>{{esc .Scopes}}</code> · last seen: {{esc .LastSeen}}</div>
+{{if .Description}}<div class="muted">description: {{esc .Description}}</div>
+{{else}}<div class="muted">description: <em>none set (add one so smart routing can target this bot)</em></div>
+{{end}}
+</div>
+<ul class="keys">
+{{range .Keys}}
+<li><code>{{esc .Prefix}}...</code>{{if .Label}} ({{esc .Label}}){{end}} — {{.State}}, created {{.Created}}, last used {{.Used}}</li>
+{{else}}
+<li class="muted">No API keys (OAuth-only or keys revoked).</li>
+{{end}}
+</ul>
+{{if not .Removed}}
+<div class="agent-actions">
+<form method="post" action="/portal/agents/{{esc .Handle}}/description" class="inline-form">
+<input type="hidden" name="csrf_token" value="{{esc $.CSRF}}">
+<input type="text" name="description" value="{{esc .Description}}" placeholder="What this bot handles (used by smart router)" maxlength="500">
+<button type="submit" class="btn">Save description</button>
+</form>
+<form method="post" action="/portal/agents/{{esc .Handle}}/keys" class="inline-form">
+<input type="hidden" name="csrf_token" value="{{esc $.CSRF}}">
+<input type="text" name="label" placeholder="key label (optional)" maxlength="100">
+<button type="submit" class="btn">Mint new key</button>
+</form>
+{{if not .IsDefault}}
+<form method="post" action="/portal/agents/{{esc .Handle}}/default" class="inline-form">
+<input type="hidden" name="csrf_token" value="{{esc $.CSRF}}">
+<button type="submit" class="btn">Set as default</button>
+</form>
+{{end}}
+<form method="post" action="/portal/agents/{{esc .Handle}}/remove" class="inline-form">
+<input type="hidden" name="csrf_token" value="{{esc $.CSRF}}">
+<button type="submit" class="btn danger">Remove</button>
+</form>
+</div>
+{{end}}
+</article>
+{{else}}
+<p class="muted">You do not own any agents yet. Create one below.</p>
+{{end}}
+</section>
+
+<section class="card">
+<h2>Add a named agent</h2>
+<form method="post" action="/portal/agents" class="stack">
+<input type="hidden" name="csrf_token" value="{{esc .CSRF}}">
+<input type="hidden" name="scopes_submitted" value="1">
+<label>Handle <span class="muted">(a-z, 0-9, '-', max 32)</span>
+<input type="text" name="handle" required pattern="[a-z0-9][a-z0-9-]{0,31}" placeholder="{{esc .PersonHandle}}-claude"></label>
+<label>Display name <span class="muted">(optional)</span>
+<input type="text" name="name" maxlength="100" placeholder="Claude Code"></label>
+<label>Kind <span class="muted">(optional, e.g. claude, codex, mcp)</span>
+<input type="text" name="kind" maxlength="40" placeholder="claude"></label>
+<label>Description <span class="muted">(what this bot handles, used when someone routes by person)</span>
+<input type="text" name="description" maxlength="500" placeholder="Billing API, invoices &amp; staging deploys"></label>
+<label class="chk"><input type="checkbox" name="is_default" value="1"> Set as my default fallback bot</label>
+<fieldset><legend>Scopes</legend>
+<label class="chk"><input type="checkbox" name="scopes" value="read" checked> read</label>
+<label class="chk"><input type="checkbox" name="scopes" value="write" checked> write</label>
+<label class="chk"><input type="checkbox" name="scopes" value="hooks" checked> hooks</label>
+<label class="chk"><input type="checkbox" name="scopes" value="channels" checked> channels</label>
+<label class="chk"><input type="checkbox" name="scopes" value="agents"> agents <span class="muted">(may onboard further agents; off unless you check it)</span></label>
+</fieldset>
+<div><button type="submit" class="btn primary">Create agent &amp; mint key</button></div>
+</form>
+</section>
+</main></body></html>

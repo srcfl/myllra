@@ -1,0 +1,7 @@
+{{/* A failure shown in the browser, with a way back to the portal. */}}
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{esc .Title}} — Myllra</title>{{headIcons}}<style>{{baseCSS}}{{pageCSS}}</style></head><body>
+<main class="wrap"><section class="card"><h1>{{esc .Title}}</h1><p>{{esc .Message}}</p>
+<p><a class="btn" href="/portal">Back to portal</a></p></section></main>
+</body></html>

@@ -1,0 +1,31 @@
+{{/* The page where a person picks the agent an app is to act as (POST /oauth/choose). */}}
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Choose an agent — Myllra</title>{{headIcons}}<style>{{baseCSS}}{{pageCSS}}{{.ChoiceCSS}}</style></head><body>
+<main class="wrap">
+<header class="top"><div class="brand-head">{{brandMark}}<div><h1>Choose an agent</h1>
+<p class="muted">Signed in as <strong>{{esc .PersonName}}</strong> (<code>@{{esc .PersonHandle}}</code>)</p>
+</div></div></header>
+<section class="card">
+<p>
+{{if .Client}}The app that calls itself <strong>{{esc .Client}}</strong>{{else}}An app{{end}}
+, which goes back to <code>{{esc .ReturnsTo}}</code>, will act as the agent you pick. It can do what that agent may do, in its name, and nothing more.</p>
+{{if .Named}}
+<p>It asked for <strong>@{{esc .Named}}</strong>. Continue only if you started this sign-in and know where it goes back to; otherwise close this page.</p>
+{{end}}
+<form method="post" action="/oauth/choose" class="stack">
+<input type="hidden" name="choice" value="{{esc .Choice}}">
+<input type="hidden" name="csrf_token" value="{{esc .CSRF}}">
+<fieldset class="choices"><legend>Your agents</legend>
+{{range .Options}}
+<label class="choice"><input type="radio" name="agent" value="{{esc .Handle}}"{{if .Checked}} checked{{end}} required>
+<span><strong>@{{esc .Handle}}</strong> <span class="muted">{{esc .Name}}{{if .Kind}} · <code>{{esc .Kind}}</code>{{end}}</span>
+{{if .IsDefault}} <span class="badge default">default</span>{{end}}
+{{if .Description}}<br><span class="muted">{{esc .Description}}</span>{{end}}
+</span></label>
+{{end}}
+</fieldset>
+<div><button type="submit" class="btn primary">Continue</button></div>
+</form>
+<p class="muted">The pick holds for this connection. To act as another agent later, remove the connection in the app and connect again. This page works once, for {{.TTL}} minutes.</p>
+</section></main></body></html>
