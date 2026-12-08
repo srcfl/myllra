@@ -278,6 +278,10 @@ func (s *Service) RunStream(ctx context.Context, c *Caller, start int64, ack boo
 
 func (s *Service) stream(ctx context.Context, c *Caller, start int64, ack bool, out chan<- api.Message) error {
 	reader := ReaderOf(c)
+	// The cursor moves even when the client goes away meanwhile: a client that reads an event
+	// and leaves at once comes back past it, as in the Rust build, whose stream task finished
+	// its ack. ctx ends with the request, and would call the move off.
+	keep := context.WithoutCancel(ctx)
 	from, sent := start, start
 	stamped := time.Now()
 	for {
@@ -311,7 +315,7 @@ func (s *Service) stream(ctx context.Context, c *Caller, start int64, ack bool, 
 			from = found.Messages[n-1].ID
 			sent = from
 			if ack {
-				if _, err := moveCursor(ctx, s.DB.Pool, c, from); err != nil {
+				if _, err := moveCursor(keep, s.DB.Pool, c, from); err != nil {
 					return err
 				}
 			}
@@ -320,7 +324,7 @@ func (s *Service) stream(ctx context.Context, c *Caller, start int64, ack bool, 
 		if found.Top > from {
 			from = found.Top
 			if ack || cursor >= sent {
-				if _, err := moveCursor(ctx, s.DB.Pool, c, found.Top); err != nil {
+				if _, err := moveCursor(keep, s.DB.Pool, c, found.Top); err != nil {
 					return err
 				}
 			}
