@@ -16,7 +16,7 @@ const module = "github.com/srcfl/myllra/"
 
 // Groups of packages, by path below the module.
 var (
-	base     = []string{"internal/version", "internal/jsonx", "internal/api"}
+	base     = []string{"internal/version", "internal/jsonx", "internal/api", "internal/rustcompat", "internal/tomlx"}
 	leaves   = []string{"internal/rules", "internal/mentions", "internal/secrets", "internal/tokens", "internal/crypto", "internal/limits", "internal/incoming", "internal/gate", "internal/egress", "internal/jose"}
 	platform = []string{"internal/db", "migrations", "internal/apierr"}
 	edge     = []string{"internal/httpx", "internal/htmlx", "internal/web"}
@@ -41,6 +41,10 @@ var allowed = map[string][]string{
 	"migrations":       nil,
 	"internal/db":      {"migrations"},
 	"internal/apierr":  {"internal/api", "internal/db"},
+
+	// The Rust build's text forms (rustcompat), and its serde/toml config reading (tomlx).
+	"internal/rustcompat": nil,
+	"internal/tomlx":      {"internal/rustcompat"},
 
 	"internal/rules":    join(base, leaves, []string{"internal/apierr"}),
 	"internal/mentions": join(base, leaves, []string{"internal/apierr"}),
@@ -76,7 +80,7 @@ var allowed = map[string][]string{
 	"internal/cli/cmdenv": {"internal/api"},
 	"internal/cli/argv":   nil,
 	"internal/render":     {"internal/api", "internal/jsonx"},
-	"internal/envfile":    nil,
+	"internal/envfile":    {"internal/rustcompat"},
 	"internal/client":     join(base, []string{"internal/cli/cmdenv", "internal/render", "internal/htmlx"}),
 	"internal/svcunit":    join(base, cliBase, []string{"internal/client"}),
 	"internal/bridge":     join(base, cliBase, []string{"internal/client", "internal/svcunit"}),

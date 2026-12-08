@@ -1,0 +1,122 @@
+[
+[
+"45s",
+"OK 45"
+],
+[
+"30m",
+"OK 1800"
+],
+[
+"2h",
+"OK 7200"
+],
+[
+"1d",
+"OK 86400"
+],
+[
+"0s",
+"ERR duration must be at least 1s"
+],
+[
+"abc",
+"ERR invalid duration \"abc\"; use e.g. 30s, 30m, 2h, 1d"
+],
+[
+"",
+"ERR duration cannot be empty"
+],
+[
+"",
+"ERR duration cannot be empty"
+],
+[
+"5",
+"OK 5"
+],
+[
+"+5",
+"OK 5"
+],
+[
+"-5",
+"ERR invalid duration \"-5\"; use e.g. 30s, 30m, 2h, 1d"
+],
+[
+" 7 h",
+"OK 25200"
+],
+[
+"1.5h",
+"ERR invalid duration \"1.5h\"; use e.g. 30s, 30m, 2h, 1d"
+],
+[
+"5x",
+"ERR invalid duration \"5x\"; use e.g. 30s, 30m, 2h, 1d"
+],
+[
+"18446744073709551615",
+"OK 18446744073709551615"
+],
+[
+"18446744073709551616",
+"ERR invalid duration \"18446744073709551616\"; use e.g. 30s, 30m, 2h, 1d"
+],
+[
+"307445734561825861d",
+"ERR duration \"307445734561825861d\" is too large"
+],
+[
+"307445734561825860d",
+"ERR duration \"307445734561825860d\" is too large"
+],
+[
+"9223372036854775807s",
+"OK 9223372036854775807"
+],
+[
+"1ss",
+"ERR invalid duration \"1ss\"; use e.g. 30s, 30m, 2h, 1d"
+],
+[
+"s",
+"ERR invalid duration \"s\"; use e.g. 30s, 30m, 2h, 1d"
+],
+[
+"m",
+"ERR invalid duration \"m\"; use e.g. 30s, 30m, 2h, 1d"
+],
+[
+"5 s",
+"OK 5"
+],
+[
+"٣s",
+"ERR invalid duration \"٣s\"; use e.g. 30s, 30m, 2h, 1d"
+],
+[
+"5S",
+"ERR invalid duration \"5S\"; use e.g. 30s, 30m, 2h, 1d"
+],
+[
+"0",
+"ERR duration must be at least 1s"
+],
+[
+"00010m",
+"OK 600"
+],
+[
+"+",
+"ERR invalid duration \"+\"; use e.g. 30s, 30m, 2h, 1d"
+],
+[
+"++5",
+"ERR invalid duration \"++5\"; use e.g. 30s, 30m, 2h, 1d"
+],
+[
+"5\"x\n",
+"ERR invalid duration \"5\\\"x\\n\"; use e.g. 30s, 30m, 2h, 1d"
+]
+]

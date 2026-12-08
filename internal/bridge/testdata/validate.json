@@ -1,0 +1,142 @@
+[
+[
+"[[listeners]]\nagent = \"a\"\nsession = \"s\"\n[[routes]]\nname = \"r\"\nadapter = \"claude\"",
+"OK"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"claude\"",
+"INVALID bridge config needs at least one [[listeners]] entry"
+],
+[
+"[[listeners]]\nagent = \"a\"\nsession = \"s\"",
+"INVALID bridge config needs at least one [[routes]] entry"
+],
+[
+"default_idle_ttl = \"0s\"\n[[listeners]]\nagent = \"a\"\nsession = \"s\"\n[[routes]]\nname = \"r\"\nadapter = \"claude\"",
+"INVALID duration must be at least 1s"
+],
+[
+"default_idle_ttl = \"x\"",
+"INVALID invalid duration \"x\"; use e.g. 30s, 30m, 2h, 1d"
+],
+[
+"[[listeners]]\nagent = \"  \"\nsession = \"s\"\n[[routes]]\nname = \"r\"\nadapter = \"claude\"",
+"INVALID every [[listeners]] entry needs non-empty agent and session"
+],
+[
+"[[listeners]]\nagent = \"A\"\nsession = \"S\"\n[[listeners]]\nagent = \" a\"\nsession = \"s \"\n[[routes]]\nname = \"r\"\nadapter = \"claude\"",
+"INVALID duplicate listener for agent \"a\" and session \"s\""
+],
+[
+"[[listeners]]\nagent = \"a\\\"b\"\nsession = \"é́\"\n[[listeners]]\nagent = \"a\\\"b\"\nsession = \"é́\"\n[[routes]]\nname = \"r\"\nadapter = \"claude\"",
+"INVALID duplicate listener for agent \"a\\\"b\" and session \"é\\u{301}\""
+],
+[
+"[[listeners]]\nagent = \" a \"\nsession = \"s\"\nskills = [{ name = \"ok\" }, { name = \" \" }]\n[[routes]]\nname = \"r\"\nadapter = \"claude\"",
+"INVALID listener a/s has a skill with an empty name"
+],
+[
+"[[listeners]]\nagent = \"a\"\nsession = \"s\"\n[[routes]]\nname = \"  \"\nadapter = \"claude\"",
+"INVALID every [[routes]] entry needs a non-empty name"
+],
+[
+"[[listeners]]\nagent = \"a\"\nsession = \"s\"\n[[routes]]\nname = \" r\"\nadapter = \"claude\"\n[[routes]]\nname = \"r \"\nadapter = \"claude\"",
+"INVALID duplicate route name \"r\""
+],
+[
+"[[listeners]]\nagent = \"a\"\nsession = \"s\"\n[[routes]]\nname = \"r\"\nadapter = \"claude\"\nidle_ttl = \"abc\"",
+"INVALID route \"r\" idle_ttl: invalid duration \"abc\"; use e.g. 30s, 30m, 2h, 1d"
+],
+[
+"[[listeners]]\nagent = \"a\"\nsession = \"s\"\n[[routes]]\nname = \"r\"\nadapter = \"claude\"\nmax_concurrent = 0",
+"INVALID route \"r\" max_concurrent must be 1..=32 (got 0)"
+],
+[
+"[[listeners]]\nagent = \"a\"\nsession = \"s\"\n[[routes]]\nname = \"r\"\nadapter = \"claude\"\nmax_concurrent = 33",
+"INVALID route \"r\" max_concurrent must be 1..=32 (got 33)"
+],
+[
+"[[listeners]]\nagent = \"a\"\nsession = \"s\"\n[[routes]]\nname = \"r\"\nadapter = \"claude\"\nmax_dispatches_per_minute = 0",
+"INVALID route \"r\" max_dispatches_per_minute must be 1..=600 (got 0)"
+],
+[
+"[[listeners]]\nagent = \"a\"\nsession = \"s\"\n[[routes]]\nname = \"r\"\nadapter = \"claude\"\nmax_dispatches_per_minute = 601",
+"INVALID route \"r\" max_dispatches_per_minute must be 1..=600 (got 601)"
+],
+[
+"[[listeners]]\nagent = \"a\"\nsession = \"s\"\n[[routes]]\nname = \"r\"\nadapter = \"claude\"\ntimeout_seconds = 4",
+"INVALID route \"r\" timeout_seconds must be 5..=3600 (got 4)"
+],
+[
+"[[listeners]]\nagent = \"a\"\nsession = \"s\"\n[[routes]]\nname = \"r\"\nadapter = \"claude\"\ntimeout_seconds = 3601",
+"INVALID route \"r\" timeout_seconds must be 5..=3600 (got 3601)"
+],
+[
+"[[listeners]]\nagent = \"a\"\nsession = \"s\"\n[[routes]]\nname = \"r\"\nadapter = \"exec\"",
+"INVALID route \"r\" uses adapter = \"exec\" and needs a non-empty command array"
+],
+[
+"[[listeners]]\nagent = \"a\"\nsession = \"s\"\n[[routes]]\nname = \"r\"\nadapter = \"antigravity\"\nantigravity_environment_id = \"e\"",
+"INVALID route \"r\" sets antigravity_environment_id without antigravity_project_id"
+],
+[
+"[[listeners]]\nagent = \"a\"\nsession = \"s\"\n[[routes]]\nname = \"r\"\nadapter = \"antigravity\"\nantigravity_endpoint = \"a b\"",
+"INVALID route \"r\" antigravity_endpoint: invalid endpoint URL \"a b\": invalid international domain name"
+],
+[
+"[[listeners]]\nagent = \"a\"\nsession = \"s\"\n[[routes]]\nname = \"r\"\nadapter = \"claude\"\nworktree = \"  \"",
+"INVALID route \"r\" worktree must name a git repository"
+],
+[
+"[[listeners]]\nagent = \"a\"\nsession = \"s\"\n[[routes]]\nname = \"r\"\nadapter = \"claude\"\nworktree = \"~/x\"\nworkdir = \"/tmp\"",
+"INVALID route \"r\" sets both worktree and workdir; the worktree is the working folder, so drop workdir"
+],
+[
+"[[listeners]]\nagent = \"a\"\nsession = \"s\"\n[[routes]]\nname = \"r\"\nadapter = \"claude\"\nworktree = \"~/x\"\nlifecycle = \"warm\"",
+"INVALID route \"r\" worktree needs lifecycle = \"ephemeral\": each message gets a fresh worktree"
+],
+[
+"[[listeners]]\nagent = \"a\"\nsession = \"s\"\n[[routes]]\nname = \"r\"\nadapter = \"herdr\"\nworktree = \"~/x\"",
+"INVALID route \"r\" worktree does not work with adapter = \"herdr\": the pane keeps its own folder"
+],
+[
+"[[listeners]]\nagent = \"a\"\nsession = \"s\"\n[[routes]]\nname = \"r\"\nadapter = \"antigravity\"\nworktree = \"~/x\"\nantigravity_endpoint = \"127.0.0.1:1\"",
+"INVALID route \"r\" worktree needs the agy CLI; drop antigravity_endpoint"
+],
+[
+"[[listeners]]\nagent = \"a\"\nsession = \"s\"\n[[routes]]\nname = \"r\\\"é́\\u0007\"\nadapter = \"claude\"\nmax_concurrent = 0",
+"INVALID route \"r\\\"é\\u{301}\\u{7}\" max_concurrent must be 1..=32 (got 0)"
+],
+[
+"[[listeners]]\nagent = \"a\"\nsession = \"s\"\n[[routes]]\nname = \"r\"\nadapter = \"claude\"\nidle_ttl = \" 5 m \"",
+"OK"
+],
+[
+"[[listeners]]\nagent = \"a\"\nsession = \"s\"\n[[routes]]\nname = \"r\"\nadapter = \"exec\"\nworktree = \"~/x\"",
+"INVALID route \"r\" uses adapter = \"exec\" and needs a non-empty command array"
+],
+[
+"[[listeners]]\nagent = \"a\"\nsession = \"s\"\n[[routes]]\nname = \"r\"\nadapter = \"antigravity\"\nworktree = \"~/x\"",
+"OK"
+],
+[
+"[[listeners]]\nagent = \"a\"\nsession = \"s\"\n[[routes]]\nname = \"r\"\nadapter = \"claude\"\nworktree = \"~/x\"\nlifecycle = \"ephemeral\"",
+"OK"
+],
+[
+"[[listeners]]\nagent = \"a\"\nsession = \"s\"\n[[routes]]\nname = \"r\"\nadapter = \"claude\"\nantigravity_endpoint = \"\"",
+"INVALID route \"r\" antigravity_endpoint: endpoint cannot be empty"
+],
+[
+"[[listeners]]\nagent = \"a\"\nsession = \"s\"\n[[routes]]\nname = \"r\"\nadapter = \"claude\"\nantigravity_endpoint = \"ftp://x\"",
+"INVALID route \"r\" antigravity_endpoint: endpoint \"ftp://x\" must be an http or https host[:port]"
+],
+[
+"default_idle_ttl = \"18446744073709551615d\"",
+"INVALID duration \"18446744073709551615d\" is too large"
+],
+[
+"[[listeners]]\nagent = \"Ä\"\nsession = \"s\"\n[[listeners]]\nagent = \"ä\"\nsession = \"s\"\n[[routes]]\nname = \"r\"\nadapter = \"claude\"\n",
+"OK"
+]
+]

@@ -1,0 +1,414 @@
+[
+[
+"127.0.0.1:4242",
+"OK http://127.0.0.1:4242"
+],
+[
+"127.0.0.1:4242/",
+"OK http://127.0.0.1:4242"
+],
+[
+"http://localhost:8080",
+"OK http://localhost:8080"
+],
+[
+"https://x.y/",
+"OK https://x.y"
+],
+[
+"not a valid url",
+"ERR invalid endpoint URL \"not a valid url\": invalid international domain name"
+],
+[
+"",
+"ERR endpoint cannot be empty"
+],
+[
+"  ",
+"ERR endpoint cannot be empty"
+],
+[
+"/",
+"ERR endpoint cannot be empty"
+],
+[
+"ftp://host",
+"ERR endpoint \"ftp://host\" must be an http or https host[:port]"
+],
+[
+"localhost",
+"OK http://localhost"
+],
+[
+"localhost:",
+"OK http://localhost:"
+],
+[
+"localhost:99999",
+"ERR invalid endpoint URL \"localhost:99999\": invalid port number"
+],
+[
+"localhost:abc",
+"ERR invalid endpoint URL \"localhost:abc\": invalid port number"
+],
+[
+"[::1]:80",
+"OK http://[::1]:80"
+],
+[
+"[::1",
+"ERR invalid endpoint URL \"[::1\": invalid IPv6 address"
+],
+[
+"http://",
+"OK http://http:"
+],
+[
+"http:///x",
+"OK http:///x"
+],
+[
+"http://user@",
+"ERR invalid endpoint URL \"http://user@\": empty host"
+],
+[
+"http://@host",
+"OK http://@host"
+],
+[
+"a b",
+"ERR invalid endpoint URL \"a b\": invalid international domain name"
+],
+[
+"host:80/path",
+"OK http://host:80/path"
+],
+[
+"host?q",
+"OK http://host?q"
+],
+[
+"host#f",
+"OK http://host#f"
+],
+[
+"1.2.3.4.5",
+"ERR invalid endpoint URL \"1.2.3.4.5\": invalid IPv4 address"
+],
+[
+"999.1.1.1",
+"ERR invalid endpoint URL \"999.1.1.1\": invalid IPv4 address"
+],
+[
+"0x7f.1",
+"OK http://0x7f.1"
+],
+[
+"http://%41",
+"OK http://%41"
+],
+[
+"héllo",
+"OK http://héllo"
+],
+[
+"exa_mple.com",
+"OK http://exa_mple.com"
+],
+[
+"foo://bar",
+"ERR endpoint \"foo://bar\" must be an http or https host[:port]"
+],
+[
+"://x",
+"ERR invalid endpoint URL \"://x\": relative URL without a base"
+],
+[
+"1abc://x",
+"ERR invalid endpoint URL \"1abc://x\": relative URL without a base"
+],
+[
+"javascript:alert(1)",
+"ERR invalid endpoint URL \"javascript:alert(1)\": invalid port number"
+],
+[
+"http:host",
+"ERR invalid endpoint URL \"http:host\": invalid port number"
+],
+[
+"HTTP://Host:80",
+"OK HTTP://Host:80"
+],
+[
+"http://a:b@host:1",
+"OK http://a:b@host:1"
+],
+[
+"host:65535",
+"OK http://host:65535"
+],
+[
+"host:65536",
+"ERR invalid endpoint URL \"host:65536\": invalid port number"
+],
+[
+"host:0",
+"OK http://host:0"
+],
+[
+"[1:2:3]",
+"ERR invalid endpoint URL \"[1:2:3]\": invalid IPv6 address"
+],
+[
+"1.2.3",
+"OK http://1.2.3"
+],
+[
+"08.1.1.1",
+"ERR invalid endpoint URL \"08.1.1.1\": invalid IPv4 address"
+],
+[
+"http://[::1]x",
+"ERR invalid endpoint URL \"http://[::1]x\": invalid IPv6 address"
+],
+[
+"%",
+"ERR invalid endpoint URL \"%\": invalid international domain name"
+],
+[
+"a%zz",
+"ERR invalid endpoint URL \"a%zz\": invalid international domain name"
+],
+[
+"xn--",
+"ERR invalid endpoint URL \"xn--\": invalid international domain name"
+],
+[
+"xn--a.com",
+"ERR invalid endpoint URL \"xn--a.com\": invalid international domain name"
+],
+[
+"a<b",
+"ERR invalid endpoint URL \"a<b\": invalid international domain name"
+],
+[
+"a^b",
+"ERR invalid endpoint URL \"a^b\": invalid international domain name"
+],
+[
+"a|b",
+"ERR invalid endpoint URL \"a|b\": invalid international domain name"
+],
+[
+"http://exa mple",
+"ERR invalid endpoint URL \"http://exa mple\": invalid international domain name"
+],
+[
+"http:\\\\host",
+"OK http://http:\\\\host"
+],
+[
+"host\\path",
+"OK http://host\\path"
+],
+[
+"   http://x  ",
+"OK http://x"
+],
+[
+"foo://",
+"OK http://foo:"
+],
+[
+"foo:",
+"OK http://foo:"
+],
+[
+"http://:80",
+"ERR invalid endpoint URL \"http://:80\": empty host"
+],
+[
+"https://:443/",
+"ERR invalid endpoint URL \"https://:443/\": empty host"
+],
+[
+"http://[::1]",
+"OK http://[::1]"
+],
+[
+"http://[]",
+"ERR invalid endpoint URL \"http://[]\": invalid IPv6 address"
+],
+[
+"http://[::1]:",
+"OK http://[::1]:"
+],
+[
+"host:+80",
+"ERR invalid endpoint URL \"host:+80\": invalid port number"
+],
+[
+"host: 80",
+"ERR invalid endpoint URL \"host: 80\": invalid port number"
+],
+[
+"1.2.3.256",
+"ERR invalid endpoint URL \"1.2.3.256\": invalid IPv4 address"
+],
+[
+"4294967296",
+"ERR invalid endpoint URL \"4294967296\": invalid IPv4 address"
+],
+[
+"4294967295",
+"OK http://4294967295"
+],
+[
+"0x100000000",
+"ERR invalid endpoint URL \"0x100000000\": invalid IPv4 address"
+],
+[
+"ex%20ample",
+"ERR invalid endpoint URL \"ex%20ample\": invalid international domain name"
+],
+[
+"a.b.",
+"OK http://a.b."
+],
+[
+"ÉXAMPLE.com",
+"OK http://ÉXAMPLE.com"
+],
+[
+"x..y",
+"OK http://x..y"
+],
+[
+"-x.com",
+"OK http://-x.com"
+],
+[
+"日本.jp",
+"OK http://日本.jp"
+],
+[
+"http://ab$c",
+"OK http://ab$c"
+],
+[
+"http://a'b",
+"OK http://a'b"
+],
+[
+"http://a(b)",
+"OK http://a(b)"
+],
+[
+"http://a*b",
+"OK http://a*b"
+],
+[
+"http://a,b",
+"OK http://a,b"
+],
+[
+"http://a;b",
+"OK http://a;b"
+],
+[
+"http://a=b",
+"OK http://a=b"
+],
+[
+"http://a!b",
+"OK http://a!b"
+],
+[
+"http://a&b",
+"OK http://a&b"
+],
+[
+"http://a+b",
+"OK http://a+b"
+],
+[
+"http://a~b",
+"OK http://a~b"
+],
+[
+"http://a`b",
+"OK http://a`b"
+],
+[
+"http://a{b",
+"OK http://a{b"
+],
+[
+"http://a}b",
+"OK http://a}b"
+],
+[
+"http://a\"b",
+"OK http://a\"b"
+],
+[
+"http://a@b@c",
+"OK http://a@b@c"
+],
+[
+"http://a/b",
+"OK http://a/b"
+],
+[
+"http://a:1:2",
+"ERR invalid endpoint URL \"http://a:1:2\": invalid port number"
+],
+[
+"http://[::1]:1:2",
+"ERR invalid endpoint URL \"http://[::1]:1:2\": invalid port number"
+],
+[
+"file://x",
+"ERR endpoint \"file://x\" must be an http or https host[:port]"
+],
+[
+"ws://x",
+"ERR endpoint \"ws://x\" must be an http or https host[:port]"
+],
+[
+"data:text",
+"ERR invalid endpoint URL \"data:text\": invalid port number"
+],
+[
+"mailto:x@y",
+"OK http://mailto:x@y"
+],
+[
+"http://0",
+"OK http://0"
+],
+[
+"http://0x",
+"OK http://0x"
+],
+[
+"http://1.2.3.4.",
+"OK http://1.2.3.4."
+],
+[
+"http://1.2.3.4..",
+"OK http://1.2.3.4.."
+],
+[
+"http://.1.2.3",
+"ERR invalid endpoint URL \"http://.1.2.3\": invalid IPv4 address"
+],
+[
+"http://1..2",
+"ERR invalid endpoint URL \"http://1..2\": invalid IPv4 address"
+],
+[
+"",
+"ERR endpoint cannot be empty"
+]
+]

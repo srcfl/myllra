@@ -1,0 +1,470 @@
+[
+[
+"[[listeners]]\nsession = \"s\"",
+"ERR missing field `agent`"
+],
+[
+"[[routes]]\nname = \"r\"",
+"ERR missing field `adapter`"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"foo\"",
+"ERR unknown variant `foo`, expected one of `exec`, `claude`, `herdr`, `antigravity`"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = 5",
+"ERR wanted string or table"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\nlifecycle = \"cold\"",
+"ERR unknown variant `cold`, expected one of `ephemeral`, `warm`, `persistent`"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\nmax_concurrent = -1",
+"ERR invalid value: integer `-1`, expected usize"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\nmax_concurrent = \"two\"",
+"ERR invalid type: string \"two\", expected usize"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\nmax_concurrent = 1.5",
+"ERR invalid type: floating point `1.5`, expected usize"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\nmax_dispatches_per_minute = 5000000000",
+"ERR invalid value: integer `5000000000`, expected u32"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\ntimeout_seconds = -5",
+"ERR invalid value: integer `-5`, expected u64"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\nonly_asks = \"yes\"",
+"ERR invalid type: string \"yes\", expected a boolean"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\ncommand = \"x\"",
+"ERR invalid type: string \"x\", expected a sequence"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\ncommand = [1, 2]",
+"ERR invalid type: integer `1`, expected a string"
+],
+[
+"[[listeners]]\nagent = \"a\"\nsession = \"s\"\nskills = \"x\"",
+"ERR invalid type: string \"x\", expected a sequence"
+],
+[
+"[[listeners]]\nagent = \"a\"\nsession = \"s\"\nskills = [{about = \"x\"}]",
+"ERR missing field `name`"
+],
+[
+"url = 5",
+"ERR invalid type: integer `5`, expected a string"
+],
+[
+"listeners = 5",
+"ERR invalid type: integer `5`, expected a sequence"
+],
+[
+"routes = {name = \"x\"}",
+"ERR invalid type: map, expected a sequence"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\nworkdir = 1979-05-27",
+"ERR invalid type: map, expected a string"
+],
+[
+"[[routes]]\nname = true\nadapter = \"exec\"",
+"ERR invalid type: boolean `true`, expected a string"
+],
+[
+"unknown = 1\n[[routes]]\nname = \"r\"\nadapter = \"exec\"\nother = \"x\"",
+"OK"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = { exec = {} }",
+"OK"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\nmax_concurrent = \"x\"\n[[listeners]]\nagent = 1\nsession = \"s\"",
+"ERR invalid type: string \"x\", expected usize"
+],
+[
+"[[routes]]\nname =",
+"ERR "
+],
+[
+"a = 1\na = 2",
+"ERR duplicate key `a` in document root"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\nmax_concurrent = 99999999999999999999",
+"ERR number too large to fit in target type"
+],
+[
+"",
+"OK"
+],
+[
+"listeners = []",
+"OK"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"Exec\"",
+"ERR unknown variant `Exec`, expected one of `exec`, `claude`, `herdr`, `antigravity`"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\nallowed_tools = [\"a\", 1]",
+"ERR invalid type: integer `1`, expected a string"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\nantigravity_tags = [true]",
+"ERR invalid type: boolean `true`, expected a string"
+],
+[
+"[[listeners]]\nagent = \"a\"\nsession = \"s\"\nskills = [{name = \"a\", about = 5}]",
+"ERR invalid type: integer `5`, expected a string"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\nmax_concurrent = inf",
+"ERR invalid type: floating point `inf`, expected usize"
+],
+[
+"[[listeners]]\nskills = []",
+"ERR missing field `agent`"
+],
+[
+"[[routes]]\nmatch_skill = \"x\"",
+"ERR missing field `name`"
+],
+[
+"listeners = [{agent = \"a\"}]",
+"ERR missing field `session`"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\nmax_concurrent = 0",
+"OK"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\ntimeout_seconds = 1.0",
+"ERR invalid type: floating point `1.0`, expected u64"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\ncommand = [\"a\", [\"b\"]]",
+"ERR invalid type: sequence, expected a string"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\ncommand = [{a = 1}]",
+"ERR invalid type: map, expected a string"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\nmatch_agent = []",
+"ERR invalid type: sequence, expected a string"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\nmatch_agent = {}",
+"ERR invalid type: map, expected a string"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\nonly_asks = 1",
+"ERR invalid type: integer `1`, expected a boolean"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = []",
+"ERR wanted string or table"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = true",
+"ERR wanted string or table"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = 1.5",
+"ERR wanted string or table"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = 1979-05-27T07:32:00Z",
+"ERR wanted string or table"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\nworkdir = 1979-05-27T07:32:00Z",
+"ERR invalid type: map, expected a string"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\nworkdir = 07:32:00",
+"ERR invalid type: map, expected a string"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\nworkdir = 1979-05-27T07:32:00.5+01:00",
+"ERR invalid type: map, expected a string"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\nmax_concurrent = 1979-05-27",
+"ERR invalid type: map, expected usize"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = { exec = 1 }",
+"ERR expected table, found integer"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = { foo = {} }",
+"ERR unknown variant `foo`, expected one of `exec`, `claude`, `herdr`, `antigravity`"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = {}",
+"ERR wanted exactly 1 element, found 0 elements"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = { exec = {}, claude = {} }",
+"ERR wanted exactly 1 element, more than 1 element"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\nlifecycle = 3",
+"ERR wanted string or table"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\nmax_concurrent = nan",
+"ERR invalid type: floating point `NaN`, expected usize"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\nmax_concurrent = -inf",
+"ERR invalid type: floating point `-inf`, expected usize"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\nmax_concurrent = -0.0",
+"ERR invalid type: floating point `-0.0`, expected usize"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\nmax_concurrent = 1e300",
+"ERR invalid type: floating point `1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000.0`, expected usize"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\nmatch_agent = 1.0",
+"ERR invalid type: floating point `1.0`, expected a string"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\nmatch_agent = 0.1",
+"ERR invalid type: floating point `0.1`, expected a string"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\nmatch_agent = 1e20",
+"ERR invalid type: floating point `100000000000000000000.0`, expected a string"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\nmatch_agent = -0.0",
+"ERR invalid type: floating point `-0.0`, expected a string"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\nmatch_agent = 3.0e-7",
+"ERR invalid type: floating point `0.0000003`, expected a string"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\nmatch_agent = \"a\\\"b\\\\c\\né́\"",
+"OK"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\nmax_concurrent = \"a\\\"b\\\\c\\né́\\u0007\"",
+"ERR invalid type: string \"a\\\"b\\\\c\\né\\u{301}\\u{7}\", expected usize"
+],
+[
+"[routes]\nname = \"r\"",
+"ERR invalid type: map, expected a sequence"
+],
+[
+"[[listeners]]\nagent = \"a\"\nsession = \"s\"\nskills = [{name = \"a\"}, \"b\"]",
+"ERR invalid type: string \"b\", expected struct SkillEntry"
+],
+[
+"[[listeners]]\nagent = \"a\"\nsession = \"s\"\nskills = { name = \"a\" }",
+"ERR invalid type: map, expected a sequence"
+],
+[
+"listeners = \"x\"",
+"ERR invalid type: string \"x\", expected a sequence"
+],
+[
+"[listeners]",
+"ERR invalid type: map, expected a sequence"
+],
+[
+"[[listeners]]\nagent = \"a\"\nsession = \"s\"\n[[listeners.skills]]\nabout = \"x\"\n",
+"ERR missing field `name`"
+],
+[
+"a =",
+"ERR "
+],
+[
+"[x",
+"ERR invalid table header\nexpected `.`, `]`"
+],
+[
+"a = 'unterminated",
+"ERR invalid literal string"
+],
+[
+"a = 1 2",
+"ERR expected newline, `#`"
+],
+[
+"= 1",
+"ERR invalid key"
+],
+[
+"a.b = 1\na = 2",
+"ERR duplicate key `a` in document root"
+],
+[
+"[a]\n[a]",
+"ERR invalid table header\nduplicate key `a` in document root"
+],
+[
+"a = \"\\q\"",
+"ERR invalid escape sequence\nexpected `b`, `f`, `n`, `r`, `t`, `u`, `U`, `\\`, `\"`"
+],
+[
+"a = [1,",
+"ERR invalid array\nexpected `]`"
+],
+[
+"a = {b = 1",
+"ERR invalid inline table\nexpected `}`"
+],
+[
+"a = 1979-13-01",
+"ERR invalid date-time\nvalue is out of range"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = { exec = { a = 1 } }",
+"ERR expected empty table"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = { exec = [] }",
+"OK"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = { exec = \"x\" }",
+"ERR expected table, found string"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = { exec = 1.5 }",
+"ERR expected table, found float"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = { exec = true }",
+"ERR expected table, found boolean"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = { exec = 1979-05-27 }",
+"ERR expected table, found datetime"
+],
+[
+"[[routes]]\nname = \"r\"\n[routes.adapter]\nexec = {}",
+"OK"
+],
+[
+"[[routes]]\nname = \"r\"\n[routes.adapter.exec]",
+"OK"
+],
+[
+"[[routes]]\nname = \"r\"\n[[routes.adapter.exec]]",
+"ERR expected empty array"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = { exec = [1] }",
+"ERR expected empty table"
+],
+[
+"[[listeners]]\nagent = \"a\"\nsession = \"s\"\nskills = [5]",
+"ERR invalid type: integer `5`, expected struct SkillEntry"
+],
+[
+"listeners = [5]",
+"ERR invalid type: integer `5`, expected struct ListenerConfig"
+],
+[
+"routes = [true]",
+"ERR invalid type: boolean `true`, expected struct RouteConfig"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\nmax_concurrent = 18446744073709551615",
+"ERR number too large to fit in target type"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\nmax_concurrent = 9223372036854775807",
+"OK"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\nmax_dispatches_per_minute = 4294967296",
+"ERR invalid value: integer `4294967296`, expected u32"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\nmax_dispatches_per_minute = 4294967295",
+"OK"
+],
+[
+"a = 0x10",
+"OK"
+],
+[
+"a = 1__0",
+"ERR invalid integer\nexpected digit"
+],
+[
+"a = 00",
+"ERR expected newline, `#`"
+],
+[
+"\"key with ünïcode\" = 1",
+"OK"
+],
+[
+"a = \"\"\"multi\nline\"\"\"",
+"OK"
+],
+[
+"a = \"\"\"",
+"ERR invalid multiline basic string"
+],
+[
+"a = 1\n[a]",
+"ERR invalid table header\nduplicate key `a` in document root"
+],
+[
+"a = nan\nb = +inf",
+"OK"
+],
+[
+"x = 1 # comment\ny = 2",
+"OK"
+],
+[
+"\ta = 1",
+"OK"
+],
+[
+"a = \"\\u00\"",
+"ERR invalid unicode 4-digit hex code"
+],
+[
+"a = 1.",
+"ERR invalid floating-point number\nexpected digit"
+],
+[
+"a = .1",
+"ERR invalid floating-point number\nexpected leading digit"
+],
+[
+"a = true1",
+"ERR expected newline, `#`"
+],
+[
+"a = tru",
+"ERR invalid string\nexpected `\"`, `'`"
+],
+[
+"a\\n= 1\n",
+"ERR expected `.`, `=`"
+]
+]

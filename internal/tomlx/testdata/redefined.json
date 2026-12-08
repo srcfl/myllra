@@ -1,0 +1,146 @@
+[
+[
+"a.b = 1\na = 2",
+"ERR duplicate key `a` in document root"
+],
+[
+"a = 2\na.b = 1",
+"ERR dotted key `a` attempted to extend non-table type (integer)"
+],
+[
+"[t]\na.b = 1\na = 2",
+"ERR duplicate key `a` in table `t`"
+],
+[
+"routes.x = 1\nroutes = 5",
+"ERR duplicate key `routes` in document root"
+],
+[
+"a.b = 1\n[a]\nc = 1",
+"ERR invalid table header\nduplicate key `a` in document root"
+],
+[
+"[a.b]\nc = 1\n[a]\nb = 1",
+"ERR duplicate key `b` in table `a`"
+],
+[
+"[a]\nb = 1\n[a.b]\nc = 1",
+"ERR invalid table header\nduplicate key `b` in table `a`"
+],
+[
+"a = {}\na.b = 1",
+"ERR dotted key `a` attempted to extend non-table type (inline table)"
+],
+[
+"[t.u]\na.b = 1\na = 2",
+"ERR duplicate key `a` in table `t.u`"
+],
+[
+"a.b.c = 1\na.b = 2",
+"ERR duplicate key `b` in document root"
+],
+[
+"[[x]]\na.b = 1\na = 2",
+"ERR duplicate key `a` in table `x`"
+],
+[
+"a = 1\na = 1",
+"ERR duplicate key `a` in document root"
+],
+[
+"[a]\n[a]",
+"ERR invalid table header\nduplicate key `a` in document root"
+],
+[
+"a.b = 1\na.c = 2",
+"OK"
+],
+[
+"[a.b]\nc = 1\n[a]\nd = 1",
+"OK"
+],
+[
+"a.\"b c\".d = 1\na.\"b c\" = 2",
+"ERR duplicate key `b c` in document root"
+],
+[
+"\"a b\".c = 1\n\"a b\" = 2",
+"ERR duplicate key `a b` in document root"
+],
+[
+"[a]\nx.y = 1\n[a.x]\nz = 1",
+"ERR invalid table header\nduplicate key `x` in table `a`"
+],
+[
+"x = [1]\nx.y = 1\n",
+"ERR dotted key `x` attempted to extend non-table type (array)"
+],
+[
+"x = [{a = {b = 1}}, {a = 2}]",
+"OK"
+],
+[
+"[[t]]\nlist = [{a = 1}]\n[[t]]\nlist = [{a = 2}]",
+"OK"
+],
+[
+"x = [{a = [{b = 1}]}, {a = [{b = 2}]}]",
+"OK"
+],
+[
+"[a]\nb = [1]\n[a.c]\nd = 1",
+"OK"
+],
+[
+"a = [[1], [2]]",
+"OK"
+],
+[
+"[[x.y]]\nz = 1\n[[x.y]]\nz.q = 1",
+"OK"
+],
+[
+"x = {a = [1]}",
+"OK"
+],
+[
+"x = [{a.b = 1}]",
+"OK"
+],
+[
+"[[fruit]]\nname = \"a\"\n[fruit.physical]\ncolor = \"red\"\n[[fruit]]\nname = \"b\"\n[fruit.physical]\ncolor = \"y\"",
+"OK"
+],
+[
+"[[a]]\nb.c = 1\n[[a]]\nb = 2",
+"OK"
+],
+[
+"a.b = [1]\na.c = 2",
+"OK"
+],
+[
+"x = [{a.b = 1, a = 2}]",
+"ERR duplicate key `a`"
+],
+[
+"[[x]]\n[x.y]\nz = 1\n[[x]]\ny = 2",
+"OK"
+],
+[
+"x = [1]\n[x.y]",
+"ERR invalid table header\ndotted key `x` attempted to extend non-table type (array)"
+],
+[
+"[[routes]]\nname = \"r\"\nadapter = \"exec\"\ncommand = [\"a\"]\nroutes = 1",
+"OK"
+],
+[
+"t = {a = [{b = 1}]}\nt.c = 2",
+"ERR dotted key `t` attempted to extend non-table type (inline table)"
+],
+[
+"[a]\nb = [{c = 1}]\n[a.d]\ne = [{f = 1}, {f = 2}]\n",
+"OK"
+]
+]
