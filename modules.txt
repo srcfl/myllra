@@ -1,0 +1,34 @@
+# The modules from outside Go's standard library that myllra and its tests may use, and the
+# licenses that may be combined into Myllra, an AGPL-3.0-or-later work. The job "modules" in
+# .github/workflows/security.yml fails when a package or test of ours uses a module that is not
+# listed here, or when a module's license is not one of the licenses below.
+#
+# A new module needs a line in docs/go/ARCHITECTURE.md first, then a line here with the SPDX id of
+# the license its LICENSE file holds. GPL-2.0-only, proprietary and unknown licenses cannot be
+# added. A module that is no longer used may stay until someone tidies the list.
+
+license MIT
+license MIT-0
+license Apache-2.0
+license BSD-2-Clause
+license BSD-3-Clause
+license ISC
+license 0BSD
+license Zlib
+license Unicode-3.0
+license CC0-1.0
+license Unlicense
+license BSL-1.0
+license MPL-2.0
+license LGPL-2.1-or-later
+license LGPL-3.0-or-later
+license GPL-3.0-or-later
+license AGPL-3.0-or-later
+
+module github.com/jackc/pgx/v5 MIT
+module github.com/jackc/pgpassfile MIT
+module github.com/jackc/pgservicefile MIT
+module github.com/jackc/puddle/v2 MIT
+module golang.org/x/sync BSD-3-Clause
+module golang.org/x/text BSD-3-Clause
+module github.com/BurntSushi/toml MIT

@@ -1,0 +1,12 @@
+HTTP/1.1 200 OK
+cache-control: no-store
+connection: close
+content-length: 12912
+content-security-policy: default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; img-src 'self' data:; form-action 'self'
+content-type: text/html; charset=utf-8
+myller-version: 0.11.1
+myllra-version: 0.11.1
+referrer-policy: no-referrer
+x-content-type-options: nosniff
+x-frame-options: DENY
+

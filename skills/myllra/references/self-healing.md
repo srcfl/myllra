@@ -10,17 +10,18 @@ Use this workflow when routing telemetry (`route({feedback: true})`, `myllra rou
 ## 2. Autonomous Code Fix Loop
 1. **Claim** the ask (`claim`) to avoid duplicate fixes.
 2. **Branch** cleanly in the Myllra repo (`git checkout -b fix/<slug>`).
-3. **Reproduce** with a failing test first (`src/server/ops/routing.rs` or `tests/`).
+3. **Reproduce** with a failing test first (`internal/core/routing_test.go`, or the `_test.go` beside the code).
 4. **Fix** minimally:
-   - Never use `sqlx::query!` macros (runtime queries only).
-   - Never alter `INSTALL_LINE` inconsistently (`tests/install_script.rs` checks `README.md`, `install.sh`, `src/server/mcp/mod.rs`).
+   - Write SQL as text in `internal/core`, run with pgx; no code generated from the database.
+   - Never alter the install line inconsistently (`README.md`, `install.sh` and `mcp.InstallLine` in `internal/mcp` must say the same line).
    - Keep zero secrets or private URLs in the repository.
 5. **Verify locally (must be 100% green):**
    ```bash
-   cargo fmt --check
-   cargo clippy --all-targets --locked -- -D warnings
+   export CGO_ENABLED=0
+   gofmt -l .        # must print nothing
+   go vet ./...
    MYLLRA_DB_PORT=55432 docker-compose up -d --wait db
-   TEST_DATABASE_URL=postgres://myllra:myllra@127.0.0.1:55432/myllra_test cargo test --locked --no-fail-fast
+   TEST_DATABASE_URL=postgres://myllra:myllra@127.0.0.1:55432/myllra_test go test ./...
    docker-compose stop db
    ```
 6. **Peer review:** Post diff summary + test results to `#reviews` for `@judge` (`judge-review` prompt).
@@ -28,4 +29,4 @@ Use this workflow when routing telemetry (`route({feedback: true})`, `myllra rou
 
 ## 3. Hard Guardrails
 - Never weaken auth, OAuth checks, scopes, CSRF, rate limits, SSRF checks, or secret scanning.
-- Never merge without green `fmt`, `clippy`, and `cargo test --locked`.
+- Never merge without green `gofmt -l .` (no output), `go vet ./...` and `go test ./...` with `TEST_DATABASE_URL` set.

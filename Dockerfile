@@ -1,27 +1,27 @@
 # Pinned by digest: Docker uses the digest, the tag is for people and Dependabot, which updates both.
-# rust-toolchain.toml picks the compiler here too. Keep this image's Rust equal to it; if they
-# differ, rustup fetches the file's version during the build.
-FROM rust:1.95-slim-bookworm@sha256:d7482085ff5b415f84dba5647ae71606650bdef00db7aeb69f4b3d170c3e4082 AS build
-# cmake is needed to compile aws-lc-rs (post-quantum X25519MLKEM768 TLS + AES-256-GCM).
-RUN apt-get update && apt-get install -y --no-install-recommends cmake && rm -rf /var/lib/apt/lists/*
+# Keep this image's Go on the minor version of the go line in go.mod, which CI and releases build
+# with. The image sets GOTOOLCHAIN=local, so the build fails rather than fetch a newer Go.
+FROM golang:1.26-trixie@sha256:9d04cecbc3a5e9781700b86e19d52cb120f13a4bd201f5efb35de29e4c25ba1d AS build
 WORKDIR /src
-# Its own layer, so what the toolchain file adds (rustfmt, clippy) is fetched once, not per change.
-COPY rust-toolchain.toml ./
-RUN rustup toolchain install
-COPY Cargo.toml Cargo.lock ./
-# migrations/ is embedded in the binary at compile time, so the build needs it.
+# Its own layer, so modules are fetched again only when go.mod or go.sum change. go.sum pins every
+# one, and the build fails on a module that does not match it.
+COPY go.mod go.sum ./
+RUN go mod download
+# Only what the binary is built from. internal/version/VERSION, migrations/ and the page assets in
+# internal/web/ are embedded in it.
+COPY cmd/ cmd/
+COPY internal/ internal/
 COPY migrations/ migrations/
-COPY src/ src/
-# The cache mounts keep crates and compiled dependencies between builds; only the binary leaves the
-# stage. --locked: if Cargo.lock is out of step with Cargo.toml, the build fails.
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/src/target \
-    cargo build --release --locked \
-    && cp target/release/myllra /myllra
+# CGO_ENABLED=0: a static binary with no libc to link, so it runs on distroless static. -trimpath
+# keeps the build machine's paths out of it; -s -w leaves out the symbol table and debug info. The
+# version is compiled in from internal/version/VERSION, so the image says what a release says. The
+# cache mount keeps compiled packages between builds; only the binary leaves the stage.
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /myllra ./cmd/myllra
 
-# glibc and libgcc for the binary, CA certificates, no shell or package manager. TLS is rustls, so no
-# OpenSSL.
-FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
+# CA certificates, time zones and the nonroot user: no libc, shell or package manager. TLS is Go's
+# own, so no OpenSSL.
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 COPY --from=build /myllra /usr/local/bin/myllra
 # Numeric, so Kubernetes can check runAsNonRoot without reading /etc/passwd.
 USER 65532:65532

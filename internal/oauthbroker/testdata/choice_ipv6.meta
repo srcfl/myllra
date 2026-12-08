@@ -1,0 +1,3 @@
+200
+text/html; charset=utf-8
+default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; img-src 'self' data:; form-action 'self' http://[::1]:9000; frame-ancestors 'none'

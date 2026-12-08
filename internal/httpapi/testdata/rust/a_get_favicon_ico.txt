@@ -1,0 +1,12 @@
+HTTP/1.1 200 OK
+cache-control: no-store
+connection: close
+content-length: 540
+content-type: image/x-icon
+myller-version: 0.11.1
+myllra-version: 0.11.1
+referrer-policy: no-referrer
+x-content-type-options: nosniff
+x-frame-options: DENY
+
+binary 540 sha256 d145f870be84093de1c47572230c597cd1f7f05e823ee8b1c507b86686ebb295

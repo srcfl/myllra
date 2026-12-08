@@ -1,6 +1,7 @@
 # Builds myllra for macOS and Linux on arm64 and x86_64, and puts the four files and their SHA-256
 # sums on a GitHub release. README.md, "Install", says how a teammate gets one. A tag v<version>
-# releases; the version must be the one in Cargo.toml, so a bump is a code change first.
+# releases; the version must be the one in internal/version/VERSION, so a bump is a code change
+# first.
 #
 # Run by hand, or by a pull request that changes this file, it builds, runs each binary and prints
 # the sums without releasing. The files are then artifacts of the run. Nothing here needs a
@@ -37,15 +38,16 @@ jobs:
         id: read
         run: |
           set -euo pipefail
-          # The first version line in Cargo.toml is the package's own. Each build checks this
-          # reading against what its binary prints.
-          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
-          if [ -z "$version" ]; then
-            echo "::error::found no version in Cargo.toml"
+          # The binary embeds this file as its version (internal/version/version.go). Each build
+          # checks this reading against what its binary prints.
+          version=$(cat internal/version/VERSION)
+          semver='^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$'
+          if [[ ! $version =~ $semver ]]; then
+            echo "::error::internal/version/VERSION holds \"$version\", not a version such as 0.11.1"
             exit 1
           fi
           if [ "$GITHUB_REF_TYPE" = tag ] && [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::the tag $GITHUB_REF_NAME is not v$version, the version in Cargo.toml"
+            echo "::error::the tag $GITHUB_REF_NAME is not v$version, the version in internal/version/VERSION"
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -56,44 +58,61 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Linux: linked with musl into a static file, so one file runs on any distribution,
-          # whatever its glibc. Each is built on a runner of its own kind.
+          # The file names keep the target triples of the Rust build, which install.sh and
+          # myllra update look for. Go cross-compiles each one, but each is built on a runner
+          # that can also run it, for the check below.
+          #
+          # Linux: CGO_ENABLED=0 makes a static file, as musl did, so one file runs on any
+          # distribution, whatever its libc.
           - target: x86_64-unknown-linux-musl
+            goos: linux
+            goarch: amd64
             runner: ubuntu-24.04
           - target: aarch64-unknown-linux-musl
+            goos: linux
+            goarch: arm64
             runner: ubuntu-24.04-arm
           # macOS: both on an Apple silicon runner, where Rosetta runs the x86_64 file for the
-          # check below. Apple's linker signs each file ad hoc, which Apple silicon asks for.
+          # check below. Go's linker signs the arm64 file ad hoc, which Apple silicon asks for
+          # before it runs one; the signing step then signs both.
           - target: aarch64-apple-darwin
+            goos: darwin
+            goarch: arm64
             runner: macos-15
           - target: x86_64-apple-darwin
+            goos: darwin
+            goarch: amd64
             runner: macos-15
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     env:
       VERSION: ${{ needs.version.outputs.version }}
-      TARGET: ${{ matrix.target }}
       FILE: myllra-${{ needs.version.outputs.version }}-${{ matrix.target }}
-      # The C compiler for the C code in ring, when the target is musl. musl-tools brings it.
-      CC_x86_64_unknown_linux_musl: musl-gcc
-      CC_aarch64_unknown_linux_musl: musl-gcc
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install musl's C compiler and cmake
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends musl-tools cmake
-      # The runner's rustup installs the compiler that rust-toolchain.toml names.
-      - run: rustup toolchain install
-      - run: rustup target add "$TARGET"
-      # No cache: a release is built from nothing. --locked: if Cargo.lock is out of step with
-      # Cargo.toml, the build fails.
-      - run: cargo build --release --locked --target "$TARGET"
+      # The go line in go.mod picks the Go, and check-latest its newest patch release, so a
+      # release carries the latest fixes to the standard library. No cache: a release is built
+      # from nothing.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+          cache: false
+      # -trimpath keeps the runner's paths out of the file, and -s -w leaves out the symbol table
+      # and debug info. The version is compiled in from internal/version/VERSION. go.sum pins
+      # every module: a module that does not match it fails the build.
+      - name: Build
+        env:
+          CGO_ENABLED: "0"
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/build/myllra" ./cmd/myllra
       - name: Run it
         run: |
           set -euo pipefail
-          bin=target/$TARGET/release/myllra
+          bin=$RUNNER_TEMP/build/myllra
           said=$("$bin" --version)
           if [ "$said" != "myllra $VERSION" ]; then
             echo "::error::the binary says \"$said\", not \"myllra $VERSION\""
@@ -244,7 +263,7 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "myllra $VERSION" \
-            --notes "myllra $VERSION: CLI + server binary (no Rust required). Checksums: SHA256SUMS, SHA512SUMS. $ATTEST $MACOS Team Myllra: https://sourceful.myllra.io. Docs: README.md." \
+            --notes "myllra $VERSION: CLI + server binary (no toolchain required). Checksums: SHA256SUMS, SHA512SUMS. $ATTEST $MACOS Team Myllra: https://sourceful.myllra.io. Docs: README.md." \
             myllra-* SHA256SUMS SHA512SUMS
       - name: Announce CLI release in Myllra (#general)
         if: github.ref_type == 'tag'

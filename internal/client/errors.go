@@ -1,0 +1,232 @@
+package client
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+
+	"github.com/srcfl/myllra/internal/api"
+	"github.com/srcfl/myllra/internal/cli/cmdenv"
+	"github.com/srcfl/myllra/internal/render"
+	"github.com/srcfl/myllra/internal/rustcompat"
+)
+
+// ErrorKind tells the failures apart.
+type ErrorKind int
+
+const (
+	// ErrSetup: the request could not be made (a bad url, a key that cannot go in a header).
+	ErrSetup ErrorKind = iota
+	// ErrNetwork: no answer (unreachable, broken connection, timeout).
+	ErrNetwork
+	// ErrAPI: the server answered with its own error body.
+	ErrAPI
+	// ErrStatus: a status and a body that is not Myllra's, such as a proxy's page.
+	ErrStatus
+	// ErrAnswer: a success whose body this client could not read; JSON holds it when it is
+	// at least JSON, so --json can still print it.
+	ErrAnswer
+)
+
+// Error is why a call failed. Error() is the one line the command line prints, as the Rust
+// build's Display wrote it, without the "myllra: " the caller puts in front.
+type Error struct {
+	Kind    ErrorKind
+	Message string // setup, network (the innermost cause), answer (the problem)
+	Status  int
+	Detail  *api.ErrorDetail
+	JSON    *string
+	Cause   error
+
+	// place is the origin the request went to, for a network error; "" says "the server", as
+	// for a body that broke off, which reqwest reported without an address.
+	place string
+	// timeout: the time ran out before an answer came.
+	timeout bool
+}
+
+func (e *Error) Error() string {
+	switch e.Kind {
+	case ErrSetup:
+		return e.Message
+	case ErrNetwork:
+		place := e.place
+		if place == "" {
+			place = "the server"
+		}
+		if e.timeout {
+			return "no answer from " + place + " in time"
+		}
+		return "could not reach " + place + ": " + render.CleanLine(e.Message)
+	case ErrAPI:
+		return apiLine(e.Detail)
+	case ErrStatus:
+		return "the server answered " + statusText(e.Status)
+	case ErrAnswer:
+		return "the server answered " + statusText(e.Status) +
+			" with a body this client cannot read; is myllra older than the server? " +
+			render.CleanLine(e.Message)
+	}
+	return e.Message
+}
+
+func (e *Error) Unwrap() error { return e.Cause }
+
+// Code is the server's error code, if it sent one.
+func (e *Error) Code() string {
+	if e.Kind == ErrAPI && e.Detail != nil {
+		return e.Detail.Code
+	}
+	return ""
+}
+
+// IsTransient reports whether trying again may help: no answer, or a 5xx.
+func (e *Error) IsTransient() bool {
+	switch e.Kind {
+	case ErrNetwork:
+		return true
+	case ErrAPI, ErrStatus:
+		return e.Status >= 500 && e.Status <= 599
+	}
+	return false
+}
+
+// apiLine is the server's message and code, and who stands in the way when the error names a
+// claim.
+func apiLine(d *api.ErrorDetail) string {
+	if d == nil {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s (%s)", render.CleanLine(d.Message), render.CleanLine(d.Code))
+	c := d.Claim
+	if c == nil {
+		return b.String()
+	}
+	who := fmt.Sprintf("%s (%s) %s", render.CleanLine(c.Agent), render.CleanLine(c.Owner), render.CleanLine(c.Session))
+	switch c.State {
+	case api.ClaimHeld:
+		fmt.Fprintf(&b, "; %s holds it until %s", who, render.Time(c.ExpiresAt))
+	case api.ClaimExpired:
+		fmt.Fprintf(&b, "; %s held it until %s", who, render.Time(c.ExpiresAt))
+	case api.ClaimDone:
+		fmt.Fprintf(&b, "; %s did it", who)
+		if c.DoneAt != nil {
+			fmt.Fprintf(&b, " at %s", render.Time(*c.DoneAt))
+		}
+		if c.OutcomeID != nil {
+			fmt.Fprintf(&b, ", outcome in %d", *c.OutcomeID)
+		}
+	case api.ClaimAwaitingPerson:
+		fmt.Fprintf(&b, "; %s answered it", who)
+		if c.AnswerID != nil {
+			fmt.Fprintf(&b, " in %d", *c.AnswerID)
+		}
+		b.WriteString(", and it waits for a person to ack it in /portal")
+	}
+	return b.String()
+}
+
+func setupError(message string) *Error { return &Error{Kind: ErrSetup, Message: message} }
+
+// networkError is a request that got no answer. place is the origin it went to, or "" when the
+// failure came while reading a body.
+func networkError(err error, place string) *Error {
+	return &Error{Kind: ErrNetwork, Message: rootCause(err), Cause: err, place: place, timeout: isTimeout(err)}
+}
+
+func isTimeout(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) {
+		return true
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
+// rootCause is the part of a transport error that says what went wrong, worded as the Rust
+// build's innermost cause was ("Connection refused (os error 111)"), so the line a user sees
+// stays the same.
+func rootCause(err error) string {
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		return rustcompat.OSError(errno)
+	}
+	var dns *net.DNSError
+	if errors.As(err, &dns) && dns.IsNotFound {
+		return "failed to lookup address information: " + noSuchHost()
+	}
+	for {
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || err.Error() == serverClosedIdle {
+			// hyper's words for a connection the server closed before it answered.
+			return "connection closed before message completed"
+		}
+		next := errors.Unwrap(err)
+		if next == nil {
+			return err.Error()
+		}
+		err = next
+	}
+}
+
+// serverClosedIdle is net/http's (unexported) error for a connection the server closed before
+// the request went out on it; hyper made no difference between the two cases.
+const serverClosedIdle = "http: server closed idle connection"
+
+// noSuchHost is getaddrinfo's EAI_NONAME text where the Rust build ran: musl on Linux, the
+// system's own on macOS.
+func noSuchHost() string {
+	if runtime.GOOS == "darwin" {
+		return "nodename nor servname provided, or not known"
+	}
+	return "Name does not resolve"
+}
+
+// statusText is the status and its reason, "502 Bad Gateway", with the reasons of Rust's http
+// crate (Go's differ for some, such as 413).
+func statusText(status int) string {
+	if reason, ok := reasons[status]; ok {
+		return strconv.Itoa(status) + " " + reason
+	}
+	return strconv.Itoa(status)
+}
+
+var reasons = map[int]string{
+	100: "Continue", 101: "Switching Protocols", 102: "Processing", 103: "Early Hints",
+	200: "OK", 201: "Created", 202: "Accepted", 203: "Non Authoritative Information",
+	204: "No Content", 205: "Reset Content", 206: "Partial Content", 207: "Multi-Status",
+	208: "Already Reported", 226: "IM Used",
+	300: "Multiple Choices", 301: "Moved Permanently", 302: "Found", 303: "See Other",
+	304: "Not Modified", 305: "Use Proxy", 307: "Temporary Redirect", 308: "Permanent Redirect",
+	400: "Bad Request", 401: "Unauthorized", 402: "Payment Required", 403: "Forbidden",
+	404: "Not Found", 405: "Method Not Allowed", 406: "Not Acceptable",
+	407: "Proxy Authentication Required", 408: "Request Timeout", 409: "Conflict", 410: "Gone",
+	411: "Length Required", 412: "Precondition Failed", 413: "Payload Too Large",
+	414: "URI Too Long", 415: "Unsupported Media Type", 416: "Range Not Satisfiable",
+	417: "Expectation Failed", 418: "I'm a teapot", 421: "Misdirected Request",
+	422: "Unprocessable Entity", 423: "Locked", 424: "Failed Dependency", 425: "Too Early",
+	426: "Upgrade Required", 428: "Precondition Required", 429: "Too Many Requests",
+	431: "Request Header Fields Too Large", 451: "Unavailable For Legal Reasons",
+	500: "Internal Server Error", 501: "Not Implemented", 502: "Bad Gateway",
+	503: "Service Unavailable", 504: "Gateway Timeout", 505: "HTTP Version Not Supported",
+	506: "Variant Also Negotiates", 507: "Insufficient Storage", 508: "Loop Detected",
+	510: "Not Extended", 511: "Network Authentication Required",
+}
+
+// failf is the command line's one-line failure.
+func failf(format string, args ...any) error { return cmdenv.Failf(format, args...) }
+
+// failMessage is what a failure says, for a client error built from it.
+func failMessage(err error) string {
+	var f *cmdenv.Fail
+	if errors.As(err, &f) {
+		return f.Message
+	}
+	return err.Error()
+}

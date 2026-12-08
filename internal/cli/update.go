@@ -1,0 +1,193 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/srcfl/myllra/internal/api"
+	"github.com/srcfl/myllra/internal/cli/cmdenv"
+	"github.com/srcfl/myllra/internal/client"
+	"github.com/srcfl/myllra/internal/jsonx"
+	"github.com/srcfl/myllra/internal/rustcompat"
+	"github.com/srcfl/myllra/internal/tlsx"
+	"github.com/srcfl/myllra/internal/version"
+)
+
+// myllra update (update in src/cli/commands.rs): with --check it compares this build with the
+// server's version and the latest release; without, it fetches the release's install.sh through
+// the GitHub CLI and runs it with sh, which verifies what it downloads.
+
+// Update is myllra update.
+func Update(ctx context.Context, r *cmdenv.Run, a UpdateArgs) (cmdenv.Outcome, error) {
+	if a.Check {
+		return system.check(ctx, r)
+	}
+	return system.install(ctx, r, a.Version)
+}
+
+// updater is what myllra update reaches outside this process: the GitHub CLI, sh, and where
+// this program lies. Tests give gh a script of their own, so no test reaches GitHub.
+type updater struct {
+	gh, sh     string
+	executable func() (string, error)
+}
+
+var system = updater{gh: "gh", sh: "sh", executable: os.Executable}
+
+func (u updater) check(ctx context.Context, r *cmdenv.Run) (cmdenv.Outcome, error) {
+	local := version.Version
+	var server *string
+	if base, err := client.LoginURL(r.URL, r.Env); err == nil {
+		server = probeServerVersion(ctx, base)
+	}
+	release := u.latestRelease(ctx)
+	newer := func(v *string) bool { return v != nil && client.IsNewerVersion(*v, local) }
+	if r.JSON {
+		return cmdenv.Done, r.EmitJSON(checkJSON(local, server, release, newer(server), newer(release)))
+	}
+	return cmdenv.Done, r.Emit(checkText(local, server, release, newer(server), newer(release)))
+}
+
+// checkJSON is the --json answer of update --check, its keys sorted as json! wrote them.
+func checkJSON(local string, server, release *string, serverNewer, releaseNewer bool) string {
+	opt := func(v *string) jsonx.Value {
+		if v == nil {
+			return jsonx.Null()
+		}
+		return jsonx.Str(*v)
+	}
+	return jsonx.Object(map[string]jsonx.Value{
+		"local":          jsonx.Str(local),
+		"server":         opt(server),
+		"latest_release": opt(release),
+		"server_newer":   jsonx.Bool(serverNewer),
+		"release_newer":  jsonx.Bool(releaseNewer),
+	}).String()
+}
+
+// checkText is what update --check prints.
+func checkText(local string, server, release *string, serverNewer, releaseNewer bool) string {
+	serverText, releaseText := "unknown", "none/unknown"
+	if server != nil {
+		serverText = *server
+	}
+	if release != nil {
+		releaseText = *release
+	}
+	out := "local CLI: v" + local + "\nserver:    " + serverText + "\nrelease:   " + releaseText + "\n"
+	switch {
+	case releaseNewer:
+		return out + "Run 'myllra update' to install release " + releaseText + ".\n"
+	case serverNewer:
+		return out + "Server is ahead of your CLI. Run 'myllra update' once the release is published, " +
+			"or 'cargo install --path . --locked' from the repo.\n"
+	}
+	return out + "CLI is up to date.\n"
+}
+
+// probeServerVersion is the version the server at base says it runs on /healthz, if it answers
+// within 5 seconds and says one. Its client trusts Mozilla's roots alone (tlsx.Transport), as
+// the Rust build's did.
+func probeServerVersion(ctx context.Context, base string) *string {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base, "/")+"/healthz", nil)
+	if err != nil {
+		return nil
+	}
+	hc := &http.Client{Transport: tlsx.Transport(0)}
+	defer hc.CloseIdleConnections()
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil
+	}
+	_ = resp.Body.Close()
+	values := resp.Header.Values(api.ServerVersionHeader)
+	if len(values) == 0 || !visibleASCII(values[0]) {
+		return nil
+	}
+	return &values[0]
+}
+
+// visibleASCII is what a header value must hold for Rust's HeaderValue::to_str to read it.
+func visibleASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if b := s[i]; b != '\t' && (b < 0x20 || b >= 0x7f) {
+			return false
+		}
+	}
+	return true
+}
+
+// latestRelease is the tag of the newest published release, if gh can tell.
+func (u updater) latestRelease(ctx context.Context) *string {
+	out, err := exec.CommandContext(ctx, u.gh, "release", "list", "--repo", "srcfl/myllra", "--limit", "1",
+		"--exclude-drafts", "--exclude-pre-releases", "--json", "tagName", "--jq", ".[0].tagName").Output()
+	if err != nil {
+		return nil
+	}
+	tag := strings.TrimSpace(strings.ToValidUTF8(string(out), "�"))
+	if tag == "" {
+		return nil
+	}
+	return &tag
+}
+
+// install fetches install.sh and pipes it to sh, which puts the release next to this program.
+func (u updater) install(ctx context.Context, r *cmdenv.Run, release *string) (cmdenv.Outcome, error) {
+	dir := u.installDir(r)
+	fetch := exec.CommandContext(ctx, u.gh, "api", "repos/srcfl/myllra/contents/install.sh",
+		"-H", "Accept: application/vnd.github.raw")
+	var stderr bytes.Buffer
+	fetch.Stderr = &stderr
+	script, err := fetch.Output()
+	if err != nil {
+		if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
+			return cmdenv.Done, cmdenv.Failf("gh failed fetching install.sh: %s",
+				strings.TrimSpace(strings.ToValidUTF8(stderr.String(), "�")))
+		}
+		return cmdenv.Done, cmdenv.Failf("could not run gh to fetch install.sh (%s); ensure GitHub CLI is installed", rustcompat.IOError(err))
+	}
+
+	sh := exec.CommandContext(ctx, u.sh)
+	sh.Env = append(os.Environ(), "MYLLRA_INSTALL_DIR="+dir)
+	if release != nil {
+		sh.Env = append(sh.Env, "MYLLRA_VERSION="+*release)
+	}
+	sh.Stdout, sh.Stderr = r.Stdout, r.Stderr
+	stdin, err := sh.StdinPipe()
+	if err == nil {
+		err = sh.Start()
+	}
+	if err != nil {
+		return cmdenv.Done, cmdenv.Failf("could not start sh installer: %s", rustcompat.IOError(err))
+	}
+	_, err = stdin.Write(script)
+	_ = stdin.Close()
+	if err != nil {
+		return cmdenv.Done, cmdenv.Failf("could not pipe install.sh to sh: %s", rustcompat.IOError(err))
+	}
+	if err := sh.Wait(); err != nil {
+		if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
+			return cmdenv.Done, cmdenv.Failf("installer exited with %s", exitText(exit.ProcessState))
+		}
+		return cmdenv.Done, cmdenv.Failf("installer failed: %s", rustcompat.IOError(err))
+	}
+	return cmdenv.Done, nil
+}
+
+// installDir is the folder this program lies in, else ~/.local/bin.
+func (u updater) installDir(r *cmdenv.Run) string {
+	if exe, err := u.executable(); err == nil && exe != "" {
+		return filepath.Dir(exe)
+	}
+	home, _ := r.Env("HOME")
+	return filepath.Join(home, ".local/bin")
+}

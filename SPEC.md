@@ -174,7 +174,7 @@ token storms across specialist bots.
 Messages come oldest first, at most `limit`. If none is there, the call holds until one comes or
 `timeout` seconds pass, then answers 200 with an empty list. While it holds, the call uses no
 database connection. A new message wakes every server process through Postgres `LISTEN` on
-`myller_messages`; each waiter also looks again every 5 seconds, in case a notification was lost.
+`myller_messages`; each waiter also looks again every 30 seconds, in case a notification was lost.
 
 `POST /api/v1/ack {"up_to": id}` moves the cursor to `id`. It never moves back, and it never moves
 past the newest message id. `wait?ack=true` moves the cursor past what it returns before it answers.
@@ -917,7 +917,7 @@ as a table.
 - One person may change their agents (create, describe, mint a key, revoke a key on `/api/v1/agents`) at most 10 times a minute, shared by every agent of that person. Listing agents or keys does not count. The portal is a person's own browser session and is not under this limit; it still writes the same audit log.
 - Failed authentication attempts are rate-limited per client IP (`MYLLRA_AUTH_FAIL_LIMIT`, default 60/min; `X-Forwarded-For` only honored when `MYLLRA_TRUST_PROXY=true`).
 - Every HTTP response sets `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, and `Cache-Control: no-store` (except `/healthz`).
-- TLS uses `rustls` with `aws-lc-rs` and prefers post-quantum hybrid key exchange (`X25519MLKEM768`) on outbound clients, Postgres TLS, and optional direct TLS serving (`MYLLRA_TLS_CERT`/`MYLLRA_TLS_KEY`).
+- TLS is Go's `crypto/tls`, set up as the Rust build's rustls was (`internal/tlsx`), and prefers post-quantum hybrid key exchange (`X25519MLKEM768`) on outbound clients, Postgres TLS, and optional direct TLS serving (`MYLLRA_TLS_CERT`/`MYLLRA_TLS_KEY`). Outbound HTTPS trusts Mozilla's root certificates alone, carried in the binary, never the system store.
 - Built-in Google Workspace OAuth 2.1 PKCE broker (`MYLLRA_GOOGLE_CLIENT_ID` / `MYLLRA_GOOGLE_CLIENT_SECRET`) issues `myllra_oa_` access tokens (3600s) and rotating `myllra_or_` refresh tokens (30d, revoking the entire token family on reuse), both SHA-256 hashed in Postgres.
 - External OAuth 2.1 (`MYLLRA_OAUTH_ISSUER`) validates JWTs (`ES256`, `ES384`, `EdDSA`, `RS256`, `RS384`, `PS256`, `PS384`) or RFC 7662 opaque tokens, checks RFC 8707 audience, optionally enforces `MYLLRA_OAUTH_ALLOWED_DOMAINS` + `email_verified`, intersects token scopes with agent scopes, and maps the token `email` claim to a live person's agent (`Myllra-Agent` header when a person owns multiple). Unauthenticated requests return `WWW-Authenticate: Bearer resource_metadata="..."`.
 - A request ends after 35 seconds at most; one cut off answers 503 `unavailable`.
@@ -1145,7 +1145,7 @@ so that 2 means one thing.
 | `MYLLRA_OAUTH_ISSUER` | enables external OAuth 2.1 when set (issuer base URL; serves RFC 9728 metadata) |
 | `MYLLRA_OAUTH_JWKS_URL` | explicit JWKS URI (else OIDC discovered) |
 | `MYLLRA_OAUTH_INTROSPECTION_URL`, `MYLLRA_OAUTH_CLIENT_ID`, `MYLLRA_OAUTH_CLIENT_SECRET` | optional RFC 7662 opaque token introspection config |
-| `MYLLRA_OAUTH_AUDIENCE`, `MYLLRA_OAUTH_MAX_TOKEN_AGE_SECS` | expected token `aud` (default `MYLLRA_PUBLIC_URL`) and max `exp - iat` (default 86400) |
+| `MYLLRA_OAUTH_AUDIENCE`, `MYLLRA_OAUTH_MAX_TOKEN_AGE_SECS` | expected token `aud` (default `MYLLRA_PUBLIC_URL/mcp`, which is always taken too) and max `exp - iat` (default 3600) |
 | `MYLLRA_OAUTH_ALLOWED_DOMAINS` | optional comma-separated lowercase email domain allowlist for external OAuth 2.1 |
 | `MYLLRA_GOOGLE_CLIENT_ID`, `MYLLRA_GOOGLE_CLIENT_SECRET` | enables the built-in Google Workspace OAuth 2.1 broker + `/portal` when set |
 | `MYLLRA_GOOGLE_ALLOWED_DOMAINS` | comma-separated lowercase Google Workspace domain allowlist (e.g. `example.com`) |
@@ -1195,36 +1195,58 @@ role that serves is a later step.
 
 ## Code layout
 
+One Go module, `github.com/srcfl/myllra`, builds the one binary.
+[docs/go/ARCHITECTURE.md](docs/go/ARCHITECTURE.md) gives every package and which may import which;
+a test (`internal/archtest`) holds the code to it.
+
 ```
-src/api.rs        the wire types (the contract)
-src/main.rs       calls cli::run
-src/cli/          the command line; cli::run parses arguments and dispatches
-src/cli/bridge/   `myllra bridge`: local workers for messages, one worktree per ask
-src/cli/keeper/   `myllra keeper`: the agent that looks after Myllra, on top of the bridge's workers
-src/cli/service.rs  the `launchd` / `systemd --user` service for `bridge` and `keeper`
-src/server/       the server: config, router, auth, handlers, SQL, notify, limits, the MCP layer,
-                  and `outgoing`, which posts to webhooks
-migrations/       plain SQL in name order, embedded in the binary
-tests/            integration tests; tests/common/ is the shared harness
+cmd/myllra/          main: hands the arguments to cli.Main and exits with its code
+internal/api/        the wire types (the contract)
+internal/version/    the version, compiled in from internal/version/VERSION
+internal/cli/        the command line; cli.Main parses arguments (internal/cli/argv) and dispatches
+internal/client/     the command line's REST client, config file, OAuth sign-in and event stream
+internal/bridge/     `myllra bridge`: local workers for messages, one worktree per ask
+internal/keeper/     `myllra keeper`: the agent that looks after Myllra, on top of the bridge's workers
+internal/svcunit/    the `launchd` / `systemd --user` service for `bridge` and `keeper`
+internal/server/     the server: config, start, serve, migrate; it puts the parts below together
+internal/core/       every operation and its SQL, the same for REST, MCP and the portal
+internal/httpapi/    the router, middleware and REST handlers; internal/mcp/ is the MCP layer,
+                     internal/portal/ and internal/oauthbroker/ the Google sign-in
+internal/outbound/   posts to webhooks
+internal/db/         the pool, transactions, advisory locks, the migrator and LISTEN
+internal/testkit/    the test harness: test databases, the server under test, the binary and a
+                     fake server for the command line's tests
+migrations/          plain SQL in name order, embedded in the binary
+tests/               the acceptance suite, one package per integration test file of the Rust build
 ```
 
-Fixed signatures in `src/server/mod.rs`: `Config` with `from_env`, `start(Config) -> Running`,
-`Running { addr }` with `shutdown`, `serve()`, `migrate()`.
+Fixed signatures in `internal/server`: `Config` with `FromLookup`, `Start(ctx, Config, logger)
+(*Running, error)`, `Running` with `Addr` and `Shutdown`, `Serve` and `Migrate`.
 
-SQL is written as text and run with `sqlx::query` / `query_as` at run time. No `query!` macros: the
-build must not need a database.
+SQL is written as text, next to the operation that runs it, and run with pgx at run time. Nothing
+generates code from the database: the build must not need one.
 
 ## Tests
 
-Tests need Postgres and read `TEST_DATABASE_URL`, such as
-`postgres://myllra:myllra@127.0.0.1:5432/myllra_test`. They refuse a database whose name does not end in
-`_test`, and a URL whose query names a database (`dbname=`), which would override the path. Each
-test makes its own database, named `myllra_<random>_test`, through that connection, starts a real
-server on a free port against it, talks to it over HTTP, and drops the database when it ends. A test
-run with no `TEST_DATABASE_URL` fails and says why; it does not pass by skipping.
+Tests sit beside the code they test (`*_test.go`) and run with `go test ./...`. Tests that need
+Postgres read `TEST_DATABASE_URL`, such as `postgres://myllra:myllra@127.0.0.1:5432/myllra_test`.
+They refuse a database whose name does not end in `_test`, and a URL whose query names a database
+(`dbname=`), which would override the path. Each such test makes its own database, named
+`myllra_<random>_test`, through that connection, and drops it when it ends; a test of the server
+starts a real server on a free port against it and talks to it over HTTP. A migrated database is a
+copy of a template, `myllra_tmpl_<digest of the migrations>_test`, which the first test process
+migrates and later runs reuse. Without `TEST_DATABASE_URL`, a test that needs the database fails
+and says how to set it; CI always sets it.
 
-`tests/common/mod.rs` gives every test file the same harness: `TestServer::start().await` with
-`url`, `admin_token`, an HTTP client, and helpers that make a person, an agent and a key.
+`internal/testkit` gives every test the same harness: `testkit.Start` with `URL`, `AdminToken`, a
+direct pool to the test database, an HTTP client bound to a key and a session, and helpers that
+make a person, an agent and a key. `testkit.NewDB` gives a migrated database alone, and
+`testkit.EmptyDB` one with nothing in it.
+
+The acceptance suite is `tests/<file>/`: the Go port of each integration test file of the Rust
+build, one package per file, run by `go test ./...` like any other. The Rust build and its tests
+are at the tag `go-port-rust-oracle`, the last commit that has them; there the Go binary passed
+every one of them (`tools/oracle`).
 
 ## Left out, on purpose
 

@@ -1,7 +1,8 @@
-# Secrets and dependencies: gitleaks over the whole history, and cargo-deny with deny.toml (licenses,
-# bans, sources and advisories). Runs on every pull request and every push to main, and weekly, since
-# new advisories appear without a change here. The tools are downloaded at a fixed version and
-# checked against a pinned SHA-256; move both together.
+# Secrets and dependencies: gitleaks over the whole history, the modules the build uses and their
+# licenses against modules.txt, and govulncheck for advisories. Runs on every pull request and every
+# push to main, and weekly, since new advisories appear without a change here. The tools come at a
+# fixed version: gitleaks is checked against a pinned SHA-256 (move both together), govulncheck
+# against Go's checksum database.
 name: Security
 
 on:
@@ -22,8 +23,7 @@ concurrency:
 env:
   GITLEAKS_VERSION: 8.30.1
   GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
-  CARGO_DENY_VERSION: 0.22.3
-  CARGO_DENY_SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
+  GOVULNCHECK_VERSION: v1.10.0
 
 jobs:
   gitleaks:
@@ -48,21 +48,47 @@ jobs:
       - name: Scan the working tree
         run: ./gitleaks dir --redact --verbose --no-banner .
 
-  deny:
+  modules:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      CGO_ENABLED: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install cargo-deny
+      # The newest patch release of the Go that go.mod names, which is what a release builds with:
+      # govulncheck checks the standard library at this version. No cache, so every module comes
+      # from the module proxy and is checked against go.sum.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+          cache: false
+      # The modules and their licenses do not change unless go.mod does, so this fails the build.
+      - name: Check the modules against modules.txt
         run: |
           set -euo pipefail
-          curl -fsSL -o cargo-deny.tar.gz \
-            "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl.tar.gz"
-          echo "${CARGO_DENY_SHA256}  cargo-deny.tar.gz" | sha256sum --check
-          tar -xzf cargo-deny.tar.gz --strip-components=1 "cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl/cargo-deny"
-      # Licenses, bans and sources do not change unless Cargo.lock does, so they fail the build.
-      - run: ./cargo-deny --locked check licenses bans sources
-      # Advisories do. This step reads the live advisory database.
-      - run: ./cargo-deny --locked check advisories
+          # Every module that a package or test of ours imports, outside the standard library.
+          used=$(go list -deps -test -f '{{with .Module}}{{if not .Main}}{{.Path}}{{end}}{{end}}' ./... | sed '/^$/d' | sort -u)
+          status=0
+          for module in $used; do
+            license=$(awk -v m="$module" '$1 == "module" && $2 == m { print $3 }' modules.txt)
+            if [ -z "$license" ]; then
+              echo "::error::the build uses $module, which modules.txt does not list"
+              status=1
+            elif ! awk -v l="$license" '$1 == "license" && $2 == l { found = 1 } END { exit !found }' modules.txt; then
+              echo "::error::modules.txt gives $module the license $license, which it does not allow"
+              status=1
+            else
+              echo "$module: $license"
+            fi
+          done
+          exit "$status"
+      # go install checks govulncheck against Go's checksum database.
+      - run: go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"
+      # Advisories do change. This step reads the live Go vulnerability database and fails only on
+      # vulnerable code that myllra can reach.
+      - name: govulncheck
+        run: |
+          "$(go env GOPATH)/bin/govulncheck" ./...

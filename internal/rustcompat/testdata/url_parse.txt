@@ -1,0 +1,77 @@
+# url::Url::parse (url 2.5.9) of each input: OK scheme|host|port|serialization, or ERR text.
+http://127.0.0.1:4242	OK http|127.0.0.1|4242|http://127.0.0.1:4242/
+http://localhost:8080/x	OK http|localhost|8080|http://localhost:8080/x
+https://x.y/	OK https|x.y||https://x.y/
+http://not a valid url	ERR invalid international domain name
+ftp://host	OK ftp|host||ftp://host/
+http://localhost:	OK http|localhost||http://localhost/
+http://localhost:99999	ERR invalid port number
+http://[::1]:80	OK http|[::1]||http://[::1]/
+http://[::1	ERR invalid IPv6 address
+http:///x	OK http|x||http://x/
+http://user@	ERR empty host
+http://@host	OK http|host||http://host/
+http://@/x	ERR empty host
+foo://@/x	ERR empty host
+http://host:80/path	OK http|host||http://host/path
+http://host?q	OK http|host||http://host/?q
+http://host#f	OK http|host||http://host/#f
+http://1.2.3.4.5	ERR invalid IPv4 address
+http://999.1.1.1	ERR invalid IPv4 address
+http://0x7f.1	OK http|127.0.0.1||http://127.0.0.1/
+http://%41	OK http|a||http://a/
+http://héllo	OK http|xn--hllo-bpa||http://xn--hllo-bpa/
+http://exa_mple.com	OK http|exa_mple.com||http://exa_mple.com/
+foo://bar	OK foo|bar||foo://bar
+://x	ERR relative URL without a base
+1abc://x	ERR relative URL without a base
+http:host	OK http|host||http://host/
+HTTP://Host:80	OK http|host||http://host/
+http://a:b@host:1	OK http|host|1|http://a:b@host:1/
+http://host:65536	ERR invalid port number
+http://[1:2:3]	ERR invalid IPv6 address
+http://1.2.3	OK http|1.2.0.3||http://1.2.0.3/
+http://08.1.1.1	ERR invalid IPv4 address
+http://[::1]x	ERR invalid IPv6 address
+http://%	ERR invalid international domain name
+http://a%zz	ERR invalid international domain name
+http://xn--	ERR invalid international domain name
+http://xn--a.com	ERR invalid international domain name
+http://xn--nxasmq6b.com	OK http|xn--nxasmq6b.com||http://xn--nxasmq6b.com/
+http://xn--abc-.com	ERR invalid international domain name
+http://XN--NXASMQ6B.com	OK http|xn--nxasmq6b.com||http://xn--nxasmq6b.com/
+http://a<b	ERR invalid international domain name
+http:\\host\path	OK http|host||http://host/path
+  http://x  	OK http|x||http://x/
+http://:80	ERR empty host
+http://[::ffff:1.2.3.4]	OK http|[::ffff:102:304]||http://[::ffff:102:304]/
+http://[1:0:0:2:0:0:0:3]	OK http|[1:0:0:2::3]||http://[1:0:0:2::3]/
+http://[::]	OK http|[::]||http://[::]/
+http://[1::]	OK http|[1::]||http://[1::]/
+http://[0:0:0:0:0:0:0:1]	OK http|[::1]||http://[::1]/
+http://[::1.2.3.4]	OK http|[::102:304]||http://[::102:304]/
+http://[::01.2.3.4]	ERR invalid IPv6 address
+http://[fe80::1%25eth0]	ERR invalid IPv6 address
+http://4294967295	OK http|255.255.255.255||http://255.255.255.255/
+http://0x100000000	ERR invalid IPv4 address
+http://ex%20ample	ERR invalid international domain name
+http://ÉXAMPLE.com	OK http|xn--xample-9ua.com||http://xn--xample-9ua.com/
+http://日本.jp	OK http|xn--wgv71a.jp||http://xn--wgv71a.jp/
+http://a@b@c	OK http|c||http://a%40b@c/
+foo://a b	ERR invalid domain character
+foo://[x	ERR invalid IPv6 address
+foo://h:x	ERR invalid port number
+foo:bar	OK foo|<none>||foo:bar
+file://x	OK file|x||file://x/
+file:///etc	OK file|<none>||file:///etc
+ws://a b	ERR invalid international domain name
+http://a:1:2	ERR invalid port number
+http://host:080	OK http|host||http://host/
+http://host\x	OK http|host||http://host/x
+http://a/b?c#d	OK http|a||http://a/b?c#d
+http://a/b#c?d	OK http|a||http://a/b#c?d
+http://a/../b	OK http|a||http://a/b
+http://ex\tample	OK http|ex||http://ex/tample
+https://host:443/	OK https|host||https://host/
+http://☃.com	OK http|xn--n3h.com||http://xn--n3h.com/
+http://a­b.com	OK http|ab.com||http://ab.com/

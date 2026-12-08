@@ -1,0 +1,70 @@
+{
+  "_": "Made by the Rust build's own functions, copied verbatim into a small program: the oracle.",
+  "plist": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key>\n  <string>dev.sourceful.myllra.bridge</string>\n  <key>ProgramArguments</key>\n  <array>\n    <string>/Users/fredde/.local/bin/myllra</string>\n    <string>bridge</string>\n    <string>run</string>\n    <string>--config</string>\n    <string>/Users/fredde/.config/myllra/bridge&amp;1 &quot;q&quot;.toml</string>\n    <string>it&apos;s &lt;b&gt;\\x&lt;/b&gt;</string>\n  </array>\n  <key>RunAtLoad</key>\n  <true/>\n  <key>KeepAlive</key>\n  <dict>\n    <key>SuccessfulExit</key>\n    <false/>\n  </dict>\n  <key>StandardOutPath</key>\n  <string>/Users/fredde/.local/state/myllra/bridge.stdout.log</string>\n  <key>StandardErrorPath</key>\n  <string>/Users/fredde/.local/state/myllra/bridge.stderr.log</string>\n  <key>EnvironmentVariables</key>\n  <dict>\n    <key>HOME</key>\n    <string>/Users/fredde</string>\n    <key>PATH</key>\n    <string>/Users/fredde/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/custom/bin</string>\n    <key>MYLLRA_CONFIG</key>\n    <string>/Users/fredde/.config/myllra/config.toml</string>\n  </dict>\n</dict>\n</plist>\n",
+  "unit": "[Unit]\nDescription=Myllra local bridge daemon (dev.sourceful.myllra.bridge)\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\nExecStart=\"/Users/fredde/.local/bin/myllra\" \"bridge\" \"run\" \"--config\" \"/Users/fredde/.config/myllra/bridge&1 \\\"q\\\".toml\" \"it's <b>\\\\x</b>\"\nRestart=on-failure\nRestartSec=5\nEnvironment=\"HOME=/Users/fredde\"\nEnvironment=\"PATH=/Users/fredde/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/custom/bin\"\nEnvironment=\"MYLLRA_CONFIG=/Users/fredde/.config/myllra/config.toml\"\n\n[Install]\nWantedBy=default.target\n",
+  "plist_bare": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key>\n  <string>dev.sourceful.myllra.bridge</string>\n  <key>ProgramArguments</key>\n  <array>\n    <string>/Users/fredde/.local/bin/myllra</string>\n  </array>\n  <key>RunAtLoad</key>\n  <true/>\n  <key>KeepAlive</key>\n  <dict>\n    <key>SuccessfulExit</key>\n    <false/>\n  </dict>\n  <key>StandardOutPath</key>\n  <string>bridge.stdout.log</string>\n  <key>StandardErrorPath</key>\n  <string>bridge.stderr.log</string>\n  <key>EnvironmentVariables</key>\n  <dict>\n    <key>HOME</key>\n    <string>/Users/fredde</string>\n    <key>PATH</key>\n    <string>/Users/fredde/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/custom/bin</string>\n  </dict>\n</dict>\n</plist>\n",
+  "unit_bare": "[Unit]\nDescription=Myllra local bridge daemon (dev.sourceful.myllra.bridge)\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\nExecStart=\"/Users/fredde/.local/bin/myllra\"\nRestart=on-failure\nRestartSec=5\nEnvironment=\"HOME=/Users/fredde\"\nEnvironment=\"PATH=/Users/fredde/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/custom/bin\"\n\n[Install]\nWantedBy=default.target\n",
+  "path_none": "/h/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+  "labels": [
+    [
+      "ok.label",
+      null
+    ],
+    [
+      "",
+      "service label must be 1 to 120 characters"
+    ],
+    [
+      "../escape",
+      "invalid service label \"../escape\""
+    ],
+    [
+      ".hidden",
+      "invalid service label \".hidden\""
+    ],
+    [
+      "-dash",
+      "invalid service label \"-dash\""
+    ],
+    [
+      "has space",
+      "service label \"has space\" may only use ASCII letters, digits, '.', '_' and '-'"
+    ],
+    [
+      "tab\there",
+      "service label \"tab\\there\" may only use ASCII letters, digits, '.', '_' and '-'"
+    ],
+    [
+      "é",
+      "service label \"é\" may only use ASCII letters, digits, '.', '_' and '-'"
+    ],
+    [
+      "x́y",
+      "service label \"x\\u{301}y\" may only use ASCII letters, digits, '.', '_' and '-'"
+    ],
+    [
+      "q\"b\\",
+      "service label \"q\\\"b\\\\\" may only use ASCII letters, digits, '.', '_' and '-'"
+    ],
+    [
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "service label must be 1 to 120 characters"
+    ],
+    [
+      "zero​w",
+      "service label \"zero\\u{200b}w\" may only use ASCII letters, digits, '.', '_' and '-'"
+    ],
+    [
+      "a..b",
+      "invalid service label \"a..b\""
+    ],
+    [
+      "nul\u0000",
+      "service label \"nul\\0\" may only use ASCII letters, digits, '.', '_' and '-'"
+    ],
+    [
+      "it's",
+      "service label \"it's\" may only use ASCII letters, digits, '.', '_' and '-'"
+    ]
+  ]
+}

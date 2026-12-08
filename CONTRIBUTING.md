@@ -38,8 +38,10 @@ here". [SPEC.md](SPEC.md) is the contract for what the server does.
 
 - Do not copy code from another project unless its licence lets it be part of an AGPL work. Name the
   source and the licence in the file and in the commit message.
-- When you add or update a dependency, run `cargo deny check licenses`. [deny.toml](deny.toml)
-  lists the licences that may be combined with the AGPL.
+- A new module needs a line in [docs/go/ARCHITECTURE.md](docs/go/ARCHITECTURE.md) first, then a
+  line in [modules.txt](modules.txt) with its licence. modules.txt lists the licences that may be
+  combined with the AGPL, and CI (`.github/workflows/security.yml`) fails on a module that is not
+  there.
 
 ## Secrets
 

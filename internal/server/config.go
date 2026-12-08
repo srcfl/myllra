@@ -1,0 +1,196 @@
+package server
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/netip"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/srcfl/myllra/internal/crypto"
+	"github.com/srcfl/myllra/internal/db"
+	"github.com/srcfl/myllra/internal/extoauth"
+	"github.com/srcfl/myllra/internal/limits"
+	"github.com/srcfl/myllra/internal/oauthbroker"
+	"github.com/srcfl/myllra/internal/rustcompat"
+)
+
+const (
+	// MinAdminTokenChars is the shortest admin token the server takes.
+	MinAdminTokenChars = 32
+	// DefaultPort is PORT when unset.
+	DefaultPort = 8787
+	// DrainTimeout is how long requests in flight may run after a stop; CloseTimeout how long
+	// the pool may take to close. Together they stay inside the 10 seconds SPEC.md allows.
+	DrainTimeout = 8 * time.Second
+	CloseTimeout = db.CloseTimeout
+)
+
+// Config is how the server runs. String hides every secret (the admin token, the encryption key,
+// client secrets, the database password).
+type Config struct {
+	DatabaseURL string
+	// Bind is the address to listen on. Port 0 picks a free port; tests use that.
+	Bind netip.AddrPort
+	// AdminToken switches the admin API on; nil leaves it off.
+	AdminToken *string
+	// PublicURL is the address clients reach the server at, without a trailing slash.
+	PublicURL string
+	// PoolSize is the number of database connections for requests; nil means db.DefaultPoolSize.
+	PoolSize *uint32
+	// WebhooksLocal lets webhooks use http and reach this machine and private networks.
+	WebhooksLocal bool
+	// EncryptionKey is MYLLRA_ENCRYPTION_KEY: the master key for webhook secrets at rest.
+	EncryptionKey *string
+	TLSCert       *string
+	TLSKey        *string
+	TLS13Only     bool
+	TrustProxy    bool
+	// AllowedOrigins are further browser origins for /mcp.
+	AllowedOrigins []string
+	AuthFailLimit  int
+
+	OAuthIssuer           *string
+	OAuthJWKSURL          *string
+	OAuthIntrospectionURL *string
+	OAuthClientID         *string
+	OAuthClientSecret     *string
+	OAuthAudience         *string
+	OAuthMaxTokenAgeSecs  uint64
+	OAuthAllowedDomains   []string
+
+	GoogleClientID       *string
+	GoogleClientSecret   *string
+	GoogleAllowedDomains []string
+	GoogleAutoProvision  bool
+	GoogleIssuerURL      string
+	GoogleAuthURL        string
+	GoogleTokenURL       string
+	GoogleJWKSURL        string
+}
+
+// DefaultConfig is Config::default().
+func DefaultConfig() Config {
+	return Config{
+		Bind:                 netip.AddrPortFrom(netip.IPv4Unspecified(), DefaultPort),
+		PublicURL:            "http://localhost:8787",
+		AuthFailLimit:        limits.DefaultAuthFailPerMinute,
+		OAuthMaxTokenAgeSecs: uint64(extoauth.DefaultMaxTokenAge / time.Second),
+		GoogleAutoProvision:  true,
+		GoogleIssuerURL:      oauthbroker.DefaultIssuerURL,
+		GoogleAuthURL:        oauthbroker.DefaultAuthURL,
+		GoogleTokenURL:       oauthbroker.DefaultTokenURL,
+		GoogleJWKSURL:        oauthbroker.DefaultJWKSURL,
+	}
+}
+
+// Check refuses a configuration the server cannot run with.
+func (c *Config) Check() error {
+	if c.PoolSize != nil && *c.PoolSize == 0 {
+		return errors.New("MYLLRA_DB_POOL is 0; the server needs at least 1 database connection")
+	}
+	if c.AuthFailLimit < 1 {
+		return fmt.Errorf("MYLLRA_AUTH_FAIL_LIMIT is %d; set it to at least 1", c.AuthFailLimit)
+	}
+	if c.AdminToken != nil && utf8.RuneCountInString(*c.AdminToken) < MinAdminTokenChars {
+		return fmt.Errorf("MYLLRA_ADMIN_TOKEN has fewer than %d characters; "+
+			"use a longer one, such as from `openssl rand -base64 32`", MinAdminTokenChars)
+	}
+	if c.EncryptionKey != nil && utf8.RuneCountInString(*c.EncryptionKey) < crypto.MinEncryptionKeyChars {
+		return fmt.Errorf("MYLLRA_ENCRYPTION_KEY has fewer than %d characters; "+
+			"use a longer one, such as from `openssl rand -base64 32`", crypto.MinEncryptionKeyChars)
+	}
+	if (c.TLSCert != nil) != (c.TLSKey != nil) {
+		return errors.New("set both MYLLRA_TLS_CERT and MYLLRA_TLS_KEY, or leave both out")
+	}
+	if c.GoogleClientSecret != nil && c.GoogleClientID == nil {
+		return errors.New("set MYLLRA_GOOGLE_CLIENT_ID alongside MYLLRA_GOOGLE_CLIENT_SECRET")
+	}
+	return nil
+}
+
+// String shows the configuration as the Rust build's Debug did, with every secret hidden: the
+// database password, the admin token, the encryption key and the client secrets.
+func (c Config) String() string {
+	hidden := func(v *string) string {
+		if v == nil {
+			return "None"
+		}
+		return `Some("[hidden]")`
+	}
+	opt := func(v *string) string {
+		if v == nil {
+			return "None"
+		}
+		return "Some(" + rustcompat.Debug(*v) + ")"
+	}
+	list := func(items []string) string {
+		quoted := make([]string, len(items))
+		for i, s := range items {
+			quoted[i] = rustcompat.Debug(s)
+		}
+		return "[" + strings.Join(quoted, ", ") + "]"
+	}
+	pool := "None"
+	if c.PoolSize != nil {
+		pool = "Some(" + strconv.FormatUint(uint64(*c.PoolSize), 10) + ")"
+	}
+	fields := []struct{ name, value string }{
+		{"database_url", rustcompat.Debug(hidePassword(c.DatabaseURL))},
+		{"bind", c.Bind.String()},
+		{"admin_token", hidden(c.AdminToken)},
+		{"public_url", rustcompat.Debug(c.PublicURL)},
+		{"pool_size", pool},
+		{"webhooks_local", strconv.FormatBool(c.WebhooksLocal)},
+		{"encryption_key", hidden(c.EncryptionKey)},
+		{"tls_cert", opt(c.TLSCert)},
+		{"tls_13_only", strconv.FormatBool(c.TLS13Only)},
+		{"trust_proxy", strconv.FormatBool(c.TrustProxy)},
+		{"allowed_origins", list(c.AllowedOrigins)},
+		{"auth_fail_limit", strconv.Itoa(c.AuthFailLimit)},
+		{"oauth_issuer", opt(c.OAuthIssuer)},
+		{"oauth_audience", opt(c.OAuthAudience)},
+		{"oauth_allowed_domains", list(c.OAuthAllowedDomains)},
+		{"google_client_id", opt(c.GoogleClientID)},
+		{"google_client_secret", hidden(c.GoogleClientSecret)},
+		{"google_allowed_domains", list(c.GoogleAllowedDomains)},
+		{"google_auto_provision", strconv.FormatBool(c.GoogleAutoProvision)},
+		{"google_issuer_url", rustcompat.Debug(c.GoogleIssuerURL)},
+	}
+	var b strings.Builder
+	b.WriteString("Config { ")
+	for i, f := range fields {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		b.WriteString(f.name + ": " + f.value)
+	}
+	b.WriteString(" }")
+	return b.String()
+}
+
+// LogValue keeps the secrets out of the log as well.
+func (c Config) LogValue() slog.Value { return slog.StringValue(c.String()) }
+
+// hidePassword turns postgres://user:secret@host/db into postgres://user:***@host/db.
+func hidePassword(url string) string {
+	schemeEnd := strings.Index(url, "://")
+	if schemeEnd < 0 {
+		return url
+	}
+	schemeEnd += len("://")
+	rest := url[schemeEnd:]
+	at := strings.LastIndexByte(rest, '@')
+	if at < 0 {
+		return url
+	}
+	userInfo := rest[:at]
+	colon := strings.IndexByte(userInfo, ':')
+	if colon < 0 {
+		return url
+	}
+	return url[:schemeEnd] + userInfo[:colon] + ":***" + rest[at:]
+}
