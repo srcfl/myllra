@@ -417,45 +417,18 @@ impl Myllra {
         self
     }
 
-    pub fn run(mut self) -> Run {
-        self.command
-            .stdin(if self.stdin.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = self.command.spawn().unwrap();
-        if let Some(bytes) = self.stdin.take() {
-            let mut stdin = child.stdin.take().unwrap();
-            stdin.write_all(&bytes).unwrap();
-            // Dropping it closes the pipe, so the binary sees the end of input.
-        }
-        let output = child.wait_with_output().unwrap();
-        Run {
-            code: output.status.code(),
-            stdout: String::from_utf8(output.stdout).unwrap(),
-            stderr: String::from_utf8(output.stderr).unwrap(),
-        }
+    /// Runs the binary to its end.
+    pub fn run(self) -> Run {
+        let mut started = self.start();
+        let status = started.child.wait().unwrap();
+        started.collect(status.code())
     }
 
     /// Start the binary and leave it running. Standard input gets what [`Myllra::stdin`] set and
     /// then closes; standard output and standard error are read on threads of their own, so a
     /// full pipe cannot stall the binary.
     pub fn start(mut self) -> Started {
-        self.command
-            .stdin(if self.stdin.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = self.command.spawn().unwrap();
-        if let Some(bytes) = self.stdin.take() {
-            child.stdin.take().unwrap().write_all(&bytes).unwrap();
-        }
+        let mut child = self.launch();
         let stdout = read_all(child.stdout.take().unwrap());
         let stderr = read_all(child.stderr.take().unwrap());
         Started {
@@ -473,11 +446,26 @@ impl Myllra {
 
     /// Start the binary with standard output and standard error piped, and leave it running.
     pub fn spawn(mut self) -> Child {
+        self.launch()
+    }
+
+    /// Starts the binary with standard output and standard error piped. Standard input gets what
+    /// [`Myllra::stdin`] set and then closes, or is empty from the start.
+    fn launch(&mut self) -> Child {
         self.command
-            .stdin(Stdio::null())
+            .stdin(if self.stdin.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        self.command.spawn().unwrap()
+        let mut child = self.command.spawn().unwrap();
+        if let Some(bytes) = self.stdin.take() {
+            // Dropping the pipe closes it, so the binary sees the end of input.
+            child.stdin.take().unwrap().write_all(&bytes).unwrap();
+        }
+        child
     }
 }
 
