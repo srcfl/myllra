@@ -2,18 +2,19 @@
 # a major update comes alone. A new release waits 7 days before Dependabot proposes it, so a bad
 # release is often pulled before it reaches us. Security updates do not wait.
 #
-# Not covered: rust-toolchain.toml, and the postgres service in .github/workflows/ci.yml. Move those
-# by hand: the toolchain with the Dockerfile's build image, the service with compose.yaml.
+# Not covered: the go line in go.mod, which picks the Go that CI and releases build with, and the
+# postgres service in .github/workflows/ci.yml. Move those by hand: the go line with the minor
+# version of the Dockerfile's golang image, the service with compose.yaml.
 version: 2
 updates:
-  - package-ecosystem: cargo
+  - package-ecosystem: gomod
     directory: /
     schedule:
       interval: weekly
     cooldown:
       default-days: 7
     groups:
-      cargo:
+      gomod:
         update-types: [minor, patch]
 
   - package-ecosystem: github-actions
@@ -35,6 +36,11 @@ updates:
     groups:
       docker:
         update-types: [minor, patch]
+    ignore:
+      # A new Go goes in by hand, with the go line in go.mod, so the image and CI build with the
+      # same Go. Within 1.26, Dependabot moves the digest.
+      - dependency-name: golang
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
 
   - package-ecosystem: docker-compose
     directory: /

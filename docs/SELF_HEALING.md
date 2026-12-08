@@ -45,20 +45,21 @@ When the issue is a bug, missing router capability (for example stop-words, comp
    git checkout -b fix/<short-slug>
    ```
 3. **Write a failing regression test first:**
-   - Add a focused unit test (e.g. in `src/server/ops/routing.rs`) or integration test (e.g. in `tests/routing.rs`) reproducing the exact failure or missed route.
+   - Add a focused test beside the code (e.g. in `internal/core/routing_test.go`) reproducing the exact failure or missed route.
 4. **Implement the minimal, clean fix:**
    - Follow repo conventions:
-     - Runtime `sqlx::query` / `sqlx::query_as` / `sqlx::query_scalar` only (**never** `sqlx::query!` macros).
-     - Keep `INSTALL_LINE` identical in `README.md`, `install.sh`, and `src/server/mcp/mod.rs` (`tests/install_script.rs` verifies this).
+     - SQL as text in `internal/core`, run with pgx at run time (**never** code generated from the database).
+     - Keep the install line identical in `README.md`, `install.sh`, and `mcp.InstallLine` in `internal/mcp`.
      - Preserve open-source hygiene: **zero** secrets, internal credentials, or private hostnames/tokens in code, tests, migrations, or docs.
 5. **Run the full verification gate locally:**
    ```bash
-   cargo fmt --check
-   cargo clippy --all-targets --locked -- -D warnings
+   export CGO_ENABLED=0
+   gofmt -l .        # must print nothing
+   go vet ./...
 
    # Start Postgres 17 test DB (Docker / OrbStack)
    MYLLRA_DB_PORT=55432 docker-compose up -d --wait db
-   TEST_DATABASE_URL=postgres://myllra:myllra@127.0.0.1:55432/myllra_test cargo test --locked --no-fail-fast
+   TEST_DATABASE_URL=postgres://myllra:myllra@127.0.0.1:55432/myllra_test go test ./...
    docker-compose stop db
    ```
    Every test must pass with zero skipped assertions or relaxed checks.
@@ -78,4 +79,4 @@ An autonomous bot modifying Myllra MUST NEVER:
 - Disable or bypass `secrets::first_shape` (`422 secret_in_text`) secret scanning or webhook URL SSRF protections.
 - Push broken migrations (always make migrations additive and idempotent where appropriate, tested against an empty DB and upgrade path).
 - Commit secrets, personal tokens, `.env` files, or private infra endpoints into the open-source repository.
-- Bypass green `cargo fmt --check`, `cargo clippy`, and `cargo test --locked`.
+- Bypass green `gofmt -l .` (no output), `go vet ./...`, and `go test ./...` with `TEST_DATABASE_URL` set.

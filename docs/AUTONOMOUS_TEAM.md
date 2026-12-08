@@ -110,7 +110,7 @@ High-output teams ship in small, continuous batches and remove manual human revi
    myllra post reviews "@judge please review PR #128 (OAuth refresh rotation) against #constitution" --ask
    ```
    The reviewer session runs the `judge-review` MCP prompt, inspects `#constitution` and `#decisions` plus the diff/tests, and either:
-   - Closes the ask with `done` ("Approved: rotation revokes token family on reuse; `cargo test` passed."), or
+   - Closes the ask with `done` ("Approved: rotation revokes token family on reuse; `go test ./...` passed."), or
    - Posts specific blocking findings in a reply and releases/keeps the ask open for the author to fix.
 5. **Ship & Broadcast:** Once merged or deployed, share the outcome in `#eng` or `own` so downstream sessions adapt immediately.
 

@@ -1195,36 +1195,50 @@ role that serves is a later step.
 
 ## Code layout
 
+One Go module, `github.com/srcfl/myllra`, builds the one binary.
+[docs/go/ARCHITECTURE.md](docs/go/ARCHITECTURE.md) gives every package and which may import which;
+a test (`internal/archtest`) holds the code to it.
+
 ```
-src/api.rs        the wire types (the contract)
-src/main.rs       calls cli::run
-src/cli/          the command line; cli::run parses arguments and dispatches
-src/cli/bridge/   `myllra bridge`: local workers for messages, one worktree per ask
-src/cli/keeper/   `myllra keeper`: the agent that looks after Myllra, on top of the bridge's workers
-src/cli/service.rs  the `launchd` / `systemd --user` service for `bridge` and `keeper`
-src/server/       the server: config, router, auth, handlers, SQL, notify, limits, the MCP layer,
-                  and `outgoing`, which posts to webhooks
-migrations/       plain SQL in name order, embedded in the binary
-tests/            integration tests; tests/common/ is the shared harness
+cmd/myllra/          main: hands the arguments to cli.Main and exits with its code
+internal/api/        the wire types (the contract)
+internal/version/    the version, compiled in from internal/version/VERSION
+internal/cli/        the command line; cli.Main parses arguments (internal/cli/argv) and dispatches
+internal/client/     the command line's REST client, config file, OAuth sign-in and event stream
+internal/bridge/     `myllra bridge`: local workers for messages, one worktree per ask
+internal/keeper/     `myllra keeper`: the agent that looks after Myllra, on top of the bridge's workers
+internal/svcunit/    the `launchd` / `systemd --user` service for `bridge` and `keeper`
+internal/server/     the server: config, start, serve, migrate; it puts the parts below together
+internal/core/       every operation and its SQL, the same for REST, MCP and the portal
+internal/httpapi/    the router, middleware and REST handlers; internal/mcp/ is the MCP layer,
+                     internal/portal/ and internal/oauthbroker/ the Google sign-in
+internal/outbound/   posts to webhooks
+internal/db/         the pool, transactions, advisory locks, the migrator and LISTEN
+migrations/          plain SQL in name order, embedded in the binary
 ```
 
-Fixed signatures in `src/server/mod.rs`: `Config` with `from_env`, `start(Config) -> Running`,
-`Running { addr }` with `shutdown`, `serve()`, `migrate()`.
+Fixed signatures in `internal/server`: `Config` with `FromLookup`, `Start(ctx, Config, logger)
+(*Running, error)`, `Running` with `Addr` and `Shutdown`, `Serve` and `Migrate`.
 
-SQL is written as text and run with `sqlx::query` / `query_as` at run time. No `query!` macros: the
-build must not need a database.
+SQL is written as text, next to the operation that runs it, and run with pgx at run time. Nothing
+generates code from the database: the build must not need one.
 
 ## Tests
 
-Tests need Postgres and read `TEST_DATABASE_URL`, such as
-`postgres://myllra:myllra@127.0.0.1:5432/myllra_test`. They refuse a database whose name does not end in
-`_test`, and a URL whose query names a database (`dbname=`), which would override the path. Each
-test makes its own database, named `myllra_<random>_test`, through that connection, starts a real
-server on a free port against it, talks to it over HTTP, and drops the database when it ends. A test
-run with no `TEST_DATABASE_URL` fails and says why; it does not pass by skipping.
+Tests sit beside the code they test (`*_test.go`) and run with `go test ./...`. Tests that need
+Postgres read `TEST_DATABASE_URL`, such as `postgres://myllra:myllra@127.0.0.1:5432/myllra_test`.
+They refuse a database whose name does not end in `_test`, and a URL whose query names a database
+(`dbname=`), which would override the path. Each such test makes its own database, named
+`myllra_<random>_test`, through that connection, and drops it when it ends; a test of the server
+starts a real server on a free port against it and talks to it over HTTP. Without
+`TEST_DATABASE_URL`, a test that needs the database is skipped and says why; CI always sets it.
 
-`tests/common/mod.rs` gives every test file the same harness: `TestServer::start().await` with
-`url`, `admin_token`, an HTTP client, and helpers that make a person, an agent and a key.
+`internal/testkit` gives every test the same harness: `testkit.Start` with `URL`, `AdminToken`, a
+direct pool to the test database, an HTTP client bound to a key and a session, and helpers that
+make a person, an agent and a key. `testkit.NewDB` gives a migrated database alone.
+
+Until the Rust build is gone, its integration tests in `tests/` are the acceptance suite: the Go
+binary has to pass what they check.
 
 ## Left out, on purpose
 

@@ -1,7 +1,7 @@
-# Checks every pull request and every push to main: format, clippy and the tests against Postgres,
-# and that the image builds. A push to main that passes moves the branch launch, which the launcher
-# builds the team's Myllra from. Actions are pinned by commit SHA, with the version in a comment;
-# Dependabot updates both.
+# Checks every pull request and every push to main: format, go.mod, vet and the tests against
+# Postgres, and that the image builds and runs. A push to main that passes moves the branch launch,
+# which the launcher builds the team's Myllra from. Actions are pinned by commit SHA, with the
+# version in a comment; Dependabot updates both.
 name: CI
 
 on:
@@ -20,7 +20,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  rust:
+  go:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
@@ -40,16 +40,36 @@ jobs:
     env:
       # Each test makes its own database on this server; the name must end in _test.
       TEST_DATABASE_URL: postgres://myllra:myllra@127.0.0.1:5432/myllra_test
+      # As the image and the releases build it: no C, a static binary.
+      CGO_ENABLED: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The runner's rustup installs the compiler and components that rust-toolchain.toml names.
-      - run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends cmake
-      - run: rustup toolchain install
-      - run: cargo fmt --check
-      - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: cargo test --locked
+      # The go line in go.mod picks the Go, and check-latest its newest patch release, as the
+      # releases do. The action caches modules and the build cache, keyed on go.sum.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - name: gofmt
+        run: |
+          set -euo pipefail
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "::error::gofmt would change these files; run gofmt -w on them"
+            echo "$unformatted"
+            exit 1
+          fi
+      # go.mod and go.sum list exactly what the code imports, and the modules restored from the
+      # cache are the ones go.sum names.
+      - run: go mod tidy -diff
+      - run: go mod verify
+      - run: go vet ./...
+      # macOS builds only in a release; this finds a file that does not compile there before a tag.
+      - run: GOOS=darwin GOARCH=arm64 go vet ./...
+      - run: go build ./...
+      - run: go test ./...
 
   image:
     runs-on: ubuntu-24.04
@@ -59,12 +79,22 @@ jobs:
         with:
           persist-credentials: false
       - run: docker build --tag myllra .
+      # The image has no libc and no shell, so this is where a binary that needs either would fail.
+      - name: Run it
+        run: |
+          set -euo pipefail
+          want="myllra $(cat internal/version/VERSION)"
+          said=$(docker run --rm myllra --version)
+          if [ "$said" != "$want" ]; then
+            echo "::error::the image says \"$said\", not \"$want\""
+            exit 1
+          fi
 
   # The launcher (srcfl/srcful-launcher) builds the Dockerfile at the root of the branch launch. Main
   # takes pushes that have not passed CI yet, so only a commit that passes moves launch.
   launch:
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
-    needs: [rust, image]
+    needs: [go, image]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -184,15 +214,17 @@ jobs:
             exit 0
           fi
           python3 - <<'PY' | curl -fsS -m 15 -X POST -H "Content-Type: application/json" --data-binary @- "$HOOK_URL"
-          import json, os, re, subprocess
+          import json, os, subprocess
 
           sha = os.environ["GITHUB_SHA"]
           short_sha = sha[:7]
           before = os.environ.get("BEFORE_SHA", "")
           repo = os.environ["GITHUB_REPOSITORY"]
-          cargo = open("Cargo.toml").read()
-          m = re.search(r'^version\s*=\s*"([^"]+)"', cargo, re.M)
-          version = m.group(1) if m else "unknown"
+          # The version the binary is built with (internal/version/version.go embeds this file).
+          try:
+              version = open("internal/version/VERSION").read().strip() or "unknown"
+          except OSError:
+              version = "unknown"
 
           log_range = f"{before}..{sha}" if before and set(before) != {"0"} else ""
           try:
