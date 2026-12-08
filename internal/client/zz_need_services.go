@@ -1,9 +1,16 @@
 package client
 
+import "errors"
+
 // What the services unit calls and the skeleton has no stub for. The client unit has each of
-// these (on goport/client unexported: ioText, debugString and lossyUTF8), and the keeper, bridge
-// and keeper-watches units stub the same names with the same signatures. At integration each
-// becomes one definition in the client unit, a one-line call to its helper, and this file goes.
+// these (on goport/client ErrQuiet exported; ioText, debugString and lossyUTF8 unexported), and
+// the keeper, bridge and keeper-watches units stub the same names with the same signatures. At
+// integration each becomes one definition in the client unit (the functions a one-line call to
+// its helper), and this file goes.
+
+// ErrQuiet is what Follow returns when the stream sent nothing for a minute: the server writes
+// a comment every 15 seconds, so such a stream is dead.
+var ErrQuiet = errors.New("the stream went quiet")
 
 // IOText is an I/O error as Rust's io::Error printed it: the system's text and the number, such
 // as "No such file or directory (os error 2)".
