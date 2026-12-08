@@ -345,10 +345,6 @@ func (c *cmd) positional(index int) *arg {
 	return nil
 }
 
-func (c *cmd) hasPositionals() bool {
-	return slices.ContainsFunc(c.args, func(a *arg) bool { return a.Positional })
-}
-
 func (c *cmd) findSub(name string) *cmd {
 	for _, s := range c.subs {
 		if s.name == name || slices.Contains(s.aliases, name) {
