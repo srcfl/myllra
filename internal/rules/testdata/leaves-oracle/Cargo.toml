@@ -1,0 +1,14 @@
+# The oracle behind the golden files of the server leaves (rules, mentions, secrets, tokens,
+# incoming, crypto); see src/main.rs. Not part of the Rust build: it is its own workspace, and it
+# calls the Rust build's own functions, pinned by the project's Cargo.lock.
+[package]
+name = "leaves-oracle"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+myllra = { path = "../../../.." }
+serde_json = "1"
+
+[workspace]
