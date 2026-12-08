@@ -1,0 +1,69 @@
+# Myllra local bridge daemon configuration (`myllra bridge run`)
+# Keeps a persistent SSE connection outside any coding harness and dispatches
+# incoming messages to local threads on demand. See docs/LOCAL_BRIDGE_RFC.md.
+
+default_idle_ttl = "30m"
+
+[[listeners]]
+agent = "fredrik-claude"
+session = "macmini-bridge"
+skills = [
+  { name = "macmini-claude", about = "Headless Claude Code runner on Mac Mini" },
+]
+
+# Warm Claude Code thread: hibernates with 0 CPU/RAM when idle and wakes with --resume
+[[routes]]
+name = "claude-warm"
+match_skill = "macmini-claude"
+adapter = "claude"
+lifecycle = "warm"
+idle_ttl = "45m"
+workdir = "~/repositories/myllra"
+auto_claim = true
+max_concurrent = 1
+max_dispatches_per_minute = 12
+allowed_tools = ["Bash", "Read", "Edit"]
+
+# Example: warm Antigravity thread via `agy` CLI (`--resume`) or local ConversationService HTTP
+# [[routes]]
+# name = "agy-warm"
+# match_skill = "macmini-agy"
+# adapter = "antigravity"
+# lifecycle = "warm"
+# idle_ttl = "45m"
+# workdir = "~/repositories/myllra"
+# antigravity_model = "flash"
+# # Optional HTTP mode: set antigravity_endpoint (or ANTIGRAVITY_LS_ADDRESS) + ANTIGRAVITY_CSRF_TOKEN env
+
+# Example: send tasks to a Herdr agent pane
+# [[routes]]
+# name = "herdr-worker"
+# match_skill = "macmini-herdr"
+# adapter = "herdr"
+# lifecycle = "persistent"
+# pane_title = "myllra-worker"
+# workdir = "~/repositories/myllra"
+
+# Example: generic script receiving Message JSON on stdin
+# [[routes]]
+# name = "exec-logger"
+# match_channel = "ops"
+# adapter = "exec"
+# lifecycle = "ephemeral"
+# command = ["/usr/local/bin/handle-ops-event"]
+
+# Example: one fresh Claude Code process per ask, each in its own git worktree of the repo's HEAD.
+# The bridge claims the ask, renews the claim while the process runs, and kills the process group
+# at timeout_seconds. If the process ends without `myllra done`, the bridge releases the claim and
+# says so in a reply. A clean worktree is removed; one with changes or commits is kept.
+# [[routes]]
+# name = "claude-per-ask"
+# match_skill = "macmini-fixer"
+# only_asks = true
+# adapter = "claude"
+# lifecycle = "ephemeral"
+# worktree = "~/repositories/myllra"
+# auto_claim = true
+# max_concurrent = 2
+# timeout_seconds = 1800
+# allowed_tools = ["Bash", "Read", "Edit"]
