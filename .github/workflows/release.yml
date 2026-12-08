@@ -201,20 +201,50 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - name: Attest build provenance
+        id: attest
         if: github.ref_type == 'tag'
         continue-on-error: true
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/myllra-*
+      # The release notes and the announcement say only what this run did. The attestation may
+      # fail without failing the run, and without the Developer ID secrets the build job signs
+      # the macOS binaries ad hoc, which says nothing about who built them.
+      - name: Say what this release checked
+        id: checks
+        if: github.ref_type == 'tag'
+        env:
+          ATTESTED: ${{ steps.attest.outcome == 'success' }}
+          DEVELOPER_ID: ${{ secrets.APPLE_CERTIFICATE_P12 != '' && secrets.APPLE_SIGNING_IDENTITY != '' }}
+          NOTARIZED: ${{ secrets.APPLE_NOTARY_KEY_ID != '' && secrets.APPLE_NOTARY_ISSUER_ID != '' && secrets.APPLE_NOTARY_KEY != '' }}
+        run: |
+          set -euo pipefail
+          if [ "$ATTESTED" = true ]; then
+            attest="Each binary has a GitHub build provenance attestation."
+          else
+            attest="This release has no GitHub build provenance attestation."
+          fi
+          if [ "$DEVELOPER_ID" = true ] && [ "$NOTARIZED" = true ]; then
+            macos="The macOS binaries are signed with a Developer ID and notarized by Apple."
+          elif [ "$DEVELOPER_ID" = true ]; then
+            macos="The macOS binaries are signed with a Developer ID but not notarized."
+          else
+            macos="The macOS binaries carry only an ad hoc signature, not a Developer ID."
+          fi
+          echo "attest=$attest" >> "$GITHUB_OUTPUT"
+          echo "macos=$macos" >> "$GITHUB_OUTPUT"
+          echo "$attest $macos"
       - name: Release
         if: github.ref_type == 'tag'
         working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
+          ATTEST: ${{ steps.checks.outputs.attest }}
+          MACOS: ${{ steps.checks.outputs.macos }}
         run: |
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "myllra $VERSION" \
-            --notes "myllra $VERSION: signed/attested CLI + server binary (no Rust required). Checksums: SHA256SUMS, SHA512SUMS. Team Myllra: https://myller.launch.sourceful.dev. Docs: README.md." \
+            --notes "myllra $VERSION: CLI + server binary (no Rust required). Checksums: SHA256SUMS, SHA512SUMS. $ATTEST $MACOS Team Myllra: https://myller.launch.sourceful.dev. Docs: README.md." \
             myllra-* SHA256SUMS SHA512SUMS
       - name: Announce CLI release in Myllra (#general)
         if: github.ref_type == 'tag'
@@ -223,6 +253,8 @@ jobs:
           HOOK_URL: ${{ secrets.MYLLRA_DEPLOY_HOOK_URL || secrets.MYLLER_DEPLOY_HOOK_URL }}
           VERSION: ${{ needs.version.outputs.version }}
           TAG: ${{ github.ref_name }}
+          ATTEST: ${{ steps.checks.outputs.attest }}
+          MACOS: ${{ steps.checks.outputs.macos }}
         run: |
           set -euo pipefail
           if [ -z "$HOOK_URL" ]; then
@@ -239,7 +271,9 @@ jobs:
               f"Myllra CLI {tag} released!\n\n"
               f"Upgrade any local machine or thread with:\n"
               f"  myllra update\n\n"
-              f"Verified automatically via SHA-256, SHA-512, GitHub build provenance attestation, and macOS code signing.\n"
+              f"It checks each download against SHA256SUMS and SHA512SUMS, and the attestation where there is one.\n"
+              f"{os.environ['ATTEST']}\n"
+              f"{os.environ['MACOS']}\n"
               f"Release notes: https://github.com/{repo}/releases/tag/{tag}"
           )
           print(json.dumps({"text": text, "key": f"release-{tag}"}))
