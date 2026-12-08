@@ -602,6 +602,44 @@ func TestDlvAStreamSendsWhatComesAndAcksWhenAsked(t *testing.T) {
 	}
 }
 
+// A client that reads an event and leaves at once still comes back past it: the ack after the
+// send outlives the request, as the stream task's ack did in the Rust build. Holding the
+// cursor's row makes the ack wait until the client has gone for sure.
+func TestDlvAStreamAckOutlivesTheClient(t *testing.T) {
+	w := newDlvWorld(t)
+	p, own := w.person("pia")
+	pia := w.agent("pia-a", p)
+	sibling := w.agent("pia-b", p)
+	start, err := w.s.OpenStream(w.ctx, sibling, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := w.db.Pool.Begin(w.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Released below; this is for a test that fails before.
+	defer func() { _ = tx.Rollback(w.ctx) }()
+	if _, err := tx.Exec(w.ctx, `select 1 from cursors where agent_id = $1 and session = $2 for update`,
+		sibling.AgentID, sibling.Session); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(w.ctx)
+	out := make(chan api.Message)
+	go w.s.RunStream(ctx, sibling, start, true, out)
+	note := w.say(pia, own, "news", dlvMsg{})
+	w.hub.Bump(note)
+	if m := dlvReceive(t, out); m.ID != note {
+		t.Fatalf("sent %d, want %d", m.ID, note)
+	}
+	cancel()
+	if err := tx.Rollback(w.ctx); err != nil {
+		t.Fatal(err)
+	}
+	dlvEventually(t, "the cursor moves past what was sent", func() bool { return w.cursor(sibling) == note })
+}
+
 // Without ack, the cursor moves up to the newest id after a quiet look only once the client has
 // acked all the stream sent.
 func TestDlvAStreamWithoutAckSkipsAheadOnlyOnceTheClientCaughtUp(t *testing.T) {
