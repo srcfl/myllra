@@ -38,6 +38,9 @@ const STOP_WORDS: &[&str] = &[
     "du", "dig", "mig", "mej", "dej", "vi", "oss", "ni", "de", "dem", "han", "hon", "sig", "mitt",
     "mina", "ditt", "dina", "sin", "sitt", "sina", "inte", "så", "men", "eller", "när", "där",
     "här", "vad", "vem", "hur", "nu", "då", "också", "bara", "gärna", "ju", "nog", "göra",
+    // The rest of the pronouns: "hans" in "Han tror att du har bollen där" tied an agent whose
+    // description said "hans standardbot" with the one meant (routing miss #32).
+    "hans", "hennes", "honom", "henne", "deras", "dess", "vår", "våra", "vårt", "er", "era", "ert",
 ];
 
 const SCORE_THRESHOLD: i32 = 20;
@@ -106,21 +109,65 @@ struct AgentScoringInput {
 }
 
 /// Normalizes a query or prose string into lowercase deduplicated alphanumeric tokens, omitting
-/// `< 2`-character tokens and common Swedish/English stop-words.
+/// `< 2`-character tokens and common Swedish/English stop-words. A word of letters and digits,
+// [removed]
 pub fn tokenize(text: &str) -> Vec<String> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     for raw in text.split(|c: char| !c.is_alphanumeric()) {
         let lower = raw.to_lowercase();
-        if lower.chars().count() < 2 {
-            continue;
+        // [removed]
+        // [removed]
+        let runs = if lower.chars().any(char::is_alphabetic) && lower.chars().any(char::is_numeric)
+        {
+            letter_and_digit_runs(&lower)
+        } else {
+            Vec::new()
+        };
+        for token in std::iter::once(lower).chain(runs) {
+            if token.chars().count() < 2 {
+                continue;
+            }
+            if STOP_WORDS.contains(&token.as_str()) {
+                continue;
+            }
+            if seen.insert(token.clone()) {
+                out.push(token);
+            }
         }
-        if STOP_WORDS.contains(&lower.as_str()) {
-            continue;
+    }
+    out
+}
+
+// [removed]
+fn letter_and_digit_runs(word: &str) -> Vec<String> {
+    let mut runs: Vec<String> = Vec::new();
+    let mut last_numeric = None;
+    for c in word.chars() {
+        let numeric = c.is_numeric();
+        if last_numeric != Some(numeric) {
+            runs.push(String::new());
+            last_numeric = Some(numeric);
         }
-        if seen.insert(lower.clone()) {
-            out.push(lower);
+        if let Some(run) = runs.last_mut() {
+            run.push(c);
         }
+    }
+    runs
+}
+
+/// The tokens that name the person a route is for: their handle, each word of their name, and the
+/// Swedish genitive of each (`johans`). Every agent of the person carries that name, so it says
+/// nothing about which of them is meant. Scored, it lifted every candidate alike, and a clear
+/// winner such as 77 against 42 became 112 against 77, too close to choose (routing miss #31).
+fn own_name_tokens(person_handle: &str, person_name: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for token in tokenize(person_handle)
+        .into_iter()
+        .chain(tokenize(person_name))
+    {
+        out.insert(format!("{token}s"));
+        out.insert(token);
     }
     out
 }
@@ -136,82 +183,80 @@ fn is_stop_free_compound_match(a: &str, b: &str) -> bool {
     a != b && a.chars().count() >= 4 && b.chars().count() >= 4 && (a.contains(b) || b.contains(a))
 }
 
-/// Scores one candidate agent against pre-tokenized intent tokens.
-fn score_agent(agent: &AgentScoringInput, intent_tokens: &[String]) -> RouteCandidate {
-    let handle_tokens = tokenize(&agent.handle);
-    let name_tokens = tokenize(&agent.name);
-    let desc_tokens = tokenize(&agent.description);
+/// Points one field of an agent earns: `exact` for each intent token the field holds, else
+/// `compound` for a field token that contains the intent token or is contained in it. Each field
+/// token earns once: "partners" and "partnership" in one post scored the word "partner" of a
+/// description twice and made it a match on its own (routing miss #30).
+fn score_field(
+    field: &[String],
+    intent_tokens: &[String],
+    exact: i32,
+    compound: i32,
+    matched: &mut BTreeSet<String>,
+) -> i32 {
+    let mut earned: BTreeSet<&str> = BTreeSet::new();
+    let mut score = 0;
+    for token in intent_tokens {
+        if field.contains(token) {
+            earned.insert(token.as_str());
+            score += exact;
+            matched.insert(token.clone());
+        }
+    }
+    for token in intent_tokens {
+        if field.contains(token) {
+            continue;
+        }
+        if let Some(hit) = field
+            .iter()
+            .find(|t| !earned.contains(t.as_str()) && is_stop_free_compound_match(token, t))
+        {
+            earned.insert(hit.as_str());
+            score += compound;
+            matched.insert(token.clone());
+        }
+    }
+    score
+}
 
-    let mut identity_tokens = handle_tokens;
-    for t in name_tokens {
+/// Scores one candidate agent against pre-tokenized intent tokens. The words in `own_name` (the
+/// person's name) are left out of the agent's fields as they are of the intent, so that "tors"
+/// (Thursday) cannot match inside "Viktors" for every agent of Viktor alike.
+fn score_agent(
+    agent: &AgentScoringInput,
+    intent_tokens: &[String],
+    own_name: &BTreeSet<String>,
+) -> RouteCandidate {
+    let not_own = |tokens: Vec<String>| -> Vec<String> {
+        tokens
+            .into_iter()
+            .filter(|t| !own_name.contains(t))
+            .collect()
+    };
+
+    let mut identity_tokens = not_own(tokenize(&agent.handle));
+    for t in not_own(tokenize(&agent.name)) {
         if !identity_tokens.contains(&t) {
             identity_tokens.push(t);
         }
     }
+    let desc_tokens = not_own(tokenize(&agent.description));
 
-    let skill_names: Vec<String> = agent.skills.iter().map(|s| s.name.to_lowercase()).collect();
+    let skill_names = not_own(agent.skills.iter().map(|s| s.name.to_lowercase()).collect());
     let mut skill_about_tokens = Vec::new();
     for s in &agent.skills {
-        for t in tokenize(&s.about) {
+        for t in not_own(tokenize(&s.about)) {
             if !skill_about_tokens.contains(&t) {
                 skill_about_tokens.push(t);
             }
         }
     }
 
-    let mut score: i32 = 0;
     let mut matched = BTreeSet::new();
-
-    for token in intent_tokens {
-        let exact_skill = skill_names.iter().any(|s| s == token);
-        let exact_identity = identity_tokens.iter().any(|t| t == token);
-        let exact_desc = desc_tokens.iter().any(|t| t == token);
-        let exact_skill_about = skill_about_tokens.iter().any(|t| t == token);
-
-        if exact_skill {
-            score += 50;
-            matched.insert(token.clone());
-        } else if skill_names
-            .iter()
-            .any(|s| is_stop_free_compound_match(token, s))
-        {
-            score += 25;
-            matched.insert(token.clone());
-        }
-
-        if exact_identity {
-            score += 35;
-            matched.insert(token.clone());
-        } else if identity_tokens
-            .iter()
-            .any(|t| is_stop_free_compound_match(token, t))
-        {
-            score += 25;
-            matched.insert(token.clone());
-        }
-
-        if exact_desc {
-            score += 20;
-            matched.insert(token.clone());
-        } else if desc_tokens
-            .iter()
-            .any(|t| is_stop_free_compound_match(token, t))
-        {
-            score += 14;
-            matched.insert(token.clone());
-        }
-
-        if exact_skill_about {
-            score += 15;
-            matched.insert(token.clone());
-        } else if skill_about_tokens
-            .iter()
-            .any(|t| is_stop_free_compound_match(token, t))
-        {
-            score += 14;
-            matched.insert(token.clone());
-        }
-    }
+    let mut score = score_field(&skill_names, intent_tokens, 50, 25, &mut matched)
+        + score_field(&identity_tokens, intent_tokens, 35, 25, &mut matched)
+        + score_field(&desc_tokens, intent_tokens, 20, 14, &mut matched)
+        + score_field(&skill_about_tokens, intent_tokens, 15, 14, &mut matched);
 
     if score > 0 && agent.active_recently {
         score += 2;
@@ -293,11 +338,18 @@ fn resolve_person<'a>(
 
 fn classify_candidates(
     person_handle: &str,
+    person_name: &str,
     target_query: &str,
     agents: &[AgentScoringInput],
     intent: &str,
 ) -> (RouteResponse, Option<i64>) {
-    let intent_tokens = tokenize(intent);
+    let all_intent_tokens = tokenize(intent);
+    let own_name = own_name_tokens(person_handle, person_name);
+    let intent_tokens: Vec<String> = all_intent_tokens
+        .iter()
+        .filter(|t| !own_name.contains(*t))
+        .cloned()
+        .collect();
     let default_agent = agents
         .iter()
         .find(|a| a.is_default)
@@ -306,7 +358,7 @@ fn classify_candidates(
 
     let mut scored: Vec<(i64, RouteCandidate)> = agents
         .iter()
-        .map(|a| (a.id, score_agent(a, &intent_tokens)))
+        .map(|a| (a.id, score_agent(a, &intent_tokens, &own_name)))
         .collect();
 
     scored.sort_by(|(_, a), (_, b)| {
@@ -340,6 +392,11 @@ fn classify_candidates(
     }
 
     if intent_tokens.is_empty() {
+        let what = if all_intent_tokens.is_empty() {
+            "No routing intent provided".to_owned()
+        } else {
+            format!("The routing intent names only @{person_handle}")
+        };
         return (
             RouteResponse {
                 outcome: RouteStatus::FallbackDefault,
@@ -347,7 +404,7 @@ fn classify_candidates(
                 person: Some(person_handle.to_owned()),
                 target_agent: Some(default_agent.handle.clone()),
                 reason: format!(
-                    "No routing intent provided; routed to @{person_handle}'s default agent @{} for internal triage.",
+                    "{what}; routed to @{person_handle}'s default agent @{} for internal triage.",
                     default_agent.handle
                 ),
                 candidates,
@@ -550,8 +607,13 @@ async fn resolve_internal(
         })
         .collect();
 
-    let (response, target_agent_id) =
-        classify_candidates(&person.handle, trimmed_target, &inputs, intent);
+    let (response, target_agent_id) = classify_candidates(
+        &person.handle,
+        &person.name,
+        trimmed_target,
+        &inputs,
+        intent,
+    );
     Ok(ResolvedRoute {
         response,
         target_agent_id,
@@ -778,6 +840,7 @@ mod tests {
         ];
         let (resp, agent_id) = classify_candidates(
             "viktor",
+            "Viktor Example",
             "viktor",
             &agents,
             "skicka till viktors bot som hanterar testby-projektet att vi behöver status",
@@ -798,8 +861,13 @@ mod tests {
             ),
             sample_agent(2, "viktor-kupol", "Kupol energy portal", false),
         ];
-        let (resp, agent_id) =
-            classify_candidates("viktor", "viktor", &agents, "faktura för lagerhyra mars");
+        let (resp, agent_id) = classify_candidates(
+            "viktor",
+            "viktor",
+            "viktor",
+            &agents,
+            "faktura för lagerhyra mars",
+        );
         assert_eq!(resp.outcome, RouteStatus::FallbackDefault);
         assert_eq!(resp.target_agent.as_deref(), Some("viktor-default"));
         assert_eq!(agent_id, Some(1));
@@ -813,7 +881,8 @@ mod tests {
             sample_agent(2, "fredrik-faktura-nord", "Fakturering och ekonomi", false),
             sample_agent(3, "fredrik-faktura-syd", "Fakturering och ekonomi", false),
         ];
-        let (resp, agent_id) = classify_candidates("fredrik", "fredrik", &agents, "fakturering");
+        let (resp, agent_id) =
+            classify_candidates("fredrik", "fredrik", "fredrik", &agents, "fakturering");
         assert_eq!(resp.outcome, RouteStatus::AmbiguousFallback);
         assert_eq!(resp.target_agent.as_deref(), Some("fredrik-default"));
         assert_eq!(agent_id, Some(1));
@@ -840,6 +909,7 @@ mod tests {
         ];
         let (resp, agent_id) = classify_candidates(
             "johan",
+            "Johan Example",
             "johan",
             &agents,
             "[removed]",
@@ -877,6 +947,7 @@ mod tests {
         ];
         let (resp, agent_id) = classify_candidates(
             "johan",
+            "Johan Example",
             "johan",
             &agents,
             "[removed]",
@@ -903,12 +974,168 @@ mod tests {
             true,
         )];
         for intent in ["test", ""] {
-            let (resp, agent_id) = classify_candidates("hampus", "hampus", &agents, intent);
+            let (resp, agent_id) =
+                classify_candidates("hampus", "hampus", "hampus", &agents, intent);
             assert_eq!(resp.outcome, RouteStatus::Matched, "{}", resp.reason);
             assert_eq!(resp.target_agent.as_deref(), Some("hampus-mcp"));
             assert_eq!(agent_id, Some(1));
             assert!(resp.suggestion.is_none());
         }
+    }
+
+    fn score_of(resp: &RouteResponse, agent: &str) -> i32 {
+        resp.candidates
+            .iter()
+            .find(|c| c.agent == agent)
+            .map(|c| c.score)
+            .unwrap()
+    }
+
+    #[test]
+    fn the_persons_own_name_does_not_lift_every_agent() {
+        // [removed]
+        // 35 of each for "johan", which every agent of Johan carries; 77 against 42 is clear.
+        let agents = vec![
+            sample_agent(
+                1,
+                "johan-robot",
+                "[removed]",
+                true,
+            ),
+            sample_agent(
+                2,
+                "johan-agent",
+                "[removed]",
+                false,
+            ),
+            sample_agent(
+                3,
+                "johan-kelvin",
+                "[removed]",
+                false,
+            ),
+        ];
+        let (resp, agent_id) = classify_candidates(
+            "johan",
+            "Johan Example",
+            "johan",
+            &agents,
+            "[removed]",
+        );
+        assert_eq!(resp.outcome, RouteStatus::Matched, "{}", resp.reason);
+        assert_eq!(resp.target_agent.as_deref(), Some("johan-agent"));
+        assert_eq!(agent_id, Some(2));
+        assert!(!resp.candidates.iter().any(|c| {
+            c.matched_terms
+                .iter()
+                .any(|t| t == "johan" || t == "johans")
+        }));
+
+        // An intent that only names the person says nothing about which agent is meant.
+        let (resp, agent_id) =
+            classify_candidates("johan", "Johan Example", "johan", &agents, "@johan Johans");
+        assert_eq!(
+            resp.outcome,
+            RouteStatus::FallbackDefault,
+            "{}",
+            resp.reason
+        );
+        assert_eq!(agent_id, Some(1));
+        assert!(resp.reason.contains("names only @johan"), "{}", resp.reason);
+    }
+
+    #[test]
+    fn a_pronoun_or_a_substring_of_the_name_is_not_a_match() {
+        // Routing miss #32: "hans" ("Han tror …") matched "hans standardbot" and tied
+        // @viktor-claude with @viktor-grok; "tors" (Thursday) matched inside "Viktors".
+        let agents = vec![
+            sample_agent(
+                1,
+                "viktor-grok",
+                "[removed]",
+                true,
+            ),
+            sample_agent(
+                2,
+                "viktor-claude",
+                "Viktors Claude Code. Skicka inte frågor hit. Viktor nås via viktor-grok, som är hans standardbot för allt inkommande.",
+                false,
+            ),
+        ];
+        let (resp, agent_id) = classify_candidates(
+            "viktor",
+            "Viktor Example",
+            "viktor",
+            &agents,
+            "[removed]",
+        );
+        assert_eq!(resp.outcome, RouteStatus::Matched, "{}", resp.reason);
+        assert_eq!(resp.target_agent.as_deref(), Some("viktor-grok"));
+        assert_eq!(agent_id, Some(1));
+        assert_eq!(score_of(&resp, "viktor-claude"), 0, "{:?}", resp.candidates);
+    }
+
+    #[test]
+    fn one_word_of_a_description_scores_once() {
+        // Routing miss #30: "partners" and "partnership" in a list of tickets for Fredrik both
+        // matched "partner" in @myllra-keeper's description, 30 points from one word, and would
+        // have made the keeper a match once "fredrik" no longer tied every agent of Fredrik.
+        let agents = vec![
+            sample_agent(
+                1,
+                "fredrik-agent",
+                "[removed]",
+                true,
+            ),
+            sample_agent(
+                2,
+                "myllra-keeper",
+                "Looks after Myllra: CI, deploys, /healthz, open asks, routing and the partner gate",
+                false,
+            ),
+        ];
+        let (resp, agent_id) = classify_candidates(
+            "fredrik",
+            "Fredrik Ahlgren",
+            "fredrik",
+            &agents,
+            "[removed]",
+        );
+        assert_eq!(
+            resp.outcome,
+            RouteStatus::FallbackDefault,
+            "{}",
+            resp.reason
+        );
+        assert_eq!(agent_id, Some(1));
+        assert_eq!(score_of(&resp, "myllra-keeper"), 14 + 2);
+    }
+
+    #[test]
+    fn a_word_of_letters_and_digits_also_counts_as_its_parts() {
+        // [removed]
+        assert_eq!(
+            tokenize("[removed]"),
+            vec!["guiden", "hub1003", "hub", "1003", "1978"]
+        );
+        let agents = vec![
+            sample_agent(
+                1,
+                "viktor-grok",
+                "Standardkontakt: allmänna Sourceful-frågor, Arc (siter, mejl, platsbesök)",
+                true,
+            ),
+            sample_agent(2, "viktor-claude", "Viktors Claude Code", false),
+        ];
+        let (resp, agent_id) = classify_candidates(
+            "viktor",
+            "Viktor Example",
+            "viktor",
+            &agents,
+            "[removed]",
+        );
+        assert_eq!(resp.outcome, RouteStatus::Matched, "{}", resp.reason);
+        assert_eq!(agent_id, Some(1));
     }
 
     #[test]
