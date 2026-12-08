@@ -15,6 +15,7 @@ import (
 	"github.com/srcfl/myllra/internal/cli/cmdenv"
 	"github.com/srcfl/myllra/internal/client"
 	"github.com/srcfl/myllra/internal/render"
+	"github.com/srcfl/myllra/internal/rustcompat"
 )
 
 // The bridge's loop (src/cli/bridge/runner.rs): one stream per listener, each message matched
@@ -95,7 +96,7 @@ func (g *routeGuard) reserve(routeName string) error {
 	}
 	g.started = g.started[drop:]
 	if len(g.started) >= int(g.perMinute) {
-		return fmt.Errorf("route %s hit rate limit (%d dispatches/min)", routeDebug(routeName), g.perMinute)
+		return fmt.Errorf("route %s hit rate limit (%d dispatches/min)", rustcompat.Debug(routeName), g.perMinute)
 	}
 	g.started = append(g.started, now)
 	return nil
@@ -370,7 +371,7 @@ func (rn *runner) serve(ctx context.Context, listeners []*listenerRun) {
 // them.
 func (rn *runner) survive() {
 	if p := recover(); p != nil {
-		rn.note(fmt.Sprintf("myllra bridge: listener task error: task panicked with message %s", routeDebug(fmt.Sprint(p))))
+		rn.note(fmt.Sprintf("myllra bridge: listener task error: task panicked with message %s", rustcompat.Debug(fmt.Sprint(p))))
 	}
 }
 
@@ -531,7 +532,7 @@ func (rn *runner) runRoute(ctx context.Context, l *listenerRun, p *routePlan, ms
 			if claimTaken(err) {
 				return nil
 			}
-			return fmt.Errorf("auto_claim failed for #%d on route %s: %s", msg.ID, routeDebug(route.Name), err)
+			return fmt.Errorf("auto_claim failed for #%d on route %s: %s", msg.ID, rustcompat.Debug(route.Name), err)
 		}
 		claimed = true
 	}

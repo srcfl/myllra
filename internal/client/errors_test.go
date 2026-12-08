@@ -53,18 +53,6 @@ func TestOSErrorsReadAsTheRustBuildPrintedThem(t *testing.T) {
 	}
 }
 
-func TestDebugStringIsRusts(t *testing.T) {
-	for in, want := range map[string]string{
-		"e\u0301x\"y\\z\n\t\r\x00'é\x7f\u0080\u00a0\u200b\u2028\x1b[31m😀\ufe0f": `"e\u{301}x\"y\\z\n\t\r\0'é\u{7f}\u{80}\u{a0}\u{200b}\u{2028}\u{1b}[31m😀\u{fe0f}"`,
-		"\u0301abc":      `"\u{301}abc"`,
-		"myllra.example": `"myllra.example"`,
-	} {
-		if got := debugString(in); got != want {
-			t.Errorf("%q: %s, want %s", in, got, want)
-		}
-	}
-}
-
 func TestLossyUTF8ReplacesEachMaximalPartOnce(t *testing.T) {
 	for in, want := range map[string]string{
 		"ok é":                  "ok é",

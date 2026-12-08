@@ -888,31 +888,6 @@ func TestEachToolsChecksAnswerAsTheRustBuildDid(t *testing.T) {
 	}
 }
 
-// An action no tool knows is quoted as Rust's {:?} quotes it; the golden cases try control
-// characters, combining marks, unassigned and private-use code points, spaces and emoji.
-func TestDebugQuotedIsRustsDebug(t *testing.T) {
-	g := loadGolden(t)
-	seen := 0
-	for _, c := range g.Cases {
-		if c.Result.Error == nil || !strings.HasPrefix(*c.Result.Error, "action must be ") {
-			continue
-		}
-		action, _ := c.Args.Get("action").AsString()
-		message := strings.TrimSuffix(*c.Result.Error, ". "+g.Usage[c.Tool])
-		want := message[strings.LastIndex(message, ", not ")+len(", not "):]
-		if got := debugQuoted(action); got != want {
-			t.Errorf("%q: got %s, want %s", action, got, want)
-		}
-		seen++
-	}
-	if seen < 15 {
-		t.Errorf("only %d cases", seen)
-	}
-	if got := debugQuoted("it's"); got != `"it's"` {
-		t.Errorf("got %s", got)
-	}
-}
-
 // expires_at is read as chrono reads RFC 3339; the golden cases try the edges of its grammar.
 func TestExpiresAtIsReadAsChronoReadsIt(t *testing.T) {
 	g := loadGolden(t)

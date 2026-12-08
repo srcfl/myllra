@@ -22,6 +22,7 @@ import (
 	"github.com/srcfl/myllra/internal/cli/cmdenv"
 	"github.com/srcfl/myllra/internal/client"
 	"github.com/srcfl/myllra/internal/render"
+	"github.com/srcfl/myllra/internal/rustcompat"
 )
 
 // The agent's commands, all but wait and listen (src/cli/commands.rs): each makes one call, or
@@ -126,7 +127,7 @@ func ParseExpiry(raw string) (uint64, error) {
 // ParseDuration reads a number with an optional unit, s, m, h or d, as seconds. It is not the
 // bridge's parser: the error texts differ, and both are part of the contract.
 func ParseDuration(raw string) (uint64, error) {
-	bad := fmt.Errorf("%s is not a duration such as 90s, 30m, 2h, 30d or 600", render.Quote(raw))
+	bad := fmt.Errorf("%s is not a duration such as 90s, 30m, 2h, 30d or 600", rustcompat.Debug(raw))
 	digits, unit := raw, 's'
 	if last, size := utf8.DecodeLastRuneInString(raw); size > 0 && isASCIILetter(last) {
 		digits, unit = raw[:len(raw)-size], last

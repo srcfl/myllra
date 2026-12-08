@@ -30,6 +30,7 @@ import (
 	"github.com/srcfl/myllra/internal/oauthbroker"
 	"github.com/srcfl/myllra/internal/outbound"
 	"github.com/srcfl/myllra/internal/portal"
+	"github.com/srcfl/myllra/internal/rustcompat"
 )
 
 const (
@@ -413,7 +414,7 @@ func NewLogger(level string, w io.Writer) (*slog.Logger, error) {
 	case "trace":
 		lowest = LevelTrace
 	default:
-		return nil, fmt.Errorf("LOG_LEVEL is %s; set it to error, warn, info, debug or trace", debugQuote(level))
+		return nil, fmt.Errorf("LOG_LEVEL is %s; set it to error, warn, info, debug or trace", rustcompat.Debug(level))
 	}
 	return slog.New(slog.NewJSONHandler(w, &slog.HandlerOptions{
 		Level: lowest,

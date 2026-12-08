@@ -20,6 +20,7 @@ import (
 
 	"github.com/srcfl/myllra/internal/api"
 	"github.com/srcfl/myllra/internal/cli/cmdenv"
+	"github.com/srcfl/myllra/internal/rustcompat"
 )
 
 // Where the client finds the server, the key and the session label, and how myllra login
@@ -250,7 +251,7 @@ func ExpectedAgent(flag *string, env cmdenv.Env) (*string, error) {
 		shaped = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'
 	}
 	if !shaped {
-		return nil, failf("%s is not an agent's handle; --agent and MYLLRA_AGENT take one, such as fredrik-claude", debugString(raw))
+		return nil, failf("%s is not an agent's handle; --agent and MYLLRA_AGENT take one, such as fredrik-claude", rustcompat.Debug(raw))
 	}
 	return &handle, nil
 }

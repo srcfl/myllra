@@ -462,48 +462,6 @@ func TestTimeIsUTCInMinutes(t *testing.T) {
 	eq(t, Time(time.Date(7, 1, 2, 3, 4, 0, 0, time.UTC)), "0007-01-02 03:04Z")
 }
 
-// Each want is what Rust 1.95 printed for format!("{:?}", s).
-func TestQuoteIsRustsDebug(t *testing.T) {
-	cases := map[string]string{
-		"a\"b\\c":          `"a\"b\\c"`,
-		"nb\u00a0sp":       `"nb\u{a0}sp"`,
-		"e\u0301":          `"e\u{301}"`,
-		"\u0301x":          `"\u{301}x"`,
-		"zw\u200bj":        `"zw\u{200b}j"`,
-		"soft\u00ad":       `"soft\u{ad}"`,
-		"tab\tnl\nnul\x00": `"tab\tnl\nnul\0"`,
-		"esc\x1b":          `"esc\u{1b}"`,
-		"del\x7f":          `"del\u{7f}"`,
-		"c1\u0085":         `"c1\u{85}"`,
-		"pua\ue000":        `"pua\u{e000}"`,
-		"un\u0378":         `"un\u{378}"`,
-		"emoji😀":           `"emoji😀"`,
-		"it's":             `"it's"`,
-		"\u2028ls":         `"\u{2028}ls"`,
-		"ideo\u3000sp":     `"ideo\u{3000}sp"`,
-		"bom\ufeff":        `"bom\u{feff}"`,
-		"rtl\u202e":        `"rtl\u{202e}"`,
-		"hangul\u1160":     "\"hangul\u1160\"",
-		"zwnj\u200c":       `"zwnj\u{200c}"`,
-		"var\ufe0f":        `"var\u{fe0f}"`,
-		"tag\U000e0041":    `"tag\u{e0041}"`,
-		"mongol\u180e":     `"mongol\u{180e}"`,
-		"kaithi\U000110bd": `"kaithi\u{110bd}"`,
-		"arabic\u0600":     `"arabic\u{600}"`,
-		"\u2066":           `"\u{2066}"`,
-		"cr\r":             `"cr\r"`,
-		"nonchar\ufffe":    `"nonchar\u{fffe}"`,
-		"sur\ud7ff":        `"sur\u{d7ff}"`,
-		"late\U0001fbf0":   "\"late\U0001fbf0\"",
-		"plain text, åäö.": `"plain text, åäö."`,
-	}
-	for raw, want := range cases {
-		if got := Quote(raw); got != want {
-			t.Errorf("Quote(%q) = %s, want %s", raw, got, want)
-		}
-	}
-}
-
 func TestRouteAndFeedback(t *testing.T) {
 	r := api.RouteResponse{
 		Outcome:     api.RouteFallbackDefault,

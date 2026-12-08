@@ -16,6 +16,7 @@ import (
 	"github.com/srcfl/myllra/internal/cli/cmdenv"
 	"github.com/srcfl/myllra/internal/client"
 	"github.com/srcfl/myllra/internal/jsonx"
+	"github.com/srcfl/myllra/internal/rustcompat"
 )
 
 // A user background service (launchd on macOS, systemd --user on Linux) that keeps a myllra
@@ -53,9 +54,9 @@ func ValidateLabel(label string) error {
 	case trimmed == "" || len(trimmed) > 120:
 		return cmdenv.Failf("service label must be 1 to 120 characters")
 	case strings.HasPrefix(trimmed, ".") || strings.HasPrefix(trimmed, "-") || strings.Contains(trimmed, ".."):
-		return cmdenv.Failf("invalid service label %s", client.DebugString(label))
+		return cmdenv.Failf("invalid service label %s", rustcompat.Debug(label))
 	case !labelBytes(trimmed):
-		return cmdenv.Failf("service label %s may only use ASCII letters, digits, '.', '_' and '-'", client.DebugString(label))
+		return cmdenv.Failf("service label %s may only use ASCII letters, digits, '.', '_' and '-'", rustcompat.Debug(label))
 	}
 	return nil
 }

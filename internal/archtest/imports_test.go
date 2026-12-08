@@ -78,8 +78,8 @@ var allowed = map[string][]string{
 	// The command line never reaches into the server's insides: only api for the wire, and
 	// server itself for myllra serve and migrate.
 	"internal/cli/cmdenv": {"internal/api"},
-	"internal/cli/argv":   nil,
-	"internal/render":     {"internal/api", "internal/jsonx"},
+	"internal/cli/argv":   {"internal/rustcompat"},
+	"internal/render":     {"internal/api", "internal/jsonx", "internal/rustcompat"},
 	"internal/envfile":    {"internal/rustcompat"},
 	"internal/client":     join(base, []string{"internal/cli/cmdenv", "internal/render", "internal/htmlx"}),
 	"internal/svcunit":    join(base, cliBase, []string{"internal/client"}),

@@ -291,36 +291,6 @@ func TestLeasedNamesTheHolderButNotTheNote(t *testing.T) {
 	}
 }
 
-// The Rust build's {:?} of each (the golden run of the partners unit, gate_test.go).
-func TestRustDebugString(t *testing.T) {
-	for in, want := range map[string]string{
-		"plain*":           `"plain*"`,
-		`we"ird*`:          `"we\"ird*"`,
-		"tab\there*":       `"tab\there*"`,
-		"nul\x00":          `"nul\0"`,
-		"cr\rlf\n":         `"cr\rlf\n"`,
-		"e\u0301*":         `"e\u{301}*"`,
-		"zw\u200b*":        `"zw\u{200b}*"`,
-		"ÅÄÖ*":             `"ÅÄÖ*"`,
-		"emoji😀*":          `"emoji😀*"`,
-		"\u00ad*":          `"\u{ad}*"`,
-		`back\slash*`:      `"back\\slash*"`,
-		"quote'*":          `"quote'*"`,
-		"ctl\x01*":         `"ctl\u{1}*"`,
-		"del\x7f*":         `"del\u{7f}*"`,
-		"nbsp\u00a0x*":     `"nbsp\u{a0}x*"`,
-		"ls\u2028x*":       `"ls\u{2028}x*"`,
-		"vs\ufe0f*":        `"vs\u{fe0f}*"`,
-		"zwj\u200d*":       `"zwj\u{200d}*"`,
-		"priv\ue000*":      `"priv\u{e000}*"`,
-		"unassigned\u0378": `"unassigned\u{378}"`,
-	} {
-		if got := rustDebugString(in); got != want {
-			t.Errorf("rustDebugString(%q) = %s, want %s", in, got, want)
-		}
-	}
-}
-
 // What the url crate's host_str gives for each address, as the WHATWG URL standard says.
 func TestMaskedURLIsTheHostAlone(t *testing.T) {
 	for in, want := range map[string]string{

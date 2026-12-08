@@ -38,6 +38,7 @@ import (
 	"github.com/srcfl/myllra/internal/cli/cmdenv"
 	"github.com/srcfl/myllra/internal/client"
 	"github.com/srcfl/myllra/internal/render"
+	"github.com/srcfl/myllra/internal/rustcompat"
 )
 
 // Watch is one thing the keeper looks at.
@@ -1024,8 +1025,8 @@ func routingDetails(events []api.RoutingEventInfo) string {
 			agent = *e.ResolvedAgent
 		}
 		fmt.Fprintf(&b, "- #%d %s for %s (person: %s, agent: %s): intent %s; %s\n",
-			e.ID, e.Outcome, client.DebugString(e.TargetQuery), person, agent,
-			client.DebugString(firstChars(e.Intent, 200)), e.Reason)
+			e.ID, e.Outcome, rustcompat.Debug(e.TargetQuery), person, agent,
+			rustcompat.Debug(firstChars(e.Intent, 200)), e.Reason)
 	}
 	return strings.TrimRightFunc(b.String(), unicode.IsSpace)
 }

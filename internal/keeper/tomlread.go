@@ -20,7 +20,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/srcfl/myllra/internal/bridge"
-	"github.com/srcfl/myllra/internal/client"
+	"github.com/srcfl/myllra/internal/rustcompat"
 )
 
 // tomlField is one field of a table: its name, whether it has no serde default (a missing one is
@@ -357,7 +357,7 @@ func invalidType(v any, expected string) error {
 func tomlUnexpected(v any) string {
 	switch t := v.(type) {
 	case string:
-		return "string " + client.DebugString(t)
+		return "string " + rustcompat.Debug(t)
 	case int64:
 		return "integer `" + strconv.FormatInt(t, 10) + "`"
 	case float64:

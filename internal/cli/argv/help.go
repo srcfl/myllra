@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+
+	"github.com/srcfl/myllra/internal/rustcompat"
 )
 
 // The help text, laid out as clap_builder's output/help_template.rs and output/usage.rs lay it
@@ -370,26 +372,7 @@ func quote(s string) string {
 	if s != "" && !strings.ContainsFunc(s, isRustWhitespace) {
 		return s
 	}
-	var b strings.Builder
-	b.WriteByte('"')
-	for _, r := range s {
-		switch r {
-		case '"':
-			b.WriteString(`\"`)
-		case '\\':
-			b.WriteString(`\\`)
-		case '\n':
-			b.WriteString(`\n`)
-		case '\r':
-			b.WriteString(`\r`)
-		case '\t':
-			b.WriteString(`\t`)
-		default:
-			b.WriteRune(r)
-		}
-	}
-	b.WriteByte('"')
-	return b.String()
+	return rustcompat.Debug(s)
 }
 
 func isRustWhitespace(r rune) bool {

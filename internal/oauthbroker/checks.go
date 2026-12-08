@@ -12,6 +12,7 @@ import (
 
 	"github.com/srcfl/myllra/internal/core"
 	"github.com/srcfl/myllra/internal/mentions"
+	"github.com/srcfl/myllra/internal/rustcompat"
 )
 
 // checkCleanText refuses a value with a control character or more than max characters. Its
@@ -130,7 +131,7 @@ func parseRequestedScopes(raw *string) ([]string, error) {
 	for _, item := range strings.Fields(text) {
 		mapped, ok := scopeAliases[item]
 		if !ok {
-			return nil, badRequest("invalid_scope", fmt.Sprintf("Unknown OAuth scope %s.", rustDebugString(item)))
+			return nil, badRequest("invalid_scope", fmt.Sprintf("Unknown OAuth scope %s.", rustcompat.Debug(item)))
 		}
 		if !slices.Contains(scopes, mapped) {
 			scopes = append(scopes, mapped)
@@ -220,48 +221,4 @@ func validateResource(resource, publicURL string) error {
 		return badRequest("invalid_target", "resource does not match this server's base URL.")
 	}
 	return nil
-}
-
-// rustDebugString quotes s as Rust's {:?} does for a str: quotes and backslashes escaped,
-// \t \r \n \0 as such, and characters that are not printable or that extend a grapheme as
-// \u{hex}.
-func rustDebugString(s string) string {
-	var b strings.Builder
-	b.WriteByte('"')
-	for _, r := range s {
-		switch r {
-		case '"':
-			b.WriteString(`\"`)
-		case '\\':
-			b.WriteString(`\\`)
-		case '\n':
-			b.WriteString(`\n`)
-		case '\r':
-			b.WriteString(`\r`)
-		case '\t':
-			b.WriteString(`\t`)
-		case 0:
-			b.WriteString(`\0`)
-		default:
-			if unicode.In(r, unicode.Mn, unicode.Me, unicode.Other_Grapheme_Extend) || !rustPrintable(r) {
-				fmt.Fprintf(&b, `\u{%x}`, r)
-			} else {
-				b.WriteRune(r)
-			}
-		}
-	}
-	b.WriteByte('"')
-	return b.String()
-}
-
-// rustPrintable is core's is_printable: not a control, format, surrogate, private-use or
-// unassigned character, and no separator but the space.
-func rustPrintable(r rune) bool {
-	if r == ' ' {
-		return true
-	}
-	if unicode.In(r, unicode.Cc, unicode.Cf, unicode.Cs, unicode.Co, unicode.Zs, unicode.Zl, unicode.Zp) {
-		return false
-	}
-	return unicode.In(r, unicode.L, unicode.M, unicode.N, unicode.P, unicode.S)
 }

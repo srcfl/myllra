@@ -232,21 +232,6 @@ func TestVariantNamesAreRustDebug(t *testing.T) {
 	}
 }
 
-func TestRouteDebugQuotesAsRust(t *testing.T) {
-	cases := map[string]string{
-		"claude-warm":  `"claude-warm"`,
-		`say "hi"\now`: `"say \"hi\"\\now"`,
-		"a\tb\nc\rd":   `"a\tb\nc\rd"`,
-		"\x00\x01\x7f": `"\0\u{1}\u{7f}"`,
-		"Åsa's ruta":   `"Åsa's ruta"`,
-	}
-	for in, want := range cases {
-		if got := routeDebug(in); got != want {
-			t.Errorf("%q: %s, want %s", in, got, want)
-		}
-	}
-}
-
 func TestFailuresAreOneLine(t *testing.T) {
 	if asFail(nil) != nil {
 		t.Fatal("nil")

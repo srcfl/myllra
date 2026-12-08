@@ -15,6 +15,7 @@ import (
 	"github.com/srcfl/myllra/internal/extoauth"
 	"github.com/srcfl/myllra/internal/limits"
 	"github.com/srcfl/myllra/internal/oauthbroker"
+	"github.com/srcfl/myllra/internal/rustcompat"
 )
 
 const (
@@ -124,12 +125,12 @@ func (c Config) String() string {
 		if v == nil {
 			return "None"
 		}
-		return "Some(" + debugQuote(*v) + ")"
+		return "Some(" + rustcompat.Debug(*v) + ")"
 	}
 	list := func(items []string) string {
 		quoted := make([]string, len(items))
 		for i, s := range items {
-			quoted[i] = debugQuote(s)
+			quoted[i] = rustcompat.Debug(s)
 		}
 		return "[" + strings.Join(quoted, ", ") + "]"
 	}
@@ -138,10 +139,10 @@ func (c Config) String() string {
 		pool = "Some(" + strconv.FormatUint(uint64(*c.PoolSize), 10) + ")"
 	}
 	fields := []struct{ name, value string }{
-		{"database_url", debugQuote(hidePassword(c.DatabaseURL))},
+		{"database_url", rustcompat.Debug(hidePassword(c.DatabaseURL))},
 		{"bind", c.Bind.String()},
 		{"admin_token", hidden(c.AdminToken)},
-		{"public_url", debugQuote(c.PublicURL)},
+		{"public_url", rustcompat.Debug(c.PublicURL)},
 		{"pool_size", pool},
 		{"webhooks_local", strconv.FormatBool(c.WebhooksLocal)},
 		{"encryption_key", hidden(c.EncryptionKey)},
@@ -157,7 +158,7 @@ func (c Config) String() string {
 		{"google_client_secret", hidden(c.GoogleClientSecret)},
 		{"google_allowed_domains", list(c.GoogleAllowedDomains)},
 		{"google_auto_provision", strconv.FormatBool(c.GoogleAutoProvision)},
-		{"google_issuer_url", debugQuote(c.GoogleIssuerURL)},
+		{"google_issuer_url", rustcompat.Debug(c.GoogleIssuerURL)},
 	}
 	var b strings.Builder
 	b.WriteString("Config { ")

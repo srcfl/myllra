@@ -5,10 +5,10 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/srcfl/myllra/internal/api"
+	"github.com/srcfl/myllra/internal/rustcompat"
 )
 
 // Plain text for a reader, who is as often a language model as a person.
@@ -184,60 +184,6 @@ func (sc *scanner) skipString() {
 			sc.next()
 		}
 	}
-}
-
-// Quote writes s in double quotes as Rust's `{:?}` writes a str: \" \\ \0 \t \r \n, and
-// \u{...} for a character that does not print or that combines with the one before it. Which
-// characters those are comes from Go's Unicode tables, which may be a version behind Rust's.
-func Quote(s string) string {
-	var out strings.Builder
-	out.Grow(len(s) + 2)
-	out.WriteByte('"')
-	for _, c := range s {
-		switch {
-		case c == 0:
-			out.WriteString(`\0`)
-		case c == '\t':
-			out.WriteString(`\t`)
-		case c == '\r':
-			out.WriteString(`\r`)
-		case c == '\n':
-			out.WriteString(`\n`)
-		case c == '\\':
-			out.WriteString(`\\`)
-		case c == '"':
-			out.WriteString(`\"`)
-		case isGraphemeExtend(c) || !isPrintable(c):
-			out.WriteString(`\u{`)
-			out.WriteString(strconv.FormatUint(uint64(c), 16))
-			out.WriteByte('}')
-		default:
-			out.WriteRune(c)
-		}
-	}
-	out.WriteByte('"')
-	return out.String()
-}
-
-// isGraphemeExtend is the Unicode property Grapheme_Extend: Mn, Me and Other_Grapheme_Extend.
-func isGraphemeExtend(c rune) bool {
-	return c > 0x2ff && unicode.In(c, unicode.Mn, unicode.Me, unicode.Other_Grapheme_Extend)
-}
-
-// isPrintable is Rust's core::unicode::printable: every character but the separators other than
-// the space (Zs, Zl, Zp), the controls and formats (Cc, Cf), surrogates, private use and
-// unassigned code points.
-func isPrintable(c rune) bool {
-	switch {
-	case c < 0x20:
-		return false
-	case c < 0x7f:
-		return true
-	case unicode.In(c, unicode.Z, unicode.Cc, unicode.Cf, unicode.Cs, unicode.Co):
-		return false
-	}
-	// Assigned: in some category. Go's C holds Cc, Cf, Co and Cs, never Cn.
-	return unicode.In(c, unicode.L, unicode.M, unicode.N, unicode.P, unicode.S)
 }
 
 // AskState is the state of an ask, as it follows `ask, ` in a head line.
@@ -536,7 +482,7 @@ func RoutingFeedback(events []api.RoutingEventInfo) string {
 			resolved = "@" + CleanLine(*ev.ResolvedAgent)
 		}
 		fmt.Fprintf(&out, "%d %s %s query=%s -> %s %s\n", ev.ID, Time(ev.CreatedAt), ev.Outcome,
-			Quote(CleanLine(ev.TargetQuery)), resolved, CleanLine(ev.Reason))
+			rustcompat.Debug(CleanLine(ev.TargetQuery)), resolved, CleanLine(ev.Reason))
 	}
 	return out.String()
 }
@@ -720,7 +666,7 @@ func Leases(list []api.Lease) string {
 		fmt.Fprintf(&out, "%d %s held by %s (%s, session %s) until %s", l.ID, CleanLine(l.Resource),
 			CleanLine(l.Agent), CleanLine(l.Owner), CleanLine(l.Session), Time(l.ExpiresAt))
 		if l.Note != "" {
-			out.WriteString(": " + Quote(CleanLine(l.Note)))
+			out.WriteString(": " + rustcompat.Debug(CleanLine(l.Note)))
 		}
 		out.WriteByte('\n')
 	}

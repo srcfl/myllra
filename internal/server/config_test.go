@@ -360,18 +360,3 @@ func TestCheckRefusesWhatFromLookupRefuses(t *testing.T) {
 		t.Fatal(err)
 	}
 }
-
-func TestDebugQuoteIsRustsDebug(t *testing.T) {
-	for in, want := range map[string]string{
-		"plain":      `"plain"`,
-		"a\"b\\c":    `"a\"b\\c"`,
-		"\n\r\t\x00": `"\n\r\t\0"`,
-		"\x1b\x7f":   `"\u{1b}\u{7f}"`,
-		"kupé 🦐":     `"kupé 🦐"`,
-		"it's":       `"it's"`,
-	} {
-		if got := debugQuote(in); got != want {
-			t.Errorf("%q: %s, want %s", in, got, want)
-		}
-	}
-}

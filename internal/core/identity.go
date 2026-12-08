@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"unicode"
 
 	"github.com/srcfl/myllra/internal/apierr"
+	"github.com/srcfl/myllra/internal/rustcompat"
 )
 
 // Caller is an agent that showed a live key or token, and the session it speaks from. Every
@@ -59,7 +59,7 @@ const AgentsScope = "agents"
 func ValidateScopes(scopes []string) error {
 	for _, s := range scopes {
 		if !slices.Contains(KnownScopes, s) {
-			return apierr.Invalid(fmt.Sprintf("Unknown scope %s; allowed scopes are %s.", rustDebugString(s), strings.Join(KnownScopes, ", ")))
+			return apierr.Invalid(fmt.Sprintf("Unknown scope %s; allowed scopes are %s.", rustcompat.Debug(s), strings.Join(KnownScopes, ", ")))
 		}
 	}
 	return nil
@@ -72,7 +72,7 @@ func ValidatePartnerScopes(scopes []string) error {
 	}
 	for _, s := range scopes {
 		if !slices.Contains(PartnerScopes, s) {
-			return apierr.Invalid(fmt.Sprintf("Partner agents may only hold minimal scopes (read, write); %s is not allowed.", rustDebugString(s)))
+			return apierr.Invalid(fmt.Sprintf("Partner agents may only hold minimal scopes (read, write); %s is not allowed.", rustcompat.Debug(s)))
 		}
 	}
 	return nil
@@ -122,36 +122,3 @@ func (a Actor) Kind() string { return a.kind }
 
 // ID is the actor's stable id: a handle, or admin-token.
 func (a Actor) ID() *string { return a.id }
-
-// rustDebugString formats s as Rust's {:?} does for a str: quoted, with \" \\ \n \r \t \0
-// escaped, and \u{..} for any other character that is not printable (control, format, private
-// use, unassigned, and separators other than the ASCII space) or that extends a grapheme (a
-// combining mark).
-func rustDebugString(s string) string {
-	var b strings.Builder
-	b.WriteByte('"')
-	for _, r := range s {
-		switch r {
-		case '"':
-			b.WriteString(`\"`)
-		case '\\':
-			b.WriteString(`\\`)
-		case '\n':
-			b.WriteString(`\n`)
-		case '\r':
-			b.WriteString(`\r`)
-		case '\t':
-			b.WriteString(`\t`)
-		case 0:
-			b.WriteString(`\0`)
-		default:
-			if !unicode.IsPrint(r) || unicode.In(r, unicode.Mn, unicode.Me, unicode.Other_Grapheme_Extend) {
-				fmt.Fprintf(&b, `\u{%x}`, r)
-			} else {
-				b.WriteRune(r)
-			}
-		}
-	}
-	b.WriteByte('"')
-	return b.String()
-}

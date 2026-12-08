@@ -21,6 +21,7 @@ import (
 	"github.com/srcfl/myllra/internal/api"
 	"github.com/srcfl/myllra/internal/apierr"
 	"github.com/srcfl/myllra/internal/db"
+	"github.com/srcfl/myllra/internal/rustcompat"
 )
 
 const (
@@ -144,7 +145,7 @@ func leaseSeconds(seconds *uint32) (uint32, error) {
 // and when it runs out, never its note.
 func leasedBy(other leaseRow) error {
 	return apierr.Leased(fmt.Sprintf("%s (%s) holds the lease %d on %s until %s; pick other work, or ask it.",
-		other.Agent, other.Session, other.ID, rustDebugString(other.Resource),
+		other.Agent, other.Session, other.ID, rustcompat.Debug(other.Resource),
 		other.ExpiresAt.UTC().Format("2006-01-02 15:04:05Z")))
 }
 
@@ -337,7 +338,7 @@ func (s *Service) ReleaseLease(ctx context.Context, c *Caller, which LeaseRef) (
 		}
 		if len(found) == 0 {
 			if which.Resource != nil {
-				return apierr.NotFound(fmt.Sprintf("Your agent holds no live lease on %s.", rustDebugString(*which.Resource)))
+				return apierr.NotFound(fmt.Sprintf("Your agent holds no live lease on %s.", rustcompat.Debug(*which.Resource)))
 			}
 			return apierr.NotFound(fmt.Sprintf("No live lease has the id %d; it may have run out.", which.ID))
 		}

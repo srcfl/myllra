@@ -8,12 +8,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/srcfl/myllra/internal/api"
 	"github.com/srcfl/myllra/internal/apierr"
 	"github.com/srcfl/myllra/internal/rules"
+	"github.com/srcfl/myllra/internal/rustcompat"
 	"github.com/srcfl/myllra/internal/secrets"
 )
 
@@ -92,10 +92,10 @@ func normalizeEntries(entries []string, name string, prefixStar bool) ([]string,
 		}
 		star := strings.Contains(trimmed, "*")
 		if star && !prefixStar {
-			return nil, apierr.Invalid(fmt.Sprintf("Wildcards are not allowed in %s (%s).", name, debugString(trimmed)))
+			return nil, apierr.Invalid(fmt.Sprintf("Wildcards are not allowed in %s (%s).", name, rustcompat.Debug(trimmed)))
 		}
 		if star && strings.Index(trimmed, "*") != len(trimmed)-1 {
-			return nil, apierr.Invalid(fmt.Sprintf("Only a single trailing '*' wildcard is allowed in %s (%s).", name, debugString(trimmed)))
+			return nil, apierr.Invalid(fmt.Sprintf("Only a single trailing '*' wildcard is allowed in %s (%s).", name, rustcompat.Debug(trimmed)))
 		}
 		if !slices.Contains(out, trimmed) {
 			out = append(out, trimmed)
@@ -825,42 +825,6 @@ func asciiLower(s string) string {
 // asciiEqualFold is Rust's eq_ignore_ascii_case.
 func asciiEqualFold(a, b string) bool {
 	return len(a) == len(b) && asciiLower(a) == asciiLower(b)
-}
-
-// debugString formats s as Rust's {:?} formats a str: in double quotes, with \0 \t \r \n \\ \"
-// escaped, and \u{..} for a character that is not printable or that extends a grapheme.
-func debugString(s string) string {
-	var b strings.Builder
-	b.WriteByte('"')
-	for _, r := range s {
-		switch r {
-		case 0:
-			b.WriteString(`\0`)
-		case '\t':
-			b.WriteString(`\t`)
-		case '\r':
-			b.WriteString(`\r`)
-		case '\n':
-			b.WriteString(`\n`)
-		case '\\':
-			b.WriteString(`\\`)
-		case '"':
-			b.WriteString(`\"`)
-		default:
-			if isGraphemeExtend(r) || !unicode.IsPrint(r) {
-				b.WriteString(`\u{` + strconv.FormatInt(int64(r), 16) + `}`)
-			} else {
-				b.WriteRune(r)
-			}
-		}
-	}
-	b.WriteByte('"')
-	return b.String()
-}
-
-// isGraphemeExtend is Unicode's Grapheme_Extend: Mn, Me and Other_Grapheme_Extend.
-func isGraphemeExtend(r rune) bool {
-	return unicode.In(r, unicode.Mn, unicode.Me, unicode.Other_Grapheme_Extend)
 }
 
 // ---- JSON as serde_json reads it into a Value ----

@@ -426,36 +426,6 @@ func TestAllowlistEntriesNeverNull(t *testing.T) {
 	}
 }
 
-func TestDebugStringLikeRust(t *testing.T) {
-	// The Rust build's {:?} of each, from the golden run.
-	for in, want := range map[string]string{
-		"plain*":           `"plain*"`,
-		`we"ird*`:          `"we\"ird*"`,
-		"tab\there*":       `"tab\there*"`,
-		"nul\x00":          `"nul\0"`,
-		"cr\rlf\n":         `"cr\rlf\n"`,
-		"e\u0301*":         `"e\u{301}*"`,
-		"zw\u200b*":        `"zw\u{200b}*"`,
-		"ÅÄÖ*":             `"ÅÄÖ*"`,
-		"emoji😀*":          `"emoji😀*"`,
-		"\u00ad*":          `"\u{ad}*"`,
-		`back\slash*`:      `"back\\slash*"`,
-		"quote'*":          `"quote'*"`,
-		"ctl\x01*":         `"ctl\u{1}*"`,
-		"del\x7f*":         `"del\u{7f}*"`,
-		"nbsp\u00a0x*":     `"nbsp\u{a0}x*"`,
-		"ls\u2028x*":       `"ls\u{2028}x*"`,
-		"vs\ufe0f*":        `"vs\u{fe0f}*"`,
-		"zwj\u200d*":       `"zwj\u{200d}*"`,
-		"priv\ue000*":      `"priv\u{e000}*"`,
-		"unassigned\u0378": `"unassigned\u{378}"`,
-	} {
-		if got := debugString(in); got != want {
-			t.Errorf("debugString(%q) = %s, want %s", in, got, want)
-		}
-	}
-}
-
 func TestLuhnAndMod97(t *testing.T) {
 	if !luhnValid(digitsOf("4111111111111111")) || luhnValid(digitsOf("4111111111111112")) || luhnValid(digitsOf("0")) {
 		t.Error("luhn")

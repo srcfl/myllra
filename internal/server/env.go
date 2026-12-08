@@ -10,6 +10,7 @@ import (
 
 	"github.com/srcfl/myllra/internal/api"
 	"github.com/srcfl/myllra/internal/oauthbroker"
+	"github.com/srcfl/myllra/internal/rustcompat"
 )
 
 // FromLookup reads the configuration from the environment (every MYLLRA_ name also under its
@@ -32,7 +33,7 @@ func FromLookup(get api.Lookup) (Config, error) {
 	if raw, ok := env.nonEmpty("PORT"); ok {
 		n, err := parseUint(raw, 16)
 		if err != nil {
-			return Config{}, fmt.Errorf("PORT is %s; set it to a number from 0 to 65535: %w", debugQuote(raw), err)
+			return Config{}, fmt.Errorf("PORT is %s; set it to a number from 0 to 65535: %w", rustcompat.Debug(raw), err)
 		}
 		port = uint16(n)
 	}
@@ -40,7 +41,7 @@ func FromLookup(get api.Lookup) (Config, error) {
 	if raw, ok := env.nonEmpty("MYLLRA_BIND"); ok {
 		parsed, err := parseIP(raw)
 		if err != nil {
-			return Config{}, fmt.Errorf("MYLLRA_BIND is %s; set it to an IP address: %w", debugQuote(raw), err)
+			return Config{}, fmt.Errorf("MYLLRA_BIND is %s; set it to an IP address: %w", rustcompat.Debug(raw), err)
 		}
 		ip = parsed
 	}
@@ -57,7 +58,7 @@ func FromLookup(get api.Lookup) (Config, error) {
 	if raw, ok := env.nonEmpty("MYLLRA_DB_POOL"); ok {
 		n, err := parseUint(raw, 32)
 		if err != nil {
-			return Config{}, fmt.Errorf("MYLLRA_DB_POOL is %s; set it to a whole number of connections: %w", debugQuote(raw), err)
+			return Config{}, fmt.Errorf("MYLLRA_DB_POOL is %s; set it to a whole number of connections: %w", rustcompat.Debug(raw), err)
 		}
 		size := uint32(n)
 		cfg.PoolSize = &size
@@ -81,7 +82,7 @@ func FromLookup(get api.Lookup) (Config, error) {
 	if raw, ok := env.nonEmpty("MYLLRA_AUTH_FAIL_LIMIT"); ok {
 		n, err := parseUint(raw, strconv.IntSize)
 		if err != nil {
-			return Config{}, fmt.Errorf("MYLLRA_AUTH_FAIL_LIMIT is %s; set it to a whole number: %w", debugQuote(raw), err)
+			return Config{}, fmt.Errorf("MYLLRA_AUTH_FAIL_LIMIT is %s; set it to a whole number: %w", rustcompat.Debug(raw), err)
 		}
 		cfg.AuthFailLimit = int(min(n, uint64(maxInt)))
 	}
@@ -98,7 +99,7 @@ func FromLookup(get api.Lookup) (Config, error) {
 	if raw, ok := env.nonEmpty("MYLLRA_OAUTH_MAX_TOKEN_AGE_SECS"); ok {
 		n, err := parseUint(raw, 64)
 		if err != nil {
-			return Config{}, fmt.Errorf("MYLLRA_OAUTH_MAX_TOKEN_AGE_SECS is %s; set it to a whole number: %w", debugQuote(raw), err)
+			return Config{}, fmt.Errorf("MYLLRA_OAUTH_MAX_TOKEN_AGE_SECS is %s; set it to a whole number: %w", rustcompat.Debug(raw), err)
 		}
 		cfg.OAuthMaxTokenAgeSecs = n
 	}
@@ -161,7 +162,7 @@ func (e envReader) flag(name string, fallback bool) (bool, error) {
 	case "1", "true":
 		return true, nil
 	}
-	return false, fmt.Errorf("%s is %s; set it to 1 or leave it out", name, debugQuote(v))
+	return false, fmt.Errorf("%s is %s; set it to 1 or leave it out", name, rustcompat.Debug(v))
 }
 
 // domains reads a comma-separated list of domains, trimmed and in lower case.
@@ -252,35 +253,4 @@ func asciiLower(s string) string {
 		}
 		return r
 	}, s)
-}
-
-// debugQuote writes s as Rust's {:?} writes a str: in double quotes, with \" \\ \n \r \t \0
-// and \u{..} for the other control characters.
-func debugQuote(s string) string {
-	var b strings.Builder
-	b.WriteByte('"')
-	for _, r := range s {
-		switch r {
-		case '"':
-			b.WriteString(`\"`)
-		case '\\':
-			b.WriteString(`\\`)
-		case '\n':
-			b.WriteString(`\n`)
-		case '\r':
-			b.WriteString(`\r`)
-		case '\t':
-			b.WriteString(`\t`)
-		case 0:
-			b.WriteString(`\0`)
-		default:
-			if r < 0x20 || r == 0x7f {
-				fmt.Fprintf(&b, `\u{%x}`, r)
-			} else {
-				b.WriteRune(r)
-			}
-		}
-	}
-	b.WriteByte('"')
-	return b.String()
 }

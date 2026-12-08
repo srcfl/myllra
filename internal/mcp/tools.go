@@ -18,7 +18,6 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/srcfl/myllra/internal/api"
@@ -26,6 +25,7 @@ import (
 	"github.com/srcfl/myllra/internal/core"
 	"github.com/srcfl/myllra/internal/jsonx"
 	"github.com/srcfl/myllra/internal/rules"
+	"github.com/srcfl/myllra/internal/rustcompat"
 )
 
 // The claim and lease bounds in minutes, as the tools take them; the operations take seconds.
@@ -936,7 +936,7 @@ func parseAgent(a agentArgs) (Call, error) {
 		if a.ExpiresAt != nil {
 			t, ok := parseRFC3339(*a.ExpiresAt)
 			if !ok {
-				return nil, fmt.Errorf("expires_at must be an RFC 3339 timestamp, not %s.", debugQuoted(*a.ExpiresAt))
+				return nil, fmt.Errorf("expires_at must be an RFC 3339 timestamp, not %s.", rustcompat.Debug(*a.ExpiresAt))
 			}
 			expires = &t
 		}
@@ -949,7 +949,7 @@ func parseAgent(a agentArgs) (Call, error) {
 		return revokeOwnedKeyCall{handle: *a.Handle, id: *a.KeyID}, nil
 	}
 	return nil, fmt.Errorf("action must be list, create, describe, mint_key, list_keys or "+
-		"revoke_key, not %s.", debugQuoted(act))
+		"revoke_key, not %s.", rustcompat.Debug(act))
 }
 
 // parseGate: list reads the queue; release, mask and stop decide one item, and fold into one
@@ -976,7 +976,7 @@ func parseGate(a gateArgs) (Call, error) {
 	case gateMask:
 		err = firstErr(needs(act, gateID), refuseFirst(act, partner, status, limit))
 	default:
-		return nil, fmt.Errorf("action must be list, release, mask or stop, not %s.", debugQuoted(act))
+		return nil, fmt.Errorf("action must be list, release, mask or stop, not %s.", rustcompat.Debug(act))
 	}
 	if err != nil {
 		return nil, err
@@ -1020,7 +1020,7 @@ func parseLease(a leaseArgs) (Call, error) {
 		}
 		return leaseReleaseCall{which: core.LeaseRef{Resource: a.Resource}}, nil
 	}
-	return nil, fmt.Errorf("action must be list, take or release, not %s.", debugQuoted(act))
+	return nil, fmt.Errorf("action must be list, take or release, not %s.", rustcompat.Debug(act))
 }
 
 func parsePersonAgents(a personArgs) (Call, error) {
@@ -1058,38 +1058,6 @@ func minutesToSeconds(minutes *uint32, lo, hi uint32) (*uint32, error) {
 	}
 	seconds := *minutes * 60
 	return &seconds, nil
-}
-
-// debugQuoted writes s as Rust's {:?} writes a str, which the argument errors quote a value
-// with: in double quotes, with \0 \t \r \n \\ \" escaped, and \u{…} for each character that is
-// not printable or that extends a grapheme (a combining mark).
-func debugQuoted(s string) string {
-	var b strings.Builder
-	b.WriteByte('"')
-	for _, r := range s {
-		switch r {
-		case 0:
-			b.WriteString(`\0`)
-		case '\t':
-			b.WriteString(`\t`)
-		case '\r':
-			b.WriteString(`\r`)
-		case '\n':
-			b.WriteString(`\n`)
-		case '\\':
-			b.WriteString(`\\`)
-		case '"':
-			b.WriteString(`\"`)
-		default:
-			if unicode.IsPrint(r) && !unicode.In(r, unicode.Mn, unicode.Me, unicode.Other_Grapheme_Extend) {
-				b.WriteRune(r)
-			} else {
-				fmt.Fprintf(&b, `\u{%x}`, r)
-			}
-		}
-	}
-	b.WriteByte('"')
-	return b.String()
 }
 
 // parseRFC3339 reads a timestamp as chrono's DateTime::parse_from_rfc3339 does, which takes more

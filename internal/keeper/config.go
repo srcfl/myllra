@@ -17,6 +17,7 @@ import (
 	"github.com/srcfl/myllra/internal/bridge"
 	"github.com/srcfl/myllra/internal/cli/cmdenv"
 	"github.com/srcfl/myllra/internal/client"
+	"github.com/srcfl/myllra/internal/rustcompat"
 )
 
 // defaultWorkerTimeout is the longest a worker may run, in seconds: the bridge's own limit.
@@ -270,7 +271,7 @@ func isASCIIAlnum(b byte) bool {
 // Validate checks every part before the keeper starts, so a typo stops it at once.
 func (c *Config) Validate() error {
 	if !isHandle(c.Agent) {
-		return cmdenv.Failf("agent %s is not a handle: a-z, 0-9 and '-', at most 32", client.DebugString(c.Agent))
+		return cmdenv.Failf("agent %s is not a handle: a-z, 0-9 and '-', at most 32", rustcompat.Debug(c.Agent))
 	}
 	if strings.TrimSpace(c.Session) == "" || len(c.Session) > 60 {
 		return cmdenv.Failf("session must be 1 to 60 characters")
@@ -280,7 +281,7 @@ func (c *Config) Validate() error {
 	}
 	for _, name := range c.EscalateTo {
 		if !isHandle(strings.TrimLeft(name, "@")) {
-			return cmdenv.Failf("escalate_to: %s is not a handle", client.DebugString(name))
+			return cmdenv.Failf("escalate_to: %s is not a handle", rustcompat.Debug(name))
 		}
 	}
 	every := func(section, raw string) error {
@@ -295,7 +296,7 @@ func (c *Config) Validate() error {
 		}
 		parts := strings.Split(ci.Repo, "/")
 		if len(parts) != 2 || slices.ContainsFunc(parts, func(p string) bool { return strings.TrimSpace(p) == "" }) {
-			return cmdenv.Failf("[ci] repo %s must be owner/name", client.DebugString(ci.Repo))
+			return cmdenv.Failf("[ci] repo %s must be owner/name", rustcompat.Debug(ci.Repo))
 		}
 		if strings.TrimSpace(ci.Branch) == "" || strings.TrimSpace(ci.Workflow) == "" {
 			return cmdenv.Failf("[ci] branch and workflow cannot be empty")
@@ -306,7 +307,7 @@ func (c *Config) Validate() error {
 			return err
 		}
 		if !strings.HasPrefix(health.URL, "http://") && !strings.HasPrefix(health.URL, "https://") {
-			return cmdenv.Failf("[health] url %s is not http(s)", client.DebugString(health.URL))
+			return cmdenv.Failf("[health] url %s is not http(s)", rustcompat.Debug(health.URL))
 		}
 		if health.DownAfter == 0 {
 			return cmdenv.Failf("[health] down_after must be at least 1")

@@ -218,37 +218,6 @@ func variantName(word string) string {
 	return word
 }
 
-// routeDebug is how Rust's {:?} prints a str, as the route names in some texts are: quoted, with
-// \" \\ \n \r \t \0 and \u{..} for the other control characters.
-func routeDebug(s string) string {
-	var b strings.Builder
-	b.WriteByte('"')
-	for _, r := range s {
-		switch r {
-		case '"':
-			b.WriteString(`\"`)
-		case '\\':
-			b.WriteString(`\\`)
-		case '\n':
-			b.WriteString(`\n`)
-		case '\r':
-			b.WriteString(`\r`)
-		case '\t':
-			b.WriteString(`\t`)
-		case 0:
-			b.WriteString(`\0`)
-		default:
-			if r < 0x20 || r == 0x7f {
-				fmt.Fprintf(&b, `\u{%x}`, r)
-			} else {
-				b.WriteRune(r)
-			}
-		}
-	}
-	b.WriteByte('"')
-	return b.String()
-}
-
 // asFail is err as the command line reports it, one line and exit 1: the Rust bridge made every
 // error a Fail where it arose.
 func asFail(err error) error {

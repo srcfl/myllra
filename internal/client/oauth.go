@@ -31,6 +31,7 @@ import (
 	"github.com/srcfl/myllra/internal/htmlx"
 	"github.com/srcfl/myllra/internal/jsonx"
 	"github.com/srcfl/myllra/internal/render"
+	"github.com/srcfl/myllra/internal/rustcompat"
 )
 
 // Browser OAuth 2.1 PKCE login (myllra login --oauth) with RFC 8414 metadata discovery, RFC 7591
@@ -108,7 +109,7 @@ type registerClientRequest struct {
 func OAuthLogin(ctx context.Context, r *cmdenv.Run, serverURL string, mode LoginMode, agent *string) (*OAuthTokens, error) {
 	base, err := parseHTTPURL(strings.TrimSpace(serverURL))
 	if err != nil {
-		return nil, failf("%s is not an http or https address", debugString(render.CleanLine(serverURL)))
+		return nil, failf("%s is not an http or https address", rustcompat.Debug(render.CleanLine(serverURL)))
 	}
 	meta, err := fetchMetadata(ctx, base)
 	if err != nil {
@@ -362,7 +363,7 @@ func registerClient(ctx context.Context, registrationEndpoint, redirectURI strin
 func parseEndpointURL(raw, name string) (*url.URL, error) {
 	u, err := parseURL(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
-		return nil, failf("OAuth server returned an invalid %s: %s", name, debugString(render.CleanLine(raw)))
+		return nil, failf("OAuth server returned an invalid %s: %s", name, rustcompat.Debug(render.CleanLine(raw)))
 	}
 	normalize(u)
 	return u, nil

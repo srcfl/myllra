@@ -20,6 +20,7 @@ import (
 	"github.com/srcfl/myllra/internal/gate"
 	"github.com/srcfl/myllra/internal/jsonx"
 	"github.com/srcfl/myllra/internal/rules"
+	"github.com/srcfl/myllra/internal/rustcompat"
 )
 
 // ---- partner organisations ----
@@ -1062,7 +1063,7 @@ func gateStatusFilter(raw *string) (*string, error) {
 	case string(api.GateReleased), string(api.GateMasked), string(api.GateStopped), string(api.GateBlocked):
 		return &status, nil
 	}
-	return nil, apierr.Invalid(fmt.Sprintf("status must be pending, all, released, masked, stopped, or blocked, not %s.", rustDebugString(status)))
+	return nil, apierr.Invalid(fmt.Sprintf("status must be pending, all, released, masked, stopped, or blocked, not %s.", rustcompat.Debug(status)))
 }
 
 // gatePartnerFilter reads GateQueueQuery.partner: a slug, or the channel name partner:<slug>.

@@ -23,6 +23,7 @@ import (
 	"github.com/srcfl/myllra/internal/cli/cmdenv"
 	"github.com/srcfl/myllra/internal/jsonx"
 	"github.com/srcfl/myllra/internal/render"
+	"github.com/srcfl/myllra/internal/rustcompat"
 	"github.com/srcfl/myllra/internal/version"
 )
 
@@ -146,7 +147,7 @@ func (b *tokenBox) renewIfDue(ctx context.Context) {
 func New(url, token, session string) (*Client, error) {
 	base, err := parseHTTPURL(strings.TrimSpace(url))
 	if err != nil {
-		return nil, setupError(debugString(render.CleanLine(url)) + " is not an http or https address")
+		return nil, setupError(rustcompat.Debug(render.CleanLine(url)) + " is not an http or https address")
 	}
 	if !visibleASCII("Bearer " + token) {
 		return nil, setupError("the key holds characters that cannot go in a header")

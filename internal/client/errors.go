@@ -314,42 +314,6 @@ func failMessage(err error) string {
 	return err.Error()
 }
 
-// debugString is Rust's {:?} of a string: in double quotes, with \" \\ \n \r \t \0 escaped, and
-// any character that does not print, or that combines with the one before it, as \u{hex}.
-func debugString(s string) string {
-	var b strings.Builder
-	b.WriteByte('"')
-	for _, r := range s {
-		switch r {
-		case '\t':
-			b.WriteString(`\t`)
-		case '\r':
-			b.WriteString(`\r`)
-		case '\n':
-			b.WriteString(`\n`)
-		case '\\':
-			b.WriteString(`\\`)
-		case '"':
-			b.WriteString(`\"`)
-		case 0:
-			b.WriteString(`\0`)
-		default:
-			if graphemeExtend(r) || !unicode.IsPrint(r) {
-				fmt.Fprintf(&b, `\u{%x}`, r)
-			} else {
-				b.WriteRune(r)
-			}
-		}
-	}
-	b.WriteByte('"')
-	return b.String()
-}
-
-// graphemeExtend is Unicode's Grapheme_Extend property: Mn, Me and Other_Grapheme_Extend.
-func graphemeExtend(r rune) bool {
-	return unicode.In(r, unicode.Mn, unicode.Me, unicode.Other_Grapheme_Extend)
-}
-
 // lossyUTF8 is String::from_utf8_lossy: each maximal ill-formed part becomes one U+FFFD.
 func lossyUTF8(b []byte) string {
 	if utf8.Valid(b) {
@@ -406,9 +370,6 @@ func maximalSubpart(b []byte) int {
 // IOText is ioText for the other command-line packages, so they keep one copy of Rust's
 // io::Error text.
 func IOText(err error) string { return ioText(err) }
-
-// DebugString is debugString (Rust's {:?} of a string) for the other command-line packages.
-func DebugString(s string) string { return debugString(s) }
 
 // LossyUTF8 is lossyUTF8 (String::from_utf8_lossy) for the other command-line packages.
 func LossyUTF8(b []byte) string { return lossyUTF8(b) }
