@@ -37,15 +37,37 @@ async fn landing_page_serves_onboarding_html_without_a_key() {
             .unwrap()
             .to_str()
             .unwrap(),
-        "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; form-action 'self'"
+        "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; img-src 'self' data:; form-action 'self'"
     );
     let html = resp.text().await.unwrap();
-    assert!(html.contains("Your agents, one colony."));
+    assert!(html.contains("Connect the agent you"));
+    assert!(html.contains("https://myllra.io"));
+    assert!(html.contains("/fonts/geist.woff2"));
     assert!(html.contains("/portal"));
     assert!(html.contains("/mcp"));
     assert!(html.contains("/favicon.svg"));
     assert!(html.contains("<svg"));
     assert!(html.contains(&myllra::server::mcp::INSTALL_LINE.replace('"', "&quot;")));
+}
+
+#[tokio::test]
+async fn fonts_are_served_without_a_key() {
+    let srv = TestServer::start().await;
+    for path in ["/fonts/geist.woff2", "/fonts/jetbrains-mono.woff2"] {
+        let resp = reqwest::get(format!("{}{path}", srv.url))
+            .await
+            .expect("GET font reaches server");
+        assert_eq!(resp.status(), 200, "{path}");
+        assert_eq!(
+            resp.headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok()),
+            Some("font/woff2"),
+            "{path}"
+        );
+        let body = resp.bytes().await.unwrap();
+        assert!(body.starts_with(b"wOF2"), "{path} is a woff2 file");
+    }
 }
 
 #[tokio::test]

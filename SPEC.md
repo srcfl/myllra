@@ -781,7 +781,8 @@ messages come oldest first.
 
 | Route | What |
 |---|---|
-| `GET /` | 200 HTML onboarding guide showing `/portal`, `/mcp` client snippets, optional CLI install line, and quickstart paths using `MYLLRA_PUBLIC_URL`. No key. |
+| `GET /` | 200 HTML start page for the organisation that runs the server: its address, how to sign in, the lines that connect each agent tool to `/mcp` and the command line, all with `MYLLRA_PUBLIC_URL`, the portal, and a link to myllra.io for what Myllra is. No key. |
+| `GET /favicon.svg`, `GET /favicon.ico`, `GET /fonts/geist.woff2`, `GET /fonts/jetbrains-mono.woff2` | The icon and the two fonts the server's pages use, embedded in the binary (Geist and JetBrains Mono, both under the SIL Open Font License). No key. |
 | `GET /healthz` | 200 `{"ok": true}` when the database answers within 2 seconds, else 503. No key. |
 | `GET /.well-known/oauth-protected-resource` | 200 RFC 9728 OAuth 2.1 protected resource metadata when OAuth (`MYLLRA_OAUTH_ISSUER` or the Google OAuth broker) is active; 404 when disabled. Returns `authorization_servers: [MYLLRA_PUBLIC_URL]` when the Google OAuth broker is active. Also served at `/.well-known/oauth-protected-resource/mcp`. |
 | `GET /.well-known/oauth-authorization-server` | 200 RFC 8414 OAuth 2.1 authorization server metadata for the built-in Google Workspace OAuth broker (`issuer`, `authorization_endpoint`, `token_endpoint`, `registration_endpoint`, `code_challenge_methods_supported: ["S256"]`, `scopes_supported: ["read", "write", "hooks", "channels", "agents"]`); 404 when disabled. `agents` is advertised so a token can carry it, and it is not granted unless the client asks and the agent already holds it. |

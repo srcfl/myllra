@@ -3082,7 +3082,7 @@ fn choice_csp(redirect_uri: &str) -> HeaderValue {
 
 const CHOICE_CSS: &str = ".choices { flex-direction: column; gap: 0.5rem; } \
 label.choice { display: flex; align-items: flex-start; gap: 0.6rem; font-weight: 400; \
-padding: 0.5rem 0.6rem; border: 1px solid var(--border); border-radius: 6px; } \
+padding: 0.5rem 0.6rem; border: 1px solid var(--border); } \
 label.choice input { margin-top: 0.3rem; }";
 
 fn render_agent_choice(page: &ChoicePage<'_>) -> Response {
@@ -3144,7 +3144,7 @@ fn render_agent_choice(page: &ChoicePage<'_>) -> Response {
     let html = format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-         <title>Choose an agent — Myllra</title>{head_icons}<style>{css}{choice_css}</style></head><body>\
+         <title>Choose an agent — Myllra</title>{head_icons}<style>{base_css}{css}{choice_css}</style></head><body>\
          <main class=\"wrap\">\
          <header class=\"top\"><div class=\"brand-head\">{brand_mark}<div><h1>Choose an agent</h1>\
          <p class=\"muted\">Signed in as <strong>{person_name}</strong> (<code>@{person_handle}</code>)</p>\
@@ -3165,6 +3165,7 @@ fn render_agent_choice(page: &ChoicePage<'_>) -> Response {
         head_icons = super::landing::HEAD_ICON_TAGS,
         brand_mark = super::landing::BRAND_MARK_SVG,
         css = PORTAL_CSS,
+        base_css = super::landing::BASE_CSS,
         choice_css = CHOICE_CSS,
         person_name = escape_html(page.person_name),
         person_handle = escape_html(page.person_handle),
@@ -3196,7 +3197,7 @@ fn html_error_response(status: StatusCode, title: &str, message: &str) -> Respon
     let html = format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-         <title>{t} — Myllra</title>{head_icons}<style>{css}</style></head><body>\
+         <title>{t} — Myllra</title>{head_icons}<style>{base_css}{css}</style></head><body>\
          <main class=\"wrap\"><section class=\"card\"><h1>{t}</h1><p>{m}</p>\
          <p><a class=\"btn\" href=\"/portal\">Back to portal</a></p></section></main>\
          </body></html>",
@@ -3204,6 +3205,7 @@ fn html_error_response(status: StatusCode, title: &str, message: &str) -> Respon
         m = escape_html(message),
         head_icons = super::landing::HEAD_ICON_TAGS,
         css = PORTAL_CSS,
+        base_css = super::landing::BASE_CSS,
     );
     html_response(status, html)
 }
@@ -3234,7 +3236,7 @@ fn render_portal_login(state: &AppState) -> Response {
     let html = format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-         <title>Myllra Portal</title>{head_icons}<style>{css}</style></head><body>\
+         <title>Myllra Portal</title>{head_icons}<style>{base_css}{css}</style></head><body>\
          <main class=\"wrap\">\
          <header class=\"top\"><div class=\"brand-head\">{brand_mark}<div><h1>Myllra Agent Portal</h1>\
          <p class=\"muted\">Human-owned agents &amp; self-service credentials</p></div></div>\
@@ -3244,6 +3246,7 @@ fn render_portal_login(state: &AppState) -> Response {
         head_icons = super::landing::HEAD_ICON_TAGS,
         brand_mark = super::landing::BRAND_MARK_SVG,
         css = PORTAL_CSS,
+        base_css = super::landing::BASE_CSS,
     );
     html_response(StatusCode::OK, html)
 }
@@ -3455,7 +3458,7 @@ async fn render_portal_dashboard(
     let html = format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-         <title>Myllra Portal — {person_handle}</title>{head_icons}<style>{css}</style></head><body>\
+         <title>Myllra Portal — {person_handle}</title>{head_icons}<style>{base_css}{css}</style></head><body>\
          <main class=\"wrap\">\
          <header class=\"top\">\
          <div class=\"brand-head\">{brand_mark}<div><h1>Myllra Agent Portal</h1>\
@@ -3512,6 +3515,7 @@ async fn render_portal_dashboard(
         head_icons = super::landing::HEAD_ICON_TAGS,
         brand_mark = super::landing::BRAND_MARK_SVG,
         css = PORTAL_CSS,
+        base_css = super::landing::BASE_CSS,
     );
 
     Ok(html_response(StatusCode::OK, html))
@@ -3558,13 +3562,14 @@ pub async fn cli_callback(query: CliCallbackQuery) -> Response {
             .unwrap_or_else(|| err.to_owned());
         let html = format!(
             "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
-             <title>Myllra CLI sign-in failed</title>{head_icons}<style>{css}</style></head>\
+             <title>Myllra CLI sign-in failed</title>{head_icons}<style>{base_css}{css}</style></head>\
              <body><div class=\"wrap\"><div class=\"card\"><h1>Sign-in failed</h1>\
              <p class=\"warn\">{msg}</p>\
              <p class=\"muted\">Return to your terminal and try <code>myllra login --oauth</code> again.</p>\
              </div></div></body></html>",
             head_icons = super::landing::HEAD_ICON_TAGS,
             css = PORTAL_CSS,
+            base_css = super::landing::BASE_CSS,
             msg = escape_html(&detail),
         );
         return html_response(StatusCode::BAD_REQUEST, html);
@@ -3578,12 +3583,13 @@ pub async fn cli_callback(query: CliCallbackQuery) -> Response {
     else {
         let html = format!(
             "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
-             <title>Missing authorization code</title>{head_icons}<style>{css}</style></head>\
+             <title>Missing authorization code</title>{head_icons}<style>{base_css}{css}</style></head>\
              <body><div class=\"wrap\"><div class=\"card\"><h1>Missing authorization code</h1>\
              <p class=\"warn\">No <code>code</code> query parameter was present in this callback.</p>\
              </div></div></body></html>",
             head_icons = super::landing::HEAD_ICON_TAGS,
             css = PORTAL_CSS,
+            base_css = super::landing::BASE_CSS,
         );
         return html_response(StatusCode::BAD_REQUEST, html);
     };
@@ -3591,12 +3597,13 @@ pub async fn cli_callback(query: CliCallbackQuery) -> Response {
     if code.len() > 512 || code.chars().any(char::is_control) {
         let html = format!(
             "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
-             <title>Invalid authorization code</title>{head_icons}<style>{css}</style></head>\
+             <title>Invalid authorization code</title>{head_icons}<style>{base_css}{css}</style></head>\
              <body><div class=\"wrap\"><div class=\"card\"><h1>Invalid authorization code</h1>\
              <p class=\"warn\">The authorization code contains invalid characters or is too long.</p>\
              </div></div></body></html>",
             head_icons = super::landing::HEAD_ICON_TAGS,
             css = PORTAL_CSS,
+            base_css = super::landing::BASE_CSS,
         );
         return html_response(StatusCode::BAD_REQUEST, html);
     }
@@ -3614,8 +3621,8 @@ pub async fn cli_callback(query: CliCallbackQuery) -> Response {
     let html = format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-         <title>Myllra CLI sign-in approved</title>{head_icons}<style>{css}\
-         .copy-box{{width:100%;padding:.75rem;border-radius:8px;border:1px solid var(--border);\
+         <title>Myllra CLI sign-in approved</title>{head_icons}<style>{base_css}{css}\
+         .copy-box{{width:100%;padding:.75rem;border:1px solid var(--border);\
          background:var(--code-bg);color:var(--fg);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;\
          font-size:.95rem;resize:none;user-select:all;}}\
          .copy-actions{{display:flex;align-items:center;gap:.75rem;flex-wrap:wrap;margin-top:.75rem;}}\
@@ -3633,6 +3640,7 @@ pub async fn cli_callback(query: CliCallbackQuery) -> Response {
         head_icons = super::landing::HEAD_ICON_TAGS,
         brand_mark = super::landing::BRAND_MARK_SVG,
         css = PORTAL_CSS,
+        base_css = super::landing::BASE_CSS,
         script = CLI_CALLBACK_SCRIPT,
     );
     let mut resp = html_response(StatusCode::OK, html);
@@ -3657,45 +3665,48 @@ fn escape_html(s: &str) -> String {
 }
 
 const PORTAL_CSS: &str = r#"
-:root { color-scheme: light dark; --bg: #f5f2e1; --card: #fffdf5; --fg: #0a0a0a; --muted: #534f44; --border: #ded8c2; --accent: #e85d1f; --danger: #c62828; --code-bg: #ebe6d2; --banner-bg: #fff3eb; }
+:root { --bg: var(--paper); --card: #fff; --fg: var(--ink); --muted: #555a62; --border: rgba(10,10,10,.15); --accent: var(--signal); --danger: #c62828; --code-bg: rgba(10,10,10,.06); --banner-bg: #fff4ed; }
 @media (prefers-color-scheme: dark) {
-  :root { --bg: #0a0a0a; --card: #141412; --fg: #f5f2e1; --muted: #a39e8d; --border: #2b2a26; --accent: #e85d1f; --danger: #ef5350; --code-bg: #1c1b18; --banner-bg: #22150e; }
+  :root { --bg: var(--ink); --card: #141414; --fg: var(--cream); --muted: rgba(245,242,225,.66); --border: rgba(245,242,225,.12); --danger: #ef5350; --code-bg: rgba(245,242,225,.08); --banner-bg: #22150e; }
 }
 * { box-sizing: border-box; }
-body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: var(--bg); color: var(--fg); line-height: 1.5; }
-.wrap { max-width: 820px; margin: 2rem auto; padding: 0 1rem; display: grid; gap: 1rem; }
-.top { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; flex-wrap: wrap; }
-.brand-head { display: flex; align-items: flex-start; gap: 0.75rem; }
-.brand-mark { display: block; flex-shrink: 0; margin-top: 0.15rem; }
-.head-actions { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
-h1, h2 { margin: 0 0 0.5rem; font-weight: 600; }
-h1 { font-size: 1.5rem; }
-h2 { font-size: 1.15rem; }
-.card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 1.25rem; }
+body { margin: 0; font: 400 16px/1.55 var(--sans); background: var(--bg); color: var(--fg); -webkit-font-smoothing: antialiased; }
+.wrap { max-width: 820px; margin: 2.5rem auto; padding: 0 1.25rem; display: grid; gap: 1.25rem; }
+.top { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; flex-wrap: wrap; padding-bottom: 1.25rem; border-bottom: 1px solid var(--border); }
+.brand-head { display: flex; align-items: flex-start; gap: .75rem; }
+.brand-mark { display: block; flex-shrink: 0; margin-top: .2rem; }
+.head-actions { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+h1, h2 { margin: 0 0 .5rem; text-wrap: balance; }
+h1 { font-size: 1.9rem; font-weight: 900; letter-spacing: -.03em; line-height: 1.05; }
+h2 { font-size: 1.2rem; font-weight: 600; letter-spacing: -.01em; }
+a { color: inherit; text-decoration: underline 1px var(--accent); text-underline-offset: .22em; }
+.card { background: var(--card); border: 1px solid var(--border); padding: 1.5rem; }
 .banner { background: var(--banner-bg); border-color: var(--accent); }
 .warn { font-weight: 600; color: var(--danger); }
-.muted { color: var(--muted); font-size: 0.92rem; }
-code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.9rem; }
-code { background: var(--code-bg); padding: 0.1rem 0.35rem; border-radius: 4px; }
-pre { background: var(--code-bg); padding: 0.75rem; border-radius: 6px; overflow-x: auto; border: 1px solid var(--border); }
+.muted { color: var(--muted); font-size: .92rem; }
+code, pre { font-family: var(--mono); font-size: .86rem; }
+code { background: var(--code-bg); padding: .1rem .35rem; }
+pre { background: var(--code-bg); padding: .85rem; overflow-x: auto; border: 1px solid var(--border); }
 pre code { background: none; padding: 0; }
-.btn { display: inline-block; padding: 0.45rem 0.85rem; border-radius: 6px; border: 1px solid var(--border); background: var(--card); color: var(--fg); text-decoration: none; cursor: pointer; font-size: 0.92rem; }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+.btn { display: inline-flex; align-items: center; min-height: 2.5rem; padding: .45rem 1rem; border: 1px solid var(--fg); background: transparent; color: var(--fg); text-decoration: none; cursor: pointer; font: 500 .92rem/1.2 var(--sans); }
+.btn:hover { opacity: .86; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--ink); }
 .btn.danger { color: var(--danger); border-color: var(--danger); }
-.stack { display: grid; gap: 0.75rem; }
-.stack label { display: grid; gap: 0.25rem; font-weight: 500; }
-input[type="text"] { padding: 0.45rem 0.6rem; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--fg); font-size: 0.95rem; }
-fieldset { border: 1px solid var(--border); border-radius: 6px; padding: 0.5rem 0.75rem; display: flex; gap: 1rem; flex-wrap: wrap; }
-label.chk { display: inline-flex; align-items: center; gap: 0.35rem; font-weight: 400; }
-.agent { border-top: 1px solid var(--border); padding: 0.9rem 0; }
-.agent:first-of-type { border-top: 0; padding-top: 0.25rem; }
-.agent-head { display: grid; gap: 0.2rem; }
-.agent-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-top: 0.5rem; }
-.inline-form { display: inline-flex; gap: 0.4rem; align-items: center; }
-.keys { margin: 0.4rem 0; padding-left: 1.25rem; font-size: 0.9rem; }
-.badge { display: inline-block; font-size: 0.75rem; padding: 0.1rem 0.45rem; border-radius: 999px; border: 1px solid var(--border); }
-.badge.active { color: #1b873f; border-color: #1b873f; }
-.badge.default { color: var(--accent); border-color: var(--accent); font-weight: 600; }
+.stack { display: grid; gap: .75rem; }
+.stack label { display: grid; gap: .25rem; font-weight: 500; }
+input[type="text"] { padding: .5rem 0; border: 0; border-bottom: 1px solid var(--fg); background: transparent; color: var(--fg); font: .95rem var(--sans); }
+input[type="text"]:focus { outline: none; border-bottom: 2px solid var(--accent); }
+fieldset { border: 1px solid var(--border); padding: .5rem .75rem; display: flex; gap: 1rem; flex-wrap: wrap; }
+label.chk { display: inline-flex; align-items: center; gap: .35rem; font-weight: 400; }
+.agent { border-top: 1px solid var(--border); padding: .9rem 0; }
+.agent:first-of-type { border-top: 0; padding-top: .25rem; }
+.agent-head { display: grid; gap: .2rem; }
+.agent-actions { display: flex; gap: .5rem; flex-wrap: wrap; margin-top: .5rem; }
+.inline-form { display: inline-flex; gap: .4rem; align-items: center; }
+.keys { margin: .4rem 0; padding-left: 1.25rem; font-size: .9rem; }
+.badge { display: inline-block; font: 500 11px/1.6 var(--mono); letter-spacing: .14em; text-transform: uppercase; padding: 0 .45rem; border: 1px solid var(--border); }
+.badge.active { color: #15803d; border-color: #15803d; }
+.badge.default { color: var(--accent); border-color: var(--accent); }
 .badge.removed { color: var(--danger); border-color: var(--danger); }
 "#;
 

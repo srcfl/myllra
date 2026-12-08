@@ -32,6 +32,8 @@ pub fn router(state: AppState) -> Router {
         .route("/", get(h::landing))
         .route("/favicon.svg", get(h::favicon_svg))
         .route("/favicon.ico", get(h::favicon_ico))
+        .route("/fonts/geist.woff2", get(h::font_geist))
+        .route("/fonts/jetbrains-mono.woff2", get(h::font_mono))
         .route("/healthz", get(h::healthz))
         .route(
             "/.well-known/oauth-protected-resource",

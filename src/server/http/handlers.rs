@@ -49,6 +49,14 @@ pub async fn favicon_ico() -> Response {
     landing::favicon_ico()
 }
 
+pub async fn font_geist() -> Response {
+    landing::font_geist()
+}
+
+pub async fn font_mono() -> Response {
+    landing::font_mono()
+}
+
 pub async fn healthz(State(state): State<AppState>) -> ApiResult<Response> {
     ops::health(&state).await?;
     Ok(JsonBody(serde_json::json!({ "ok": true })).into_response())
