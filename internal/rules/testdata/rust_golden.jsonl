@@ -1,0 +1,130 @@
+{"args":[""],"fn":"rules.text","out":{"err":{"code":"invalid","message":"The text is empty; send 1 byte to 16 KiB of text.","status":400}},"pkg":"rules"}
+{"args":[" "],"fn":"rules.text","out":{"ok":null},"pkg":"rules"}
+{"args":["a\u0000b"],"fn":"rules.text","out":{"err":{"code":"invalid","message":"The text holds a NUL character (U+0000); take it out and send again.","status":400}},"pkg":"rules"}
+{"args":["\u0000"],"fn":"rules.text","out":{"err":{"code":"invalid","message":"The text holds a NUL character (U+0000); take it out and send again.","status":400}},"pkg":"rules"}
+{"args":["hello"],"fn":"rules.text","out":{"ok":null},"pkg":"rules"}
+{"args":["ä"],"fn":"rules.text","out":{"ok":null},"pkg":"rules"}
+{"args":[" "],"fn":"rules.text","out":{"ok":null},"pkg":"rules"}
+{"args":["fine","x"],"fn":"rules.no_nul","out":{"ok":null},"pkg":"rules"}
+{"args":["a\u0000b","x"],"fn":"rules.no_nul","out":{"err":{"code":"invalid","message":"x holds a NUL character (U+0000); take it out and send again.","status":400}},"pkg":"rules"}
+{"args":["\u0000","The text"],"fn":"rules.no_nul","out":{"err":{"code":"invalid","message":"The text holds a NUL character (U+0000); take it out and send again.","status":400}},"pkg":"rules"}
+{"args":["a\u0000b\u0000"],"fn":"rules.replace_nul","out":"a�b�","pkg":"rules"}
+{"args":["clean"],"fn":"rules.replace_nul","out":"clean","pkg":"rules"}
+{"args":["\u0000"],"fn":"rules.replace_nul","out":"�","pkg":"rules"}
+{"args":[""],"fn":"rules.replace_nul","out":"","pkg":"rules"}
+{"args":["hello"],"fn":"rules.cut","out":"hello","pkg":"rules"}
+{"args":[""],"fn":"rules.cut","out":"","pkg":"rules"}
+{"args":["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],"fn":"rules.cut","out":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","pkg":"rules"}
+{"args":[null],"fn":"rules.client_id","out":{"ok":null},"pkg":"rules"}
+{"args":[""],"fn":"rules.client_id","out":{"err":{"code":"invalid","message":"client_id must be 1 to 100 characters.","status":400}},"pkg":"rules"}
+{"args":["x"],"fn":"rules.client_id","out":{"ok":"x"},"pkg":"rules"}
+{"args":["xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"],"fn":"rules.client_id","out":{"ok":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"},"pkg":"rules"}
+{"args":["xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"],"fn":"rules.client_id","out":{"err":{"code":"invalid","message":"client_id must be 1 to 100 characters.","status":400}},"pkg":"rules"}
+{"args":["éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"],"fn":"rules.client_id","out":{"ok":"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"},"pkg":"rules"}
+{"args":["ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"],"fn":"rules.client_id","out":{"err":{"code":"invalid","message":"client_id must be 1 to 100 characters.","status":400}},"pkg":"rules"}
+{"args":["a\u0000"],"fn":"rules.client_id","out":{"err":{"code":"invalid","message":"client_id holds a NUL character (U+0000); take it out and send again.","status":400}},"pkg":"rules"}
+{"args":["😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"],"fn":"rules.client_id","out":{"ok":"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"},"pkg":"rules"}
+{"args":[null],"fn":"rules.hook_key","out":{"ok":null},"pkg":"rules"}
+{"args":[""],"fn":"rules.hook_key","out":{"err":{"code":"invalid","message":"key must be 1 to 200 characters.","status":400}},"pkg":"rules"}
+{"args":["k"],"fn":"rules.hook_key","out":{"ok":"k"},"pkg":"rules"}
+{"args":["kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"],"fn":"rules.hook_key","out":{"ok":"kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"},"pkg":"rules"}
+{"args":["kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"],"fn":"rules.hook_key","out":{"err":{"code":"invalid","message":"key must be 1 to 200 characters.","status":400}},"pkg":"rules"}
+{"args":["öööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööö"],"fn":"rules.hook_key","out":{"ok":"öööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööö"},"pkg":"rules"}
+{"args":["ööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööö"],"fn":"rules.hook_key","out":{"err":{"code":"invalid","message":"key must be 1 to 200 characters.","status":400}},"pkg":"rules"}
+{"args":["\u0000"],"fn":"rules.hook_key","out":{"err":{"code":"invalid","message":"key holds a NUL character (U+0000); take it out and send again.","status":400}},"pkg":"rules"}
+{"args":[null],"fn":"rules.session","out":{"ok":"default"},"pkg":"rules"}
+{"args":[""],"fn":"rules.session","out":{"ok":"default"},"pkg":"rules"}
+{"args":["   "],"fn":"rules.session","out":{"ok":"default"},"pkg":"rules"}
+{"args":[" \t "],"fn":"rules.session","out":{"ok":"default"},"pkg":"rules"}
+{"args":["  mac/myllra "],"fn":"rules.session","out":{"ok":"mac/myllra"},"pkg":"rules"}
+{"args":[" ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss "],"fn":"rules.session","out":{"ok":"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"},"pkg":"rules"}
+{"args":["macbook/myllra"],"fn":"rules.session","out":{"ok":"macbook/myllra"},"pkg":"rules"}
+{"args":["bärbar/ö"],"fn":"rules.session","out":{"ok":"bärbar/ö"},"pkg":"rules"}
+{"args":["ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"],"fn":"rules.session","out":{"ok":"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"},"pkg":"rules"}
+{"args":["sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"],"fn":"rules.session","out":{"err":{"code":"invalid","message":"The Myllra-Session header must be 1 to 100 characters with no control characters.","status":400}},"pkg":"rules"}
+{"args":["éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"],"fn":"rules.session","out":{"ok":"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"},"pkg":"rules"}
+{"args":["ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"],"fn":"rules.session","out":{"err":{"code":"invalid","message":"The Myllra-Session header must be 1 to 100 characters with no control characters.","status":400}},"pkg":"rules"}
+{"args":["a\tb"],"fn":"rules.session","out":{"err":{"code":"invalid","message":"The Myllra-Session header must be 1 to 100 characters with no control characters.","status":400}},"pkg":"rules"}
+{"args":["ab"],"fn":"rules.session","out":{"err":{"code":"invalid","message":"The Myllra-Session header must be 1 to 100 characters with no control characters.","status":400}},"pkg":"rules"}
+{"args":["mac\u0000myllra"],"fn":"rules.session","out":{"err":{"code":"invalid","message":"The Myllra-Session header must be 1 to 100 characters with no control characters.","status":400}},"pkg":"rules"}
+{"args":[" x "],"fn":"rules.session","out":{"ok":"x"},"pkg":"rules"}
+{"args":["　x "],"fn":"rules.session","out":{"ok":"x"},"pkg":"rules"}
+{"args":["​x"],"fn":"rules.session","out":{"ok":"​x"},"pkg":"rules"}
+{"args":["ab"],"fn":"rules.session","out":{"err":{"code":"invalid","message":"The Myllra-Session header must be 1 to 100 characters with no control characters.","status":400}},"pkg":"rules"}
+{"args":["a b"],"fn":"rules.session","out":{"ok":"a b"},"pkg":"rules"}
+{"args":["ab"],"fn":"rules.session","out":{"err":{"code":"invalid","message":"The Myllra-Session header must be 1 to 100 characters with no control characters.","status":400}},"pkg":"rules"}
+{"args":["a b"],"fn":"rules.session","out":{"ok":"a b"},"pkg":"rules"}
+{"args":[""],"fn":"rules.session","out":{"ok":"default"},"pkg":"rules"}
+{"args":[" "],"fn":"rules.session","out":{"ok":"default"},"pkg":"rules"}
+{"args":["᠎x"],"fn":"rules.session","out":{"ok":"᠎x"},"pkg":"rules"}
+{"args":["﻿x"],"fn":"rules.session","out":{"ok":"﻿x"},"pkg":"rules"}
+{"args":["\n\r\u000b\f"],"fn":"rules.session","out":{"ok":"default"},"pkg":"rules"}
+{"args":[null],"fn":"rules.claim_seconds","out":{"ok":1800},"pkg":"rules"}
+{"args":[60],"fn":"rules.claim_seconds","out":{"ok":60},"pkg":"rules"}
+{"args":[86400],"fn":"rules.claim_seconds","out":{"ok":86400},"pkg":"rules"}
+{"args":[59],"fn":"rules.claim_seconds","out":{"err":{"code":"invalid","message":"ttl_seconds must be 60 to 86400.","status":400}},"pkg":"rules"}
+{"args":[86401],"fn":"rules.claim_seconds","out":{"err":{"code":"invalid","message":"ttl_seconds must be 60 to 86400.","status":400}},"pkg":"rules"}
+{"args":[0],"fn":"rules.claim_seconds","out":{"err":{"code":"invalid","message":"ttl_seconds must be 60 to 86400.","status":400}},"pkg":"rules"}
+{"args":[1800],"fn":"rules.claim_seconds","out":{"ok":1800},"pkg":"rules"}
+{"args":[null],"fn":"rules.read_limit","out":{"ok":50},"pkg":"rules"}
+{"args":[0],"fn":"rules.read_limit","out":{"err":{"code":"invalid","message":"limit must be 1 to 200.","status":400}},"pkg":"rules"}
+{"args":[1],"fn":"rules.read_limit","out":{"ok":1},"pkg":"rules"}
+{"args":[200],"fn":"rules.read_limit","out":{"ok":200},"pkg":"rules"}
+{"args":[201],"fn":"rules.read_limit","out":{"err":{"code":"invalid","message":"limit must be 1 to 200.","status":400}},"pkg":"rules"}
+{"args":[null],"fn":"rules.wait_limit","out":{"ok":20},"pkg":"rules"}
+{"args":[0],"fn":"rules.wait_limit","out":{"err":{"code":"invalid","message":"limit must be 1 to 100.","status":400}},"pkg":"rules"}
+{"args":[1],"fn":"rules.wait_limit","out":{"ok":1},"pkg":"rules"}
+{"args":[100],"fn":"rules.wait_limit","out":{"ok":100},"pkg":"rules"}
+{"args":[101],"fn":"rules.wait_limit","out":{"err":{"code":"invalid","message":"limit must be 1 to 100.","status":400}},"pkg":"rules"}
+{"args":[null],"fn":"rules.wait_seconds","out":{"ok":25},"pkg":"rules"}
+{"args":[0],"fn":"rules.wait_seconds","out":{"ok":0},"pkg":"rules"}
+{"args":[25],"fn":"rules.wait_seconds","out":{"ok":25},"pkg":"rules"}
+{"args":[26],"fn":"rules.wait_seconds","out":{"err":{"code":"invalid","message":"timeout must be 0 to 25 seconds.","status":400}},"pkg":"rules"}
+{"args":["alarms"],"fn":"rules.team_channel_name","out":{"ok":null},"pkg":"rules"}
+{"args":["a"],"fn":"rules.team_channel_name","out":{"ok":null},"pkg":"rules"}
+{"args":["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],"fn":"rules.team_channel_name","out":{"ok":null},"pkg":"rules"}
+{"args":["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],"fn":"rules.team_channel_name","out":{"err":{"code":"invalid","message":"A channel name is 1 to 40 of a-z, 0-9 and '-', starting with a letter or digit.","status":400}},"pkg":"rules"}
+{"args":[""],"fn":"rules.team_channel_name","out":{"err":{"code":"invalid","message":"A channel name is 1 to 40 of a-z, 0-9 and '-', starting with a letter or digit.","status":400}},"pkg":"rules"}
+{"args":["-x"],"fn":"rules.team_channel_name","out":{"err":{"code":"invalid","message":"A channel name is 1 to 40 of a-z, 0-9 and '-', starting with a letter or digit.","status":400}},"pkg":"rules"}
+{"args":["Alarms"],"fn":"rules.team_channel_name","out":{"err":{"code":"invalid","message":"A channel name is 1 to 40 of a-z, 0-9 and '-', starting with a letter or digit.","status":400}},"pkg":"rules"}
+{"args":["own"],"fn":"rules.team_channel_name","out":{"err":{"code":"invalid","message":"Channel names that start with \"own\" are kept for own channels; pick another name.","status":400}},"pkg":"rules"}
+{"args":["own-fredrik"],"fn":"rules.team_channel_name","out":{"err":{"code":"invalid","message":"Channel names that start with \"own\" are kept for own channels; pick another name.","status":400}},"pkg":"rules"}
+{"args":["owner"],"fn":"rules.team_channel_name","out":{"err":{"code":"invalid","message":"Channel names that start with \"own\" are kept for own channels; pick another name.","status":400}},"pkg":"rules"}
+{"args":["my-own"],"fn":"rules.team_channel_name","out":{"ok":null},"pkg":"rules"}
+{"args":["a\u0000b"],"fn":"rules.team_channel_name","out":{"err":{"code":"invalid","message":"A channel name is 1 to 40 of a-z, 0-9 and '-', starting with a letter or digit.","status":400}},"pkg":"rules"}
+{"args":["a_b"],"fn":"rules.team_channel_name","out":{"err":{"code":"invalid","message":"A channel name is 1 to 40 of a-z, 0-9 and '-', starting with a letter or digit.","status":400}},"pkg":"rules"}
+{"args":["ä"],"fn":"rules.team_channel_name","out":{"err":{"code":"invalid","message":"A channel name is 1 to 40 of a-z, 0-9 and '-', starting with a letter or digit.","status":400}},"pkg":"rules"}
+{"args":["0abc"],"fn":"rules.team_channel_name","out":{"ok":null},"pkg":"rules"}
+{"args":["a-"],"fn":"rules.team_channel_name","out":{"ok":null},"pkg":"rules"}
+{"args":["o"],"fn":"rules.team_channel_name","out":{"ok":null},"pkg":"rules"}
+{"args":["ow"],"fn":"rules.team_channel_name","out":{"ok":null},"pkg":"rules"}
+{"args":["x-own"],"fn":"rules.team_channel_name","out":{"ok":null},"pkg":"rules"}
+{"args":["printer"],"fn":"rules.skill_name","out":{"ok":null},"pkg":"rules"}
+{"args":["gpu-a100"],"fn":"rules.skill_name","out":{"ok":null},"pkg":"rules"}
+{"args":["3d-printer"],"fn":"rules.skill_name","out":{"ok":null},"pkg":"rules"}
+{"args":["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],"fn":"rules.skill_name","out":{"ok":null},"pkg":"rules"}
+{"args":[""],"fn":"rules.skill_name","out":{"err":{"code":"invalid","message":"A skill name is 1 to 32 of a-z, 0-9 and '-', starting with a letter or digit, such as \"printer\" or \"gpu-a100\".","status":400}},"pkg":"rules"}
+{"args":["-lab"],"fn":"rules.skill_name","out":{"err":{"code":"invalid","message":"A skill name is 1 to 32 of a-z, 0-9 and '-', starting with a letter or digit, such as \"printer\" or \"gpu-a100\".","status":400}},"pkg":"rules"}
+{"args":["Printer"],"fn":"rules.skill_name","out":{"err":{"code":"invalid","message":"A skill name is 1 to 32 of a-z, 0-9 and '-', starting with a letter or digit, such as \"printer\" or \"gpu-a100\".","status":400}},"pkg":"rules"}
+{"args":["gpu_a100"],"fn":"rules.skill_name","out":{"err":{"code":"invalid","message":"A skill name is 1 to 32 of a-z, 0-9 and '-', starting with a letter or digit, such as \"printer\" or \"gpu-a100\".","status":400}},"pkg":"rules"}
+{"args":["lab 2"],"fn":"rules.skill_name","out":{"err":{"code":"invalid","message":"A skill name is 1 to 32 of a-z, 0-9 and '-', starting with a letter or digit, such as \"printer\" or \"gpu-a100\".","status":400}},"pkg":"rules"}
+{"args":["skrivare-på-plan-2"],"fn":"rules.skill_name","out":{"err":{"code":"invalid","message":"A skill name is 1 to 32 of a-z, 0-9 and '-', starting with a letter or digit, such as \"printer\" or \"gpu-a100\".","status":400}},"pkg":"rules"}
+{"args":["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],"fn":"rules.skill_name","out":{"err":{"code":"invalid","message":"A skill name is 1 to 32 of a-z, 0-9 and '-', starting with a letter or digit, such as \"printer\" or \"gpu-a100\".","status":400}},"pkg":"rules"}
+{"args":["fredrik","handle"],"fn":"rules.handle","out":{"ok":null},"pkg":"rules"}
+{"args":["a\u0000b","handle"],"fn":"rules.handle","out":{"err":{"code":"invalid","message":"A handle must be 1 to 32 of a-z, 0-9 and '-', starting with a letter or digit.","status":400}},"pkg":"rules"}
+{"args":["Fredrik","person handle"],"fn":"rules.handle","out":{"err":{"code":"invalid","message":"A person handle must be 1 to 32 of a-z, 0-9 and '-', starting with a letter or digit.","status":400}},"pkg":"rules"}
+{"args":["","hook name"],"fn":"rules.handle","out":{"err":{"code":"invalid","message":"A hook name must be 1 to 32 of a-z, 0-9 and '-', starting with a letter or digit.","status":400}},"pkg":"rules"}
+{"args":["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","agent handle"],"fn":"rules.handle","out":{"err":{"code":"invalid","message":"A agent handle must be 1 to 32 of a-z, 0-9 and '-', starting with a letter or digit.","status":400}},"pkg":"rules"}
+{"args":[""],"fn":"rules.topic","out":{"ok":null},"pkg":"rules"}
+{"args":["tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt"],"fn":"rules.topic","out":{"ok":null},"pkg":"rules"}
+{"args":["ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt"],"fn":"rules.topic","out":{"err":{"code":"invalid","message":"topic must be at most 300 characters.","status":400}},"pkg":"rules"}
+{"args":["bad\u0000topic"],"fn":"rules.topic","out":{"err":{"code":"invalid","message":"topic holds a NUL character (U+0000); take it out and send again.","status":400}},"pkg":"rules"}
+{"args":["ääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääää"],"fn":"rules.topic","out":{"ok":null},"pkg":"rules"}
+{"args":["äääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääääää"],"fn":"rules.topic","out":{"err":{"code":"invalid","message":"topic must be at most 300 characters.","status":400}},"pkg":"rules"}
+{"args":["",10,"name",true],"fn":"rules.bounded_text","out":{"err":{"code":"invalid","message":"name is empty; send 1 to 10 characters.","status":400}},"pkg":"rules"}
+{"args":["",10,"topic",false],"fn":"rules.bounded_text","out":{"ok":null},"pkg":"rules"}
+{"args":["ääääääääää",10,"name",true],"fn":"rules.bounded_text","out":{"ok":null},"pkg":"rules"}
+{"args":["äääääääääää",10,"name",true],"fn":"rules.bounded_text","out":{"err":{"code":"invalid","message":"name must be at most 10 characters.","status":400}},"pkg":"rules"}
+{"args":["Fred\u0000rik",100,"name",true],"fn":"rules.bounded_text","out":{"err":{"code":"invalid","message":"name holds a NUL character (U+0000); take it out and send again.","status":400}},"pkg":"rules"}
+{"args":["\u0000",100,"topic",false],"fn":"rules.bounded_text","out":{"err":{"code":"invalid","message":"topic holds a NUL character (U+0000); take it out and send again.","status":400}},"pkg":"rules"}
+{"args":["😀😀😀😀😀",5,"label",true],"fn":"rules.bounded_text","out":{"ok":null},"pkg":"rules"}
