@@ -30,13 +30,10 @@ func jsonOf(t *testing.T, v any) string {
 	return string(data)
 }
 
-// readBody is parseMessage of body, skipped while the JSON reader is a stub.
+// readBody is parseMessage of body.
 func readBody(t *testing.T, body string) (message, *envelopeError) {
 	t.Helper()
-	var m message
-	var err *envelopeError
-	ported(t, func() { m, err = parseMessage([]byte(body)) })
-	return m, err
+	return parseMessage([]byte(body))
 }
 
 func codeAndID(t *testing.T, body string) (int64, string) {

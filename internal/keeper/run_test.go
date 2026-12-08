@@ -18,17 +18,6 @@ import (
 	"github.com/srcfl/myllra/internal/bridge"
 )
 
-// skipUnported, deferred first in a test, skips the test when it reached code that another unit
-// has not ported yet, so the test runs once the units are merged.
-func skipUnported(t *testing.T) {
-	if p := recover(); p != nil {
-		if text, ok := p.(string); ok && strings.HasPrefix(text, "not ported") {
-			t.Skip("waits for another unit:", text)
-		}
-		panic(p)
-	}
-}
-
 func strp(s string) *string { return &s }
 
 // at is 2026-12-08 at hh:mm UTC.
@@ -78,7 +67,6 @@ func TestARoutingSummaryNamesAtMostFivePeopleAnOutcomeInWordOrder(t *testing.T) 
 
 // run.rs a_route_the_keeper_asked_for_is_its_own
 func TestARouteTheKeeperAskedForIsItsOwn(t *testing.T) {
-	defer skipUnported(t)
 	own := routingEvent(1, api.RouteAmbiguousFallback, strp("viktor"))
 	own.Caller = strp("myllra-keeper")
 	if !madeBy(&own, "myllra-keeper") || !madeBy(&own, "Myllra-Keeper") || madeBy(&own, "fredrik-agy") {
@@ -221,7 +209,6 @@ func TestTheAlarmSaysWhereAndSinceWhen(t *testing.T) {
 }
 
 func TestARedRunIsSaidAsTheRustBuildSaidIt(t *testing.T) {
-	defer skipUnported(t)
 	run := &GhRun{ID: 101, SHA: "abc1234def5678", Title: "Change something", URL: "https://gh/101"}
 	what, jobs, deployOnly := ciFailure("main", run, []string{"rust", "lint"})
 	if what != "CI on main failed: run 101 at abc1234 (Change something), failed jobs: rust, lint. https://gh/101" ||
@@ -244,7 +231,6 @@ func TestARedRunIsSaidAsTheRustBuildSaidIt(t *testing.T) {
 }
 
 func TestTheWorkerGetsUpToTwentyMissesWithQuotedIntents(t *testing.T) {
-	defer skipUnported(t)
 	long := strings.Repeat("é", 250)
 	events := []api.RoutingEventInfo{
 		{ID: 8, TargetQuery: "nobody \"here\"", Intent: "secret-plan-x", Outcome: api.RouteUnroutable, Reason: "no one by that name  "},
@@ -265,7 +251,6 @@ func TestTheWorkerGetsUpToTwentyMissesWithQuotedIntents(t *testing.T) {
 }
 
 func TestWhatTheKeeperMayTake(t *testing.T) {
-	defer skipUnported(t)
 	ask := func(edit func(*api.Message)) *api.Message {
 		m := &api.Message{ID: 4, Channel: "ops", Ask: true, Mentions: []string{},
 			Author: api.Author{Kind: api.AuthorAgent, Handle: "fredrik-agy"}}
@@ -317,7 +302,6 @@ func loadTOML(t *testing.T, text string) Config {
 
 // run.rs asks_need_a_worker_and_the_digest_looks_each_minute
 func TestAsksNeedAWorkerAndTheDigestLooksEachMinute(t *testing.T) {
-	defer skipUnported(t)
 	cfg := loadTOML(t, StarterTOML())
 	var names []string
 	for _, w := range Watches(&cfg) {
@@ -339,7 +323,6 @@ func TestAsksNeedAWorkerAndTheDigestLooksEachMinute(t *testing.T) {
 }
 
 func TestStatusDescribesTheStarterAsTheRustBuildDid(t *testing.T) {
-	defer skipUnported(t)
 	cfg := loadTOML(t, StarterTOML())
 	want := "agent:   myllra-keeper (session keeper), posts in #general\n" +
 		"watches: ci every 60s, health every 30s, asks every 60s, routing every 3600s, gate every 120s, digest\n" +

@@ -117,28 +117,26 @@ func TestResourceValidationChecksOriginAndBase(t *testing.T) {
 
 // Rust: email_to_handle_sanitizes_and_bounds
 func TestEmailToHandleSanitizesAndBounds(t *testing.T) {
-	ported(t, func() {
-		if got := baseHandleFromEmail("Fredrik.Svensson@sourceful.energy"); got != "fredrik-svensson" {
-			t.Errorf("got %q", got)
+	if got := baseHandleFromEmail("Fredrik.Svensson@sourceful.energy"); got != "fredrik-svensson" {
+		t.Errorf("got %q", got)
+	}
+	if got := baseHandleFromEmail("___@sourceful.energy"); got != "user" {
+		t.Errorf("got %q", got)
+	}
+	h := baseHandleFromEmail(strings.Repeat("a", 40) + "@sourceful.energy")
+	if len(h) > 27 || !mentions.IsHandle(h) {
+		t.Errorf("got %q", h)
+	}
+	for email, want := range map[string]string{
+		" Ann..B++c-@x.example ": "ann-b-c",
+		"no-at-sign":             "user",
+		"Ünïcode.Ök@x":           "n-code-k",
+		"a@b@c":                  "a",
+	} {
+		if got := baseHandleFromEmail(email); got != want {
+			t.Errorf("baseHandleFromEmail(%q) = %q, want %q", email, got, want)
 		}
-		if got := baseHandleFromEmail("___@sourceful.energy"); got != "user" {
-			t.Errorf("got %q", got)
-		}
-		h := baseHandleFromEmail(strings.Repeat("a", 40) + "@sourceful.energy")
-		if len(h) > 27 || !mentions.IsHandle(h) {
-			t.Errorf("got %q", h)
-		}
-		for email, want := range map[string]string{
-			" Ann..B++c-@x.example ": "ann-b-c",
-			"no-at-sign":             "user",
-			"Ünïcode.Ök@x":           "n-code-k",
-			"a@b@c":                  "a",
-		} {
-			if got := baseHandleFromEmail(email); got != want {
-				t.Errorf("baseHandleFromEmail(%q) = %q, want %q", email, got, want)
-			}
-		}
-	})
+	}
 }
 
 // Rust: token_request_parses_form_and_json
@@ -151,16 +149,14 @@ func TestTokenRequestParsesFormAndJSON(t *testing.T) {
 	if req.GrantType != "authorization_code" || deref(req.Code) != "abc+123" || deref(req.Scope) != "read write" {
 		t.Errorf("%+v", req)
 	}
-	ported(t, func() {
-		hj := http.Header{"Content-Type": {"application/json"}}
-		reqj, err := parseTokenRequest(hj, []byte(`{"grant_type":"refresh_token","refresh_token":"myllra_or_xyz"}`))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if reqj.GrantType != "refresh_token" || deref(reqj.RefreshToken) != "myllra_or_xyz" {
-			t.Errorf("%+v", reqj)
-		}
-	})
+	hj := http.Header{"Content-Type": {"application/json"}}
+	reqj, err := parseTokenRequest(hj, []byte(`{"grant_type":"refresh_token","refresh_token":"myllra_or_xyz"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reqj.GrantType != "refresh_token" || deref(reqj.RefreshToken) != "myllra_or_xyz" {
+		t.Errorf("%+v", reqj)
+	}
 }
 
 // A form's last value of a field wins, and a body that is no UTF-8 is refused.
@@ -178,12 +174,10 @@ func TestTokenRequestFormDetails(t *testing.T) {
 		t.Errorf("got %v", err)
 	}
 	// Without a content type, a body that starts with '{' is JSON.
-	ported(t, func() {
-		_, err = parseTokenRequest(http.Header{}, []byte(" \n{nope"))
-		if !errors.As(err, &oe) || oe.description != "Malformed JSON token request body." {
-			t.Errorf("got %v", err)
-		}
-	})
+	_, err = parseTokenRequest(http.Header{}, []byte(" \n{nope"))
+	if !errors.As(err, &oe) || oe.description != "Malformed JSON token request body." {
+		t.Errorf("got %v", err)
+	}
 }
 
 func googleConfig() Config {
@@ -223,31 +217,29 @@ func validClaims(now time.Time) map[string]any {
 
 // Rust: google_id_claims_check_iss_aud_nonce_exp_email_and_domain
 func TestGoogleIDClaimsCheckIssAudNonceExpEmailAndDomain(t *testing.T) {
-	ported(t, func() {
-		cfg := googleConfig()
-		now := time.Now()
-		id, err := checkGoogleClaims(claims(t, validClaims(now)), &cfg, "n-123", now)
-		if err != nil {
-			t.Fatal(err)
+	cfg := googleConfig()
+	now := time.Now()
+	id, err := checkGoogleClaims(claims(t, validClaims(now)), &cfg, "n-123", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id.email != "fredrik@sourceful.energy" || deref(id.name) != "Fredrik" {
+		t.Errorf("%+v", id)
+	}
+	if _, err := checkGoogleClaims(claims(t, validClaims(now)), &cfg, "wrong-nonce", now); err == nil {
+		t.Error("a wrong nonce was taken")
+	}
+	for field, value := range map[string]any{
+		"email":          "user@gmail.com",
+		"email_verified": false,
+		"aud":            "other-client",
+	} {
+		c := validClaims(now)
+		c[field] = value
+		if _, err := checkGoogleClaims(claims(t, c), &cfg, "n-123", now); err == nil {
+			t.Errorf("%s = %v was taken", field, value)
 		}
-		if id.email != "fredrik@sourceful.energy" || deref(id.name) != "Fredrik" {
-			t.Errorf("%+v", id)
-		}
-		if _, err := checkGoogleClaims(claims(t, validClaims(now)), &cfg, "wrong-nonce", now); err == nil {
-			t.Error("a wrong nonce was taken")
-		}
-		for field, value := range map[string]any{
-			"email":          "user@gmail.com",
-			"email_verified": false,
-			"aud":            "other-client",
-		} {
-			c := validClaims(now)
-			c[field] = value
-			if _, err := checkGoogleClaims(claims(t, c), &cfg, "n-123", now); err == nil {
-				t.Errorf("%s = %v was taken", field, value)
-			}
-		}
-	})
+	}
 }
 
 // Each claim check and its words; the order of the checks decides which one a token fails.
@@ -288,19 +280,17 @@ func TestGoogleIDClaimRefusals(t *testing.T) {
 		}
 	}
 	// An audience list with this client and no other azp is taken, as is an nbf within the skew.
-	ported(t, func() {
-		fields := validClaims(now)
-		fields["aud"] = []any{"x", "google-client-123"}
-		fields["nbf"] = now.Unix() + 30
-		fields["name"] = " \u0007bad "
-		id, err := checkGoogleClaims(claims(t, fields), &cfg, "n-123", now)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if id.name != nil {
-			t.Errorf("a name with a control character was kept: %q", *id.name)
-		}
-	})
+	fields := validClaims(now)
+	fields["aud"] = []any{"x", "google-client-123"}
+	fields["nbf"] = now.Unix() + 30
+	fields["name"] = " \u0007bad "
+	id, err := checkGoogleClaims(claims(t, fields), &cfg, "n-123", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id.name != nil {
+		t.Errorf("a name with a control character was kept: %q", *id.name)
+	}
 }
 
 // Rust: requested_agent_is_a_handle_or_nothing
@@ -311,18 +301,16 @@ func TestRequestedAgentIsAHandleOrNothing(t *testing.T) {
 	if got, err := parseRequestedAgent(strp("  ")); got != nil || err != nil {
 		t.Errorf("%v %v", got, err)
 	}
-	ported(t, func() {
-		if got, err := parseRequestedAgent(strp(" Viktor-Claude-AI ")); err != nil || deref(got) != "viktor-claude-ai" {
-			t.Errorf("%v %v", deref(got), err)
+	if got, err := parseRequestedAgent(strp(" Viktor-Claude-AI ")); err != nil || deref(got) != "viktor-claude-ai" {
+		t.Errorf("%v %v", deref(got), err)
+	}
+	for _, bad := range []string{"-x", "a_b", "a b", "x\x00y", strings.Repeat("a", 33), "<script>"} {
+		_, err := parseRequestedAgent(&bad)
+		var oe *oauthError
+		if !errors.As(err, &oe) || oe.status != http.StatusBadRequest || oe.code != "invalid_request" {
+			t.Errorf("%q: %v", bad, err)
 		}
-		for _, bad := range []string{"-x", "a_b", "a b", "x\x00y", strings.Repeat("a", 33), "<script>"} {
-			_, err := parseRequestedAgent(&bad)
-			var oe *oauthError
-			if !errors.As(err, &oe) || oe.status != http.StatusBadRequest || oe.code != "invalid_request" {
-				t.Errorf("%q: %v", bad, err)
-			}
-		}
-	})
+	}
 }
 
 func TestRequestedScopes(t *testing.T) {

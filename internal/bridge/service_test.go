@@ -27,14 +27,12 @@ func TestTheBridgeRunsBridgeRunWithItsConfig(t *testing.T) {
 	if DefaultLabel() != want || strings.Replace(DefaultLabel(), "myllra", "myller", 1) != LegacyLabel() {
 		t.Fatal(DefaultLabel(), LegacyLabel())
 	}
-	unlessStubbed(t, func() {
-		if err := svcunit.ValidateLabel(DefaultLabel()); err != nil {
-			t.Fatal(err)
-		}
-		if err := svcunit.ValidateLabel(LegacyLabel()); err != nil {
-			t.Fatal(err)
-		}
-	})
+	if err := svcunit.ValidateLabel(DefaultLabel()); err != nil {
+		t.Fatal(err)
+	}
+	if err := svcunit.ValidateLabel(LegacyLabel()); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // What Rust's Path::parent gives for each, from the Rust build ("." where it gives None).
@@ -73,64 +71,58 @@ func TestParentDirIsRustsPathParent(t *testing.T) {
 func TestUninstallServiceRemovesTheFile(t *testing.T) {
 	home := t.TempDir()
 	label := "test.myllra.bridge"
-	unlessStubbed(t, func() {
-		path := svcunit.ServiceFilePath(home, label)
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		_ = os.WriteFile(path, []byte("unit"), 0o600)
-		r, stdout, _ := bridgeRun(map[string]string{"HOME": home}, true)
-		if _, err := uninstallService(r, Command{Name: "uninstall-service", Label: &label, NoUnload: true}); err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(stdout.String(), `"removed":true`) || onDisk(path) {
-			t.Fatalf("%s", stdout)
-		}
-	})
+	path := svcunit.ServiceFilePath(home, label)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(path, []byte("unit"), 0o600)
+	r, stdout, _ := bridgeRun(map[string]string{"HOME": home}, true)
+	if _, err := uninstallService(r, Command{Name: "uninstall-service", Label: &label, NoUnload: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stdout.String(), `"removed":true`) || onDisk(path) {
+		t.Fatalf("%s", stdout)
+	}
 }
 
 func TestInstallServiceDryRunWritesNothing(t *testing.T) {
 	home := t.TempDir()
 	cfgPath := filepath.Join(home, "bridge.toml")
 	label := "test.myllra.bridge"
-	unlessStubbed(t, func() {
-		if err := os.WriteFile(cfgPath, []byte(StarterTOML()), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		r, stdout, stderr := bridgeRun(map[string]string{"HOME": home, "PATH": "/usr/bin:/bin"}, true)
-		if _, err := installService(r, Command{Name: "install-service", Config: &cfgPath, Label: &label, DryRun: true}); err != nil {
-			t.Fatal(err)
-		}
-		out := stdout.String()
-		if !strings.Contains(out, `"loaded":false`) || !strings.Contains(out, cfgPath) || !strings.Contains(out, "bridge") {
-			t.Fatalf("%s", out)
-		}
-		if onDisk(svcunit.ServiceFilePath(home, label)) {
-			t.Fatal("--dry-run wrote the service file")
-		}
-		if stderr.Len() != 0 {
-			t.Fatalf("stderr %q", stderr)
-		}
-	})
+	if err := os.WriteFile(cfgPath, []byte(StarterTOML()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r, stdout, stderr := bridgeRun(map[string]string{"HOME": home, "PATH": "/usr/bin:/bin"}, true)
+	if _, err := installService(r, Command{Name: "install-service", Config: &cfgPath, Label: &label, DryRun: true}); err != nil {
+		t.Fatal(err)
+	}
+	out := stdout.String()
+	if !strings.Contains(out, `"loaded":false`) || !strings.Contains(out, cfgPath) || !strings.Contains(out, "bridge") {
+		t.Fatalf("%s", out)
+	}
+	if onDisk(svcunit.ServiceFilePath(home, label)) {
+		t.Fatal("--dry-run wrote the service file")
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr %q", stderr)
+	}
 }
 
 func TestInstallServiceNotesALegacyBridge(t *testing.T) {
 	home := t.TempDir()
 	cfgPath := filepath.Join(home, "bridge.toml")
 	label := "test.myllra.bridge"
-	unlessStubbed(t, func() {
-		_ = os.WriteFile(cfgPath, []byte(StarterTOML()), 0o600)
-		legacy := svcunit.ServiceFilePath(home, LegacyLabel())
-		_ = os.MkdirAll(filepath.Dir(legacy), 0o700)
-		_ = os.WriteFile(legacy, []byte("old"), 0o600)
-		r, _, stderr := bridgeRun(map[string]string{"HOME": home, "PATH": "/usr/bin:/bin"}, true)
-		if _, err := installService(r, Command{Name: "install-service", Config: &cfgPath, Label: &label, NoLoad: true}); err != nil {
-			t.Fatal(err)
-		}
-		want := "a bridge service from before the rename is still installed at " + legacy +
-			"; stop it so two bridges do not answer the same messages: myllra bridge uninstall-service --label " + LegacyLabel() + "\n"
-		if stderr.String() != want {
-			t.Fatalf("stderr %q", stderr)
-		}
-	})
+	_ = os.WriteFile(cfgPath, []byte(StarterTOML()), 0o600)
+	legacy := svcunit.ServiceFilePath(home, LegacyLabel())
+	_ = os.MkdirAll(filepath.Dir(legacy), 0o700)
+	_ = os.WriteFile(legacy, []byte("old"), 0o600)
+	r, _, stderr := bridgeRun(map[string]string{"HOME": home, "PATH": "/usr/bin:/bin"}, true)
+	if _, err := installService(r, Command{Name: "install-service", Config: &cfgPath, Label: &label, NoLoad: true}); err != nil {
+		t.Fatal(err)
+	}
+	want := "a bridge service from before the rename is still installed at " + legacy +
+		"; stop it so two bridges do not answer the same messages: myllra bridge uninstall-service --label " + LegacyLabel() + "\n"
+	if stderr.String() != want {
+		t.Fatalf("stderr %q", stderr)
+	}
 }

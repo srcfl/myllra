@@ -166,7 +166,7 @@ func TestANoticeCountsAndNamesButNeverQuotes(t *testing.T) {
 		channelMessage(43, "ops", channelAgent("tobias-a"), "SECRET-THREE and this"),
 	}
 	var line []byte
-	svcUnlessStubbed(t, func() { line = channelNotice(batch) })
+	line = channelNotice(batch)
 	if bytes.Contains(line, []byte("SECRET")) {
 		t.Fatalf("%s", line)
 	}
@@ -193,15 +193,13 @@ func TestANoticeCountsAndNamesButNeverQuotes(t *testing.T) {
 func TestOneMessageReadsInTheSingularAndManyAreCounted(t *testing.T) {
 	g := readChannelGold(t)
 	var one, many []byte
-	svcUnlessStubbed(t, func() {
-		one = channelNotice([]api.Message{channelMessage(7, "own-fredrik", channelAgent("fredrik-b"), "hi")})
-		var batch []api.Message
-		for n := int64(1); n <= 11; n++ {
-			id := strconv.FormatInt(n, 10)
-			batch = append(batch, channelMessage(n, "c"+id, channelAgent("a"+id), "x"))
-		}
-		many = channelNotice(batch)
-	})
+	one = channelNotice([]api.Message{channelMessage(7, "own-fredrik", channelAgent("fredrik-b"), "hi")})
+	var batch []api.Message
+	for n := int64(1); n <= 11; n++ {
+		id := strconv.FormatInt(n, 10)
+		batch = append(batch, channelMessage(n, "c"+id, channelAgent("a"+id), "x"))
+	}
+	many = channelNotice(batch)
 	if string(one) != g.Notice1 {
 		t.Errorf("\n got %s\nwant %s", one, g.Notice1)
 	}
@@ -239,20 +237,17 @@ func TestLongNameListsAreCut(t *testing.T) {
 
 // control_characters_in_names_are_cleaned
 func TestControlCharactersInNamesAreCleaned(t *testing.T) {
-	svcUnlessStubbed(t, func() {
-		label := channelAuthor(&api.Author{Kind: api.AuthorHook, Name: "evil\x1b[2Jname\nnext", Owner: "x"})
-		if strings.ContainsAny(label, "\x1b\n") {
-			t.Fatalf("%q", label)
-		}
-		if got := channelAuthor(&api.Author{Kind: api.AuthorUnknown}); got != "unknown" {
-			t.Fatal(got)
-		}
-	})
+	label := channelAuthor(&api.Author{Kind: api.AuthorHook, Name: "evil\x1b[2Jname\nnext", Owner: "x"})
+	if strings.ContainsAny(label, "\x1b\n") {
+		t.Fatalf("%q", label)
+	}
+	if got := channelAuthor(&api.Author{Kind: api.AuthorUnknown}); got != "unknown" {
+		t.Fatal(got)
+	}
 }
 
 // announce_gathers_a_burst_and_skips_ids_it_told_of
 func TestAnnounceGathersABurstAndSkipsIDsItToldOf(t *testing.T) {
-	svcNeedsPorted(t)
 	found := make(chan api.Message)
 	notices := make(chan []byte, 10)
 	done := make(chan struct{})
@@ -291,7 +286,6 @@ func TestAnnounceGathersABurstAndSkipsIDsItToldOf(t *testing.T) {
 }
 
 func TestANoticeCountsAtMostFiftyAndTheRestGoInTheNext(t *testing.T) {
-	svcNeedsPorted(t)
 	found := make(chan api.Message, 60)
 	for id := int64(1); id <= 60; id++ {
 		found <- channelMessage(id, "ops", channelAgent("a"), "x")
@@ -362,7 +356,6 @@ func (f *svcFakeFollow) stream(ctx context.Context, found func(api.Message) erro
 }
 
 func TestTheChannelAnswersFollowsOnceReadyAndEndsWithItsInput(t *testing.T) {
-	svcNeedsPorted(t)
 	stdin, input := io.Pipe()
 	lines := make(svcLines, 10)
 	r, _, errOut := svcRun(false)
@@ -498,7 +491,6 @@ func (f *svcFollows) Follow(ctx context.Context, lastEventID *int64, fn func(cli
 }
 
 func TestTheChannelsStreamSendsNoLastEventIDAndGivesUpOnNothing(t *testing.T) {
-	svcNeedsPorted(t)
 	r, _, errOut := svcRun(false)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

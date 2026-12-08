@@ -17,19 +17,6 @@ import (
 	"github.com/srcfl/myllra/internal/limits"
 )
 
-// skipWhileStubbed, deferred first in a test, skips the test when it reaches code another unit
-// of the Go port has not ported yet (a panic "not ported: <unit>"), and fails it on any other
-// panic. Once every unit is in, it never skips.
-func skipWhileStubbed(t *testing.T) {
-	t.Helper()
-	if r := recover(); r != nil {
-		if s, ok := r.(string); ok && strings.HasPrefix(s, "not ported: ") {
-			t.Skipf("needs code another unit ports (%s)", s)
-		}
-		panic(r)
-	}
-}
-
 func testCaller() *Caller {
 	return &Caller{
 		AgentID:      7,
@@ -207,7 +194,6 @@ func TestAnAuditTimeIsWrittenAsChronoWritesIt(t *testing.T) {
 
 // a_refusal_comes_back_even_when_the_audit_cannot_be_written
 func TestARefusalComesBackEvenWhenTheAuditCannotBeWritten(t *testing.T) {
-	defer skipWhileStubbed(t)
 	s := unreachableService(t)
 	ctx := context.Background()
 	err := s.refused(ctx, testCaller(), limits.ChangeMintKey, "johan-robot", "not_manager",

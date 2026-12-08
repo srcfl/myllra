@@ -28,18 +28,16 @@ func TestTheStarterParsesAndValidates(t *testing.T) {
 	if !ok || route.Adapter != bridge.AdapterClaude || route.Lifecycle != bridge.LifecycleEphemeral {
 		t.Fatalf("%+v", route)
 	}
-	ported(t, func() {
-		if err := cfg.Validate(); err != nil {
-			t.Fatal(err)
-		}
-		if !route.RunsOneProcessPerMessage() || route.TimeoutSecondsOrDefault() != 3600 {
-			t.Fatalf("%+v", route)
-		}
-		path, ok := cfg.EnvFilePath(envOf(map[string]string{"HOME": "/home/k"}))
-		if !ok || path != "/home/k/.config/myllra/keeper.env" {
-			t.Fatalf("%q", path)
-		}
-	})
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if !route.RunsOneProcessPerMessage() || route.TimeoutSecondsOrDefault() != 3600 {
+		t.Fatalf("%+v", route)
+	}
+	path, ok := cfg.EnvFilePath(envOf(map[string]string{"HOME": "/home/k"}))
+	if !ok || path != "/home/k/.config/myllra/keeper.env" {
+		t.Fatalf("%q", path)
+	}
 }
 
 func TestTheStarterIsTheRustOne(t *testing.T) {
@@ -131,11 +129,9 @@ func TestMistakesStopItBeforeItStarts(t *testing.T) {
 	} {
 		t.Run(tc.text, func(t *testing.T) {
 			cfg := mustParse(t, tc.text)
-			ported(t, func() {
-				if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), tc.want) {
-					t.Fatalf("%v", err)
-				}
-			})
+			if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("%v", err)
+			}
 		})
 	}
 	// An unknown key is a typo, not something to skip.
@@ -191,15 +187,13 @@ func TestValidationSaysWhatTheRustBuildSaid(t *testing.T) {
 	} {
 		t.Run(tc.text, func(t *testing.T) {
 			cfg := mustParse(t, tc.text)
-			ported(t, func() {
-				err := cfg.Validate()
-				switch {
-				case tc.want == "" && err != nil:
-					t.Fatal(err)
-				case tc.want != "" && (err == nil || err.Error() != tc.want):
-					t.Fatalf("\n got %v\nwant %s", err, tc.want)
-				}
-			})
+			err := cfg.Validate()
+			switch {
+			case tc.want == "" && err != nil:
+				t.Fatal(err)
+			case tc.want != "" && (err == nil || err.Error() != tc.want):
+				t.Fatalf("\n got %v\nwant %s", err, tc.want)
+			}
 		})
 	}
 }
@@ -307,12 +301,10 @@ func TestTOMLMistakesGetTheRustWords(t *testing.T) {
 		{"x = -9223372036854775809", "number too small to fit in target type"},
 	} {
 		t.Run(tc.text, func(t *testing.T) {
-			ported(t, func() {
-				_, err := ParseConfig(tc.text)
-				if err == nil || err.Error() != tc.want {
-					t.Fatalf("\n got %v\nwant %s", err, tc.want)
-				}
-			})
+			_, err := ParseConfig(tc.text)
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("\n got %v\nwant %s", err, tc.want)
+			}
 		})
 	}
 }
@@ -378,15 +370,13 @@ func TestPathsFollowTheFlagThenTheEnvironment(t *testing.T) {
 		}
 	}
 
-	ported(t, func() {
-		cfg := mustParse(t, "agent = \"k\"\nstate_file = \"~/s/k.json\"\n[worker]\nadapter = \"claude\"\nenv_file = \"/e/k.env\"")
-		if p, _ := cfg.StatePath(env); p != "/home/k/s/k.json" {
-			t.Fatal(p)
-		}
-		if p, ok := cfg.EnvFilePath(env); !ok || p != "/e/k.env" {
-			t.Fatal(p)
-		}
-	})
+	cfg = mustParse(t, "agent = \"k\"\nstate_file = \"~/s/k.json\"\n[worker]\nadapter = \"claude\"\nenv_file = \"/e/k.env\"")
+	if p, _ := cfg.StatePath(env); p != "/home/k/s/k.json" {
+		t.Fatal(p)
+	}
+	if p, ok := cfg.EnvFilePath(env); !ok || p != "/e/k.env" {
+		t.Fatal(p)
+	}
 }
 
 func TestLoadConfigSaysWhatIsWrong(t *testing.T) {
@@ -415,11 +405,9 @@ func TestLoadConfigSaysWhatIsWrong(t *testing.T) {
 	if cfg, err := LoadConfig(path); err != nil || cfg.Escalation() != "@fredrik" {
 		t.Fatalf("%v", err)
 	}
-	ported(t, func() {
-		missing := filepath.Join(dir, "missing.toml")
-		_, err := LoadConfig(missing)
-		if err == nil || err.Error() != "could not read "+missing+": No such file or directory (os error 2) (run `myllra keeper init` to write one)" {
-			t.Fatalf("%v", err)
-		}
-	})
+	missing := filepath.Join(dir, "missing.toml")
+	_, err := LoadConfig(missing)
+	if err == nil || err.Error() != "could not read "+missing+": No such file or directory (os error 2) (run `myllra keeper init` to write one)" {
+		t.Fatalf("%v", err)
+	}
 }

@@ -25,21 +25,6 @@ import (
 	"github.com/srcfl/myllra/internal/jsonx"
 )
 
-// ported runs f, and skips the test when f reaches code another unit has not ported yet: such
-// stubs panic with "not ported: <unit>".
-func ported(t *testing.T, f func()) {
-	t.Helper()
-	defer func() {
-		if r := recover(); r != nil {
-			if s, ok := r.(string); ok && strings.HasPrefix(s, "not ported:") {
-				t.Skip(s)
-			}
-			panic(r)
-		}
-	}()
-	f()
-}
-
 // rustOracle is testdata/rust_mcp.json, what the Rust build answered: testdata/rust_mcp_dump.rs
 // says how it was made.
 type rustOracle struct {
@@ -205,9 +190,7 @@ func testEndpoint(a *fakeAuth) *endpoint {
 func send(t *testing.T, h http.Header, body string) *http.Response {
 	t.Helper()
 	rec := httptest.NewRecorder()
-	ported(t, func() {
-		testEndpoint(&fakeAuth{}).respond(context.Background(), rec, h, testCaller(), []byte(body))
-	})
+	testEndpoint(&fakeAuth{}).respond(context.Background(), rec, h, testCaller(), []byte(body))
 	return rec.Result()
 }
 
@@ -280,7 +263,7 @@ func TestInitializeAnswersInJSONAndHandsOutNoSessionID(t *testing.T) {
 	e.recordClient = func(_ context.Context, _ *core.Caller, params *jsonx.Value) { got = params }
 	rec := httptest.NewRecorder()
 	body := rpc(1, "initialize", `{"protocolVersion":"2025-03-26","clientInfo":{"name":"claude-code","version":"2"}}`)
-	ported(t, func() { e.respond(context.Background(), rec, http.Header{}, testCaller(), []byte(body)) })
+	e.respond(context.Background(), rec, http.Header{}, testCaller(), []byte(body))
 	res := rec.Result()
 	if res.StatusCode != http.StatusOK || res.Header.Get("Content-Type") != "application/json" {
 		t.Fatalf("%d %q", res.StatusCode, res.Header.Get("Content-Type"))
@@ -304,10 +287,8 @@ func TestInitializeAnswersInJSONAndHandsOutNoSessionID(t *testing.T) {
 	// No params: recorded as none.
 	got = &jsonx.Value{}
 	rec = httptest.NewRecorder()
-	ported(t, func() {
-		e.respond(context.Background(), rec, http.Header{}, testCaller(),
-			[]byte(`{"jsonrpc":"2.0","id":2,"method":"initialize","params":null}`))
-	})
+	e.respond(context.Background(), rec, http.Header{}, testCaller(),
+		[]byte(`{"jsonrpc":"2.0","id":2,"method":"initialize","params":null}`))
 	if got != nil {
 		t.Errorf("recorded %v for null params", *got)
 	}
@@ -407,7 +388,7 @@ func TestBadToolArgumentsAreAToolError(t *testing.T) {
 func serveMCP(t *testing.T, e *endpoint, r *http.Request) *http.Response {
 	t.Helper()
 	rec := httptest.NewRecorder()
-	ported(t, func() { e.ServeHTTP(rec, r) })
+	e.ServeHTTP(rec, r)
 	return rec.Result()
 }
 
@@ -539,7 +520,7 @@ func TestTheEarlyAnswersOfAStreamAreTheRustBuilds(t *testing.T) {
 			r.Header.Add("Accept", a)
 		}
 		rec := httptest.NewRecorder()
-		ported(t, func() { e.stream(context.Background(), rec, r, c, false) })
+		e.stream(context.Background(), rec, r, c, false)
 		return rec.Result()
 	}
 	sameAnswer(t, open(testCaller()), o.Early["no accept"])
@@ -557,7 +538,7 @@ func TestTheSessionIsTheRustBuilds(t *testing.T) {
 		}
 		var got string
 		var err error
-		ported(t, func() { got, err = sessionOf(h, c.Query) })
+		got, err = sessionOf(h, c.Query)
 		switch {
 		case c.OK != nil && (err != nil || got != *c.OK):
 			t.Errorf("%v %v: %q %v, want %q", c.Headers, c.Query, got, err, *c.OK)
@@ -582,7 +563,7 @@ func TestQuerySessionFallbackUsesHeaderFirstThenQuery(t *testing.T) {
 	} {
 		var got string
 		var err error
-		ported(t, func() { got, err = sessionOf(c.header, c.query) })
+		got, err = sessionOf(c.header, c.query)
 		if err != nil || got != c.want {
 			t.Errorf("%v: %q %v, want %q", c.header, got, err, c.want)
 		}
@@ -594,7 +575,7 @@ func TestTheQueryIsReadAsTheRustBuildDid(t *testing.T) {
 	for _, c := range o.Query {
 		var q mcpQuery
 		var err error
-		ported(t, func() { q, err = readQuery(c.Raw) })
+		q, err = readQuery(c.Raw)
 		if c.Message != nil {
 			if err == nil || messageOf(err) != *c.Message {
 				t.Errorf("%q: %v, want %q", c.Raw, err, *c.Message)
@@ -614,7 +595,7 @@ func TestTheQueryIsReadAsTheRustBuildDid(t *testing.T) {
 	}
 	// A fragment is no part of the query.
 	var q mcpQuery
-	ported(t, func() { q, _ = readQuery("session=a#b&ack=nope") })
+	q, _ = readQuery("session=a#b&ack=nope")
 	if q.session == nil || *q.session != "a" || q.ack {
 		t.Errorf("fragment: %+v", q)
 	}

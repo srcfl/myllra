@@ -12,13 +12,10 @@ import (
 	"github.com/srcfl/myllra/internal/core"
 	"github.com/srcfl/myllra/internal/oauthbroker"
 	"github.com/srcfl/myllra/internal/tokens"
-	"github.com/srcfl/myllra/internal/web"
 )
 
 // samePage compares a response with a page the Rust build gave (testdata/<name>.html, and its
-// status, Content-Type and CSP in <name>.meta). The pages hold the landing page's shared pieces
-// as the Rust build had them (testdata/web_*.txt); each is put back as package web has it, so the
-// comparison holds both before web's constants are ported and after (then it changes nothing).
+// status, Content-Type and CSP in <name>.meta), byte for byte.
 func samePage(t *testing.T, name string, rec *httptest.ResponseRecorder) {
 	t.Helper()
 	read := func(file string) string {
@@ -28,11 +25,6 @@ func samePage(t *testing.T, name string, rec *httptest.ResponseRecorder) {
 		}
 		return string(b)
 	}
-	swap := strings.NewReplacer(
-		read("web_head_icons.txt"), web.HeadIconTags,
-		read("web_brand_mark.txt"), web.BrandMarkSVG,
-		read("web_base_css.txt"), web.BaseCSS,
-	)
 	meta := strings.Split(read(name+".meta"), "\n")
 	if got := strconv.Itoa(rec.Code); got != meta[0] {
 		t.Errorf("%s: status %s, want %s", name, got, meta[0])
@@ -40,10 +32,10 @@ func samePage(t *testing.T, name string, rec *httptest.ResponseRecorder) {
 	if got := rec.Header().Get("Content-Type"); got != meta[1] {
 		t.Errorf("%s: Content-Type %q, want %q", name, got, meta[1])
 	}
-	if meta[2] != read("web_landing_csp.txt") || rec.Header().Get("Content-Security-Policy") != web.LandingCSP {
+	if rec.Header().Get("Content-Security-Policy") != meta[2] {
 		t.Errorf("%s: CSP %q, the Rust build's %q", name, rec.Header().Get("Content-Security-Policy"), meta[2])
 	}
-	want, got := swap.Replace(read(name+".html")), rec.Body.String()
+	want, got := read(name+".html"), rec.Body.String()
 	if got != want {
 		i := 0
 		for i < len(got) && i < len(want) && got[i] == want[i] {

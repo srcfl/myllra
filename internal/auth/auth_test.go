@@ -15,17 +15,6 @@ import (
 	"github.com/srcfl/myllra/internal/core"
 )
 
-// notPorted skips t when it reaches a unit that is still a stub, whose functions panic with
-// "not ported: <unit>". Use it as defer notPorted(t), first thing in the test.
-func notPorted(t *testing.T) {
-	if r := recover(); r != nil {
-		if s, ok := r.(string); ok && strings.HasPrefix(s, "not ported:") {
-			t.Skip(s)
-		}
-		panic(r)
-	}
-}
-
 func headers(pairs ...string) http.Header {
 	h := http.Header{}
 	for i := 0; i+1 < len(pairs); i += 2 {
@@ -112,7 +101,6 @@ func TestBearerReadsTheToken(t *testing.T) {
 
 // auth::tests::session_header_rules
 func TestSessionHeaderRules(t *testing.T) {
-	defer notPorted(t)
 	session := func(h http.Header) string {
 		t.Helper()
 		s, err := SessionFromHeaders(h)
@@ -148,7 +136,6 @@ func TestASessionHeaderThatIsNotUTF8Is400(t *testing.T) {
 
 // auth::tests::the_session_header_from_before_the_rename_still_counts
 func TestTheSessionHeaderFromBeforeTheRenameStillCounts(t *testing.T) {
-	defer notPorted(t)
 	for _, tc := range []struct {
 		h    http.Header
 		want string
@@ -326,7 +313,6 @@ func TestWithTheAdminAPIOffEveryAdminCallIs503AndCountsNothing(t *testing.T) {
 }
 
 func TestTheAdminAPIWantsTheAdminToken(t *testing.T) {
-	defer notPorted(t)
 	const token = "the-admin-token-that-is-long-enough-for-the-server"
 	a, l, svc := testAuthenticator(Config{AdminToken: token}, 2)
 	if a.cfg.AdminToken != "" || strings.Contains(fmt.Sprintf("%v %+v", a.cfg, a.cfg), token) {
@@ -427,7 +413,6 @@ func TestWithoutAKeyTheAnswerIs401AndNothingIsRecorded(t *testing.T) {
 }
 
 func TestRESTCountsAMissingKey(t *testing.T) {
-	defer notPorted(t)
 	a, l, _ := testAuthenticator(Config{}, 1)
 	r := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
 	_, err := a.Caller(r)

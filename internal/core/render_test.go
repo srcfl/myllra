@@ -7,32 +7,7 @@ import (
 
 	"github.com/srcfl/myllra/internal/api"
 	"github.com/srcfl/myllra/internal/jsonx"
-	"github.com/srcfl/myllra/internal/mentions"
 )
-
-// msgPorted runs f and reports false when it panics because a unit it calls is not ported yet.
-func msgPorted(f func()) (ok bool) {
-	defer func() {
-		if r := recover(); r != nil {
-			if s, isString := r.(string); !isString || !strings.HasPrefix(s, "not ported") {
-				panic(r)
-			}
-			ok = false
-		}
-	}()
-	f()
-	return true
-}
-
-// msgNeedPorted skips t until every f runs without a "not ported" panic.
-func msgNeedPorted(t *testing.T, fs ...func()) {
-	t.Helper()
-	for _, f := range fs {
-		if !msgPorted(f) {
-			t.Skip("needs a unit that is not ported yet")
-		}
-	}
-}
 
 func msgPtr[T any](v T) *T { return &v }
 
@@ -40,7 +15,6 @@ func msgPtr[T any](v T) *T { return &v }
 // author with its partner org, the claim as it stands, the mentions in text order, hop and
 // relayed_from on the wire only when they say something, and times in UTC.
 func TestMessageRowRendersAsTheRustBuild(t *testing.T) {
-	msgNeedPorted(t, func() { mentions.InTextOrder("", nil) })
 	cet := time.FixedZone("CET", 3600)
 	r := messageRow{
 		id:                 42,
@@ -87,7 +61,6 @@ func TestMessageRowRendersAsTheRustBuild(t *testing.T) {
 // A hook's message, redacted, unclaimed, starting no chain: the wire leaves out what is empty,
 // and a redacted message names no one, whatever the row still lists.
 func TestAHookRowRendersWithoutTheOptionalFields(t *testing.T) {
-	msgNeedPorted(t, func() { mentions.InTextOrder("", nil) })
 	r := messageRow{
 		id:             9,
 		channel:        "alarms",
@@ -109,7 +82,6 @@ func TestAHookRowRendersWithoutTheOptionalFields(t *testing.T) {
 
 // A claim renders only with its message id and both times; relayed_from only with both halves.
 func TestHalfAClaimOrHalfARelayIsNone(t *testing.T) {
-	msgNeedPorted(t, func() { mentions.InTextOrder("", nil) })
 	r := messageRow{
 		agentHandle:    msgPtr("a"),
 		claimMessageID: msgPtr(int64(1)),

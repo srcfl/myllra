@@ -160,59 +160,55 @@ name = "agy"
 adapter = "antigravity"
 lifecycle = "warm"
 `), 0o600)
-	unlessStubbed(t, func() {
-		for _, asJSON := range []bool{false, true} {
-			r, stdout, _ := bridgeRun(map[string]string{"HOME": home}, asJSON)
-			flag := cfgPath
-			if _, err := RunCommand(context.Background(), r, Command{Name: "status", Config: &flag}); err != nil {
-				t.Fatal(err)
-			}
-			want := strings.ReplaceAll(goldenStatusText, "STATE", statePath)
-			if asJSON {
-				want = strings.ReplaceAll(goldenStatusJSON, "STATE", statePath) + "\n"
-			}
-			want = strings.ReplaceAll(want, `"config_path":"bridge.toml"`, `"config_path":"`+cfgPath+`"`)
-			want = strings.ReplaceAll(want, "config: bridge.toml", "config: "+cfgPath)
-			if stdout.String() != want {
-				t.Fatalf("json %v:\n%s\nwant:\n%s", asJSON, stdout, want)
-			}
+	for _, asJSON := range []bool{false, true} {
+		r, stdout, _ := bridgeRun(map[string]string{"HOME": home}, asJSON)
+		flag := cfgPath
+		if _, err := RunCommand(context.Background(), r, Command{Name: "status", Config: &flag}); err != nil {
+			t.Fatal(err)
 		}
-	})
+		want := strings.ReplaceAll(goldenStatusText, "STATE", statePath)
+		if asJSON {
+			want = strings.ReplaceAll(goldenStatusJSON, "STATE", statePath) + "\n"
+		}
+		want = strings.ReplaceAll(want, `"config_path":"bridge.toml"`, `"config_path":"`+cfgPath+`"`)
+		want = strings.ReplaceAll(want, "config: bridge.toml", "config: "+cfgPath)
+		if stdout.String() != want {
+			t.Fatalf("json %v:\n%s\nwant:\n%s", asJSON, stdout, want)
+		}
+	}
 }
 
 func TestInitWritesAPrivateStarterConfigOnce(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "custom", "bridge.toml")
-	unlessStubbed(t, func() {
-		r, stdout, _ := bridgeRun(nil, false)
-		if _, err := RunCommand(context.Background(), r, Command{Name: "init", Config: &path}); err != nil {
-			t.Fatal(err)
-		}
-		if got := stdout.String(); got != "wrote starter bridge config to "+path+"\n" {
-			t.Fatalf("stdout %q", got)
-		}
-		info, err := os.Stat(path)
-		if err != nil || info.Mode().Perm() != 0o600 {
-			t.Fatalf("%v %v", info, err)
-		}
-		raw, _ := os.ReadFile(path)
-		if string(raw) != StarterTOML() {
-			t.Fatal("the file is not the starter config")
-		}
+	r, stdout, _ := bridgeRun(nil, false)
+	if _, err := RunCommand(context.Background(), r, Command{Name: "init", Config: &path}); err != nil {
+		t.Fatal(err)
+	}
+	if got := stdout.String(); got != "wrote starter bridge config to "+path+"\n" {
+		t.Fatalf("stdout %q", got)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("%v %v", info, err)
+	}
+	raw, _ := os.ReadFile(path)
+	if string(raw) != StarterTOML() {
+		t.Fatal("the file is not the starter config")
+	}
 
-		_, err = RunCommand(context.Background(), r, Command{Name: "init", Config: &path})
-		var fail *cmdenv.Fail
-		if !errors.As(err, &fail) || fail.Message != path+" already exists (pass --force to overwrite)" {
-			t.Fatalf("second init: %v", err)
-		}
+	_, err = RunCommand(context.Background(), r, Command{Name: "init", Config: &path})
+	var fail *cmdenv.Fail
+	if !errors.As(err, &fail) || fail.Message != path+" already exists (pass --force to overwrite)" {
+		t.Fatalf("second init: %v", err)
+	}
 
-		r, stdout, _ = bridgeRun(nil, true)
-		if _, err := RunCommand(context.Background(), r, Command{Name: "init", Config: &path, Force: true}); err != nil {
-			t.Fatal(err)
-		}
-		if got := stdout.String(); got != `{"config_path":"`+path+`"}`+"\n" {
-			t.Fatalf("stdout %q", got)
-		}
-	})
+	r, stdout, _ = bridgeRun(nil, true)
+	if _, err := RunCommand(context.Background(), r, Command{Name: "init", Config: &path, Force: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := stdout.String(); got != `{"config_path":"`+path+`"}`+"\n" {
+		t.Fatalf("stdout %q", got)
+	}
 }
 
 func TestVariantNamesAreRustDebug(t *testing.T) {

@@ -160,7 +160,6 @@ func TestARefusedTokenIsRenewedOnceAndWrittenBack(t *testing.T) {
 }
 
 func TestARefreshTheServerRefusesSaysToSignInAgainAndKeepsTheFile(t *testing.T) {
-	needsRender(t)
 	s := newSignInServer(t)
 	path, env := signedIn(t, s, true, nil)
 	before := read(t, path)
@@ -178,7 +177,6 @@ func TestARefreshTheServerRefusesSaysToSignInAgainAndKeepsTheFile(t *testing.T) 
 }
 
 func TestAKeyWithoutARefreshTokenIsNotRenewed(t *testing.T) {
-	needsRender(t)
 	s := newSignInServer(t)
 	_, env := signedIn(t, s, false, nil)
 	s.me = append(s.me, errorReply(401, "unauthorized", "expired"))
@@ -191,7 +189,6 @@ func TestAKeyWithoutARefreshTokenIsNotRenewed(t *testing.T) {
 }
 
 func TestAKeyFromTheEnvironmentIsNotRenewed(t *testing.T) {
-	needsRender(t)
 	s := newSignInServer(t)
 	path, _ := signedIn(t, s, true, nil)
 	s.me = append(s.me, errorReply(401, "unauthorized", "expired"))
@@ -299,7 +296,6 @@ func TestCommandsThatRunAtOnceSpendTheRefreshTokenOnce(t *testing.T) {
 }
 
 func TestARequestIsRetriedOnceAfterARenewalNotInALoopWithTheFile(t *testing.T) {
-	needsRender(t)
 	s := newSignInServer(t)
 	path, env := signedIn(t, s, true, nil)
 	s.me = append(s.me, errorReply(401, "unauthorized", "expired"), errorReply(401, "unauthorized", "still no"))
@@ -313,7 +309,6 @@ func TestARequestIsRetriedOnceAfterARenewalNotInALoopWithTheFile(t *testing.T) {
 }
 
 func TestAnAgentGoneFromTheFileSaysToSignInAgain(t *testing.T) {
-	needsRender(t)
 	path := filepath.Join(t.TempDir(), "config.toml")
 	os.WriteFile(path, []byte("url = \"http://x\"\n"), 0o600)
 	src := &RefreshSource{ConfigPath: path, Agent: "fredrik-cli"}

@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"os"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -16,23 +15,10 @@ import (
 	"github.com/srcfl/myllra/internal/testkit"
 )
 
-// skipUntilPorted, deferred first in a test, skips it when it reaches a "not ported: <unit>"
-// stub of another unit, and fails it on any other panic.
-func skipUntilPorted(t *testing.T) {
-	t.Helper()
-	if r := recover(); r != nil {
-		if s, ok := r.(string); ok && strings.HasPrefix(s, "not ported: ") {
-			t.Skipf("needs code another unit ports (%s)", s)
-		}
-		panic(r)
-	}
-}
-
 // tests/oauth.rs, the steps that reach the database: a JWT of each kind and an opaque token
 // become the person's fredrik-oauth agent, made at the first one, with the token's scopes; and
 // Myllra-Agent or the myllra_agent claim pick another of the person's agents.
 func TestAuthenticate(t *testing.T) {
-	defer skipUntilPorted(t)
 	if os.Getenv("TEST_DATABASE_URL") == "" {
 		t.Skip("TEST_DATABASE_URL is not set")
 	}

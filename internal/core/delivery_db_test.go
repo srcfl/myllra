@@ -15,31 +15,12 @@ import (
 	"github.com/srcfl/myllra/internal/core"
 	"github.com/srcfl/myllra/internal/crypto"
 	"github.com/srcfl/myllra/internal/db"
-	"github.com/srcfl/myllra/internal/mentions"
-	"github.com/srcfl/myllra/internal/rules"
 	"github.com/srcfl/myllra/internal/testkit"
-	"github.com/srcfl/myllra/internal/tokens"
 )
 
 // The flows of the delivery unit (ops/delivery.rs, ops/webhooks.rs, and tests/delivery.rs and
 // tests/webhooks.rs where they reach no further), driven through core.Service with rows seeded
-// straight into a fresh test database. They need the units this one calls (rules, tokens and
-// crypto from leaves, MessagesByIDs from messages, testkit's database from platform) and skip
-// until those are merged.
-
-// dlvPorted runs f and reports false when it panics because a unit it calls is not ported.
-func dlvPorted(f func()) (ok bool) {
-	defer func() {
-		if r := recover(); r != nil {
-			if s, isString := r.(string); !isString || !strings.HasPrefix(s, "not ported") {
-				panic(r)
-			}
-			ok = false
-		}
-	}()
-	f()
-	return true
-}
+// straight into a fresh test database.
 
 type dlvWorld struct {
 	t   *testing.T
@@ -54,25 +35,8 @@ const dlvCipherKey = "a test key that is long enough to use, 0123456789"
 
 func newDlvWorld(t *testing.T) *dlvWorld {
 	t.Helper()
-	for _, f := range []func(){
-		func() { _ = rules.NoNul("", "x") },
-		func() { _, _ = rules.WaitSeconds(nil) },
-		func() { _, _ = tokens.NewWebhookSecret() },
-		func() { _, _ = crypto.OpenWebhookSecret(nil, "x", nil) },
-		func() { mentions.InTextOrder("", nil) }, // what MessagesByIDs renders with
-	} {
-		if !dlvPorted(f) {
-			t.Skip("needs the leaves unit (rules, tokens, crypto, mentions)")
-		}
-	}
-	var d *db.DB
-	if !dlvPorted(func() { d = testkit.NewDB(t) }) {
-		t.Skip("needs testkit.NewDB (unit platform)")
-	}
+	d := testkit.NewDB(t)
 	ctx := context.Background()
-	if !dlvPorted(func() { _, _ = core.MessagesByIDs(ctx, d.Pool, []int64{}) }) {
-		t.Skip("needs core.MessagesByIDs (unit messages)")
-	}
 	hub := db.NewHub()
 	return &dlvWorld{t: t, ctx: ctx, db: d, hub: hub, s: core.New(core.Deps{DB: d, Hub: hub})}
 }

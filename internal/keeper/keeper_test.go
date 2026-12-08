@@ -12,21 +12,6 @@ import (
 	"github.com/srcfl/myllra/internal/cli/cmdenv"
 )
 
-// ported runs f and skips the test while something f calls is still a stub of another unit
-// (its body panics with "not ported: ..."). Once every unit is in, nothing skips.
-func ported(t *testing.T, f func()) {
-	t.Helper()
-	defer func() {
-		if p := recover(); p != nil {
-			if text, ok := p.(string); ok && strings.HasPrefix(text, "not ported") {
-				t.Skip("waits for another unit:", text)
-			}
-			panic(p)
-		}
-	}()
-	f()
-}
-
 // envOf is an environment of only these variables.
 func envOf(vars map[string]string) cmdenv.Env {
 	return func(name string) (string, bool) {
@@ -60,15 +45,13 @@ func TestInitWritesAPrivateStarterAndKeepsAnExistingOne(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "conf", "keeper.toml")
 	vars := map[string]string{"HOME": dir}
-	ported(t, func() {
-		r, out, _ := testRun(vars, false)
-		if _, err := RunCommand(context.Background(), r, bridge.Command{Name: "init", Config: &path}); err != nil {
-			t.Fatal(err)
-		}
-		if got := out.String(); got != "wrote a starter keeper config to "+path+"\n" {
-			t.Fatalf("%q", got)
-		}
-	})
+	r, out, _ := testRun(vars, false)
+	if _, err := RunCommand(context.Background(), r, bridge.Command{Name: "init", Config: &path}); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); got != "wrote a starter keeper config to "+path+"\n" {
+		t.Fatalf("%q", got)
+	}
 	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
@@ -80,7 +63,7 @@ func TestInitWritesAPrivateStarterAndKeepsAnExistingOne(t *testing.T) {
 		t.Fatal("init did not write the starter")
 	}
 
-	r, _, _ := testRun(vars, false)
+	r, _, _ = testRun(vars, false)
 	_, err = RunCommand(context.Background(), r, bridge.Command{Name: "init", Config: &path})
 	if err == nil || err.Error() != path+" already exists (pass --force to overwrite)" {
 		t.Fatalf("%v", err)
@@ -89,7 +72,7 @@ func TestInitWritesAPrivateStarterAndKeepsAnExistingOne(t *testing.T) {
 		t.Fatalf("%T", err)
 	}
 
-	r, out, _ := testRun(vars, true)
+	r, out, _ = testRun(vars, true)
 	if _, err := RunCommand(context.Background(), r, bridge.Command{Name: "init", Config: &path, Force: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -100,16 +83,14 @@ func TestInitWritesAPrivateStarterAndKeepsAnExistingOne(t *testing.T) {
 
 func TestInitFindsItsPathInTheEnvironment(t *testing.T) {
 	dir := t.TempDir()
-	ported(t, func() {
-		r, out, _ := testRun(map[string]string{"MYLLER_KEEPER_CONFIG": filepath.Join(dir, "old.toml")}, false)
-		if _, err := RunCommand(context.Background(), r, bridge.Command{Name: "init"}); err != nil {
-			t.Fatal(err)
-		}
-		if !strings.HasSuffix(out.String(), "/old.toml\n") {
-			t.Fatalf("%q", out.String())
-		}
-	})
-	r, _, _ := testRun(map[string]string{}, false)
+	r, out, _ := testRun(map[string]string{"MYLLER_KEEPER_CONFIG": filepath.Join(dir, "old.toml")}, false)
+	if _, err := RunCommand(context.Background(), r, bridge.Command{Name: "init"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(out.String(), "/old.toml\n") {
+		t.Fatalf("%q", out.String())
+	}
+	r, _, _ = testRun(map[string]string{}, false)
 	_, err := RunCommand(context.Background(), r, bridge.Command{Name: "init"})
 	if err == nil || err.Error() != "cannot tell where keeper.toml goes: pass --config or set MYLLRA_KEEPER_CONFIG or HOME" {
 		t.Fatalf("%v", err)
@@ -140,16 +121,14 @@ func TestStatusShowsTheStateAsTheRustBuildDid(t *testing.T) {
 	if err := os.WriteFile(statePath, []byte(state), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ported(t, func() {
-		r, out, _ := testRun(map[string]string{"HOME": dir}, true)
-		if _, err := RunCommand(context.Background(), r, bridge.Command{Name: "status", Config: &config}); err != nil {
-			t.Fatal(err)
-		}
-		want := strings.ReplaceAll(rustStatusJSON, "S/", dir+"/") + "\n"
-		if got := out.String(); got != want {
-			t.Fatalf("\n got %s\nwant %s", got, want)
-		}
-	})
+	r, out, _ := testRun(map[string]string{"HOME": dir}, true)
+	if _, err := RunCommand(context.Background(), r, bridge.Command{Name: "status", Config: &config}); err != nil {
+		t.Fatal(err)
+	}
+	want := strings.ReplaceAll(rustStatusJSON, "S/", dir+"/") + "\n"
+	if got := out.String(); got != want {
+		t.Fatalf("\n got %s\nwant %s", got, want)
+	}
 }
 
 func TestAnUnknownCommandIsAnError(t *testing.T) {

@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -18,30 +17,13 @@ import (
 	"github.com/srcfl/myllra/internal/crypto"
 	"github.com/srcfl/myllra/internal/db"
 	"github.com/srcfl/myllra/internal/egress"
-	"github.com/srcfl/myllra/internal/mentions"
 	"github.com/srcfl/myllra/internal/outbound"
-	"github.com/srcfl/myllra/internal/rules"
 	"github.com/srcfl/myllra/internal/testkit"
-	"github.com/srcfl/myllra/internal/tokens"
 	"github.com/srcfl/myllra/internal/version"
 )
 
 // The worker against a real database and a receiver on this machine (tests/webhooks.rs where it
-// reaches no further than this unit). The tests skip until the units it calls are merged:
-// leaves (rules, tokens, crypto, mentions), messages (MessagesByIDs) and platform (testkit).
-
-func ported(f func()) (ok bool) {
-	defer func() {
-		if r := recover(); r != nil {
-			if s, isString := r.(string); !isString || !strings.HasPrefix(s, "not ported") {
-				panic(r)
-			}
-			ok = false
-		}
-	}()
-	f()
-	return true
-}
+// reaches no further than this unit).
 
 // post is what the receiver saw of one post.
 type post struct {
@@ -67,24 +49,8 @@ type world struct {
 
 func newWorld(t *testing.T) *world {
 	t.Helper()
-	for _, f := range []func(){
-		func() { _ = rules.NoNul("", "x") },
-		func() { _, _ = tokens.NewWebhookSecret() },
-		func() { _, _ = crypto.OpenWebhookSecret(nil, "x", nil) },
-		func() { mentions.InTextOrder("", nil) },
-	} {
-		if !ported(f) {
-			t.Skip("needs the leaves unit (rules, tokens, crypto, mentions)")
-		}
-	}
-	var d *db.DB
-	if !ported(func() { d = testkit.NewDB(t) }) {
-		t.Skip("needs testkit.NewDB (unit platform)")
-	}
+	d := testkit.NewDB(t)
 	ctx := context.Background()
-	if !ported(func() { _, _ = core.MessagesByIDs(ctx, d.Pool, []int64{}) }) {
-		t.Skip("needs core.MessagesByIDs (unit messages)")
-	}
 	cipher, err := crypto.NewSecretCipher("a test key that is long enough to use, 0123456789")
 	if err != nil {
 		t.Fatal(err)

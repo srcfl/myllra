@@ -15,43 +15,8 @@ import (
 
 	"github.com/srcfl/myllra/internal/api"
 	"github.com/srcfl/myllra/internal/apierr"
-	"github.com/srcfl/myllra/internal/rules"
 	"github.com/srcfl/myllra/internal/secrets"
 )
-
-// ported runs f, which calls into another unit of the port, and reports false while that unit
-// is still a stub, so that a test can skip until it is merged.
-func ported(f func()) (ok bool) {
-	defer func() {
-		if r := recover(); r != nil {
-			if s, isString := r.(string); !isString || !strings.HasPrefix(s, "not ported") {
-				panic(r)
-			}
-			ok = false
-		}
-	}()
-	f()
-	return true
-}
-
-var (
-	secretsPorted = ported(func() { secrets.Find("") })
-	rulesPorted   = ported(func() { _ = rules.NoNul("", "x") })
-)
-
-func needSecrets(t *testing.T) {
-	t.Helper()
-	if !secretsPorted {
-		t.Skip("needs internal/secrets (unit leaves)")
-	}
-}
-
-func needRules(t *testing.T) {
-	t.Helper()
-	if !rulesPorted {
-		t.Skip("needs internal/rules (unit leaves)")
-	}
-}
 
 func sampleAllowlist() api.PartnerAllowlist {
 	return api.PartnerAllowlist{
@@ -64,7 +29,6 @@ func sampleAllowlist() api.PartnerAllowlist {
 // ---- the Rust unit tests (gate.rs) ----
 
 func TestEmptyAllowlistIsDefaultDenyYellow(t *testing.T) {
-	needSecrets(t)
 	res := EvaluateLayer1(`{"topic": "grid-flex", "power_kw": 12}`, api.PartnerAllowlist{})
 	if res.Verdict != api.GateYellow {
 		t.Fatal(res)
@@ -72,7 +36,6 @@ func TestEmptyAllowlistIsDefaultDenyYellow(t *testing.T) {
 }
 
 func TestAllowlistedJSONAndKVAreGreen(t *testing.T) {
-	needSecrets(t)
 	al := sampleAllowlist()
 	jsonMsg := `{"topic": "grid-flex", "object": "site:se-01", "power_kw": 42.5, "state": "ok"}`
 	if got := EvaluateLayer1(jsonMsg, al); got.Verdict != api.GateGreen {
@@ -85,7 +48,6 @@ func TestAllowlistedJSONAndKVAreGreen(t *testing.T) {
 }
 
 func TestUnallowlistedFieldTopicObjectOrProseIsYellow(t *testing.T) {
-	needSecrets(t)
 	al := sampleAllowlist()
 	if got := EvaluateLayer1("Hey partner, here is an update.", al); got.Verdict != api.GateYellow {
 		t.Error(got)
@@ -103,7 +65,6 @@ func TestUnallowlistedFieldTopicObjectOrProseIsYellow(t *testing.T) {
 }
 
 func TestSecretsAndPIIAreRedEvenInsideAllowlistedPayload(t *testing.T) {
-	needSecrets(t)
 	al := sampleAllowlist()
 	res := EvaluateLayer1(`{"topic": "grid-flex", "object": "site:se-01", "state": "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789"}`, al)
 	if res.Verdict != api.GateRed || !slices.ContainsFunc(res.Reasons, func(r string) bool { return strings.Contains(r, "sk-ant-") }) {
@@ -124,7 +85,6 @@ func TestSecretsAndPIIAreRedEvenInsideAllowlistedPayload(t *testing.T) {
 }
 
 func TestPIIShapesAndMasking(t *testing.T) {
-	needSecrets(t)
 	pnr := "Customer 19121212-1212 called +46 70 123 45 67"
 	if got := ScanSensitive(pnr); len(got) != 2 {
 		t.Error(got)
@@ -148,7 +108,6 @@ func TestPIIShapesAndMasking(t *testing.T) {
 }
 
 func TestAllowlistValidationRejectsBareWildcard(t *testing.T) {
-	needRules(t)
 	if _, err := ValidateAllowlist(api.PartnerAllowlist{AllowedTopics: []string{"*"}}); err == nil {
 		t.Error("a bare * passed")
 	}
@@ -191,7 +150,6 @@ func (f fixedClassifier) Classify(_ context.Context, req ClassifyRequest) Classi
 }
 
 func TestLayer2StubPreservesLayer1AndCannotDowngradeRed(t *testing.T) {
-	needSecrets(t)
 	ctx := context.Background()
 	al := sampleAllowlist()
 	yellow := EvaluateOutbound(ctx, StubClassifier{}, "acme", "partner:acme", "a", "o", "hello", al)
@@ -214,7 +172,6 @@ func TestLayer2StubPreservesLayer1AndCannotDowngradeRed(t *testing.T) {
 // ---- Layer 2 beyond the Rust tests ----
 
 func TestLayer2SeesLayer1AndAddsReasonsOnce(t *testing.T) {
-	needSecrets(t)
 	var seen ClassifyRequest
 	al := sampleAllowlist()
 	c := fixedClassifier{verdict: api.GateGreen, reasons: []string{reasonUnstructured, "looks fine", "looks fine"}, seen: &seen}
@@ -232,7 +189,6 @@ func TestLayer2SeesLayer1AndAddsReasonsOnce(t *testing.T) {
 }
 
 func TestLayer2UnknownVerdictHolds(t *testing.T) {
-	needSecrets(t)
 	for _, v := range []api.GateVerdict{api.GateVerdictUnknown, "", "purple"} {
 		got := EvaluateOutbound(context.Background(), fixedClassifier{verdict: v}, "acme", "partner:acme", "a", "o", "prose", sampleAllowlist())
 		if got.Verdict != api.GateYellow {
@@ -245,7 +201,6 @@ func TestLayer2UnknownVerdictHolds(t *testing.T) {
 }
 
 func TestLayer2MaskThatStillLeaksIsRed(t *testing.T) {
-	needSecrets(t)
 	leaky := "call bob@example.com"
 	got := EvaluateOutbound(context.Background(), fixedClassifier{verdict: api.GateMask, masked: &leaky}, "acme", "partner:acme", "a", "o", "prose", sampleAllowlist())
 	want := []string{reasonUnstructured, "mock classifier verdict", reasonMaskStillLeaks}
@@ -275,8 +230,7 @@ func TestStringsHideText(t *testing.T) {
 // testdata/rust_golden.json holds what src/server/gate.rs and secrets::find answered for each
 // input, written by a small Rust program run against the reference build: scan_sensitive and
 // mask_sensitive for "scan", evaluate_layer1 against each of "layer1_allowlists" for "layer1",
-// and validate_allowlist for "allowlists". Until internal/secrets is ported, the secrets the Rust
-// build found stand in for secrets.Find.
+// and validate_allowlist for "allowlists".
 
 type goldenSpan struct {
 	start, end  int
@@ -302,15 +256,13 @@ type goldenText struct {
 	Secrets []goldenSpan `json:"secrets"`
 }
 
-// sensitive scans the text, with the Rust build's secrets until secrets.Find is ported.
+// sensitive scans the text, after checking that secrets.Find finds the secrets the Rust build
+// found in it.
 func (g goldenText) sensitive(t *testing.T) []SensitiveFinding {
 	t.Helper()
 	want := make([]secrets.Found, len(g.Secrets))
 	for i, s := range g.Secrets {
 		want[i] = secrets.Found{Start: s.start, End: s.end, Shape: s.shape}
-	}
-	if !secretsPorted {
-		return scanWith(g.Text, want)
 	}
 	if got := secrets.Find(g.Text); !slices.Equal(got, want) {
 		t.Errorf("secrets.Find(%q) = %v, want %v", g.Text, got, want)
@@ -372,7 +324,7 @@ func TestScanMatchesRust(t *testing.T) {
 		if masked := maskWith(c.Text, findings); masked != c.Masked {
 			t.Errorf("mask %q:\n got %q\nwant %q", c.Text, masked, c.Masked)
 		}
-		if secretsPorted && MaskSensitive(c.Text) != c.Masked {
+		if MaskSensitive(c.Text) != c.Masked {
 			t.Errorf("MaskSensitive %q", c.Text)
 		}
 	}
@@ -388,17 +340,14 @@ func TestLayer1MatchesRust(t *testing.T) {
 			if got.Verdict != want.Verdict || !slices.Equal(got.Reasons, want.Reasons) {
 				t.Errorf("layer 1 on %.80q with allowlist %d:\n got %s %q\nwant %s %q", c.Text, i, got.Verdict, got.Reasons, want.Verdict, want.Reasons)
 			}
-			if secretsPorted {
-				if again := EvaluateLayer1(c.Text, al); again.Verdict != got.Verdict || !slices.Equal(again.Reasons, got.Reasons) {
-					t.Errorf("EvaluateLayer1 on %.80q differs from layer1", c.Text)
-				}
+			if again := EvaluateLayer1(c.Text, al); again.Verdict != got.Verdict || !slices.Equal(again.Reasons, got.Reasons) {
+				t.Errorf("EvaluateLayer1 on %.80q differs from layer1", c.Text)
 			}
 		}
 	}
 }
 
 func TestAllowlistValidationMatchesRust(t *testing.T) {
-	needRules(t)
 	for _, c := range loadGolden(t).Allowlists {
 		got, err := ValidateAllowlist(c.Input)
 		switch {
@@ -419,7 +368,6 @@ func TestAllowlistValidationMatchesRust(t *testing.T) {
 // ---- pieces ----
 
 func TestAllowlistEntriesNeverNull(t *testing.T) {
-	needRules(t)
 	got, err := ValidateAllowlist(api.PartnerAllowlist{})
 	if err != nil || got.AllowedTopics == nil || got.AllowedFields == nil || got.AllowedObjects == nil {
 		t.Errorf("%#v %v", got, err)

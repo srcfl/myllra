@@ -2,9 +2,7 @@ package core_test
 
 // The flows of tests/claims.rs, tests/hooks.rs, tests/leases.rs and the asks-to-people half of
 // tests/person_routing.rs, driven through core.Service against a fresh test database with rows
-// seeded straight into it. They need the units this one calls (rules, mentions, secrets, tokens,
-// incoming, limits and egress; auth's audit writer; messages; partners; testkit's database) and
-// skip until those are merged. Each Go test names the Rust test it ports.
+// seeded straight into it. Each Go test names the Rust test it ports.
 
 import (
 	"context"
@@ -25,29 +23,10 @@ import (
 	"github.com/srcfl/myllra/internal/core"
 	"github.com/srcfl/myllra/internal/db"
 	"github.com/srcfl/myllra/internal/egress"
-	"github.com/srcfl/myllra/internal/incoming"
 	"github.com/srcfl/myllra/internal/limits"
-	"github.com/srcfl/myllra/internal/mentions"
-	"github.com/srcfl/myllra/internal/rules"
-	"github.com/srcfl/myllra/internal/secrets"
 	"github.com/srcfl/myllra/internal/testkit"
-	"github.com/srcfl/myllra/internal/tokens"
 	"github.com/srcfl/myllra/internal/version"
 )
-
-// claimsPorted runs f and reports false when it panics because a unit it calls is not ported.
-func claimsPorted(f func()) (ok bool) {
-	defer func() {
-		if r := recover(); r != nil {
-			if s, isString := r.(string); !isString || !strings.HasPrefix(s, "not ported") {
-				panic(r)
-			}
-			ok = false
-		}
-	}()
-	f()
-	return true
-}
 
 type claimsWorld struct {
 	t   *testing.T
@@ -56,42 +35,10 @@ type claimsWorld struct {
 	s   *core.Service
 }
 
-// Probes of the units some flows need beyond the ones every flow needs.
-var (
-	claimsNeedIncoming = func(w *claimsWorld) { _, _ = incoming.Parse([]byte("x"), nil) }
-	claimsNeedLimits   = func(w *claimsWorld) { limits.PerMinute[int64](1) }
-	claimsNeedEgress   = func(w *claimsWorld) { _, _ = egress.CheckURL("https://example.com", false, egress.Notify) }
-)
-
-func newClaimsWorld(t *testing.T, needs ...func(*claimsWorld)) *claimsWorld {
+func newClaimsWorld(t *testing.T) *claimsWorld {
 	t.Helper()
-	for _, f := range []func(){
-		func() { _ = rules.Text("x") },
-		func() { mentions.Parse("") },
-		func() { secrets.FirstShape("") },
-		func() { tokens.Hash("") },
-		func() { core.SystemActor() },
-	} {
-		if !claimsPorted(f) {
-			t.Skip("needs the leaves and auth units")
-		}
-	}
-	var d *db.DB
-	if !claimsPorted(func() { d = testkit.NewDB(t) }) {
-		t.Skip("needs testkit.NewDB (unit platform)")
-	}
-	w := &claimsWorld{t: t, ctx: context.Background(), db: d, s: core.New(core.Deps{DB: d, PublicURL: testkit.PublicURL})}
-	needs = append([]func(*claimsWorld){
-		func(w *claimsWorld) { _, _ = core.MessageByID(w.ctx, w.db.Pool, 0) },
-		func(w *claimsWorld) { _, _ = core.QueryMessages(w.ctx, w.db.Pool, "select 1 where false") },
-		func(w *claimsWorld) { _, _ = w.s.CheckPartnerDoneReply(w.ctx, &core.Caller{}, 0, "x") },
-	}, needs...)
-	for _, need := range needs {
-		if !claimsPorted(func() { need(w) }) {
-			t.Skip("needs a unit that is not ported yet")
-		}
-	}
-	return w
+	d := testkit.NewDB(t)
+	return &claimsWorld{t: t, ctx: context.Background(), db: d, s: core.New(core.Deps{DB: d, PublicURL: testkit.PublicURL})}
 }
 
 func (w *claimsWorld) id(sql string, args ...any) int64 {
@@ -677,7 +624,7 @@ func (w *claimsWorld) hookPost(token string, key *string, body string) (api.Inco
 
 // making_and_listing_hooks
 func TestMakingAndListingHooks(t *testing.T) {
-	w := newClaimsWorld(t, claimsNeedIncoming)
+	w := newClaimsWorld(t)
 	fa := w.personWithAgent("fredrik", "fredrik-a")
 	ta := w.personWithAgent("tobias", "tobias-a")
 	w.team("alarms", false)
@@ -727,7 +674,7 @@ func TestMakingAndListingHooks(t *testing.T) {
 
 // a_key_dedups_while_the_ask_is_open
 func TestAKeyDedupsWhileTheAskIsOpen(t *testing.T) {
-	w := newClaimsWorld(t, claimsNeedIncoming)
+	w := newClaimsWorld(t)
 	fa := w.personWithAgent("fredrik", "fredrik-a")
 	w.team("alarms", false)
 	_, token := w.hook(fa, "alarms", "grafana", nil)
@@ -762,7 +709,7 @@ func TestAKeyDedupsWhileTheAskIsOpen(t *testing.T) {
 
 // unknown_and_revoked_tokens_are_404
 func TestUnknownAndRevokedTokensAre404(t *testing.T) {
-	w := newClaimsWorld(t, claimsNeedIncoming)
+	w := newClaimsWorld(t)
 	fa := w.personWithAgent("fredrik", "fredrik-a")
 	fb := w.agent("fredrik-b", fa.OwnerID)
 	ta := w.personWithAgent("tobias", "tobias-a")
@@ -803,7 +750,7 @@ func TestAHookInAnOwnChannelIsHiddenFromOthers(t *testing.T) {
 
 // the_61st_post_in_a_minute_is_429
 func TestThe61stPostInAMinuteIs429(t *testing.T) {
-	w := newClaimsWorld(t, claimsNeedIncoming, claimsNeedLimits)
+	w := newClaimsWorld(t)
 	w.s.Limits = &core.Limits{HookPosts: limits.PerMinute[int64](limits.HookPostsPerMinute)}
 	fa := w.personWithAgent("fredrik", "fredrik-a")
 	w.team("alarms", false)
@@ -822,7 +769,7 @@ func TestThe61stPostInAMinuteIs429(t *testing.T) {
 
 // a_hook_works_after_the_agent_that_made_it_is_removed
 func TestAHookWorksAfterTheAgentThatMadeItIsRemoved(t *testing.T) {
-	w := newClaimsWorld(t, claimsNeedIncoming)
+	w := newClaimsWorld(t)
 	fa := w.personWithAgent("fredrik", "fredrik-a")
 	w.team("alarms", false)
 	_, token := w.hook(fa, "alarms", "grafana", nil)
@@ -838,7 +785,7 @@ func TestAHookWorksAfterTheAgentThatMadeItIsRemoved(t *testing.T) {
 
 // two_posts_with_the_same_key_at_once_make_one_message
 func TestTwoPostsWithTheSameKeyAtOnceMakeOneMessage(t *testing.T) {
-	w := newClaimsWorld(t, claimsNeedIncoming)
+	w := newClaimsWorld(t)
 	fa := w.personWithAgent("fredrik", "fredrik-a")
 	alarms := w.team("alarms", false)
 	_, token := w.hook(fa, "alarms", "grafana", nil)
@@ -1466,7 +1413,7 @@ func (w *claimsWorld) noted() *claimsNoteSink {
 
 // a_new_ask_to_a_person_is_noted_once_at_their_address_without_its_text
 func TestANewAskToAPersonIsNotedOnceAtTheirAddressWithoutItsText(t *testing.T) {
-	w := newClaimsWorld(t, claimsNeedEgress)
+	w := newClaimsWorld(t)
 	va, fa, _, general := w.cast()
 	sink := w.noted()
 	if err := w.s.SetNotifyURL(w.ctx, fa.OwnerID, "fredrik", "Person fredrik", " "+sink.url+" "); err != nil {
@@ -1524,7 +1471,7 @@ func TestANewAskToAPersonIsNotedOnceAtTheirAddressWithoutItsText(t *testing.T) {
 
 // a_hook_ask_that_names_a_person_waits_for_them_and_is_noted
 func TestAHookAskThatNamesAPersonWaitsForThemAndIsNoted(t *testing.T) {
-	w := newClaimsWorld(t, claimsNeedIncoming, claimsNeedEgress)
+	w := newClaimsWorld(t)
 	va, fa, _, _ := w.cast()
 	sink := w.noted()
 	if err := w.s.SetNotifyURL(w.ctx, fa.OwnerID, "fredrik", "Person fredrik", sink.url); err != nil {
@@ -1557,7 +1504,7 @@ func TestAHookAskThatNamesAPersonWaitsForThemAndIsNoted(t *testing.T) {
 
 // the_note_leaves_out_a_restricted_or_own_channel
 func TestTheNoteLeavesOutARestrictedOrOwnChannel(t *testing.T) {
-	w := newClaimsWorld(t, claimsNeedEgress)
+	w := newClaimsWorld(t)
 	va, fa, _, _ := w.cast()
 	deals := w.team("deals", true, va)
 	sink := w.noted()
@@ -1576,7 +1523,7 @@ func TestTheNoteLeavesOutARestrictedOrOwnChannel(t *testing.T) {
 
 // the_notify_address_needs_the_csrf_token_and_errors_name_it, the part past the CSRF check.
 func TestTheNotifyAddressErrorsNameIt(t *testing.T) {
-	w := newClaimsWorld(t, claimsNeedEgress)
+	w := newClaimsWorld(t)
 	_, fa, _, _ := w.cast()
 	err := w.s.SetNotifyURL(w.ctx, fa.OwnerID, "fredrik", "Person fredrik", "not a url")
 	e := claimsWantError(t, err, http.StatusBadRequest, api.CodeInvalid)

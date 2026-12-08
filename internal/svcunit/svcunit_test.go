@@ -13,21 +13,6 @@ import (
 	"github.com/srcfl/myllra/internal/cli/cmdenv"
 )
 
-// unlessStubbed runs fn, and skips the test when fn reaches code another unit has not ported yet
-// (a "not ported" panic). Once every unit is in, nothing skips.
-func unlessStubbed(t *testing.T, fn func()) {
-	t.Helper()
-	defer func() {
-		if p := recover(); p != nil {
-			if text, ok := p.(string); ok && strings.HasPrefix(text, "not ported") {
-				t.Skip(text)
-			}
-			panic(p)
-		}
-	}()
-	fn()
-}
-
 // gold is testdata/rust_gold.json: what the Rust build's own functions, copied verbatim into a
 // small program, gave for the same input.
 type gold struct {
@@ -158,34 +143,30 @@ func TestLabelValidationRejectsTraversalAndSpaces(t *testing.T) {
 	if err := ValidateLabel(""); err == nil {
 		t.Error("an empty label passed")
 	}
-	unlessStubbed(t, func() {
-		for _, bad := range []string{"../escape", ".hidden", "-dash", "has space"} {
-			if err := ValidateLabel(bad); err == nil {
-				t.Errorf("%q passed", bad)
-			}
+	for _, bad := range []string{"../escape", ".hidden", "-dash", "has space"} {
+		if err := ValidateLabel(bad); err == nil {
+			t.Errorf("%q passed", bad)
 		}
-		if _, err := LabelOr(ptr("a b"), "x"); err == nil {
-			t.Error(`"a b" passed`)
-		}
-	})
+	}
+	if _, err := LabelOr(ptr("a b"), "x"); err == nil {
+		t.Error(`"a b" passed`)
+	}
 }
 
 func TestLabelErrorsAreTheRustBuilds(t *testing.T) {
 	g := readGold(t)
-	unlessStubbed(t, func() {
-		for _, c := range g.Labels {
-			err := ValidateLabel(*c[0])
-			switch {
-			case c[1] == nil && err != nil:
-				t.Errorf("%q: %v", *c[0], err)
-			case c[1] != nil && (err == nil || err.Error() != *c[1]):
-				t.Errorf("%q: %v, want %q", *c[0], err, *c[1])
-			}
-			if _, ok := err.(*cmdenv.Fail); err != nil && !ok {
-				t.Errorf("%q: %T is no Fail", *c[0], err)
-			}
+	for _, c := range g.Labels {
+		err := ValidateLabel(*c[0])
+		switch {
+		case c[1] == nil && err != nil:
+			t.Errorf("%q: %v", *c[0], err)
+		case c[1] != nil && (err == nil || err.Error() != *c[1]):
+			t.Errorf("%q: %v, want %q", *c[0], err, *c[1])
 		}
-	})
+		if _, ok := err.(*cmdenv.Fail); err != nil && !ok {
+			t.Errorf("%q: %T is no Fail", *c[0], err)
+		}
+	}
 }
 
 func TestJoinIsRustsPathJoin(t *testing.T) {
@@ -346,11 +327,9 @@ func TestInstallWritesThePrivateFileMakesTheLogFolderAndLoads(t *testing.T) {
 	fake := &fakePrograms{}
 	m := systemd{run: fake.run}
 	r, out, _ := testRun(nil, false)
-	unlessStubbed(t, func() {
-		if err := install(r, m, &spec, false, false); err != nil {
-			t.Fatal(err)
-		}
-	})
+	if err := install(r, m, &spec, false, false); err != nil {
+		t.Fatal(err)
+	}
 	path := home + "/.config/systemd/user/dev.sourceful.myllra.bridge.service"
 	if want := "installed and started service dev.sourceful.myllra.bridge at " + path + "\n"; out.String() != want {
 		t.Fatalf("got %q, want %q", out.String(), want)
@@ -453,13 +432,11 @@ func TestUninstallLeavesAFolderOfThatName(t *testing.T) {
 		t.Fatal(err)
 	}
 	r, _, _ := testRun(map[string]string{"HOME": home}, false)
-	unlessStubbed(t, func() {
-		err := uninstall(r, m, "x", true)
-		if err == nil || !strings.HasPrefix(err.Error(), "could not remove service file "+path+": ") ||
-			!strings.Contains(err.Error(), "(os error ") {
-			t.Fatalf("%v", err)
-		}
-	})
+	err := uninstall(r, m, "x", true)
+	if err == nil || !strings.HasPrefix(err.Error(), "could not remove service file "+path+": ") ||
+		!strings.Contains(err.Error(), "(os error ") {
+		t.Fatalf("%v", err)
+	}
 	if _, err := os.Stat(path); err != nil {
 		t.Fatal(err)
 	}
@@ -530,12 +507,10 @@ func TestAProgramEndsAsRustPrintsIt(t *testing.T) {
 	if got, err := runProgram("true"); err != nil || !got.ok || got.status != "exit status: 0" {
 		t.Fatalf("%+v %v", got, err)
 	}
-	unlessStubbed(t, func() {
-		_, err := runProgram("myllra-no-such-program")
-		if err == nil || err.Error() != "No such file or directory (os error 2)" {
-			t.Fatalf("%v", err)
-		}
-	})
+	_, err = runProgram("myllra-no-such-program")
+	if err == nil || err.Error() != "No such file or directory (os error 2)" {
+		t.Fatalf("%v", err)
+	}
 }
 
 func TestTheServiceFileLivesWhereEachManagerLooks(t *testing.T) {

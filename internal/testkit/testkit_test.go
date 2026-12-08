@@ -109,7 +109,6 @@ func TestTheDatabasesAreDroppedWhenTheTestEnds(t *testing.T) {
 // A server on its own database, with clients bound to a key and a session. It needs the whole
 // server, so it waits for the units that port the transports.
 func TestAServerAnswersItsClients(t *testing.T) {
-	defer skipUntilPorted(t)
 	srv := testkit.Start(t, nil)
 	if srv.AdminToken == nil || !strings.HasPrefix(srv.URL, "http://127.0.0.1:") {
 		t.Fatalf("%+v", srv)
@@ -121,16 +120,4 @@ func TestAServerAnswersItsClients(t *testing.T) {
 	srv.Anon().Get(t, "me").ExpectError(t, http.StatusUnauthorized, "unauthorized")
 	srv.Restart(t)
 	fredrik.Get(t, "me").Expect(t, http.StatusOK, nil)
-}
-
-// skipUntilPorted, deferred first in a test, skips it when it reaches a "not ported: <unit>"
-// stub of another unit, and fails it on any other panic.
-func skipUntilPorted(t *testing.T) {
-	t.Helper()
-	if r := recover(); r != nil {
-		if s, ok := r.(string); ok && strings.HasPrefix(s, "not ported: ") {
-			t.Skipf("needs code another unit ports (%s)", s)
-		}
-		panic(r)
-	}
 }

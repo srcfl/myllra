@@ -182,7 +182,6 @@ func TestAJSONResultThatFailedSaysWhy(t *testing.T) {
 
 func TestHerdrGetsAStagedPrompt(t *testing.T) {
 	req := testRequest(t, Route{Name: "pane", Adapter: AdapterHerdr, SpawnCmd: ptr("claude")})
-	defer ported(t)
 	wc, fail := req.command()
 	if fail != nil {
 		t.Fatal(fail)

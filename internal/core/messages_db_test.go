@@ -16,31 +16,12 @@ import (
 	"github.com/srcfl/myllra/internal/core"
 	"github.com/srcfl/myllra/internal/db"
 	"github.com/srcfl/myllra/internal/jsonx"
-	"github.com/srcfl/myllra/internal/mentions"
-	"github.com/srcfl/myllra/internal/rules"
-	"github.com/srcfl/myllra/internal/secrets"
 	"github.com/srcfl/myllra/internal/testkit"
 )
 
 // The flows of tests/messages.rs, tests/chains.rs, tests/skills.rs and the reach half of
 // tests/person_routing.rs that live in this unit, driven through core.Service with rows seeded
-// straight into a fresh test database. They need the units this one calls (rules, mentions,
-// secrets, people's catalog, testkit's database, and for some auth, delivery or claims) and skip
-// until those are merged.
-
-// msgDBPorted runs f and reports false when it panics because a unit it calls is not ported.
-func msgDBPorted(f func()) (ok bool) {
-	defer func() {
-		if r := recover(); r != nil {
-			if s, isString := r.(string); !isString || !strings.HasPrefix(s, "not ported") {
-				panic(r)
-			}
-			ok = false
-		}
-	}()
-	f()
-	return true
-}
+// straight into a fresh test database.
 
 type msgWorld struct {
 	t   *testing.T
@@ -49,36 +30,10 @@ type msgWorld struct {
 	s   *core.Service
 }
 
-// Probes of the units the flows call, beyond the ones every flow needs.
-var (
-	needAudit   = func(w *msgWorld) { core.AdminTokenActor(nil) }
-	needCursors = func(w *msgWorld) { _, _ = core.CursorOf(w.ctx, w.db.Pool, 0, "probe") }
-	needNotes   = func(w *msgWorld) { w.s.NotifyNewAsk(w.ctx, 0) }
-)
-
-func newMsgWorld(t *testing.T, needs ...func(*msgWorld)) *msgWorld {
+func newMsgWorld(t *testing.T) *msgWorld {
 	t.Helper()
-	for _, f := range []func(){
-		func() { _ = rules.NoNul("", "x") },
-		func() { mentions.Parse("") },
-		func() { secrets.FirstShape("") },
-		func() { core.Tokenize("") }, // people-routing, which has Catalog
-	} {
-		if !msgDBPorted(f) {
-			t.Skip("needs the rules, mentions, secrets and people-routing units")
-		}
-	}
-	var d *db.DB
-	if !msgDBPorted(func() { d = testkit.NewDB(t) }) {
-		t.Skip("needs testkit.NewDB (unit platform)")
-	}
-	w := &msgWorld{t: t, ctx: context.Background(), db: d, s: core.New(core.Deps{DB: d})}
-	for _, need := range needs {
-		if !msgDBPorted(func() { need(w) }) {
-			t.Skip("needs a unit that is not ported yet")
-		}
-	}
-	return w
+	d := testkit.NewDB(t)
+	return &msgWorld{t: t, ctx: context.Background(), db: d, s: core.New(core.Deps{DB: d})}
 }
 
 func (w *msgWorld) id(sql string, args ...any) int64 {
@@ -554,7 +509,7 @@ func TestOnlyAHostAgentWithTheChannelsScopeMakesChannels(t *testing.T) {
 }
 
 func TestUpdateTopic(t *testing.T) {
-	w := newMsgWorld(t, needAudit)
+	w := newMsgWorld(t)
 	a := w.personWithAgent("fredrik", "fredrik-claude")
 	w.channel(a, "general")
 	got, err := w.s.UpdateTopic(w.ctx, a, "general", api.UpdateChannelRequest{Topic: "all of us"})
@@ -676,7 +631,7 @@ func TestAnAskBackToAnAgentThatAskedEarlierIsRefused(t *testing.T) {
 // ---- tests/skills.rs ----
 
 func TestSkillsOfASession(t *testing.T) {
-	w := newMsgWorld(t, needCursors)
+	w := newMsgWorld(t)
 	fa := w.personWithAgent("fredrik", "fredrik-a")
 	lab := inSession(fa, "lab")
 	set := func(c *core.Caller, name, about string) (api.SkillsResponse, error) {
@@ -734,7 +689,7 @@ func TestSkillsOfASession(t *testing.T) {
 // @name reaches a skill a session seen in the last day has; a name that is a handle and a skill
 // is both, and a skill no seen session has is unknown.
 func TestAnAtSkillIsAMention(t *testing.T) {
-	w := newMsgWorld(t, needCursors)
+	w := newMsgWorld(t)
 	fa := w.personWithAgent("fredrik", "fredrik-a")
 	ta := w.personWithAgent("tobias", "tobias-a")
 	anna := w.personWithAgent("anna", "anna-a")
@@ -849,7 +804,7 @@ func TestAPartnerIsNeverRelayedTo(t *testing.T) {
 }
 
 func TestAPersonWithNoAgentIsUnreachableEvenInTheOwnChannel(t *testing.T) {
-	w := newMsgWorld(t, needNotes)
+	w := newMsgWorld(t)
 	va := w.personWithAgent("viktor", "viktor-a")
 	w.channel(va, "general")
 	w.person("nils", nil)
@@ -932,20 +887,10 @@ func TestPublishAHookMessage(t *testing.T) {
 
 // ---- to_person ----
 
-// needRouting skips t until the people-routing unit's router is there; it asks the router once
-// on c's behalf.
-func (w *msgWorld) needRouting(c *core.Caller) {
-	w.t.Helper()
-	if !msgDBPorted(func() { _, _ = w.s.ResolveAndRecord(w.ctx, c, "nobody-at-all", "probe") }) {
-		w.t.Skip("needs the people-routing unit's router")
-	}
-}
-
 func TestToPersonReachesTheAgentItRoutesTo(t *testing.T) {
 	w := newMsgWorld(t)
 	va := w.personWithAgent("viktor", "viktor-a")
 	w.personWithAgent("fredrik", "fredrik-a")
-	w.needRouting(va)
 	if _, err := w.s.CreateChannel(w.ctx, va, api.CreateChannelRequest{Name: "deals", Restricted: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -963,7 +908,6 @@ func TestToPersonThatNothingCanReachIsRefusedAndNothingIsWritten(t *testing.T) {
 	w := newMsgWorld(t)
 	va := w.personWithAgent("viktor", "viktor-a")
 	w.channel(va, "general")
-	w.needRouting(va)
 	w.person("nils", nil)
 	before := w.newestID()
 	_, err := w.s.Post(w.ctx, va, "general", api.PostRequest{Text: "hello", ToPerson: msgDBPtr("nils")})

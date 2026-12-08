@@ -8,8 +8,6 @@ import (
 	"github.com/srcfl/myllra/internal/api"
 	"github.com/srcfl/myllra/internal/apierr"
 	"github.com/srcfl/myllra/internal/limits"
-	"github.com/srcfl/myllra/internal/mentions"
-	"github.com/srcfl/myllra/internal/rules"
 )
 
 func msgWantAPIError(t *testing.T, err error, status int, code, message string) {
@@ -26,7 +24,6 @@ func msgWantAPIError(t *testing.T, err error, status int, code, message string) 
 // What a post with to_person writes: the agent the route picked in front of the text, with why
 // when it fell back to the person's default agent; nothing when the text names it already.
 func TestRoutedPostText(t *testing.T) {
-	msgNeedPorted(t, func() { mentions.Parse("") }, func() { rules.Cut("") })
 	agent, person := int64(7), int64(3)
 	route := func(outcome api.RouteStatus, who *string, reason string) ResolvedRoute {
 		return ResolvedRoute{

@@ -21,7 +21,6 @@ func TestTheSessionLimitIsOneToAThousand(t *testing.T) {
 }
 
 func TestAMergeIntoThemselvesIsRefused(t *testing.T) {
-	defer skipWhileStubbed(t)
 	_, err := (&Service{}).AdminMergePerson(context.Background(), Admin{}, "ann", api.MergePersonRequest{Into: "ann"})
 	if e := apiError(t, err); e.Status != http.StatusBadRequest || e.Message != "A person cannot be merged into themselves." {
 		t.Fatalf("got %d %q", e.Status, e.Message)

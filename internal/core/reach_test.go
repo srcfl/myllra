@@ -241,7 +241,6 @@ func TestReachAnAgentWithNoOwnChannel(t *testing.T) {
 
 // A copy reads as SPEC.md, "Reaching a person", says, and is cut to fit.
 func TestRelayText(t *testing.T) {
-	msgNeedPorted(t, func() { rules.Cut("") })
 	got := relayText([]string{"fredrik-a", "fredrik-b"}, "own-viktor", 12, "viktor-a", "did you see the invoice?")
 	want := "@fredrik-a @fredrik-b [relayed from #own-viktor message 12 by @viktor-a; the original is not visible to you; if you answer, name @viktor-a] did you see the invoice?"
 	if got != want {

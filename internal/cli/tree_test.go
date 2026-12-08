@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -172,9 +171,6 @@ func TestMainExitCodes(t *testing.T) {
 	answer(cmdenv.Done, errors.New("it broke\nsecond line"))
 	code, stdout, stderr, panicked := runMain([]string{"me"})
 	if panicked != nil {
-		if strings.Contains(fmt.Sprint(panicked), "not ported") {
-			t.Skipf("render.CleanLine is not ported yet: %v", panicked)
-		}
 		t.Fatal(panicked)
 	}
 	if code != 1 || stdout != "" || !strings.HasPrefix(stderr, "myllra: it broke") || strings.Count(stderr, "\n") != 1 {

@@ -69,27 +69,25 @@ func TestStateSurvivesARoundTripAndAMissingFileIsEmpty(t *testing.T) {
 	if s, err := LoadState(path); err != nil || s.Handled != nil || s.CI != (CIState{}) || s.RoutingCursor != nil {
 		t.Fatalf("%+v %v", s, err)
 	}
-	ported(t, func() {
-		want := fullState()
-		if err := SaveState(path, &want); err != nil {
-			t.Fatal(err)
-		}
-		if b, _ := os.ReadFile(path); string(b) != readTestdata(t, "state_full.json") {
-			t.Fatalf("%s", b)
-		}
-		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
-			t.Fatalf("%v %v", info, err)
-		}
-		got, err := LoadState(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		a, _ := jsonx.Marshal(&got)
-		b, _ := jsonx.Marshal(&want)
-		if string(a) != string(b) {
-			t.Fatalf("\n got %s\nwant %s", a, b)
-		}
-	})
+	want := fullState()
+	if err := SaveState(path, &want); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(path); string(b) != readTestdata(t, "state_full.json") {
+		t.Fatalf("%s", b)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("%v %v", info, err)
+	}
+	got, err := LoadState(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, _ := jsonx.Marshal(&got)
+	b, _ := jsonx.Marshal(&want)
+	if string(a) != string(b) {
+		t.Fatalf("\n got %s\nwant %s", a, b)
+	}
 }
 
 func TestStateThatIsNoStateSaysSo(t *testing.T) {
@@ -97,10 +95,8 @@ func TestStateThatIsNoStateSaysSo(t *testing.T) {
 	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ported(t, func() {
-		_, err := LoadState(path)
-		if err == nil || err.Error() != path+" is not valid keeper state: expected value at line 1 column 1" {
-			t.Fatalf("%v", err)
-		}
-	})
+	_, err := LoadState(path)
+	if err == nil || err.Error() != path+" is not valid keeper state: expected value at line 1 column 1" {
+		t.Fatalf("%v", err)
+	}
 }

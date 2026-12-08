@@ -113,7 +113,6 @@ func TestCallbackIgnoresFaviconAndRejectsStateMismatch(t *testing.T) {
 }
 
 func TestCallbackReportsOAuthErrorParam(t *testing.T) {
-	needsRender(t)
 	addr, done := callback(t, "s")
 	status, body := httpGet(t, "http://"+addr+"/callback?error=access_denied&error_description=User%20cancelled")
 	if status != 400 || !strings.Contains(body, "User cancelled") {
@@ -190,7 +189,6 @@ func TestParsePastedCallbackHandlesCodeStateURLAndBareCode(t *testing.T) {
 	fails("a b#expected-state", "invalid sign-in code format")
 	fails("http://127.0.0.1:1/callback?state=expected-state", "OAuth callback did not include an authorization code")
 
-	needsRender(t)
 	fails("http://127.0.0.1:54321/callback?error=access_denied&error_description=User%20cancelled", "OAuth sign-in failed: User cancelled")
 }
 
@@ -399,7 +397,6 @@ func TestALoginWithTheBrowserHereTakesTheCallback(t *testing.T) {
 }
 
 func TestALoginTheServerDoesNotOfferSaysSo(t *testing.T) {
-	needsRender(t)
 	f := newFake(t, func(w http.ResponseWriter) { w.WriteHeader(404) })
 	run := &runFor{stdin: strings.NewReader(""), stderr: &strings.Builder{}}
 	_, err := OAuthLogin(context.Background(), run.run(), f.URL+"/", LoginRemote, nil)

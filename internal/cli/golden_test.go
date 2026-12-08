@@ -232,13 +232,8 @@ func TestRecordClapGolden(t *testing.T) {
 }
 
 // parsesToACommand reports whether args would run a command rather than end in help or an
-// error. A value parser that is not ported yet panics; such a case is taken to end in an error.
-func parsesToACommand(args []string) (runs bool) {
-	defer func() {
-		if recover() != nil {
-			runs = false
-		}
-	}()
+// error.
+func parsesToACommand(args []string) bool {
 	_, err := argv.Parse(commandTree(), version.Version, args)
 	return err == nil
 }
@@ -258,11 +253,6 @@ func TestHelpVersionAndUsageErrorsMatchTheRustBuild(t *testing.T) {
 		t.Run(key(c.args), func(t *testing.T) {
 			code, stdout, stderr, panicked := runMain(c.args)
 			if panicked != nil {
-				if slices.ContainsFunc(c.args, func(a string) bool {
-					return strings.HasPrefix(a, "--ttl") || strings.HasPrefix(a, "--expires-in")
-				}) && strings.Contains(fmt.Sprint(panicked), "not ported") {
-					t.Skipf("the duration parsers are not ported yet: %v", panicked)
-				}
 				t.Fatalf("panic: %v", panicked)
 			}
 			if code != c.code || stdout != c.stdout || stderr != c.stderr {

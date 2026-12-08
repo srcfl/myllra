@@ -79,7 +79,6 @@ func TestTheMetricsTextIsTheRustBuilds(t *testing.T) {
 }
 
 func TestEveryRefusedChangeHasASeries(t *testing.T) {
-	defer skipWhileStubbed(t)
 	s := New(Deps{Limits: DefaultLimits()})
 	s.Metrics.CountDenied(limits.ChangeMintKey, limits.DenialRateLimited)
 	s.Metrics.TotalRequests.Add(2)

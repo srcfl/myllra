@@ -19,8 +19,7 @@ import (
 )
 
 // The commands whose subtle part is a sequence of calls, against a fake server in the manner of
-// tests/cli_support. They need the client unit, and skip until it is merged; tests/ holds the
-// whole acceptance suite.
+// tests/cli_support; tests/ holds the whole acceptance suite.
 
 const (
 	testKey     = "myllra_sk_test-key-for-the-cli"
@@ -124,17 +123,9 @@ func serverRun(t *testing.T, f *fake, env map[string]string) (*cmdenv.Run, *stri
 	}, &out, &errOut
 }
 
-// command runs a command, and skips the test while the client it needs is still a stub.
+// command runs a command and gives its error.
 func command(t *testing.T, f func() (cmdenv.Outcome, error)) error {
 	t.Helper()
-	defer func() {
-		if p := recover(); p != nil {
-			if text, ok := p.(string); ok && strings.HasPrefix(text, "not ported") {
-				t.Skip("needs the client unit:", text)
-			}
-			panic(p)
-		}
-	}()
 	_, err := f()
 	return err
 }

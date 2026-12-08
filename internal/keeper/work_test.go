@@ -38,12 +38,10 @@ func newFakeMyllra(t *testing.T) (*fakeMyllra, *client.Client) {
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
 	var c *client.Client
-	ported(t, func() {
-		var err error
-		if c, err = client.New(srv.URL, "myllra_sk_test", "keeper"); err != nil {
-			t.Fatal(err)
-		}
-	})
+	var err error
+	if c, err = client.New(srv.URL, "myllra_sk_test", "keeper"); err != nil {
+		t.Fatal(err)
+	}
 	return f, c
 }
 
@@ -127,15 +125,13 @@ func TestSessionForIsBelowTheKeepers(t *testing.T) {
 
 func TestBeginLeasesThenClaimsInTheJobsOwnSession(t *testing.T) {
 	f, c := newFakeMyllra(t)
-	ported(t, func() {
-		begun, skip := Begin(context.Background(), c, "keeper", testJob())
-		if skip != nil {
-			t.Fatalf("%+v", skip)
-		}
-		if begun.session != "keeper/ci-4" || begun.leaseID != 9 {
-			t.Fatalf("%+v", begun)
-		}
-	})
+	begun, skip := Begin(context.Background(), c, "keeper", testJob())
+	if skip != nil {
+		t.Fatalf("%+v", skip)
+	}
+	if begun.session != "keeper/ci-4" || begun.leaseID != 9 {
+		t.Fatalf("%+v", begun)
+	}
 	want := []string{"POST /api/v1/leases keeper/ci-4", "POST /api/v1/messages/4/claim keeper/ci-4"}
 	if got := f.seen(); strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("%q", got)
@@ -165,13 +161,11 @@ func TestBeginSkipsWhatItCannotTake(t *testing.T) {
 			f, c := newFakeMyllra(t)
 			f.leaseErr, f.claimErr, f.claimStatus = tc.leaseErr, tc.claimErr, tc.claimStatus
 			var skip *Skip
-			ported(t, func() {
-				var begun *Begun
-				begun, skip = Begin(context.Background(), c, "keeper", testJob())
-				if begun != nil || skip == nil {
-					t.Fatalf("%+v %+v", begun, skip)
-				}
-			})
+			var begun *Begun
+			begun, skip = Begin(context.Background(), c, "keeper", testJob())
+			if begun != nil || skip == nil {
+				t.Fatalf("%+v %+v", begun, skip)
+			}
 			if skip.Kind != tc.kind {
 				t.Fatalf("%+v", skip)
 			}
@@ -193,12 +187,10 @@ func TestBeginSkipsWhatItCannotTake(t *testing.T) {
 func begin(t *testing.T, f *fakeMyllra, c *client.Client, dispatch func(context.Context, bridge.DispatchRequest) (bridge.DispatchOutcome, *bridge.DispatchFailure)) (*Begun, Place, *bytes.Buffer) {
 	t.Helper()
 	var begun *Begun
-	ported(t, func() {
-		var skip *Skip
-		if begun, skip = Begin(context.Background(), c, "keeper", testJob()); skip != nil {
-			t.Fatalf("%+v", skip)
-		}
-	})
+	var skip *Skip
+	if begun, skip = Begin(context.Background(), c, "keeper", testJob()); skip != nil {
+		t.Fatalf("%+v", skip)
+	}
 	f.mu.Lock()
 	f.calls = nil
 	f.mu.Unlock()
@@ -227,7 +219,7 @@ func TestRunJobLeavesAnAskTheWorkerClosed(t *testing.T) {
 				return bridge.DispatchOutcome{End: exited(0)}, nil
 			})
 			var report Report
-			ported(t, func() { report = RunJob(context.Background(), begun, place) })
+			report = RunJob(context.Background(), begun, place)
 			if !report.Done || report.Kind != "ci" || report.AskID != 4 || report.End.Kind != "exited" {
 				t.Fatalf("%+v", report)
 			}
@@ -254,7 +246,7 @@ func TestRunJobHandsBackAnAskTheWorkerLeftOpen(t *testing.T) {
 		return bridge.DispatchOutcome{}, &bridge.DispatchFailure{Message: "worker\x1b[2J ended", End: exited(3), KeptWorktree: &kept}
 	})
 	var report Report
-	ported(t, func() { report = RunJob(context.Background(), begun, place) })
+	report = RunJob(context.Background(), begun, place)
 	if report.Done || report.End.Kind != "exited" || *report.End.Code != 3 {
 		t.Fatalf("%+v", report)
 	}
@@ -294,7 +286,7 @@ func TestRunJobLeavesAnAskSomeoneElseHolds(t *testing.T) {
 				return bridge.DispatchOutcome{End: exited(0)}, nil
 			})
 			var report Report
-			ported(t, func() { report = RunJob(context.Background(), begun, place) })
+			report = RunJob(context.Background(), begun, place)
 			if report.Done {
 				t.Fatalf("%+v", report)
 			}
@@ -323,7 +315,7 @@ func TestRunJobRenewsTheClaimAndTheLeaseWhileTheWorkerRuns(t *testing.T) {
 		return bridge.DispatchOutcome{End: exited(0)}, nil
 	})
 	place.renewEvery = 2 * time.Millisecond
-	ported(t, func() { RunJob(context.Background(), begun, place) })
+	RunJob(context.Background(), begun, place)
 	if !renewed() {
 		t.Fatalf("%q", f.seen())
 	}
@@ -343,7 +335,7 @@ func TestAWorkerWithAnUnreadableEnvFileDoesNotRun(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "keeper.env")
 	place.EnvFile = &missing
 	var report Report
-	ported(t, func() { report = RunJob(context.Background(), begun, place) })
+	report = RunJob(context.Background(), begun, place)
 	if ran || report.Done || report.End.Kind != "not_run" {
 		t.Fatalf("%v %+v", ran, report)
 	}
@@ -357,18 +349,16 @@ func TestAWorkerWithAnUnreadableEnvFileDoesNotRun(t *testing.T) {
 
 // work.rs a_handed_back_ask_says_how_the_worker_ended
 func TestAHandedBackAskSaysHowTheWorkerEnded(t *testing.T) {
-	ported(t, func() {
-		text := HandedBack(&bridge.WorkerEnd{Kind: "timed_out", Secs: 3600}, nil, "keeper/ci-4")
-		if !strings.Contains(text, "timed out after 3600 s") || !strings.Contains(text, "released it") {
-			t.Fatal(text)
-		}
-		kept := "/s/worktrees/keeper/msg-4"
-		end := exited(1)
-		text = HandedBack(&end, &kept, "keeper/ci-4")
-		if !strings.Contains(text, "/s/worktrees/keeper/msg-4 for session keeper/ci-4") {
-			t.Fatal(text)
-		}
-	})
+	text := HandedBack(&bridge.WorkerEnd{Kind: "timed_out", Secs: 3600}, nil, "keeper/ci-4")
+	if !strings.Contains(text, "timed out after 3600 s") || !strings.Contains(text, "released it") {
+		t.Fatal(text)
+	}
+	kept := "/s/worktrees/keeper/msg-4"
+	end := exited(1)
+	text = HandedBack(&end, &kept, "keeper/ci-4")
+	if !strings.Contains(text, "/s/worktrees/keeper/msg-4 for session keeper/ci-4") {
+		t.Fatal(text)
+	}
 }
 
 func TestTheLeaseNoteIsCutAt120Characters(t *testing.T) {

@@ -364,7 +364,6 @@ const workerSection = "[worker]\nadapter = \"exec\"\ncommand = [\"/bin/true\"]\n
 // ---- ci ------------------------------------------------------------------------------------
 
 func TestARedRunBecomesAnAskTheKeeperLeasesClaimsAndHandsToAWorker(t *testing.T) {
-	defer skipUnported(t)
 	ghDir := t.TempDir()
 	wt := newWatchTest(t, ciSection(ghScript(t, ghDir))+workerSection)
 	setGhRun(t, ghDir, 101, "completed", "failure", "push", "rust")
@@ -426,7 +425,6 @@ func TestARedRunBecomesAnAskTheKeeperLeasesClaimsAndHandsToAWorker(t *testing.T)
 }
 
 func TestAFailedDeployGetsTheDeployBriefAndTheHealthURL(t *testing.T) {
-	defer skipUnported(t)
 	ghDir := t.TempDir()
 	wt := newWatchTest(t, ciSection(ghScript(t, ghDir))+"[health]\nurl = \"https://m.example/healthz\"\n\n"+workerSection)
 	setGhRun(t, ghDir, 7, "completed", "timed_out", "workflow_dispatch", "deploy")
@@ -445,7 +443,6 @@ func TestAFailedDeployGetsTheDeployBriefAndTheHealthURL(t *testing.T) {
 }
 
 func TestCIWithoutAWorkerGoesToAPersonOnce(t *testing.T) {
-	defer skipUnported(t)
 	ghDir := t.TempDir()
 	wt := newWatchTest(t, ciSection(ghScript(t, ghDir)))
 	setGhRun(t, ghDir, 201, "completed", "failure", "push", "deploy")
@@ -466,7 +463,6 @@ func TestCIWithoutAWorkerGoesToAPersonOnce(t *testing.T) {
 }
 
 func TestCIThatStaysRedAfterItsTriesGoesToAPerson(t *testing.T) {
-	defer skipUnported(t)
 	ghDir := t.TempDir()
 	wt := newWatchTest(t, ciSection(ghScript(t, ghDir))+workerSection)
 	wt.k.cfg.EscalateTo = nil
@@ -486,7 +482,6 @@ func TestCIThatStaysRedAfterItsTriesGoesToAPerson(t *testing.T) {
 }
 
 func TestARunThatGoesOnOrDeploysNothingIsLeftAlone(t *testing.T) {
-	defer skipUnported(t)
 	ghDir := t.TempDir()
 	wt := newWatchTest(t, ciSection(ghScript(t, ghDir))+workerSection)
 	for _, run := range []struct{ status, conclusion, event string }{
@@ -503,7 +498,6 @@ func TestARunThatGoesOnOrDeploysNothingIsLeftAlone(t *testing.T) {
 }
 
 func TestAWatchThatFailsIsNotedAndTheKeeperGoesOn(t *testing.T) {
-	defer skipUnported(t)
 	ghDir := t.TempDir()
 	wt := newWatchTest(t, ciSection(ghScript(t, ghDir)))
 	// No runs.json: gh fails.
@@ -534,7 +528,6 @@ func healthz(t *testing.T) (url string, up *atomic.Bool) {
 }
 
 func TestHealthDownPostsOneAlarmAndTheWayBackClosesIt(t *testing.T) {
-	defer skipUnported(t)
 	url, up := healthz(t)
 	wt := newWatchTest(t, fmt.Sprintf("[health]\nurl = %q\ndown_after = 2\n", url))
 
@@ -583,7 +576,6 @@ func TestHealthDownPostsOneAlarmAndTheWayBackClosesIt(t *testing.T) {
 }
 
 func TestHealthBackAfterSomeoneAnsweredTheAlarmSaysSoInAReply(t *testing.T) {
-	defer skipUnported(t)
 	url, up := healthz(t)
 	wt := newWatchTest(t, fmt.Sprintf("[health]\nurl = %q\ndown_after = 1\n", url))
 	wt.look(WatchHealth)
@@ -613,7 +605,6 @@ func TestHealthBackAfterSomeoneAnsweredTheAlarmSaysSoInAReply(t *testing.T) {
 }
 
 func TestAnAlarmThatCannotBePostedIsSaidOnceAndAlerted(t *testing.T) {
-	defer skipUnported(t)
 	url, up := healthz(t)
 	out := filepath.Join(t.TempDir(), "alerted.txt")
 	wt := newWatchTest(t, fmt.Sprintf("[health]\nurl = %q\ndown_after = 1\nalert_command = [\"/bin/sh\", \"-c\", \"cat >> \\\"$0\\\"\", %q]\n", url, out))
@@ -664,7 +655,6 @@ func openAsk(id int64, created time.Time, edit func(*api.Message)) api.Message {
 }
 
 func TestTheKeeperTakesAsksThatNameItAndAsksNoOneTook(t *testing.T) {
-	defer skipUnported(t)
 	wt := newWatchTest(t, "[asks]\ntake_after = \"10m\"\nstale_after = \"1h\"\n\n"+workerSection)
 	now := at(12, 0)
 	wt.clock = now
@@ -722,7 +712,6 @@ func TestTheKeeperTakesAsksThatNameItAndAsksNoOneTook(t *testing.T) {
 }
 
 func TestAKeeperWithoutRoomTakesNoMoreAsks(t *testing.T) {
-	defer skipUnported(t)
 	wt := newWatchTest(t, "[asks]\n\n[worker]\nadapter = \"exec\"\ncommand = [\"/bin/true\"]\n")
 	names := func(m *api.Message) { m.Mentions = []string{"myllra-keeper"} }
 	wt.srv.set(func(f *fakeServer) {
@@ -747,7 +736,6 @@ func TestAKeeperWithoutRoomTakesNoMoreAsks(t *testing.T) {
 }
 
 func TestAnAskSomeoneLeasesIsLeftToThemWithAReply(t *testing.T) {
-	defer skipUnported(t)
 	wt := newWatchTest(t, "[asks]\n\n"+workerSection)
 	wt.srv.set(func(f *fakeServer) {
 		f.reaching = []api.Message{openAsk(11, at(10, 0), func(m *api.Message) { m.Mentions = []string{"myllra-keeper"} })}
@@ -774,7 +762,6 @@ func TestAnAskSomeoneLeasesIsLeftToThemWithAReply(t *testing.T) {
 }
 
 func TestAnAskSomeoneTookFirstIsRememberedAndOneThatFailsIsNoted(t *testing.T) {
-	defer skipUnported(t)
 	wt := newWatchTest(t, "[asks]\n\n"+workerSection)
 	wt.srv.set(func(f *fakeServer) {
 		f.reaching = []api.Message{openAsk(11, at(10, 0), func(m *api.Message) { m.Mentions = []string{"myllra-keeper"} })}
@@ -809,7 +796,6 @@ func miss(id int64, outcome api.RouteStatus, target string, person *string) api.
 }
 
 func TestRoutingMissesAreToldFromTheFirstLookOnWithoutTheirIntents(t *testing.T) {
-	defer skipUnported(t)
 	wt := newWatchTest(t, "[routing]\n")
 	wt.srv.set(func(f *fakeServer) {
 		f.events = []api.RoutingEventInfo{miss(5, api.RouteUnroutable, "old", nil), miss(3, api.RouteUnroutable, "older", nil)}
@@ -858,7 +844,6 @@ func TestRoutingMissesAreToldFromTheFirstLookOnWithoutTheirIntents(t *testing.T)
 }
 
 func TestRoutingMissesGoToAWorkerWithTheirDetails(t *testing.T) {
-	defer skipUnported(t)
 	wt := newWatchTest(t, "[routing]\n\n[worker]\nadapter = \"exec\"\ncommand = [\"/bin/true\"]\n")
 	wt.k.state.RoutingCursor = i64p(5)
 	events := []api.RoutingEventInfo{miss(8, api.RouteUnroutable, "nobody-here", nil), miss(6, api.RouteFallbackDefault, "tob", strp("tobias"))}
@@ -903,7 +888,6 @@ func gateItem(id int64, reasons ...string) api.GateItem {
 }
 
 func TestAGateItemWithoutAWorkerGoesToThePerson(t *testing.T) {
-	defer skipUnported(t)
 	wt := newWatchTest(t, "[gate]\n")
 	if err := wt.k.Start(context.Background()); err != nil {
 		t.Fatal(err)
@@ -923,7 +907,6 @@ func TestAGateItemWithoutAWorkerGoesToThePerson(t *testing.T) {
 }
 
 func TestAGateItemGoesToAWorkerAsDataAndStaysForAPerson(t *testing.T) {
-	defer skipUnported(t)
 	wt := newWatchTest(t, "[gate]\n\n"+workerSection)
 	wt.srv.set(func(f *fakeServer) { f.gate = []api.GateItem{gateItem(7, "names a site", "asks to skip review")} })
 	wt.look(WatchGate)
@@ -944,7 +927,6 @@ func TestAGateItemGoesToAWorkerAsDataAndStaysForAPerson(t *testing.T) {
 // ---- digest --------------------------------------------------------------------------------
 
 func TestTheDigestComesOncePerPeriodAndStartsTheTallyOver(t *testing.T) {
-	defer skipUnported(t)
 	ghDir := t.TempDir()
 	wt := newWatchTest(t, ciSection(ghScript(t, ghDir))+"[health]\nurl = \"https://m.example/healthz\"\n\n[digest]\nevery = \"1h\"\n")
 	// The first look only starts the digest's clock.
@@ -1008,7 +990,6 @@ func TestTheDigestComesOncePerPeriodAndStartsTheTallyOver(t *testing.T) {
 // ---- the loop ------------------------------------------------------------------------------
 
 func TestStartHearsFromNowOn(t *testing.T) {
-	defer skipUnported(t)
 	wt := newWatchTest(t, "")
 	if err := wt.k.Start(context.Background()); err != nil {
 		t.Fatal(err)
@@ -1027,7 +1008,6 @@ func TestStartHearsFromNowOn(t *testing.T) {
 }
 
 func TestOnceRunsEveryWatchAndWaitsForTheWorkItStarted(t *testing.T) {
-	defer skipUnported(t)
 	ghDir := t.TempDir()
 	wt := newWatchTest(t, ciSection(ghScript(t, ghDir))+"[asks]\n\n[routing]\n\n[gate]\n\n[digest]\n\n"+workerSection)
 	wt.workDone = false
@@ -1059,7 +1039,6 @@ func TestOnceRunsEveryWatchAndWaitsForTheWorkItStarted(t *testing.T) {
 }
 
 func TestAWorkerThatPanicsEndsItsWorkAndNotTheKeeper(t *testing.T) {
-	defer skipUnported(t)
 	wt := newWatchTest(t, "[asks]\n\n"+workerSection)
 	wt.k.work = func(context.Context, *Begun, Place) Report { panic("the worker broke") }
 	wt.srv.set(func(f *fakeServer) {
@@ -1075,7 +1054,6 @@ func TestAWorkerThatPanicsEndsItsWorkAndNotTheKeeper(t *testing.T) {
 }
 
 func TestForeverLooksForAsksAtOnceWhenOneComes(t *testing.T) {
-	defer skipUnported(t)
 	wt := newWatchTest(t, "[asks]\nevery = \"1h\"\n\n"+workerSection)
 	if err := wt.k.Start(context.Background()); err != nil {
 		t.Fatal(err)
@@ -1122,7 +1100,6 @@ func TestForeverLooksForAsksAtOnceWhenOneComes(t *testing.T) {
 // ---- making the keeper ---------------------------------------------------------------------
 
 func TestTheKeeperRunsOneWorkerUnlessToldMore(t *testing.T) {
-	defer skipUnported(t)
 	wt := newWatchTest(t, "")
 	if wt.k.place != nil || wt.k.maxWorkers != 1 || wt.k.hasRoom() {
 		t.Fatalf("%+v %d", wt.k.place, wt.k.maxWorkers)
@@ -1138,7 +1115,6 @@ func TestTheKeeperRunsOneWorkerUnlessToldMore(t *testing.T) {
 }
 
 func TestAWorkerEnvFileOthersMayReadIsSaidAtStart(t *testing.T) {
-	defer skipUnported(t)
 	dir := t.TempDir()
 	env := filepath.Join(dir, "keeper.env")
 	if err := os.WriteFile(env, []byte("TOKEN=sk-ant-oat01-never-shown\n"), 0o644); err != nil {

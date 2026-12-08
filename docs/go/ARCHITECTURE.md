@@ -231,6 +231,10 @@ calls already exists. Each one sits in the package it will finally live in, in a
 - `grep -rn 'not ported:' internal/` lists the work that is left. When the port is done it lists
   nothing.
 
+The port is done: no stub file is left, and the tests' ways of skipping while a unit was a stub
+(helpers that turned a `not ported` panic into a skip, and probes that called another unit
+first) went with them. A test that reaches a missing piece now fails.
+
 ## Units
 
 | id | Rust files | Go files written (stub files removed) |

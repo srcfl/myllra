@@ -1,7 +1,7 @@
 package core_test
 
 // Tests against Postgres for callers.go, actor.go and diagnostics.go. They need
-// TEST_DATABASE_URL and are skipped without it, or while a unit they lean on is still a stub.
+// TEST_DATABASE_URL and are skipped without it.
 
 import (
 	"context"
@@ -23,17 +23,6 @@ import (
 	"github.com/srcfl/myllra/internal/jsonx"
 	"github.com/srcfl/myllra/internal/testkit"
 )
-
-// notPorted skips t when it reaches a unit that is still a stub, whose functions panic with
-// "not ported: <unit>". Use it as defer notPorted(t), first thing in the test.
-func notPorted(t *testing.T) {
-	if r := recover(); r != nil {
-		if s, ok := r.(string); ok && strings.HasPrefix(s, "not ported:") {
-			t.Skip(s)
-		}
-		panic(r)
-	}
-}
 
 type fixture struct {
 	t   *testing.T
@@ -139,7 +128,6 @@ func expectAPIError(t *testing.T, err error, status int, message string) {
 }
 
 func TestCallerForKeyFindsTheLiveAgent(t *testing.T) {
-	defer notPorted(t)
 	f := newFixture(t)
 	fredrik := f.person("fredrik")
 	agentID := f.agent("fredrik-claude", fredrik, "read", "write", "agents")
@@ -171,7 +159,6 @@ func TestCallerForKeyFindsTheLiveAgent(t *testing.T) {
 }
 
 func TestCallerForKeyRefusesWhatIsNotALiveKey(t *testing.T) {
-	defer notPorted(t)
 	f := newFixture(t)
 	_, err := f.svc.CallerForKey(f.ctx, nil, "default")
 	expectAPIError(t, err, http.StatusUnauthorized, "Send your agent key as \"Authorization: Bearer myllra_sk_...\".")
@@ -223,7 +210,6 @@ func TestCallerForKeyRefusesWhatIsNotALiveKey(t *testing.T) {
 }
 
 func TestAPartnerAgentNeedsAnEndAndKeepsItsOrg(t *testing.T) {
-	defer notPorted(t)
 	f := newFixture(t)
 	ann := f.partnerPerson("ann", "acme")
 	agentID := f.id(`insert into agents (handle, name, kind, owner_id, scopes, expires_at)
@@ -245,7 +231,6 @@ func TestAPartnerAgentNeedsAnEndAndKeepsItsOrg(t *testing.T) {
 }
 
 func TestStampsAreThrottledPerProcess(t *testing.T) {
-	defer notPorted(t)
 	f := newFixture(t)
 	f.svc.Limits = core.DefaultLimits()
 	agentID := f.agent("fredrik-a", f.person("fredrik"))
@@ -267,7 +252,6 @@ func TestStampsAreThrottledPerProcess(t *testing.T) {
 }
 
 func TestCallerForOAuthAccessTakesTheScopesBothName(t *testing.T) {
-	defer notPorted(t)
 	f := newFixture(t)
 	fredrik := f.person("fredrik")
 	agentID := f.agent("fredrik-oauth", fredrik, "read", "write", "hooks", "channels")
@@ -318,7 +302,6 @@ func TestCallerForOAuthAccessTakesTheScopesBothName(t *testing.T) {
 }
 
 func TestCallerForAgentLimitsScopes(t *testing.T) {
-	defer notPorted(t)
 	f := newFixture(t)
 	fredrik := f.person("fredrik")
 	agentID := f.agent("fredrik-oauth", fredrik, "read", "write", "hooks")
@@ -377,7 +360,6 @@ func text(s string) *string { return &s }
 func same(p *string, want string) bool { return p != nil && *p == want }
 
 func TestRecordClientKeepsWhatTheSessionSaid(t *testing.T) {
-	defer notPorted(t)
 	f := newFixture(t)
 	p := f.person("fredrik")
 	agentID := f.agent("fredrik-a", p)
@@ -408,7 +390,6 @@ func TestRecordClientKeepsWhatTheSessionSaid(t *testing.T) {
 }
 
 func TestASessionIsWrittenAtMostOnceAMinute(t *testing.T) {
-	defer notPorted(t)
 	f := newFixture(t)
 	now := time.Now()
 	f.svc.Now = func() time.Time { return now }
@@ -442,7 +423,6 @@ func TestASessionIsWrittenAtMostOnceAMinute(t *testing.T) {
 }
 
 func TestRecordClientOnlyLogsAFailure(t *testing.T) {
-	defer notPorted(t)
 	f := newFixture(t)
 	var logged strings.Builder
 	f.svc.Log = slog.New(slog.NewJSONHandler(&logged, nil))
@@ -483,7 +463,6 @@ func (f *fixture) audit(action string) auditRow {
 }
 
 func TestWriteAuditNamesTheActor(t *testing.T) {
-	defer notPorted(t)
 	f := newFixture(t)
 	p := f.person("fredrik")
 	agentID := f.agent("fredrik-a", p)
@@ -563,7 +542,6 @@ func TestWriteAuditNamesTheActor(t *testing.T) {
 }
 
 func TestWriteAuditFailsWithItsTransaction(t *testing.T) {
-	defer notPorted(t)
 	f := newFixture(t)
 	tx, err := f.db.Pool.Begin(f.ctx)
 	if err != nil {

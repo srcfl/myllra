@@ -218,17 +218,15 @@ func TestTheBridgeHeaderNamesTheAdaptersThatServeTheListener(t *testing.T) {
 
 // runner_tests::the_ended_worker_note_says_how_and_where
 func TestTheEndedWorkerNoteSaysHowAndWhere(t *testing.T) {
-	unlessStubbed(t, func() {
-		text := endedWorkerNote("fixer", WorkerEnd{Kind: "exited", Code: boxed(int32(3))}, nil, "mac/bridge")
-		want := "myllra bridge: the worker for route fixer ended (exit code 3) without closing this ask. I released the claim, so another agent can take it."
-		if text != want {
-			t.Fatalf("%q", text)
-		}
-		text = endedWorkerNote("fixer", WorkerEnd{Kind: "timed_out", Secs: 300}, boxed("/state/worktrees/fixer/msg-9"), "mac/bridge")
-		if !strings.Contains(text, "timed out after 300 s") || !strings.HasSuffix(text, " It left changes; its worktree is kept at /state/worktrees/fixer/msg-9 on mac/bridge.") {
-			t.Fatalf("%q", text)
-		}
-	})
+	text := endedWorkerNote("fixer", WorkerEnd{Kind: "exited", Code: boxed(int32(3))}, nil, "mac/bridge")
+	want := "myllra bridge: the worker for route fixer ended (exit code 3) without closing this ask. I released the claim, so another agent can take it."
+	if text != want {
+		t.Fatalf("%q", text)
+	}
+	text = endedWorkerNote("fixer", WorkerEnd{Kind: "timed_out", Secs: 300}, boxed("/state/worktrees/fixer/msg-9"), "mac/bridge")
+	if !strings.Contains(text, "timed out after 300 s") || !strings.HasSuffix(text, " It left changes; its worktree is kept at /state/worktrees/fixer/msg-9 on mac/bridge.") {
+		t.Fatalf("%q", text)
+	}
 }
 
 // countingClaimer counts claims.
@@ -664,26 +662,24 @@ func TestAutoClaimTakesAnOpenAskAndLeavesAClaimedOne(t *testing.T) {
 func TestAutoClaimLeavesAnAskSomeoneElseHas(t *testing.T) {
 	route := runnerRoute()
 	route.AutoClaim = true
-	unlessStubbed(t, func() {
-		for _, code := range []string{api.CodeClaimed, api.CodeAlreadyDone, api.CodeAwaitingPerson} {
-			h := newLoopHarness(route)
-			h.srv.claims[10] = &client.Error{Kind: client.ErrAPI, Status: http.StatusConflict, Detail: &api.ErrorDetail{Code: code, Message: "Taken."}}
-			msg := runnerMessage()
-			if err := h.rn.handle(context.Background(), h.l, &msg); err != nil {
-				t.Fatal(code, err)
-			}
-			if len(h.worker.requests()) != 0 {
-				t.Fatal(code, "the worker ran")
-			}
-		}
+	for _, code := range []string{api.CodeClaimed, api.CodeAlreadyDone, api.CodeAwaitingPerson} {
 		h := newLoopHarness(route)
-		h.srv.claims[10] = &client.Error{Kind: client.ErrAPI, Status: http.StatusNotFound, Detail: &api.ErrorDetail{Code: api.CodeNotFound, Message: "No such message."}}
+		h.srv.claims[10] = &client.Error{Kind: client.ErrAPI, Status: http.StatusConflict, Detail: &api.ErrorDetail{Code: code, Message: "Taken."}}
 		msg := runnerMessage()
-		err := h.rn.handle(context.Background(), h.l, &msg)
-		if err == nil || err.Error() != `auto_claim failed for #10 on route "r1": No such message. (not_found)` {
-			t.Fatal(err)
+		if err := h.rn.handle(context.Background(), h.l, &msg); err != nil {
+			t.Fatal(code, err)
 		}
-	})
+		if len(h.worker.requests()) != 0 {
+			t.Fatal(code, "the worker ran")
+		}
+	}
+	h := newLoopHarness(route)
+	h.srv.claims[10] = &client.Error{Kind: client.ErrAPI, Status: http.StatusNotFound, Detail: &api.ErrorDetail{Code: api.CodeNotFound, Message: "No such message."}}
+	msg := runnerMessage()
+	err := h.rn.handle(context.Background(), h.l, &msg)
+	if err == nil || err.Error() != `auto_claim failed for #10 on route "r1": No such message. (not_found)` {
+		t.Fatal(err)
+	}
 }
 
 // A one-process worker on an ask the bridge claimed: when it ends and leaves the ask held by
@@ -714,11 +710,9 @@ func TestAnEndedWorkerLetsGoOfItsAskOnlyWhenItStillHoldsIt(t *testing.T) {
 		after.Claim = c.claim
 		h.srv.messages[10] = after
 		h.worker.results = []workerResult{{out: DispatchOutcome{End: WorkerEnd{Kind: "exited", Code: boxed(int32(3))}}}}
-		unlessStubbed(t, func() {
-			if err := h.rn.handle(context.Background(), h.l, &msg); err != nil {
-				t.Fatal(c.name, err)
-			}
-		})
+		if err := h.rn.handle(context.Background(), h.l, &msg); err != nil {
+			t.Fatal(c.name, err)
+		}
 		want := []string{"claim 10", "message 10"}
 		if c.settles {
 			want = append(want, "release 10", "post own-fredrik")
@@ -749,32 +743,28 @@ func TestASettledWorkerThatFailedIsHandled(t *testing.T) {
 	done.Claim = &api.Claim{Agent: "fredrik-claude", State: api.ClaimDone}
 	h.srv.messages[10] = done
 	h.worker.results = []workerResult{{fail: &DispatchFailure{Message: "route \"fixer\" timed out", End: WorkerEnd{Kind: "timed_out", Secs: 300}}}}
-	unlessStubbed(t, func() {
-		if err := h.rn.handle(context.Background(), h.l, &msg); err != nil {
-			t.Fatal(err)
-		}
-		want := []string{`myllra bridge: route fixer worker for #10 failed: route "fixer" timed out`}
-		if got := h.noted(); !slices.Equal(got, want) {
-			t.Fatalf("notes %q", got)
-		}
-		if st := h.listenerState(); st.Dispatched != 1 || st.Errors != 1 || st.LastEventAt == nil {
-			t.Fatalf("%+v", st)
-		}
-	})
+	if err := h.rn.handle(context.Background(), h.l, &msg); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{`myllra bridge: route fixer worker for #10 failed: route "fixer" timed out`}
+	if got := h.noted(); !slices.Equal(got, want) {
+		t.Fatalf("notes %q", got)
+	}
+	if st := h.listenerState(); st.Dispatched != 1 || st.Errors != 1 || st.LastEventAt == nil {
+		t.Fatalf("%+v", st)
+	}
 }
 
 func TestAHandledMessageIsNotedWithTheWorkersSummary(t *testing.T) {
 	h := newLoopHarness(runnerRoute())
 	h.worker.results = []workerResult{{out: DispatchOutcome{StdoutSummary: "fixed\nthe build"}}}
 	msg := runnerMessage()
-	unlessStubbed(t, func() {
-		if err := h.rn.handle(context.Background(), h.l, &msg); err != nil {
-			t.Fatal(err)
-		}
-		if got := h.noted(); !slices.Equal(got, []string{"myllra bridge: route r1 handled #10 (started): fixed the build"}) {
-			t.Fatalf("notes %q", got)
-		}
-	})
+	if err := h.rn.handle(context.Background(), h.l, &msg); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.noted(); !slices.Equal(got, []string{"myllra bridge: route r1 handled #10 (started): fixed the build"}) {
+		t.Fatalf("notes %q", got)
+	}
 }
 
 func queuedMessages(ids ...int64) []api.Message {
@@ -843,7 +833,7 @@ func streamEvent(id int64) client.Event {
 }
 
 // testTask is a goroutine of a test, whose panic join hands to the test's own goroutine, so that
-// unlessStubbed sees a "not ported" one.
+// it fails the test rather than the whole test binary.
 type testTask struct {
 	done     chan struct{}
 	panicked any
@@ -973,23 +963,21 @@ func TestAStreamThatFailsIsOpenedAgainAfterAPause(t *testing.T) {
 	g := goTask(func() { h.rn.follow(ctx, h.l) })
 	waitUntil(t, g, "the sixth stream", func() bool { return h.srv.opened() == 6 })
 	cancel()
-	unlessStubbed(t, func() {
-		g.join()
-		want := []string{
-			"myllra bridge (fredrik-claude/macmini-bridge): stream error, retrying in 0s: The key is not valid. (unauthorized)",
-			"myllra bridge (fredrik-claude/macmini-bridge): stream error, retrying in 0s: " + down.Error(),
-			"myllra bridge (fredrik-claude/macmini-bridge): dispatch failed for #8: herdr is not running",
-			"myllra bridge (fredrik-claude/macmini-bridge): stream read error: error decoding response body",
-			"myllra bridge (fredrik-claude/macmini-bridge): ack failed for #8: could not reach the server",
-		}
-		if got := h.noted(); !slices.Equal(got, want) {
-			t.Fatalf("notes:\n%s", strings.Join(got, "\n"))
-		}
-		// The refused key and the failed dispatch count; a 502 may pass by itself.
-		if st := h.listenerState(); st.Errors != 2 || st.LastAckedID != 0 || st.Dispatched != 1 {
-			t.Fatalf("%+v", st)
-		}
-	})
+	g.join()
+	want := []string{
+		"myllra bridge (fredrik-claude/macmini-bridge): stream error, retrying in 0s: The key is not valid. (unauthorized)",
+		"myllra bridge (fredrik-claude/macmini-bridge): stream error, retrying in 0s: " + down.Error(),
+		"myllra bridge (fredrik-claude/macmini-bridge): dispatch failed for #8: herdr is not running",
+		"myllra bridge (fredrik-claude/macmini-bridge): stream read error: error decoding response body",
+		"myllra bridge (fredrik-claude/macmini-bridge): ack failed for #8: could not reach the server",
+	}
+	if got := h.noted(); !slices.Equal(got, want) {
+		t.Fatalf("notes:\n%s", strings.Join(got, "\n"))
+	}
+	// The refused key and the failed dispatch count; a 502 may pass by itself.
+	if st := h.listenerState(); st.Errors != 2 || st.LastAckedID != 0 || st.Dispatched != 1 {
+		t.Fatalf("%+v", st)
+	}
 }
 
 func TestTheStreamPauseDoublesUpToItsLast(t *testing.T) {
@@ -1011,24 +999,22 @@ func TestTheStreamPauseDoublesUpToItsLast(t *testing.T) {
 	g := goTask(func() { h.rn.follow(ctx, h.l) })
 	waitUntil(t, g, "the seventh stream", func() bool { return h.srv.opened() == 7 })
 	cancel()
-	unlessStubbed(t, func() {
-		g.join()
-		var gaps []time.Duration
-		for i := 1; i < len(opened); i++ {
-			gaps = append(gaps, opened[i].Sub(opened[i-1]))
+	g.join()
+	var gaps []time.Duration
+	for i := 1; i < len(opened); i++ {
+		gaps = append(gaps, opened[i].Sub(opened[i-1]))
+	}
+	least := []time.Duration{10, 20, 40, 40, 10}
+	most := []time.Duration{20, 40, 80, 80, 20}
+	for i := range least {
+		if gaps[i] < least[i]*time.Millisecond || gaps[i] > most[i]*time.Millisecond*4 {
+			t.Fatalf("pauses %v", gaps)
 		}
-		least := []time.Duration{10, 20, 40, 40, 10}
-		most := []time.Duration{20, 40, 80, 80, 20}
-		for i := range least {
-			if gaps[i] < least[i]*time.Millisecond || gaps[i] > most[i]*time.Millisecond*4 {
-				t.Fatalf("pauses %v", gaps)
-			}
-		}
-		// Four refusals that do not pass by themselves.
-		if st := h.listenerState(); st.Errors != 4 {
-			t.Fatalf("%+v", st)
-		}
-	})
+	}
+	// Four refusals that do not pass by themselves.
+	if st := h.listenerState(); st.Errors != 4 {
+		t.Fatalf("%+v", st)
+	}
 }
 
 func TestServeStartsEveryListenerAndEndsWithCtx(t *testing.T) {

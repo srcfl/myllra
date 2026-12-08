@@ -17,22 +17,8 @@ import (
 	"time"
 
 	"github.com/srcfl/myllra/internal/api"
-	"github.com/srcfl/myllra/internal/render"
 	"github.com/srcfl/myllra/internal/version"
 )
-
-// needsRender skips a test whose text goes through render, until the commands unit has ported
-// it (its stub panics).
-func needsRender(t *testing.T) {
-	t.Helper()
-	defer func() {
-		if r := recover(); r != nil {
-			t.Skipf("render is not ported yet: %v", r)
-		}
-	}()
-	render.CleanLine("x")
-	render.Time(time.Unix(0, 0))
-}
 
 func at(h, m int) time.Time { return time.Date(2026, 12, 3, h, m, 0, 0, time.UTC) }
 
@@ -58,7 +44,6 @@ func apiError(code, message string, c *api.Claim) *Error {
 }
 
 func TestErrorLines(t *testing.T) {
-	needsRender(t)
 	for _, tc := range []struct {
 		err  *Error
 		want string
@@ -231,7 +216,6 @@ func TestBadSetup(t *testing.T) {
 		t.Fatal("a NUL cannot go in a header")
 	}
 
-	needsRender(t)
 	for _, url := range []string{"myllra.example", "ftp://h", "http://", ""} {
 		var e *Error
 		_, err := New(url, "k", "s")
@@ -411,7 +395,6 @@ func TestFormEncodingIsRusts(t *testing.T) {
 }
 
 func TestAnswersThatAreNoSuccess(t *testing.T) {
-	needsRender(t)
 	f := newFake(t,
 		errorReply(404, "not_found", "No such channel."),
 		func(w http.ResponseWriter) { w.WriteHeader(502); io.WriteString(w, "<html>bad gateway</html>") },
@@ -443,7 +426,6 @@ func TestAnswersThatAreNoSuccess(t *testing.T) {
 }
 
 func TestNoAnswer(t *testing.T) {
-	needsRender(t)
 	// Nothing listens on the port.
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -585,7 +567,6 @@ func TestARefusedTokenIsRenewedOnceAndTheRequestSentAgain(t *testing.T) {
 }
 
 func TestARequestIsRetriedOnceAfterARenewalNotInALoop(t *testing.T) {
-	needsRender(t)
 	f := newFake(t, errorReply(401, "unauthorized", "expired"), errorReply(401, "unauthorized", "still no"))
 	src := &tokens{next: []string{"new", "newer"}}
 	c, _ := New(f.URL, "old", "s")
@@ -613,7 +594,6 @@ func TestARenewalThatFailsSaysWhy(t *testing.T) {
 }
 
 func TestWithoutASourceA401IsTheAnswer(t *testing.T) {
-	needsRender(t)
 	f := newFake(t, errorReply(401, "unauthorized", "expired"), errorReply(401, "unauthorized", "expired"), errorReply(401, "unauthorized", "expired"))
 	c, _ := New(f.URL, "old", "s")
 	var nilSource *RefreshSource

@@ -15,7 +15,6 @@ import (
 	"os"
 	"sort"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -125,40 +124,11 @@ func testSurface(t testing.TB, logs io.Writer) *surface {
 	}
 }
 
-// stubbedServer serves s and notes a panic of a unit that is not ported yet, so a test can skip
-// what it cannot check until then.
-type stubbedServer struct {
-	*httptest.Server
-	mu      sync.Mutex
-	stubbed string
-}
-
-func serveSurface(t testing.TB, s *surface) *stubbedServer {
-	ss := &stubbedServer{}
-	ss.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer func() {
-			if p := recover(); p != nil {
-				if msg, isText := p.(string); isText && strings.HasPrefix(msg, "not ported:") {
-					ss.mu.Lock()
-					ss.stubbed = msg
-					ss.mu.Unlock()
-					panic(http.ErrAbortHandler)
-				}
-				panic(p)
-			}
-		}()
-		s.serve(w, r)
-	}))
-	t.Cleanup(ss.Close)
-	return ss
-}
-
-func (ss *stubbedServer) takeStubbed() string {
-	ss.mu.Lock()
-	defer ss.mu.Unlock()
-	msg := ss.stubbed
-	ss.stubbed = ""
-	return msg
+// serveSurface serves s on a local port for the length of the test.
+func serveSurface(t testing.TB, s *surface) *httptest.Server {
+	srv := httptest.NewServer(http.HandlerFunc(s.serve))
+	t.Cleanup(srv.Close)
+	return srv
 }
 
 // rawExchange sends one request as bytes and returns the answer as the golden files hold it.
@@ -241,8 +211,8 @@ func normalize(raw []byte, method string) (string, error) {
 }
 
 func TestAnswersMatchTheRustBuild(t *testing.T) {
-	ss := serveSurface(t, testSurface(t, nil))
-	addr := ss.Listener.Addr().String()
+	srv := serveSurface(t, testSurface(t, nil))
+	addr := srv.Listener.Addr().String()
 	for _, tc := range goldenRequests {
 		t.Run(tc.name, func(t *testing.T) {
 			want, err := os.ReadFile("testdata/rust/" + tc.name + ".txt")
@@ -250,9 +220,6 @@ func TestAnswersMatchTheRustBuild(t *testing.T) {
 				t.Fatal(err)
 			}
 			got, err := rawExchange(t, addr, tc.method, tc.target, tc.body)
-			if msg := ss.takeStubbed(); msg != "" {
-				t.Skip(msg)
-			}
 			if err != nil {
 				t.Fatal(err)
 			}

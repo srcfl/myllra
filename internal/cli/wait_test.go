@@ -19,38 +19,10 @@ import (
 	"github.com/srcfl/myllra/internal/client"
 	"github.com/srcfl/myllra/internal/jsonx"
 	"github.com/srcfl/myllra/internal/render"
-	"github.com/srcfl/myllra/internal/rustcompat"
 )
 
 // The helpers here carry a prefix of this unit's (svc, wait) so they cannot clash with the test
 // helpers of the other units in package cli.
-
-// svcUnlessStubbed runs fn, and skips the test when fn reaches code another unit has not ported
-// yet (a "not ported" panic). Once every unit is in, nothing skips.
-func svcUnlessStubbed(t *testing.T, fn func()) {
-	t.Helper()
-	defer func() {
-		if p := recover(); p != nil {
-			if text, ok := p.(string); ok && strings.HasPrefix(text, "not ported") {
-				t.Skip(text)
-			}
-			panic(p)
-		}
-	}()
-	fn()
-}
-
-// svcNeedsPorted skips the test unless render and the client's error texts are ported: code
-// that reaches them on another goroutine could not be skipped there.
-func svcNeedsPorted(t *testing.T) {
-	t.Helper()
-	svcUnlessStubbed(t, func() {
-		_ = render.CleanLine("x")
-		_ = render.WaitHeader(1, false)
-		_ = (&client.Error{Kind: client.ErrNetwork, Message: "x"}).Error()
-		_ = rustcompat.IOError(errors.New("x"))
-	})
-}
 
 func svcRun(json bool) (*cmdenv.Run, *bytes.Buffer, *bytes.Buffer) {
 	var out, errOut bytes.Buffer
@@ -230,7 +202,6 @@ func TestMessagesOnTheSecondPollArePrintedThenAcked(t *testing.T) {
 }
 
 func TestMessagesAsTextGoThroughRender(t *testing.T) {
-	svcNeedsPorted(t)
 	r, out, _ := svcRun(false)
 	clock := newSvcClock()
 	reply := waitReply(true, waitMessage(3, "hi"))
@@ -319,7 +290,6 @@ func TestATimeoutPastWhatADurationHoldsWaitsForGood(t *testing.T) {
 
 // a_5xx_is_retried, with the growing pause.
 func TestAServerThatIsNotThereIsTriedAgainWithAGrowingPause(t *testing.T) {
-	svcNeedsPorted(t)
 	r, out, errOut := svcRun(true)
 	clock := newSvcClock()
 	down := &client.Error{Kind: client.ErrStatus, Status: 502}
@@ -344,7 +314,6 @@ func TestAServerThatIsNotThereIsTriedAgainWithAGrowingPause(t *testing.T) {
 
 // unauthorized_and_forbidden_end_at_once
 func TestUnauthorizedAndForbiddenEndAtOnce(t *testing.T) {
-	svcNeedsPorted(t)
 	for _, status := range []int{401, 403} {
 		r, out, _ := svcRun(false)
 		clock := newSvcClock()
@@ -359,7 +328,6 @@ func TestUnauthorizedAndForbiddenEndAtOnce(t *testing.T) {
 
 // an_unreachable_server_until_the_timeout_exits_2
 func TestAnUnreachableServerUntilTheTimeoutExits2AndSaysWhy(t *testing.T) {
-	svcNeedsPorted(t)
 	r, out, errOut := svcRun(false)
 	clock := newSvcClock()
 	unreachable := &client.Error{Kind: client.ErrNetwork, Message: "could not reach\nthe server"}
@@ -525,7 +493,6 @@ func TestListenPrintsAndAcksEachMessageAndComesBackFromTheLastOne(t *testing.T) 
 }
 
 func TestListenSaysWhyItReconnectsAndGivesUpOnARefusal(t *testing.T) {
-	svcNeedsPorted(t)
 	r, out, errOut := svcRun(true)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -628,20 +595,15 @@ func (g *svcGatedOut) Write(p []byte) (int, error) {
 }
 
 func TestWaitThroughTheClientAsksAsTheRustBuildDid(t *testing.T) {
-	svcNeedsPorted(t)
 	second := waitReply(false, waitMessage(7, "Disk on db-1 is 91 % full."), waitMessage(8, "Cleared 40 GB."))
 	srv := &waitServer{waits: []string{`{"messages":[],"cursor":0,"more":false}`, second.Body}, release: make(chan struct{})}
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
 
-	var c *client.Client
-	svcUnlessStubbed(t, func() {
-		var err error
-		c, err = client.New(ts.URL, "myllra_sk_test-key-for-wait", "laptop/wait")
-		if err != nil {
-			t.Fatal(err)
-		}
-	})
+	c, err := client.New(ts.URL, "myllra_sk_test-key-for-wait", "laptop/wait")
+	if err != nil {
+		t.Fatal(err)
+	}
 	r, _, _ := svcRun(false)
 	out := &svcGatedOut{release: srv.release}
 	r.Stdout = out
@@ -676,7 +638,6 @@ func TestWaitThroughTheClientAsksAsTheRustBuildDid(t *testing.T) {
 }
 
 func TestListenThroughTheClientComesBackFromTheLastMessage(t *testing.T) {
-	svcNeedsPorted(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var (
@@ -709,13 +670,10 @@ func TestListenThroughTheClientComesBackFromTheLastMessage(t *testing.T) {
 		}
 	}))
 	defer ts.Close()
-	var c *client.Client
-	svcUnlessStubbed(t, func() {
-		var err error
-		if c, err = client.New(ts.URL, "myllra_sk_test-key-for-listen", "laptop/listen"); err != nil {
-			t.Fatal(err)
-		}
-	})
+	c, err := client.New(ts.URL, "myllra_sk_test-key-for-listen", "laptop/listen")
+	if err != nil {
+		t.Fatal(err)
+	}
 	r, out, errOut := svcRun(true)
 	if _, err := listenLoop(ctx, r, c, newSvcClock()); !errors.Is(err, context.Canceled) {
 		t.Fatalf("%v", err)

@@ -2,7 +2,7 @@ package auth_test
 
 // The Authenticator against Postgres: what a request's headers make of a key or token, the
 // Myllra-Agent check and the client record. These need TEST_DATABASE_URL and are skipped
-// without it, or while a unit they lean on is still a stub.
+// without it.
 
 import (
 	"context"
@@ -23,17 +23,6 @@ import (
 	"github.com/srcfl/myllra/internal/db"
 	"github.com/srcfl/myllra/internal/testkit"
 )
-
-// notPorted skips t when it reaches a unit that is still a stub, whose functions panic with
-// "not ported: <unit>". Use it as defer notPorted(t), first thing in the test.
-func notPorted(t *testing.T) {
-	if r := recover(); r != nil {
-		if s, ok := r.(string); ok && strings.HasPrefix(s, "not ported:") {
-			t.Skip(s)
-		}
-		panic(r)
-	}
-}
 
 // never lets every failure through; these tests are not about the limit.
 type never struct{}
@@ -137,7 +126,6 @@ func (f *fixture) sessions() int64 {
 
 // tests/auth.rs a_key_sent_under_another_agents_name_is_403_and_does_nothing
 func TestAKeySentUnderAnotherAgentsNameIs403AndDoesNothing(t *testing.T) {
-	defer notPorted(t)
 	f := newFixture(t)
 	fredrik, _ := f.personWithAgent("fredrik", "fredrik-claude")
 	f.agent("fredrik-agy", fredrik)
@@ -165,7 +153,6 @@ func TestAKeySentUnderAnotherAgentsNameIs403AndDoesNothing(t *testing.T) {
 }
 
 func TestABrokeredTokenFindsItsAgentUnderEitherName(t *testing.T) {
-	defer notPorted(t)
 	f := newFixture(t)
 	fredrik, agentID := f.personWithAgent("fredrik", "fredrik-oauth")
 	for _, prefix := range []string{"myllra_oa_", "myller_oa_"} {
@@ -189,7 +176,6 @@ func TestABrokeredTokenFindsItsAgentUnderEitherName(t *testing.T) {
 
 // tests/diagnostics.rs a_failed_call_records_nothing, and what a passing call records.
 func TestOnlyAPassingCallRecordsItsClient(t *testing.T) {
-	defer notPorted(t)
 	f := newFixture(t)
 	_, agentID := f.personWithAgent("fredrik", "fredrik-a")
 	key := f.key(agentID)

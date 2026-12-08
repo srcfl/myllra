@@ -11,21 +11,6 @@ import (
 	"github.com/srcfl/myllra/internal/jsonx"
 )
 
-// unlessStubbed runs fn, and skips the test when fn reaches code another unit has not ported
-// yet (a "not ported" panic).
-func unlessStubbed(t *testing.T, fn func()) {
-	t.Helper()
-	defer func() {
-		if p := recover(); p != nil {
-			if text, ok := p.(string); ok && strings.HasPrefix(text, "not ported") {
-				t.Skip("needs another unit:", text)
-			}
-			panic(p)
-		}
-	}()
-	fn()
-}
-
 func testRoute(name string, lifecycle Lifecycle) Route {
 	return Route{Name: name, Adapter: AdapterClaude, Lifecycle: lifecycle}
 }
@@ -357,34 +342,32 @@ func TestAStateFileThatIsNotThereIsAnEmptyState(t *testing.T) {
 
 func TestTheStateFileRoundTrips(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state", "bridge.json")
-	unlessStubbed(t, func() {
-		s := goldenState(t)
-		if err := SaveState(path, &s); err != nil {
-			t.Fatal(err)
-		}
-		info, err := os.Stat(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if mode := info.Mode().Perm(); mode != 0o600 {
-			t.Fatalf("mode %o, want 600", mode)
-		}
-		if dir, _ := os.Stat(filepath.Dir(path)); dir.Mode().Perm() != 0o700 {
-			t.Fatalf("folder mode %o, want 700", dir.Mode().Perm())
-		}
-		raw, _ := os.ReadFile(path)
-		if string(raw) != goldenStateFile {
-			t.Fatalf("file:\n%s", raw)
-		}
-		back, err := LoadState(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		again, _ := jsonx.MarshalPretty(&back)
-		if string(again) != goldenStateFile {
-			t.Fatalf("read back:\n%s", again)
-		}
-	})
+	s := goldenState(t)
+	if err := SaveState(path, &s); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o600 {
+		t.Fatalf("mode %o, want 600", mode)
+	}
+	if dir, _ := os.Stat(filepath.Dir(path)); dir.Mode().Perm() != 0o700 {
+		t.Fatalf("folder mode %o, want 700", dir.Mode().Perm())
+	}
+	raw, _ := os.ReadFile(path)
+	if string(raw) != goldenStateFile {
+		t.Fatalf("file:\n%s", raw)
+	}
+	back, err := LoadState(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, _ := jsonx.MarshalPretty(&back)
+	if string(again) != goldenStateFile {
+		t.Fatalf("read back:\n%s", again)
+	}
 }
 
 // The texts are serde_json's, from the Rust build.
@@ -407,21 +390,17 @@ func TestABrokenStateFileSaysWhy(t *testing.T) {
 		if err := os.WriteFile(path, []byte(c.body), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		unlessStubbed(t, func() {
-			_, err := LoadState(path)
-			if want := path + " is not valid bridge state JSON: " + c.want; err == nil || err.Error() != want {
-				t.Errorf("got %v\nwant %s", err, want)
-			}
-		})
+		_, err := LoadState(path)
+		if want := path + " is not valid bridge state JSON: " + c.want; err == nil || err.Error() != want {
+			t.Errorf("got %v\nwant %s", err, want)
+		}
 	}
 	// Unknown fields are left alone.
 	path := filepath.Join(dir, "extra.json")
 	_ = os.WriteFile(path, []byte(`{"listeners":{},"extra":1}`), 0o600)
-	unlessStubbed(t, func() {
-		if _, err := LoadState(path); err != nil {
-			t.Fatal(err)
-		}
-	})
+	if _, err := LoadState(path); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestAStateFileThatIsNoTextCannotBeRead(t *testing.T) {

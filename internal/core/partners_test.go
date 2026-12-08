@@ -13,21 +13,6 @@ import (
 	"github.com/srcfl/myllra/internal/rules"
 )
 
-// partnerTestPorted runs f, which calls into another unit of the port, and reports false while
-// that unit is still a stub, so that a test can skip until it is merged.
-func partnerTestPorted(f func()) (ok bool) {
-	defer func() {
-		if r := recover(); r != nil {
-			if s, isString := r.(string); !isString || !strings.HasPrefix(s, "not ported") {
-				panic(r)
-			}
-			ok = false
-		}
-	}()
-	f()
-	return true
-}
-
 // wantAPIError fails t unless err is an *apierr.Error with that status and message.
 func wantAPIError(t *testing.T, err error, status int, message string) {
 	t.Helper()
@@ -65,9 +50,6 @@ func TestGateStatusFilter(t *testing.T) {
 }
 
 func TestGatePartnerFilter(t *testing.T) {
-	if !partnerTestPorted(func() { _ = rules.NoNul("", "x") }) {
-		t.Skip("needs internal/rules (unit leaves)")
-	}
 	str := func(s string) *string { return &s }
 	for in, want := range map[string]string{"acme": "acme", " partner:acme ": "acme", "partner:": "", "partner:partner:x": "partner:x"} {
 		got, err := gatePartnerFilter(str(in))
@@ -132,24 +114,19 @@ func TestDecideChecksFirst(t *testing.T) {
 	_, err = s.GateQueue(ctx, AgentApprover(&Caller{}), api.GateQueueQuery{})
 	wantAPIError(t, err, 403, `This agent or token lacks the "read" scope.`)
 
-	if !partnerTestPorted(func() { _ = rules.NoNul("", "x") }) {
-		t.Skip("needs internal/rules (unit leaves)")
-	}
 	long := strings.Repeat("ä", rules.MaxGateNoteChars+1)
 	_, err = s.Decide(ctx, AdminApprover(NewAdmin(nil)), 1, GateAction{Kind: GateActionRelease, Note: &long})
 	wantAPIError(t, err, 400, "note must be at most 500 characters.")
 	// The note is trimmed before it is measured.
 	padded := "  " + strings.Repeat("ä", rules.MaxGateNoteChars) + "  "
-	if partnerTestPorted(func() { _ = RefuseSecrets("") }) {
-		defer func() {
-			// With the checks passed, the next step needs the database, which this Service has
-			// not got.
-			if r := recover(); r == nil {
-				t.Error("a note of 500 characters did not pass the checks")
-			}
-		}()
-		_, _ = s.Decide(ctx, AdminApprover(NewAdmin(nil)), 1, GateAction{Kind: GateActionRelease, Note: &padded})
-	}
+	defer func() {
+		// With the checks passed, the next step needs the database, which this Service has
+		// not got.
+		if r := recover(); r == nil {
+			t.Error("a note of 500 characters did not pass the checks")
+		}
+	}()
+	_, _ = s.Decide(ctx, AdminApprover(NewAdmin(nil)), 1, GateAction{Kind: GateActionRelease, Note: &padded})
 }
 
 func testGateRow() *gateRow {

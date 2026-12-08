@@ -16,19 +16,7 @@ import (
 )
 
 // The tests here run CallerForExternalOAuth against Postgres. They are skipped without
-// TEST_DATABASE_URL, and while they reach code another unit of the Go port has not ported yet.
-
-// oauthSkipUntilPorted, deferred first in a test, skips it when it reaches a "not ported: <unit>"
-// stub of another unit, and fails it on any other panic.
-func oauthSkipUntilPorted(t *testing.T) {
-	t.Helper()
-	if r := recover(); r != nil {
-		if s, ok := r.(string); ok && strings.HasPrefix(s, "not ported: ") {
-			t.Skipf("needs code another unit ports (%s)", s)
-		}
-		panic(r)
-	}
-}
+// TEST_DATABASE_URL.
 
 type oauthEnv struct {
 	s   *core.Service
@@ -88,7 +76,6 @@ func wantOAuthRefusal(t *testing.T, what string, err error, status int, message 
 }
 
 func TestExternalOAuthProvisionsTheOAuthAgent(t *testing.T) {
-	defer oauthSkipUntilPorted(t)
 	e := newOAuthEnv(t)
 	fredrik := e.person(t, "fredrik", "Fredrik@Sourceful.Energy")
 
@@ -130,7 +117,6 @@ func TestExternalOAuthProvisionsTheOAuthAgent(t *testing.T) {
 }
 
 func TestExternalOAuthNamedAgent(t *testing.T) {
-	defer oauthSkipUntilPorted(t)
 	e := newOAuthEnv(t)
 	fredrik := e.person(t, "fredrik", "fredrik@sourceful.energy")
 	anna := e.person(t, "anna", "anna@sourceful.energy")
@@ -158,7 +144,6 @@ func TestExternalOAuthNamedAgent(t *testing.T) {
 }
 
 func TestExternalOAuthRefusals(t *testing.T) {
-	defer oauthSkipUntilPorted(t)
 	e := newOAuthEnv(t)
 	gone := e.person(t, "gone", "gone@sourceful.energy")
 	e.exec(t, "update persons set removed_at = now() where id = $1", gone)
@@ -173,7 +158,6 @@ func TestExternalOAuthRefusals(t *testing.T) {
 
 // When <handle>-oauth cannot be made, the person's oldest agent that was not removed is used.
 func TestExternalOAuthFallsBackToTheOldestAgent(t *testing.T) {
-	defer oauthSkipUntilPorted(t)
 	e := newOAuthEnv(t)
 
 	// The handle is taken by someone else.
@@ -210,7 +194,6 @@ func TestExternalOAuthFallsBackToTheOldestAgent(t *testing.T) {
 // An <handle>-oauth agent that ran out is missed by the first look, then found under the lock:
 // the Rust build answers with it, and so does this one.
 func TestExternalOAuthTakesAnOAuthAgentThatRanOut(t *testing.T) {
-	defer oauthSkipUntilPorted(t)
 	e := newOAuthEnv(t)
 	fredrik := e.person(t, "fredrik", "fredrik@sourceful.energy")
 	oauth := e.agent(t, "fredrik-oauth", fredrik)
@@ -222,7 +205,6 @@ func TestExternalOAuthTakesAnOAuthAgentThatRanOut(t *testing.T) {
 }
 
 func TestExternalOAuthPartnerScopes(t *testing.T) {
-	defer oauthSkipUntilPorted(t)
 	e := newOAuthEnv(t)
 	host := e.person(t, "host", "host@sourceful.energy")
 	var org int64

@@ -12,18 +12,6 @@ import (
 	"github.com/srcfl/myllra/internal/tomlx"
 )
 
-// ported skips a test that reached code another unit has not ported yet (a "not ported" stub).
-// Use it as defer ported(t).
-func ported(t *testing.T) {
-	t.Helper()
-	if p := recover(); p != nil {
-		if s, ok := p.(string); ok && strings.HasPrefix(s, "not ported:") {
-			t.Skip(s)
-		}
-		panic(p)
-	}
-}
-
 // golden reads testdata/name: pairs of input and what the Rust build made of it.
 func golden(t *testing.T, name string) [][2]string {
 	t.Helper()
@@ -128,7 +116,6 @@ func TestConfigPathPrecedenceAndTildeExpansion(t *testing.T) {
 		t.Fatal(got)
 	}
 
-	defer ported(t)
 	delete(vars, "MYLLRA_BRIDGE_CONFIG")
 	if got, err := ConfigPath(nil, mapEnv(vars)); err != nil || got != "/tmp/xdg/myllra/bridge.toml" {
 		t.Fatalf("XDG_CONFIG_HOME: %q %v", got, err)
@@ -145,7 +132,6 @@ func TestStatePath(t *testing.T) {
 	if err == nil || err.Error() != "cannot tell where bridge state goes: set state_file, XDG_STATE_HOME, or HOME" {
 		t.Fatalf("%v", err)
 	}
-	defer ported(t)
 	got, err = (&Config{}).StatePath(mapEnv(map[string]string{"XDG_STATE_HOME": "/s", "HOME": "/h"}))
 	if err != nil || got != "/s/myllra/bridge.json" {
 		t.Fatalf("%q %v", got, err)

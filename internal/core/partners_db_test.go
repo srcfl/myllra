@@ -10,31 +10,11 @@ import (
 	"github.com/srcfl/myllra/internal/apierr"
 	"github.com/srcfl/myllra/internal/core"
 	"github.com/srcfl/myllra/internal/db"
-	"github.com/srcfl/myllra/internal/rules"
-	"github.com/srcfl/myllra/internal/secrets"
 	"github.com/srcfl/myllra/internal/testkit"
 )
 
 // The flows of tests/partner_gate.rs that live in this unit, driven through core.Service with
-// rows seeded straight into a fresh test database. They need the units this one calls (rules,
-// secrets, auth's audit writer, messages' insert, testkit's database) and skip until those are
-// merged.
-
-func gateFlowsPorted() (ok bool) {
-	defer func() {
-		if r := recover(); r != nil {
-			if s, isString := r.(string); !isString || !strings.HasPrefix(s, "not ported") {
-				panic(r)
-			}
-			ok = false
-		}
-	}()
-	_ = rules.NoNul("", "x")
-	secrets.Find("")
-	core.AdminTokenActor(nil)
-	_ = core.RefuseSecrets("")
-	return true
-}
+// rows seeded straight into a fresh test database.
 
 type partnerWorld struct {
 	t       *testing.T
@@ -47,18 +27,7 @@ type partnerWorld struct {
 
 func newPartnerWorld(t *testing.T) *partnerWorld {
 	t.Helper()
-	if !gateFlowsPorted() {
-		t.Skip("needs the rules, secrets, auth and messages units")
-	}
-	var d *db.DB
-	func() {
-		defer func() {
-			if r := recover(); r != nil {
-				t.Skip("needs testkit.NewDB (unit platform)")
-			}
-		}()
-		d = testkit.NewDB(t)
-	}()
+	d := testkit.NewDB(t)
 	return &partnerWorld{t: t, ctx: context.Background(), db: d, s: core.New(core.Deps{DB: d}), admin: core.NewAdmin(nil)}
 }
 

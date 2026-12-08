@@ -19,19 +19,17 @@ const ghRunsJSON = `[
 
 // gh.rs runs_parse_from_what_gh_prints
 func TestRunsParseFromWhatGhPrints(t *testing.T) {
-	ported(t, func() {
-		var runs []GhRun
-		if err := jsonx.DecodeStrict([]byte(ghRunsJSON), &runs, jsonx.DecodeOptions{}); err != nil {
-			t.Fatal(err)
-		}
-		run, ok := GhNewest(runs)
-		if !ok || run.ID != 2 || run.ShortSHA() != "1234567" || !run.Finished() || !run.Failed() {
-			t.Fatalf("%+v", run)
-		}
-		if runs[0].Finished() {
-			t.Fatal("an in_progress run finished")
-		}
-	})
+	var runs []GhRun
+	if err := jsonx.DecodeStrict([]byte(ghRunsJSON), &runs, jsonx.DecodeOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	run, ok := GhNewest(runs)
+	if !ok || run.ID != 2 || run.ShortSHA() != "1234567" || !run.Finished() || !run.Failed() {
+		t.Fatalf("%+v", run)
+	}
+	if runs[0].Finished() {
+		t.Fatal("an in_progress run finished")
+	}
 }
 
 func TestTheNewestRunIsOneThatDeploys(t *testing.T) {
@@ -98,60 +96,54 @@ func TestGhRunsAndJobsComeFromTheGhCommand(t *testing.T) {
 		b, _ := os.ReadFile(filepath.Join(dir, "args"))
 		return strings.ReplaceAll(strings.TrimSpace(string(b)), "\n", " ")
 	}
-	ported(t, func() {
-		runs, err := GhRuns(context.Background(), ci)
-		if err != nil || len(runs) != 2 || runs[1].Title != "Break it" {
-			t.Fatalf("%+v %v", runs, err)
-		}
-		if got := args(); got != "run list --repo srcfl/myllra --branch main --workflow ci.yml --limit 10 --json databaseId,headSha,status,conclusion,event,url,displayTitle" {
-			t.Fatal(got)
-		}
-		jobs, err := GhFailedJobs(context.Background(), ci, 2)
-		if err != nil || strings.Join(jobs, ",") != "rust,slow" {
-			t.Fatalf("%v %v", jobs, err)
-		}
-		if got := args(); got != "run view 2 --repo srcfl/myllra --json jobs" {
-			t.Fatal(got)
-		}
-	})
+	runs, err := GhRuns(context.Background(), ci)
+	if err != nil || len(runs) != 2 || runs[1].Title != "Break it" {
+		t.Fatalf("%+v %v", runs, err)
+	}
+	if got := args(); got != "run list --repo srcfl/myllra --branch main --workflow ci.yml --limit 10 --json databaseId,headSha,status,conclusion,event,url,displayTitle" {
+		t.Fatal(got)
+	}
+	jobs, err := GhFailedJobs(context.Background(), ci, 2)
+	if err != nil || strings.Join(jobs, ",") != "rust,slow" {
+		t.Fatalf("%v %v", jobs, err)
+	}
+	if got := args(); got != "run view 2 --repo srcfl/myllra --json jobs" {
+		t.Fatal(got)
+	}
 }
 
 func TestGhThatFailsSaysWhy(t *testing.T) {
 	bin, _ := fakeGh(t, "not json", "{}")
 	ci := &CIConfig{Repo: "srcfl/myllra", Branch: "main", Workflow: "ci.yml", GhBin: &bin}
-	ported(t, func() {
-		_, err := gh(context.Background(), ci, "auth", "nope")
-		if err == nil || err.Error() != bin+" auth failed: unknown command nope" {
-			t.Fatalf("%v", err)
-		}
-		_, err = GhRuns(context.Background(), ci)
-		if err == nil || !strings.HasPrefix(err.Error(), "gh run list gave no runs: ") {
-			t.Fatalf("%v", err)
-		}
-		missing := filepath.Join(t.TempDir(), "gh")
-		ci.GhBin = &missing
-		_, err = GhRuns(context.Background(), ci)
-		if err == nil || err.Error() != "could not run "+missing+": No such file or directory (os error 2)" {
-			t.Fatalf("%v", err)
-		}
-		notExec := filepath.Join(t.TempDir(), "gh")
-		if err := os.WriteFile(notExec, []byte("#!/bin/sh\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		ci.GhBin = &notExec
-		_, err = GhRuns(context.Background(), ci)
-		if err == nil || err.Error() != "could not run "+notExec+": Permission denied (os error 13)" {
-			t.Fatalf("%v", err)
-		}
-	})
+	_, err := gh(context.Background(), ci, "auth", "nope")
+	if err == nil || err.Error() != bin+" auth failed: unknown command nope" {
+		t.Fatalf("%v", err)
+	}
+	_, err = GhRuns(context.Background(), ci)
+	if err == nil || !strings.HasPrefix(err.Error(), "gh run list gave no runs: ") {
+		t.Fatalf("%v", err)
+	}
+	missing := filepath.Join(t.TempDir(), "gh")
+	ci.GhBin = &missing
+	_, err = GhRuns(context.Background(), ci)
+	if err == nil || err.Error() != "could not run "+missing+": No such file or directory (os error 2)" {
+		t.Fatalf("%v", err)
+	}
+	notExec := filepath.Join(t.TempDir(), "gh")
+	if err := os.WriteFile(notExec, []byte("#!/bin/sh\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ci.GhBin = &notExec
+	_, err = GhRuns(context.Background(), ci)
+	if err == nil || err.Error() != "could not run "+notExec+": Permission denied (os error 13)" {
+		t.Fatalf("%v", err)
+	}
 	silent := filepath.Join(t.TempDir(), "gh")
 	if err := os.WriteFile(silent, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	ci.GhBin = &silent
-	ported(t, func() {
-		if _, err := gh(context.Background(), ci, "run"); err == nil || err.Error() != silent+" run failed: no message" {
-			t.Fatalf("%v", err)
-		}
-	})
+	if _, err := gh(context.Background(), ci, "run"); err == nil || err.Error() != silent+" run failed: no message" {
+		t.Fatalf("%v", err)
+	}
 }

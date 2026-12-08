@@ -27,7 +27,7 @@ func callMethod(t *testing.T, name, text string) (jsonx.Value, *RPCError) {
 	t.Helper()
 	var got any
 	var err *RPCError
-	ported(t, func() { got, err = answer(context.Background(), exchange{}, name, params(t, text)) })
+	got, err = answer(context.Background(), exchange{}, name, params(t, text))
 	if err != nil {
 		return jsonx.Null(), err
 	}
@@ -114,7 +114,7 @@ func readCallOf(t *testing.T, text string) (Call, *RPCError) {
 	t.Helper()
 	var call Call
 	var err *RPCError
-	ported(t, func() { call, err = readCall(params(t, text)) })
+	call, err = readCall(params(t, text))
 	return call, err
 }
 
@@ -134,14 +134,11 @@ func TestToolsCallNeedsAKnownToolAndObjectArguments(t *testing.T) {
 
 // methods.rs: tools_call_takes_missing_or_null_arguments_as_none
 func TestToolsCallTakesMissingOrNullArgumentsAsNone(t *testing.T) {
-	var want Call
-	ported(t, func() {
-		who, _ := findTool("who")
-		var err error
-		if want, err = who.Parse(jsonx.Object(nil)); err != nil {
-			t.Fatal(err)
-		}
-	})
+	who, _ := findTool("who")
+	want, err := who.Parse(jsonx.Object(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
 	// Fields beside name and arguments, such as _meta, are fine.
 	for _, text := range []string{`{"name":"who"}`, `{"name":"who","arguments":null}`, `{"name":"who","arguments":{},"_meta":{}}`} {
 		got, err := readCallOf(t, text)

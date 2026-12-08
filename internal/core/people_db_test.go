@@ -20,23 +20,7 @@ import (
 
 // The flows of this unit in tests/routing.rs, tests/person_routing.rs (the catalog and the
 // awaiting count) and the who and me parts of tests/agents.rs, driven through core.Service with
-// rows seeded straight into a fresh test database. They need the units this one calls (rules,
-// testkit's database, the SQL that delivery and claims share, and for some secrets, claims and
-// skills) and skip until those are merged.
-
-// prPorted runs f and reports false when it panics because a unit it calls is not ported.
-func prPorted(f func()) (ok bool) {
-	defer func() {
-		if r := recover(); r != nil {
-			if s, isString := r.(string); !isString || !strings.HasPrefix(s, "not ported") {
-				panic(r)
-			}
-			ok = false
-		}
-	}()
-	f()
-	return true
-}
+// rows seeded straight into a fresh test database.
 
 type prWorld struct {
 	t   *testing.T
@@ -45,34 +29,10 @@ type prWorld struct {
 	s   *core.Service
 }
 
-// Probes of the units some flows call, beyond the ones every flow needs.
-var (
-	prNeedSecrets = func(w *prWorld) { _ = core.RefuseSecrets("") }
-	prNeedMe      = func(w *prWorld) {
-		_, _ = core.SkillsOfSession(w.ctx, w.db.Pool, 0, "probe")
-		_, _ = w.s.OpenCount(w.ctx, &core.Caller{Session: "probe", Scopes: []string{"read"}})
-	}
-)
-
-func newPRWorld(t *testing.T, needs ...func(*prWorld)) *prWorld {
+func newPRWorld(t *testing.T) *prWorld {
 	t.Helper()
-	if core.UnansweredSQL == "" || core.ClosedSQL == "" {
-		t.Skip("needs the SQL the delivery and claims units share")
-	}
-	if !prPorted(func() { _ = rules.NoNul("", "x"); _ = rules.SkillName("x") }) {
-		t.Skip("needs the rules unit")
-	}
-	var d *db.DB
-	if !prPorted(func() { d = testkit.NewDB(t) }) {
-		t.Skip("needs testkit.NewDB (unit platform)")
-	}
-	w := &prWorld{t: t, ctx: context.Background(), db: d, s: core.New(core.Deps{DB: d})}
-	for _, need := range needs {
-		if !prPorted(func() { need(w) }) {
-			t.Skip("needs a unit that is not ported yet")
-		}
-	}
-	return w
+	d := testkit.NewDB(t)
+	return &prWorld{t: t, ctx: context.Background(), db: d, s: core.New(core.Deps{DB: d})}
 }
 
 func (w *prWorld) id(sql string, args ...any) int64 {
@@ -305,7 +265,7 @@ func TestAPartnerCallerSeesOnlyItsOwnOrganisationsPeople(t *testing.T) {
 }
 
 func TestAwaitingAsksCountOnlyWhatTheCallerMaySee(t *testing.T) {
-	w := newPRWorld(t, prNeedMe)
+	w := newPRWorld(t)
 	viktor, fredrik, tobias := w.person("viktor", nil), w.person("fredrik", nil), w.person("tobias", nil)
 	va, fa, ta := w.agent("viktor-a", viktor, ""), w.agent("fredrik-a", fredrik, ""), w.agent("tobias-a", tobias, "")
 	deals := w.teamChannel("deals", true, va)
@@ -382,7 +342,7 @@ func TestTheCatalogListsAPersonsAgentsAndNothingSensitive(t *testing.T) {
 }
 
 func TestMeShowsTheCallerAndWhatItFollows(t *testing.T) {
-	w := newPRWorld(t, prNeedMe)
+	w := newPRWorld(t)
 	viktor := w.person("viktor", nil)
 	va := w.agent("viktor-a", viktor, "Testby")
 	w.makeDefault(va)
@@ -410,7 +370,7 @@ func TestMeShowsTheCallerAndWhatItFollows(t *testing.T) {
 }
 
 func TestTheProfileDescriptionIsTrimmedCheckedAndShown(t *testing.T) {
-	w := newPRWorld(t, prNeedSecrets)
+	w := newPRWorld(t)
 	va := w.agent("viktor-a", w.person("viktor", nil), "")
 
 	resp := prR(w.s.UpdateProfile(w.ctx, va, api.UpdateAgentProfileRequest{Description: "  Testby solpark och SCADA-larm \n"})).must(t)
@@ -433,7 +393,7 @@ func TestTheProfileDescriptionIsTrimmedCheckedAndShown(t *testing.T) {
 }
 
 func TestARouteIsRecordedAndFeedbackListsTheMisses(t *testing.T) {
-	w := newPRWorld(t, prNeedSecrets)
+	w := newPRWorld(t)
 	fb := w.agent("fredrik-bot", w.person("fredrik", nil), "")
 	viktor := w.person("viktor", nil)
 	vd := w.agent("viktor-default", viktor, "General inbox for Viktor; routes internally when no specialist matches")
@@ -525,7 +485,7 @@ func TestARouteIsRecordedAndFeedbackListsTheMisses(t *testing.T) {
 }
 
 func TestARouteWeighsLiveAgentsTheirSkillsAndTheLiveDefault(t *testing.T) {
-	w := newPRWorld(t, prNeedSecrets)
+	w := newPRWorld(t)
 	fb := w.agent("fredrik-bot", w.person("fredrik", nil), "")
 	viktor := w.person("viktor", nil)
 	first := w.agent("viktor-first", viktor, "")

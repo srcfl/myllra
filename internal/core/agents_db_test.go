@@ -19,7 +19,6 @@ import (
 func optional[T any](v T) *T { return &v }
 
 func TestTheDefaultAgentCreatesListsDescribesAndManagesKeys(t *testing.T) {
-	defer skipUntilPorted(t)
 	e := newDirEnv(t)
 	e.person(t, "johan")
 	e.agent(t, "johan-robot", "johan")
@@ -109,7 +108,6 @@ func TestTheDefaultAgentCreatesListsDescribesAndManagesKeys(t *testing.T) {
 }
 
 func TestOmittedScopesCopyOrdinaryOnesAndTheKeyIsDelegated(t *testing.T) {
-	defer skipUntilPorted(t)
 	e := newDirEnv(t)
 	e.person(t, "johan")
 	e.agent(t, "johan-robot", "johan")
@@ -125,7 +123,6 @@ func TestOmittedScopesCopyOrdinaryOnesAndTheKeyIsDelegated(t *testing.T) {
 }
 
 func TestANonDefaultAgentIsForbiddenAndDoesNotBurnTheBudget(t *testing.T) {
-	defer skipUntilPorted(t)
 	e := newDirEnv(t)
 	e.person(t, "johan")
 	e.agent(t, "johan-robot", "johan")
@@ -155,7 +152,6 @@ func TestANonDefaultAgentIsForbiddenAndDoesNotBurnTheBudget(t *testing.T) {
 }
 
 func TestAnotherPersonsAgentsAreNotFoundAndHandlesCollide(t *testing.T) {
-	defer skipUntilPorted(t)
 	e := newDirEnv(t)
 	e.person(t, "johan")
 	e.person(t, "fredrik")
@@ -193,7 +189,6 @@ func TestAnotherPersonsAgentsAreNotFoundAndHandlesCollide(t *testing.T) {
 }
 
 func TestScopesCannotBeEscalatedAndTheAgentsScopeIsExplicit(t *testing.T) {
-	defer skipUntilPorted(t)
 	e := newDirEnv(t)
 	e.person(t, "johan")
 	e.agent(t, "johan-robot", "johan")
@@ -232,7 +227,6 @@ func TestScopesCannotBeEscalatedAndTheAgentsScopeIsExplicit(t *testing.T) {
 }
 
 func TestBadHandlesDefaultsAndSecretsAreRefused(t *testing.T) {
-	defer skipUntilPorted(t)
 	e := newDirEnv(t)
 	e.person(t, "johan")
 	e.agent(t, "johan-robot", "johan")
@@ -264,7 +258,6 @@ func TestBadHandlesDefaultsAndSecretsAreRefused(t *testing.T) {
 }
 
 func TestTheEleventhChangeInAMinuteIsLimitedAndAuditedOncePerPerson(t *testing.T) {
-	defer skipUntilPorted(t)
 	e := newDirEnv(t)
 	e.person(t, "johan")
 	e.agent(t, "johan-robot", "johan")
@@ -316,7 +309,6 @@ func TestTheEleventhChangeInAMinuteIsLimitedAndAuditedOncePerPerson(t *testing.T
 }
 
 func TestAForbiddenChangeIsAuditedOnceAMinuteAndCountedEveryTime(t *testing.T) {
-	defer skipUntilPorted(t)
 	e := newDirEnv(t)
 	e.person(t, "johan")
 	e.agent(t, "johan-robot", "johan")
@@ -388,7 +380,6 @@ func TestAForbiddenChangeIsAuditedOnceAMinuteAndCountedEveryTime(t *testing.T) {
 }
 
 func TestAskingForAScopeOneLacksIsARefusedChange(t *testing.T) {
-	defer skipUntilPorted(t)
 	e := newDirEnv(t)
 	e.person(t, "johan")
 	e.agent(t, "johan-robot", "johan")
@@ -406,7 +397,6 @@ func TestAskingForAScopeOneLacksIsARefusedChange(t *testing.T) {
 }
 
 func TestManyAgentsOfOnePersonCostTheLogOneEntryAMinutePerChange(t *testing.T) {
-	defer skipUntilPorted(t)
 	e := newDirEnv(t)
 	e.person(t, "johan")
 	e.agent(t, "johan-robot", "johan")
@@ -437,7 +427,6 @@ func TestManyAgentsOfOnePersonCostTheLogOneEntryAMinutePerChange(t *testing.T) {
 }
 
 func TestAnOwnedKeyRunsOutWithItsAgent(t *testing.T) {
-	defer skipUntilPorted(t)
 	e := newDirEnv(t)
 	e.person(t, "johan")
 	e.agent(t, "johan-robot", "johan")
@@ -466,7 +455,6 @@ func TestAnOwnedKeyRunsOutWithItsAgent(t *testing.T) {
 // Persons and agents share one namespace under the handles lock: of many writers that want one
 // handle at once, one gets it and the others a 409, never a 500.
 func TestManyCreatesOfOneHandleAtOnceMakeOneHolder(t *testing.T) {
-	defer skipUntilPorted(t)
 	e := newDirEnv(t)
 	e.person(t, "johan")
 	e.agent(t, "johan-robot", "johan")

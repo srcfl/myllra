@@ -13,11 +13,9 @@ func checkOrigin(t *testing.T, public string, allowed []string, origin ...string
 		h.Add("Origin", o)
 	}
 	var err error
-	ported(t, func() {
-		if e := newOriginPolicy(public, allowed).check(h); e != nil {
-			err = e
-		}
-	})
+	if e := newOriginPolicy(public, allowed).check(h); e != nil {
+		err = e
+	}
 	return err == nil
 }
 
@@ -62,17 +60,15 @@ func TestTheOriginIsCheckedAsTheRustBuildDid(t *testing.T) {
 						h.Set("Origin", origin)
 					}
 					letter := byte('+')
-					ported(t, func() {
-						switch err := newOriginPolicy(public, allowed).check(h); {
-						case err == nil:
-						case err.Message == "Forbidden Origin header." && err.Status == http.StatusForbidden:
-							letter = 'F'
-						case err.Message == "Origin not allowed for /mcp." && err.Status == http.StatusForbidden:
-							letter = 'N'
-						default:
-							t.Fatalf("%s %v: %+v", public, allowed, err)
-						}
-					})
+					switch err := newOriginPolicy(public, allowed).check(h); {
+					case err == nil:
+					case err.Message == "Forbidden Origin header." && err.Status == http.StatusForbidden:
+						letter = 'F'
+					case err.Message == "Origin not allowed for /mcp." && err.Status == http.StatusForbidden:
+						letter = 'N'
+					default:
+						t.Fatalf("%s %v: %+v", public, allowed, err)
+					}
 					got = append(got, letter)
 				}
 			}

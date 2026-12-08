@@ -17,33 +17,6 @@ import (
 	"github.com/srcfl/myllra/internal/jsonx"
 )
 
-// needDecoder skips a test while jsonx.DecodeValue, which reads tool arguments, is still a stub
-// (unit wire).
-func needDecoder(t *testing.T) {
-	t.Helper()
-	defer func() {
-		if r := recover(); r != nil {
-			if s, ok := r.(string); ok && strings.HasPrefix(s, "not ported:") {
-				t.Skip("jsonx.DecodeValue is not ported yet: " + s)
-			}
-			panic(r)
-		}
-	}()
-	var probe struct {
-		X *string `json:"x"`
-	}
-	_ = jsonx.DecodeValue(jsonx.Object(nil), &probe, jsonx.DecodeOptions{DenyUnknown: true})
-}
-
-// needNote skips a test while Note, which the descriptions of read and wait end with, is still
-// empty (unit mcp).
-func needNote(t *testing.T) {
-	t.Helper()
-	if Note == "" {
-		t.Skip("mcp.Note is not ported yet")
-	}
-}
-
 func value(t *testing.T, text string) jsonx.Value {
 	t.Helper()
 	v, err := jsonx.Parse([]byte(text))
@@ -225,7 +198,6 @@ func TestEachSchemaIsAStrictObjectSchema(t *testing.T) {
 
 // each_tool_takes_its_examples_and_they_use_every_property
 func TestEachToolTakesItsExamplesAndTheyUseEveryProperty(t *testing.T) {
-	needDecoder(t)
 	for _, tool := range tools() {
 		properties, required := schemaOf(t, &tool)
 		used := map[string]bool{}
@@ -258,7 +230,6 @@ func TestEachToolTakesItsExamplesAndTheyUseEveryProperty(t *testing.T) {
 
 // each_tool_refuses_an_unknown_field_and_names_it
 func TestEachToolRefusesAnUnknownFieldAndNamesIt(t *testing.T) {
-	needDecoder(t)
 	for _, tool := range tools() {
 		args := firstExample(t, tool.Name)
 		args["chanel"] = jsonx.Str("x")
@@ -275,7 +246,6 @@ func TestEachToolRefusesAnUnknownFieldAndNamesIt(t *testing.T) {
 
 // each_tool_with_a_required_field_says_when_it_is_missing
 func TestEachToolWithARequiredFieldSaysWhenItIsMissing(t *testing.T) {
-	needDecoder(t)
 	for _, tool := range tools() {
 		_, required := schemaOf(t, &tool)
 		for _, name := range required {
@@ -291,7 +261,6 @@ func TestEachToolWithARequiredFieldSaysWhenItIsMissing(t *testing.T) {
 
 // a_value_of_the_wrong_type_is_an_argument_error
 func TestAValueOfTheWrongTypeIsAnArgumentError(t *testing.T) {
-	needDecoder(t)
 	message := argsError(t, "claim", `{"message_id": "412"}`)
 	if !strings.Contains(message, "invalid type") || !strings.Contains(message, "claim tool") {
 		t.Errorf("%s", message)
@@ -334,7 +303,6 @@ func TestAnUnknownToolIsNotAnArgumentError(t *testing.T) {
 
 // post_maps_to_a_post_request
 func TestPostMapsToAPostRequest(t *testing.T) {
-	needDecoder(t)
 	expectCall(t, "post", `{"channel": "own", "text": "hi"}`,
 		postCall{channel: "own", req: api.PostRequest{Text: "hi"}})
 	expectCall(t, "post", `{"channel": "ops", "text": "x", "reply_to": 4, "ask": true}`,
@@ -351,7 +319,6 @@ func expectCall(t *testing.T, name, args string, want Call) {
 
 // read_has_three_ways_in
 func TestReadHasThreeWaysIn(t *testing.T) {
-	needDecoder(t)
 	expectCall(t, "read", `{"channel": "general", "before": 90, "limit": 5}`,
 		readChannelCall{channel: "general", query: api.ReadQuery{Before: ptr(int64(90)), Limit: ptr(uint32(5))}})
 	expectCall(t, "read", `{"message_id": 412}`, readMessageCall{id: 412})
@@ -363,7 +330,6 @@ func TestReadHasThreeWaysIn(t *testing.T) {
 
 // read_refuses_mixes_that_make_no_sense
 func TestReadRefusesMixesThatMakeNoSense(t *testing.T) {
-	needDecoder(t)
 	for _, c := range [][2]string{
 		{`{}`, "Name a channel"},
 		{`{"limit": 5}`, "Name a channel"},
@@ -385,7 +351,6 @@ func TestReadRefusesMixesThatMakeNoSense(t *testing.T) {
 
 // wait_always_acks_and_bounds_the_timeout
 func TestWaitAlwaysAcksAndBoundsTheTimeout(t *testing.T) {
-	needDecoder(t)
 	expectCall(t, "wait", `{}`, waitCall{query: api.WaitQuery{Ack: ptr(true)}})
 	expectCall(t, "wait", `{"timeout_seconds": 0}`, waitCall{query: api.WaitQuery{Timeout: ptr(uint64(0)), Ack: ptr(true)}})
 	if message := argsError(t, "wait", `{"timeout_seconds": 26}`); !strings.Contains(message, "0 to 25") {
@@ -397,7 +362,6 @@ func TestWaitAlwaysAcksAndBoundsTheTimeout(t *testing.T) {
 
 // claim_turns_minutes_into_seconds_within_the_bounds
 func TestClaimTurnsMinutesIntoSecondsWithinTheBounds(t *testing.T) {
-	needDecoder(t)
 	ttl := func(args string) *uint32 {
 		call, ok := mustParse(t, "claim", args).(claimCall)
 		if !ok || call.id != 7 {
@@ -426,7 +390,6 @@ func TestClaimTurnsMinutesIntoSecondsWithinTheBounds(t *testing.T) {
 
 // release_done_and_follow
 func TestReleaseDoneAndFollow(t *testing.T) {
-	needDecoder(t)
 	expectCall(t, "release", `{"message_id": 3}`, releaseCall{id: 3})
 	expectCall(t, "done", `{"message_id": 3, "text": "ok"}`, doneCall{id: 3, req: api.DoneRequest{Text: "ok"}})
 	expectCall(t, "follow", `{"channel": "alarms"}`, followCall{channel: "alarms", on: true})
@@ -438,7 +401,6 @@ func TestReleaseDoneAndFollow(t *testing.T) {
 
 // who_filters_by_skill_and_skill_sets_or_removes
 func TestWhoFiltersBySkillAndSkillSetsOrRemoves(t *testing.T) {
-	needDecoder(t)
 	expectCall(t, "who", `{}`, whoCall{})
 	expectCall(t, "who", `{"skill": "gpu"}`, whoCall{query: api.WhoQuery{Skill: ptr("gpu")}})
 	expectCall(t, "skill", `{"name": "lab", "about": "Zap test rig"}`,
@@ -452,7 +414,6 @@ func TestWhoFiltersBySkillAndSkillSetsOrRemoves(t *testing.T) {
 
 // follow_takes_a_channel_or_all_but_not_both
 func TestFollowTakesAChannelOrAllButNotBoth(t *testing.T) {
-	needDecoder(t)
 	if message := argsError(t, "follow", `{"channel": "alarms", "all": true}`); !strings.Contains(message, "not both") {
 		t.Errorf("%s", message)
 	}
@@ -465,7 +426,6 @@ func TestFollowTakesAChannelOrAllButNotBoth(t *testing.T) {
 
 // lease_maps_minutes_to_seconds_and_names_what_is_wrong
 func TestLeaseMapsMinutesToSecondsAndNamesWhatIsWrong(t *testing.T) {
-	needDecoder(t)
 	expectCall(t, "lease", `{"action": "take", "resource": "db-1", "ttl_minutes": 2}`,
 		leaseTakeCall{req: api.TakeLeaseRequest{Resource: "db-1", TTLSeconds: ptr(uint32(120))}})
 	expectCall(t, "lease", `{"action": "release", "resource": "db-1"}`,
@@ -489,7 +449,6 @@ func TestLeaseMapsMinutesToSecondsAndNamesWhatIsWrong(t *testing.T) {
 
 // The gate's three decisions fold into one call, as core.Decide folds them.
 func TestGateDecisionsAreOneCallEach(t *testing.T) {
-	needDecoder(t)
 	expectCall(t, "gate", `{"action": "release", "gate_id": 7, "note": "approved"}`,
 		gateDecideCall{id: 7, action: core.GateAction{Kind: "release", Note: ptr("approved")}})
 	expectCall(t, "gate", `{"action": "mask", "gate_id": 7, "text": "sanitized"}`,
@@ -521,7 +480,6 @@ func TestHintsAreTrueToWhatEachToolDoes(t *testing.T) {
 
 // read_and_wait_tell_the_model_how_to_read_what_others_wrote
 func TestReadAndWaitTellTheModelHowToReadWhatOthersWrote(t *testing.T) {
-	needNote(t)
 	for _, tool := range tools() {
 		hasNote := strings.HasSuffix(tool.Description, Note)
 		if hasNote != (tool.Name == "read" || tool.Name == "wait") {
@@ -532,7 +490,6 @@ func TestReadAndWaitTellTheModelHowToReadWhatOthersWrote(t *testing.T) {
 
 // descriptions_and_usage_are_plain_sentences
 func TestDescriptionsAndUsageArePlainSentences(t *testing.T) {
-	needNote(t)
 	for _, tool := range tools() {
 		if !strings.HasSuffix(tool.Description, ".") || strings.Contains(tool.Description, "  ") {
 			t.Errorf("%s: description %q", tool.Name, tool.Description)
@@ -751,7 +708,6 @@ func goldenCall(c rustCase) string {
 
 func TestToolsListIsTheRustBuildsByteForByte(t *testing.T) {
 	g := loadGolden(t)
-	needNote(t)
 	if Note != g.Note {
 		t.Fatalf("Note is not the Rust build's:\n got %q\nwant %q", Note, g.Note)
 	}
@@ -784,7 +740,6 @@ func TestTheUsageLinesAreTheRustBuilds(t *testing.T) {
 // tool's own checks, against what the Rust build made of it.
 func TestParseAnswersAsTheRustBuildDid(t *testing.T) {
 	g := loadGolden(t)
-	needDecoder(t)
 	for _, c := range g.Cases {
 		tool, ok := findTool(c.Tool)
 		if ok == c.Result.UnknownTool {
@@ -813,7 +768,7 @@ func TestParseAnswersAsTheRustBuildDid(t *testing.T) {
 }
 
 // builders are each tool's own checks, without serde's reading in front of them, so that they
-// can be tested while jsonx.DecodeValue is a stub.
+// can be tested on their own.
 var builders = map[string]func(*testing.T, []byte) (Call, error){
 	"who":           builder(parseWho),
 	"post":          builder(parsePost),

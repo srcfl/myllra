@@ -19,20 +19,7 @@ import (
 )
 
 // The tests here run the directory, the owner API and the admin API against Postgres. They are
-// skipped without TEST_DATABASE_URL, and while they reach code another unit of the Go port has
-// not ported yet (skipUntilPorted).
-
-// skipUntilPorted, deferred first in a test, skips it when it reaches a "not ported: <unit>"
-// stub of another unit, and fails it on any other panic.
-func skipUntilPorted(t *testing.T) {
-	t.Helper()
-	if r := recover(); r != nil {
-		if s, ok := r.(string); ok && strings.HasPrefix(s, "not ported: ") {
-			t.Skipf("needs code another unit ports (%s)", s)
-		}
-		panic(r)
-	}
-}
+// skipped without TEST_DATABASE_URL.
 
 // dirEnv is a Service on a fresh database, and the admin proof.
 type dirEnv struct {
@@ -145,7 +132,6 @@ func wantRefusal(t *testing.T, err error, status int, code string) *apierr.Error
 }
 
 func TestTheDirectoryKeepsOneNamespaceOfHandles(t *testing.T) {
-	defer skipUntilPorted(t)
 	e := newDirEnv(t)
 	e.person(t, "fredrik")
 	e.agent(t, "fredrik-a", "fredrik")
@@ -175,7 +161,6 @@ func TestTheDirectoryKeepsOneNamespaceOfHandles(t *testing.T) {
 }
 
 func TestANewPersonGetsAnOwnChannelAndAnEmailBelongsToOne(t *testing.T) {
-	defer skipUntilPorted(t)
 	e := newDirEnv(t)
 	email := "f@example.com"
 	made, err := e.s.AdminCreatePerson(e.ctx, e.admin, api.CreatePersonRequest{Handle: "fredrik", Name: "Fredrik", Email: &email})
@@ -204,7 +189,6 @@ func TestANewPersonGetsAnOwnChannelAndAnEmailBelongsToOne(t *testing.T) {
 }
 
 func TestHandlesAreOneNamespaceForPersonsAndAgents(t *testing.T) {
-	defer skipUntilPorted(t)
 	e := newDirEnv(t)
 	e.person(t, "fredrik")
 	e.agent(t, "fredrik-a", "fredrik")
@@ -238,7 +222,6 @@ func TestHandlesAreOneNamespaceForPersonsAndAgents(t *testing.T) {
 }
 
 func TestBadAdminRequestsAre400(t *testing.T) {
-	defer skipUntilPorted(t)
 	e := newDirEnv(t)
 	e.person(t, "fredrik")
 	empty := ""
@@ -273,7 +256,6 @@ func TestBadAdminRequestsAre400(t *testing.T) {
 }
 
 func TestTheFirstAgentIsTheDefaultAndIsDefaultMovesIt(t *testing.T) {
-	defer skipUntilPorted(t)
 	e := newDirEnv(t)
 	e.person(t, "fredrik")
 	first := e.agent(t, "fredrik-a", "fredrik")
@@ -314,7 +296,6 @@ func TestTheFirstAgentIsTheDefaultAndIsDefaultMovesIt(t *testing.T) {
 }
 
 func TestKeysAreMadeListedAndRevoked(t *testing.T) {
-	defer skipUntilPorted(t)
 	e := newDirEnv(t)
 	e.person(t, "fredrik")
 	e.agent(t, "fredrik-a", "fredrik")
@@ -373,7 +354,6 @@ func TestKeysAreMadeListedAndRevoked(t *testing.T) {
 }
 
 func TestAKeyOfAnAgentThatRunsOutRunsOutWithIt(t *testing.T) {
-	defer skipUntilPorted(t)
 	e := newDirEnv(t)
 	e.person(t, "fredrik")
 	e.agent(t, "fredrik-a", "fredrik")
@@ -398,7 +378,6 @@ func TestAKeyOfAnAgentThatRunsOutRunsOutWithIt(t *testing.T) {
 }
 
 func TestRemovingAnAgentRevokesItsKeysDropsItsOpenClaimsAndMovesTheDefault(t *testing.T) {
-	defer skipUntilPorted(t)
 	e := newDirEnv(t)
 	e.person(t, "fredrik")
 	e.agent(t, "fredrik-a", "fredrik")
@@ -452,7 +431,6 @@ func TestRemovingAnAgentRevokesItsKeysDropsItsOpenClaimsAndMovesTheDefault(t *te
 }
 
 func TestAnAgentIsRenderedWithItsRecentSessionsAndTheirSkills(t *testing.T) {
-	defer skipUntilPorted(t)
 	e := newDirEnv(t)
 	e.person(t, "fredrik")
 	e.agent(t, "fredrik-a", "fredrik")
@@ -496,7 +474,6 @@ func TestAnAgentIsRenderedWithItsRecentSessionsAndTheirSkills(t *testing.T) {
 
 // The portal revokes a removed agent's OAuth tokens and the admin API does not (core.Removal).
 func TestRemoveAgentRevokesOAuthTokensOnlyWhenAsked(t *testing.T) {
-	defer skipUntilPorted(t)
 	e := newDirEnv(t)
 	e.person(t, "fredrik")
 	for _, handle := range []string{"fredrik-a", "fredrik-b", "fredrik-c"} {
@@ -552,7 +529,6 @@ func TestRemoveAgentRevokesOAuthTokensOnlyWhenAsked(t *testing.T) {
 
 // An ask that waited only for the person merged away is closed with the answer it had.
 func TestMergingClosesAnsweredAsksThatWaitedOnlyForTheMergedPerson(t *testing.T) {
-	defer skipUntilPorted(t)
 	e := newDirEnv(t)
 	e.person(t, "ann-old")
 	e.person(t, "ann")
@@ -580,7 +556,6 @@ func TestMergingClosesAnsweredAsksThatWaitedOnlyForTheMergedPerson(t *testing.T)
 }
 
 func TestTheAdminSetsADefaultAgent(t *testing.T) {
-	defer skipUntilPorted(t)
 	e := newDirEnv(t)
 	e.person(t, "fredrik")
 	e.person(t, "tobias")
@@ -605,7 +580,6 @@ func TestTheAdminSetsADefaultAgent(t *testing.T) {
 }
 
 func TestMergingMovesTheAgentsAndTheAddressAndRemovesThePerson(t *testing.T) {
-	defer skipUntilPorted(t)
 	e := newDirEnv(t)
 	email := "ann@example.com"
 	if _, err := e.s.AdminCreatePerson(e.ctx, e.admin, api.CreatePersonRequest{Handle: "ann-old", Name: "Ann", Email: &email}); err != nil {
@@ -651,7 +625,6 @@ func TestMergingMovesTheAgentsAndTheAddressAndRemovesThePerson(t *testing.T) {
 }
 
 func TestRedactingEmptiesTheTextAndItsCopies(t *testing.T) {
-	defer skipUntilPorted(t)
 	e := newDirEnv(t)
 	e.person(t, "fredrik")
 	e.agent(t, "fredrik-a", "fredrik")
@@ -682,7 +655,6 @@ func TestRedactingEmptiesTheTextAndItsCopies(t *testing.T) {
 }
 
 func TestScopesAndChannelMembersAndPartnerRules(t *testing.T) {
-	defer skipUntilPorted(t)
 	e := newDirEnv(t)
 	e.person(t, "fredrik")
 	e.agent(t, "fredrik-a", "fredrik")
@@ -754,7 +726,6 @@ func TestScopesAndChannelMembersAndPartnerRules(t *testing.T) {
 }
 
 func TestTheChainHoldsUntilAnEntryIsChangedOrTakenOut(t *testing.T) {
-	defer skipUntilPorted(t)
 	e := newDirEnv(t)
 	if v := e.verify(t); !v.OK || v.Entries != 0 || v.Head != nil || v.Broken != nil {
 		t.Fatalf("an empty log: %+v", v)
@@ -810,7 +781,6 @@ func TestTheChainHoldsUntilAnEntryIsChangedOrTakenOut(t *testing.T) {
 }
 
 func TestTheLogIsFilteredByActor(t *testing.T) {
-	defer skipUntilPorted(t)
 	e := newDirEnv(t)
 	e.person(t, "johan")
 	e.agent(t, "johan-a", "johan")
@@ -857,7 +827,6 @@ func TestTheLogIsFilteredByActor(t *testing.T) {
 }
 
 func TestSessionsSayWhichClientAndWhetherItIsBehind(t *testing.T) {
-	defer skipUntilPorted(t)
 	e := newDirEnv(t)
 	e.person(t, "fredrik")
 	e.agent(t, "fredrik-a", "fredrik")
