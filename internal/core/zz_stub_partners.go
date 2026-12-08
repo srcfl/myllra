@@ -42,12 +42,15 @@ func (s *Service) PostPartnerMessage(ctx context.Context, c *Caller, ch ChannelR
 	panic("not ported: partners")
 }
 
-// PartnerDoneReply is what done must do for an ask in a partner channel: nil when nothing
-// changes, else the text to post, the gate's word on it, and whether it is held.
+// PartnerDoneReply is what done needs to know of a reply it may post in a partner channel.
 type PartnerDoneReply struct {
-	Text    string
-	Verdict string
-	Held    bool
+	// PartnerOrg is the partner org's slug.
+	PartnerOrg string
+	// Channel is the partner channel's name, partner:<org>.
+	Channel string
+	// Inbound is true when the replying agent belongs to the partner org itself: its reply is
+	// untrusted_external and passes no gate. False means the gate let a host reply out (green).
+	Inbound bool
 }
 
 // CheckPartnerDoneReply runs the gate over a done reply in a partner channel.
