@@ -97,10 +97,9 @@ func ReadQuery(r *http.Request, v any) error {
 	return err
 }
 
-// PathInt64 reads a path value as an i64, as axum's Path<i64> does: the router hands over the
-// raw segment, which is percent-decoded and then read by Rust's i64 FromStr (an optional sign,
-// then digits). Anything else is 400 invalid "A value in the path has the wrong type; check the
-// id."
+// PathInt64 reads a path value as an i64, as axum's Path<i64> does: PathString, then Rust's i64
+// FromStr (an optional sign, then digits). Anything else is 400 invalid "A value in the path has
+// the wrong type; check the id." So /messages/%2531 is 400, as the value is %31, not 1.
 func PathInt64(r *http.Request, name string) (int64, error) {
 	text, err := PathString(r, name)
 	if err != nil {
@@ -113,15 +112,16 @@ func PathInt64(r *http.Request, name string) (int64, error) {
 	return n, nil
 }
 
-// PathString reads a path value as axum's Path<String> does: the raw segment the router set,
-// percent-decoded. One that does not decode to UTF-8 is 400 invalid "A value in the path has the
-// wrong type; check the id."
+// PathString reads a path value as axum's Path<String> does. The router has already
+// percent-decoded the segment, once, as axum did; decoding it again here would read %2531 as 1.
+// A value whose bytes are not UTF-8 is 400 invalid "A value in the path has the wrong type;
+// check the id." Every handler reads its path values through here.
 func PathString(r *http.Request, name string) (string, error) {
-	decoded := jsonx.PercentDecode(r.PathValue(name))
-	if !utf8.Valid(decoded) {
+	value := r.PathValue(name)
+	if !utf8.ValidString(value) {
 		return "", apierr.Invalid(wrongPathType)
 	}
-	return string(decoded), nil
+	return value, nil
 }
 
 func zero(v any) error {

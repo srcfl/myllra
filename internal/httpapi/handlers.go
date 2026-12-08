@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/srcfl/myllra/internal/api"
 	"github.com/srcfl/myllra/internal/apierr"
@@ -51,18 +50,9 @@ func asAdminApprover(s *surface, r *http.Request) (core.Approver, error) {
 
 // ---- what the request carries ----------------------------------------------------------------
 
-// pathWrongType is the answer to a path value of the wrong type (extract.rs).
-const pathWrongType = "A value in the path has the wrong type; check the id."
-
 // pathText reads a text path value. One whose percent-encoding is not UTF-8 is 400.
 func pathText(name string) func(*http.Request) (string, error) {
-	return func(r *http.Request) (string, error) {
-		v := r.PathValue(name)
-		if !utf8.ValidString(v) {
-			return "", apierr.Invalid(pathWrongType)
-		}
-		return v, nil
-	}
+	return func(r *http.Request) (string, error) { return httpx.PathString(r, name) }
 }
 
 // pathID reads a path value that is an id (an i64).

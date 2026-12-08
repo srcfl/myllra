@@ -10,39 +10,13 @@ import (
 	"os"
 
 	"github.com/srcfl/myllra/internal/rustcompat"
+	"github.com/srcfl/myllra/internal/tlsx"
 )
 
-// curves are the key exchanges the Rust build's rustls offered (aws-lc-rs with
-// prefer-post-quantum): the hybrid X25519MLKEM768 first, then X25519, P-256 and P-384. Go picks
-// among them in its own order, which also puts X25519MLKEM768 first; listing them keeps out the
-// other hybrids Go 1.26 adds by default.
-var curves = []tls.CurveID{tls.X25519MLKEM768, tls.X25519, tls.CurveP256, tls.CurveP384}
-
-// tls12Suites are rustls' TLS 1.2 suites: ECDHE with AES-GCM or ChaCha20-Poly1305 only. TLS 1.3
-// suites are not configurable in Go, and its three are rustls' three.
-var tls12Suites = []uint16{
-	tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
-	tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
-	tls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
-	tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
-	tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
-	tls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
-}
-
-// ClientTLSConfig is the TLS setting of every outgoing HTTPS client: TLS 1.2 and 1.3, the
-// rustls key exchanges with X25519MLKEM768 preferred, and the system's roots (the Rust build
-// carried webpki-roots, Mozilla's list, in the binary). Each call returns a new Config.
-func ClientTLSConfig() *tls.Config {
-	return &tls.Config{
-		MinVersion:       tls.VersionTLS12,
-		CurvePreferences: curves,
-		CipherSuites:     tls12Suites,
-	}
-}
-
 // ServerTLSConfig loads the PEM certificate chain and private key for direct TLS
-// (MYLLRA_TLS_CERT, MYLLRA_TLS_KEY) into the server's TLS setting: X25519MLKEM768 preferred,
-// TLS 1.2 and 1.3, or TLS 1.3 only when tls13Only, and ALPN h2 then http/1.1.
+// (MYLLRA_TLS_CERT, MYLLRA_TLS_KEY) into the server's TLS setting: rustls' (tlsx.Config), so
+// X25519MLKEM768 preferred, TLS 1.2 and 1.3, or TLS 1.3 only when tls13Only; and ALPN h2 then
+// http/1.1. The outgoing clients' setting is tlsx.ClientConfig.
 //
 // The files are read as the Rust build read them, and a failure says what the Rust build said,
 // so myllra serve fails on the same files with the same line.
@@ -51,13 +25,9 @@ func ServerTLSConfig(certPath, keyPath string, tls13Only bool) (*tls.Config, err
 	if err != nil {
 		return nil, err
 	}
-	config := &tls.Config{
-		Certificates:     []tls.Certificate{cert},
-		MinVersion:       tls.VersionTLS12,
-		CurvePreferences: curves,
-		CipherSuites:     tls12Suites,
-		NextProtos:       []string{"h2", "http/1.1"},
-	}
+	config := tlsx.Config()
+	config.Certificates = []tls.Certificate{cert}
+	config.NextProtos = []string{"h2", "http/1.1"}
 	if tls13Only {
 		config.MinVersion = tls.VersionTLS13
 	}

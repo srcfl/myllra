@@ -3,6 +3,8 @@ package httpapi
 import (
 	"net/http"
 	"strings"
+
+	"github.com/srcfl/myllra/internal/jsonx"
 )
 
 // The router does what axum's (matchit's) did, so that every path answers as before:
@@ -182,45 +184,17 @@ func (n *node) match(segs []string, params *[]string) *resource {
 	return nil
 }
 
-// setPathValues hands the parameters to the handler, percent-decoded. A value that does not
-// decode to UTF-8 is kept as it is; the handler refuses it with 400 when it reads it, after the
-// caller is known, as axum's Path extractor did.
+// setPathValues hands the parameters to the handler, percent-decoded once, as axum's Path did
+// (percent_encoding::percent_decode). That is the only decoding a path value gets: the handlers
+// read it through httpx.PathString, so /messages/%2531 has the id %31, not 1. A value that does
+// not decode to UTF-8 is kept as it is; the handler refuses it with 400 when it reads it, after
+// the caller is known, as axum's Path extractor did.
 func setPathValues(r *http.Request, params []string) {
 	for i := 0; i+1 < len(params); i += 2 {
-		r.SetPathValue(params[i], percentDecode(params[i+1]))
-	}
-}
-
-// percentDecode decodes %XX sequences and leaves anything else, a malformed % included, as it
-// is (percent_encoding::percent_decode).
-func percentDecode(s string) string {
-	if !strings.Contains(s, "%") {
-		return s
-	}
-	out := make([]byte, 0, len(s))
-	for i := 0; i < len(s); i++ {
-		if s[i] == '%' && i+2 < len(s) {
-			if hi, ok := unhex(s[i+1]); ok {
-				if lo, ok := unhex(s[i+2]); ok {
-					out = append(out, hi<<4|lo)
-					i += 2
-					continue
-				}
-			}
+		value := params[i+1]
+		if strings.Contains(value, "%") {
+			value = string(jsonx.PercentDecode(value))
 		}
-		out = append(out, s[i])
+		r.SetPathValue(params[i], value)
 	}
-	return string(out)
-}
-
-func unhex(c byte) (byte, bool) {
-	switch {
-	case '0' <= c && c <= '9':
-		return c - '0', true
-	case 'a' <= c && c <= 'f':
-		return c - 'a' + 10, true
-	case 'A' <= c && c <= 'F':
-		return c - 'A' + 10, true
-	}
-	return 0, false
 }

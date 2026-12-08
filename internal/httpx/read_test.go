@@ -138,26 +138,33 @@ func TestReadQueryTexts(t *testing.T) {
 	}
 }
 
+// The router hands over each path value percent-decoded; PathString and PathInt64 do not decode
+// it again, so a value that is still encoded after that is read as it stands.
 func TestPathValues(t *testing.T) {
-	with := func(raw string) *http.Request {
+	with := func(value string) *http.Request {
 		r := httptest.NewRequest(http.MethodGet, "/v1/messages/x", nil)
-		r.SetPathValue("id", raw)
+		r.SetPathValue("id", value)
 		return r
 	}
-	for raw, want := range map[string]int64{
-		"42": 42, "+7": 7, "-3": -3, "%34%32": 42, "9223372036854775807": 9223372036854775807,
+	for value, want := range map[string]int64{
+		"42": 42, "+7": 7, "-3": -3, "9223372036854775807": 9223372036854775807,
 	} {
-		if got, err := PathInt64(with(raw), "id"); err != nil || got != want {
-			t.Errorf("%q: %d %v", raw, got, err)
+		if got, err := PathInt64(with(value), "id"); err != nil || got != want {
+			t.Errorf("%q: %d %v", value, got, err)
 		}
 	}
-	for _, raw := range []string{"abc", "", "4 2", "9223372036854775808", "0x10", "1.0", "%ZZ", "%FF"} {
-		_, err := PathInt64(with(raw), "id")
+	// %31 and %34%32 are what the router hands over for /messages/%2531 and /messages/%2534%2532.
+	for _, value := range []string{"abc", "", "4 2", "9223372036854775808", "0x10", "1.0", "%ZZ", "\xff", "%31", "%34%32"} {
+		_, err := PathInt64(with(value), "id")
 		wantError(t, err, 400, "invalid", "A value in the path has the wrong type; check the id.")
 	}
-	if s, err := PathString(with("a%20b%2Fc+d"), "id"); err != nil || s != "a b/c+d" {
-		t.Fatal(s, err)
+	for _, value := range []string{"a b/c+d", "%41", "å"} {
+		if s, err := PathString(with(value), "id"); err != nil || s != value {
+			t.Errorf("%q: %q %v", value, s, err)
+		}
 	}
-	_, err := PathString(with("%C3%28"), "id")
-	wantError(t, err, 400, "invalid", "A value in the path has the wrong type; check the id.")
+	for _, value := range []string{"\xc3\x28", "\xff"} {
+		_, err := PathString(with(value), "id")
+		wantError(t, err, 400, "invalid", "A value in the path has the wrong type; check the id.")
+	}
 }

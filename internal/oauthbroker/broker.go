@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -20,7 +19,6 @@ import (
 	"github.com/srcfl/myllra/internal/jose"
 	"github.com/srcfl/myllra/internal/jsonx"
 	"github.com/srcfl/myllra/internal/tokens"
-	"github.com/srcfl/myllra/internal/version"
 )
 
 const (
@@ -92,26 +90,17 @@ type Broker struct {
 	keys *jose.Cache
 }
 
-// New makes a Broker. Its HTTP client, for Google's token endpoint and key set, gives up after
-// 10 seconds (5 to connect) and says it is myllra/<version>.
+// New makes a Broker. Its HTTP client, for Google's token endpoint and key set, is
+// jose.NewClient, as the Rust build made the same client for both: it gives up after 10 seconds
+// (5 to connect), says it is myllra/<version> and trusts Mozilla's roots alone.
 func New(cfg Config, svc *core.Service) (*Broker, error) {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.DialContext = (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext
-	client := &http.Client{Timeout: 10 * time.Second, Transport: userAgent{transport}}
+	client := jose.NewClient()
 	return &Broker{
 		cfg:  cfg,
 		svc:  svc,
 		http: client,
 		keys: &jose.Cache{URL: cfg.JWKSURL, Client: client},
 	}, nil
-}
-
-type userAgent struct{ next http.RoundTripper }
-
-func (u userAgent) RoundTrip(r *http.Request) (*http.Response, error) {
-	r = r.Clone(r.Context())
-	r.Header.Set("User-Agent", "myllra/"+version.Version)
-	return u.next.RoundTrip(r)
 }
 
 // Enabled reports whether Google sign-in is on.

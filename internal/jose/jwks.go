@@ -5,13 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/srcfl/myllra/internal/jsonx"
+	"github.com/srcfl/myllra/internal/tlsx"
 	"github.com/srcfl/myllra/internal/version"
 )
 
@@ -25,14 +25,11 @@ const (
 var defaultClient = sync.OnceValue(NewClient)
 
 // NewClient is the HTTP client for an identity provider (its key set, discovery document,
-// introspection and token endpoints), as the Rust build's reqwest client was: it gives up after
-// 10 seconds (5 to connect), says it is myllra/<version>, accepts */*, and asks for no
-// compression. Proxies come from the environment.
+// introspection and token endpoints), as the Rust build's reqwest client was (tlsx.Transport:
+// Mozilla's roots alone, HTTP/1.1, no compression, proxies from the environment): it gives up
+// after 10 seconds (5 to connect), says it is myllra/<version> and accepts */*.
 func NewClient() *http.Client {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.DialContext = (&net.Dialer{Timeout: connectTimeout, KeepAlive: 30 * time.Second}).DialContext
-	transport.DisableCompression = true
-	return &http.Client{Timeout: clientTimeout, Transport: idpTransport{next: transport}}
+	return &http.Client{Timeout: clientTimeout, Transport: idpTransport{next: tlsx.Transport(connectTimeout)}}
 }
 
 type idpTransport struct{ next http.RoundTripper }

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -24,6 +23,7 @@ import (
 	"github.com/srcfl/myllra/internal/jsonx"
 	"github.com/srcfl/myllra/internal/render"
 	"github.com/srcfl/myllra/internal/rustcompat"
+	"github.com/srcfl/myllra/internal/tlsx"
 	"github.com/srcfl/myllra/internal/version"
 )
 
@@ -232,18 +232,11 @@ var (
 )
 
 // sharedHTTP is one HTTP client for every Client of the process, so connections are reused.
-// Its limits come from contexts, per request. Like the Rust build's: HTTP/1.1, the proxy from
-// the environment, no compression, 10 seconds to connect.
+// Its limits come from contexts, per request. Like the Rust build's (tlsx.Transport): Mozilla's
+// roots alone, HTTP/1.1, the proxy from the environment, no compression, 10 seconds to connect.
 func sharedHTTP() *http.Client {
 	transportOnce.Do(func() {
-		t := http.DefaultTransport.(*http.Transport).Clone()
-		t.DialContext = (&net.Dialer{Timeout: ConnectTimeout, KeepAlive: 30 * time.Second}).DialContext
-		t.DisableCompression = true
-		t.ForceAttemptHTTP2 = false
-		var protocols http.Protocols
-		protocols.SetHTTP1(true)
-		t.Protocols = &protocols
-		httpClient = &http.Client{Transport: t}
+		httpClient = &http.Client{Transport: tlsx.Transport(ConnectTimeout)}
 	})
 	return httpClient
 }
