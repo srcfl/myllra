@@ -426,9 +426,13 @@ func String(s string) string {
 
 // FormatTime prints t as chrono prints a DateTime<Utc> through serde: RFC 3339 in UTC with Z, and
 // 0, 3, 6 or 9 fractional digits, the fewest that hold the nanoseconds (SecondsFormat::AutoSi).
+// A year past 9999 gets a plus sign, as chrono writes it.
 func FormatTime(t time.Time) string {
 	t = t.UTC()
 	s := t.Format("2006-01-02T15:04:05")
+	if t.Year() > 9999 {
+		s = "+" + s
+	}
 	ns := t.Nanosecond()
 	switch {
 	case ns == 0:
@@ -442,9 +446,9 @@ func FormatTime(t time.Time) string {
 	return s + "Z"
 }
 
-// FormatFloat prints f as serde_json does through ryu: the shortest digits that read back the
-// same, "1.0" for a whole number, an exponent ("1e16", "1.5e-7", never "e+") outside 1e-5 to
-// 1e16, and null for NaN and the infinities.
+// FormatFloat prints f as serde_json 1.0.157 does through zmij: the shortest digits that read
+// back the same, "1.0" for a whole number, an exponent with its sign ("1e+16", "1.5e-7") outside
+// 1e-5 to 1e16, and null for NaN and the infinities.
 func FormatFloat(f float64) string {
 	if math.IsNaN(f) || math.IsInf(f, 0) {
 		return "null"
@@ -475,12 +479,19 @@ func FormatFloat(f float64) string {
 	case kk > -5 && kk <= 0:
 		out = "0." + strings.Repeat("0", -kk) + digits
 	case length == 1:
-		out = digits + "e" + strconv.Itoa(kk-1)
+		out = digits + exponent(kk-1)
 	default:
-		out = digits[:1] + "." + digits[1:] + "e" + strconv.Itoa(kk-1)
+		out = digits[:1] + "." + digits[1:] + exponent(kk-1)
 	}
 	if neg {
 		return "-" + out
 	}
 	return out
+}
+
+func exponent(e int) string {
+	if e < 0 {
+		return "e" + strconv.Itoa(e)
+	}
+	return "e+" + strconv.Itoa(e)
 }

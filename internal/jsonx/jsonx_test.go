@@ -39,7 +39,7 @@ func TestMarshalLikeSerde(t *testing.T) {
 		Detail: detail,
 	}
 	got := string(MustMarshal(s))
-	want := `{"text":"a<b>&c` + "  " + `\u0001` + "\x7f" + `\"\\\n\t","reply_to":null,"items":[],"at":"2026-01-02T03:04:05.120Z","inner":{"b":"b","a":1},"map":{"a":1,"b":2},"detail":{"a":[1.0,-2,1e21],"m":"<&>","z":1}}`
+	want := `{"text":"a<b>&c` + "  " + `\u0001` + "\x7f" + `\"\\\n\t","reply_to":null,"items":[],"at":"2026-01-02T03:04:05.120Z","inner":{"b":"b","a":1},"map":{"a":1,"b":2},"detail":{"a":[1.0,-2,1e+21],"m":"<&>","z":1}}`
 	if got != want {
 		t.Fatalf("got  %s\nwant %s", got, want)
 	}
@@ -47,7 +47,7 @@ func TestMarshalLikeSerde(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantSorted := `{"at":"2026-01-02T03:04:05.120Z","detail":{"a":[1.0,-2,1e21],"m":"<&>","z":1},"inner":{"a":1,"b":"b"},"items":[],"map":{"a":1,"b":2},"reply_to":null,"text":"a<b>&c` + "  " + `\u0001` + "\x7f" + `\"\\\n\t"}`
+	wantSorted := `{"at":"2026-01-02T03:04:05.120Z","detail":{"a":[1.0,-2,1e+21],"m":"<&>","z":1},"inner":{"a":1,"b":"b"},"items":[],"map":{"a":1,"b":2},"reply_to":null,"text":"a<b>&c` + "  " + `\u0001` + "\x7f" + `\"\\\n\t"}`
 	if string(sorted) != wantSorted {
 		t.Fatalf("sorted got  %s\nwant %s", sorted, wantSorted)
 	}
@@ -78,6 +78,9 @@ func TestFormatTimeAutoSi(t *testing.T) {
 	if got := FormatTime(base.In(stockholm)); got != "2026-03-04T05:06:07Z" {
 		t.Errorf("zone: %s", got)
 	}
+	if got := FormatTime(time.Date(12026, 1, 2, 3, 4, 5, 0, time.UTC)); got != "+12026-01-02T03:04:05Z" {
+		t.Errorf("year past 9999: %s", got)
+	}
 }
 
 // An Option<DateTime<Utc>> is written as chrono writes it too, not by time.Time's MarshalJSON.
@@ -92,7 +95,19 @@ func TestTimePointerAutoSi(t *testing.T) {
 	}
 }
 
-func TestFormatFloatLikeRyu(t *testing.T) {
+// An Option<DateTime<Utc>> is a *time.Time: chrono's form too, not time.Time's MarshalJSON.
+func TestPointerTimeLikeChrono(t *testing.T) {
+	at := time.Date(2026, 3, 4, 5, 6, 7, 500_000_000, time.UTC)
+	got := string(MustMarshal(struct {
+		At    *time.Time `json:"at"`
+		Never *time.Time `json:"never"`
+	}{At: &at}))
+	if got != `{"at":"2026-03-04T05:06:07.500Z","never":null}` {
+		t.Error(got)
+	}
+}
+
+func TestFormatFloatLikeZmij(t *testing.T) {
 	cases := map[float64]string{
 		1:          "1.0",
 		-1:         "-1.0",
@@ -100,9 +115,10 @@ func TestFormatFloatLikeRyu(t *testing.T) {
 		1.5:        "1.5",
 		100:        "100.0",
 		1e15:       "1000000000000000.0",
-		1e16:       "1e16",
-		1.25e16:    "1.25e16",
-		1e21:       "1e21",
+		1e16:       "1e+16",
+		1.25e16:    "1.25e+16",
+		1e21:       "1e+21",
+		-1e300:     "-1e+300",
 		0.0001:     "0.0001",
 		0.00001:    "0.00001",
 		0.000001:   "1e-6",
@@ -122,7 +138,7 @@ func TestValueKeepsIntegersAndFloatsApart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := v.String(); got != `[1,1.0,-5,18446744073709551615,1.8446744073709552e19,100.0]` {
+	if got := v.String(); got != `[1,1.0,-5,18446744073709551615,1.8446744073709552e+19,100.0]` {
 		t.Fatal(got)
 	}
 }
