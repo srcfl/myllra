@@ -67,6 +67,23 @@ func TestRepliesGoOutInTheOrderQueuedForTheirRoute(t *testing.T) {
 	}
 }
 
+func TestThePathIsTakenAsItCameStillEncoded(t *testing.T) {
+	f := fake.Start(t)
+	f.ReplyEmpty("PUT", "/api/v1/channels/a%20b%2Fc/follow", 204)
+	if status, _, body := send(t, "PUT", f.URL+"/api/v1/channels/a%20b%2Fc/follow", ""); status != 204 {
+		t.Fatalf("the encoded path got %d %s", status, body)
+	}
+	// Decoded, it is another path, with nothing queued.
+	if status, _, body := send(t, "PUT", f.URL+"/api/v1/channels/a%20b/c/follow", ""); status != 404 ||
+		body != `{"error":{"code":"not_found","message":"fake: nothing queued for PUT /api/v1/channels/a%20b/c/follow"}}` {
+		t.Fatalf("%d %s", status, body)
+	}
+	if seen := f.Seen(); len(seen) != 2 || !seen[0].Is("PUT", "/api/v1/channels/a%20b%2Fc/follow") ||
+		seen[1].Path != "/api/v1/channels/a%20b/c/follow" {
+		t.Fatalf("%+v", seen)
+	}
+}
+
 func TestTheQueryIsReadAsAForm(t *testing.T) {
 	f := fake.Start(t)
 	send(t, "GET", f.URL+"/api/v1/messages?channel=%23alarms&q=disk+full&channel=again", "")
