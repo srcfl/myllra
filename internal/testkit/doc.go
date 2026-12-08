@@ -45,26 +45,29 @@
 // jsonx.Value, for fields the types do not have and for what must be missing or null.
 //
 // Every method takes the test, and fails it on a broken request; call them from the test's own
-// goroutine, as t.Fatal requires. To send requests at the same moment, as the Rust tests did with
-// tokio::spawn, make each with Request on the test's goroutine, send it with Try from a goroutine
-// of its own, which fails no test but gives back what went wrong, and check the answers back on
-// the test's goroutine:
+// goroutine, as t.Fatal requires. Three helpers cover requests that must be under way at once,
+// as the Rust tests had them with tokio::spawn, tokio::join! and JoinSet; each makes its
+// requests and reports failures on the test's goroutine, and only the sending happens elsewhere:
 //
-//	answers := make(chan error, len(reqs))
-//	for _, req := range reqs {
-//		go func() {
-//			resp, err := a.Try(req)
-//			if err == nil && resp.Status != 200 {
-//				err = fmt.Errorf("expected 200, got %s", resp)
-//			}
-//			answers <- err
-//		}()
+//   - Begin sends one request on a goroutine of its own, for a race for one resource or a held
+//     wait while the test posts. Await gives its answer and Done tells whether it has come yet.
+//   - AtOnce sends requests built with Request at the same moment and gives the answers in order,
+//     with redirects unfollowed, as a browser's form post sees them.
+//   - Try is Do without the test, for a goroutine the test starts itself: it fails nothing and
+//     gives back what went wrong.
+//
+// A race with Begin:
+//
+//	var racing []*testkit.Pending
+//	for _, a := range crew {
+//		racing = append(racing, a.Begin(t, "POST", "leases", map[string]any{"resource": "repo:*"}))
 //	}
-//	for range reqs {
-//		if err := <-answers; err != nil {
-//			t.Error(err)
-//		}
+//	for _, p := range racing {
+//		answer := p.Await(t)
+//		...
 //	}
+//
+// CallTool calls an MCP tool over POST /mcp and gives the JSON-RPC result.
 //
 // # The myllra binary
 //
@@ -126,6 +129,9 @@
 //	resp.body["a"]["b"]                  resp.Value(t).Get("a").Get("b")
 //	resp.header("x") / resp.code()       resp.Header.Get("x") / resp.Code(t)
 //	eventually(d, || async { .. })       testkit.Eventually(d, func() bool { .. })
+//	tokio::spawn(api.get(p)), JoinSet    p := a.Begin(t, "GET", p, nil), then p.Await(t)
+//	handle.is_finished()                 p.Done()
+//	mcp_call / mcp_tool(api, name, args) a.CallTool(t, name, args)
 //	tokio::spawn(async { api.patch.. })  req := a.Request(t, ...); go func() { a.Try(req) }()
 //	reqwest client, redirect none        a.NoRedirects()
 //	tokio::join! / JoinSet of requests   testkit.AtOnce(t, a.Request(t, "POST", path, body), ...)

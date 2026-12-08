@@ -218,9 +218,11 @@ one of these must implement `String`/`LogValue` to hide it.
 - The Rust integration tests in `tests/` stay the acceptance suite. Running them against the Go
   binary is not part of any unit.
 - A Rust integration test file `tests/<file>.rs` is ported into a test-only package of its own,
-  `tests/<file>/<file>_test.go`, as cargo built each file as a crate of its own: its helpers and
-  its `TestMain` stay its own, and `go test` runs the files in parallel. One Go test per Rust
-  test, named after it. With no non-test file, such a package is outside the archtest.
+  `tests/<file>/<file>_test.go` (its package name without the underscores), as cargo built each
+  file as a crate of its own: its helpers and its `TestMain` stay its own, and `go test` runs the
+  files in parallel. One Go test per Rust test, named after it. What several files need goes in
+  `testkit`, such as `API.CallTool` for an MCP tool call and `API.Begin`, `AtOnce` and `API.Try`
+  for requests under way at once. With no non-test file, such a package is outside the archtest.
 - `MYLLRA_TEST_BIN=<a myllra binary>` turns the tables: the Go tests that use `testkit` then run
   that binary as `myllra serve` (a child process set up through the environment) and as the
   command line. With `MYLLRA_TEST_BIN=target/debug/myllra`, a ported test is checked against the
