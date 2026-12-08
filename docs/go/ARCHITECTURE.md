@@ -32,6 +32,10 @@ internal/version           Version = "0.11.1" (a test checks it against Cargo.to
 internal/jsonx             serde-compatible JSON writer/reader, Value (serde_json::Value)
 internal/api               src/api.rs: every wire type, header, prefix, code, limit
 internal/htmlx             the one HTML escaper (& < > " ')
+internal/rustcompat        Rust's text forms that reach users: {:?} of a string, from_utf8_lossy,
+                           io::Error (musl's texts), create_dir_all, PathBuf joins, url::Url::parse
+internal/tomlx             config files read by serde's rules on BurntSushi's parser: required and
+                           default fields, enums, deny_unknown_fields, toml 0.8's error texts
 
 ── server platform ──────────────────────────────────────────────────────────────────────
 internal/db                pool, Querier, InTx, advisory-lock registry, sqlx-compatible
@@ -87,7 +91,7 @@ what each package may import, and `go test` fails on any import outside it. If y
 or an import edge, add it in that test and explain it here.
 
 ```
-base (version, jsonx, api, htmlx)
+base (version, jsonx, api, htmlx, rustcompat, tomlx)
   ↑
 db, apierr                                   ← platform
   ↑
@@ -128,6 +132,7 @@ Two rules matter most:
 | 12 | **A declarative REST route table** with generic adapters: JSON in, core method, status out. The router is our own: no path cleaning, raw segments, HEAD for GET, and JSON 404/405 answers. | Handlers were 900 lines of the same five lines each. `net/http`'s ServeMux cleans paths and redirects, so its 404/405 behaviour would break the contract. |
 | 13 | **CLI seams.** Commands run on a `*cmdenv.Run` (stdio and env passed in), so they can be tested without starting a process. `client.TokenSource` replaces the client's own config-file writes. One `client.Follow` reads the SSE stream for `listen`, `claude-channel` and the bridge. `render` is its own package, so the keeper and bridge can use it. | The Rust CLI could only be tested by running the binary, and three loops parsed SSE separately. |
 | 14 | **An archtest on imports** (see above). | It keeps refactors 1–13 from coming undone. |
+| 15 | **Rust's text forms and serde's config rules live once.** `rustcompat` holds how the Rust build printed a `{:?}` string, mended bad UTF-8, worded an I/O error and joined a path, and what `url::Url::parse` accepted. `tomlx` reads TOML configs with serde's required/default/enum rules and error texts, as `jsonx` does for JSON. | Each unit that printed one of these texts was writing its own copy (the client, the bridge, the keeper, core), and the copies drift. A config typo now reads `unknown variant \`foo\`, expected one of …` in Go as it did in Rust. |
 
 ### Rejected
 

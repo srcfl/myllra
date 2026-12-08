@@ -1,0 +1,114 @@
+[
+[
+"agent = \"a\"",
+"OK Strict { agent: \"a\", session: \"keeper\", tries: 0, ci: None, agents: {}, list: [], small: None, ratio: None }"
+],
+[
+"agent = \"a\"\nbogus = 1",
+"ERR unknown field `bogus`, expected one of `agent`, `session`, `tries`, `ci`, `agents`, `list`, `small`, `ratio`"
+],
+[
+"bogus = 1",
+"ERR unknown field `bogus`, expected one of `agent`, `session`, `tries`, `ci`, `agents`, `list`, `small`, `ratio`"
+],
+[
+"session = \"s\"",
+"ERR missing field `agent`"
+],
+[
+"agent = \"a\"\n[ci]\nkey = \"k\"\nextra = 1",
+"ERR unknown field `extra`, expected `key` or `n`"
+],
+[
+"agent = \"a\"\nci = 5",
+"ERR invalid type: integer `5`, expected struct Inner"
+],
+[
+"agent = \"a\"\nagents = 5",
+"ERR invalid type: integer `5`, expected a map"
+],
+[
+"agent = \"a\"\n[agents.x]\nn = 1",
+"ERR missing field `key`"
+],
+[
+"agent = \"a\"\n[agents.x]\nkey = \"k\"\n[agents.y]\nkey = \"l\"\nn = 2",
+"OK Strict { agent: \"a\", session: \"keeper\", tries: 0, ci: None, agents: {\"x\": Inner { key: \"k\", n: 0 }, \"y\": Inner { key: \"l\", n: 2 }}, list: [], small: None, ratio: None }"
+],
+[
+"agent = \"a\"\nlist = [[\"k\", 2]]",
+"OK Strict { agent: \"a\", session: \"keeper\", tries: 0, ci: None, agents: {}, list: [Inner { key: \"k\", n: 2 }], small: None, ratio: None }"
+],
+[
+"agent = \"a\"\nlist = [[]]",
+"ERR invalid length 0, expected struct Inner with 2 elements"
+],
+[
+"agent = \"a\"\nlist = [[\"k\", 2, 3]]",
+"OK Strict { agent: \"a\", session: \"keeper\", tries: 0, ci: None, agents: {}, list: [Inner { key: \"k\", n: 2 }], small: None, ratio: None }"
+],
+[
+"agent = \"a\"\nlist = [[\"k\"]]",
+"OK Strict { agent: \"a\", session: \"keeper\", tries: 0, ci: None, agents: {}, list: [Inner { key: \"k\", n: 0 }], small: None, ratio: None }"
+],
+[
+"agent = \"a\"\nsmall = 300",
+"ERR invalid value: integer `300`, expected i8"
+],
+[
+"agent = \"a\"\nsmall = -129",
+"ERR invalid value: integer `-129`, expected i8"
+],
+[
+"agent = \"a\"\nsmall = -128",
+"OK Strict { agent: \"a\", session: \"keeper\", tries: 0, ci: None, agents: {}, list: [], small: Some(-128), ratio: None }"
+],
+[
+"agent = \"a\"\nratio = 1",
+"OK Strict { agent: \"a\", session: \"keeper\", tries: 0, ci: None, agents: {}, list: [], small: None, ratio: Some(1.0) }"
+],
+[
+"agent = \"a\"\nratio = \"x\"",
+"ERR invalid type: string \"x\", expected f64"
+],
+[
+"agent = \"a\"\nlist = [1979-05-27]",
+"ERR unknown field `$__toml_private_datetime`, expected `key` or `n`"
+],
+[
+"agent = \"a\"\ntries = -1",
+"ERR invalid value: integer `-1`, expected u32"
+],
+[
+"agent = \"a\"\ntries = 4294967295",
+"OK Strict { agent: \"a\", session: \"keeper\", tries: 4294967295, ci: None, agents: {}, list: [], small: None, ratio: None }"
+],
+[
+"agent = \"a\"\n[[list]]\nkey = \"k\"\n[[list]]\nn = 1",
+"ERR missing field `key`"
+],
+[
+"agent = \"a\"\nlist = [{key = \"k\", bogus = 1}]",
+"ERR unknown field `bogus`, expected `key` or `n`"
+],
+[
+"agent = \"a\"\nagents = { x = 1 }",
+"ERR invalid type: integer `1`, expected struct Inner"
+],
+[
+"agent = \"a\"\nci = { key = 5 }",
+"ERR invalid type: integer `5`, expected a string"
+],
+[
+"agent = \"a\"\nci = []",
+"ERR invalid length 0, expected struct Inner with 2 elements"
+],
+[
+"agent = \"a\"\nci = [5]",
+"ERR invalid type: integer `5`, expected a string"
+],
+[
+"agent = \"a\"\nci = [\"k\", \"x\"]\n",
+"ERR invalid type: string \"x\", expected u64"
+]
+]
