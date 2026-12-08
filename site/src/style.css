@@ -306,7 +306,7 @@ nav a:hover::after {
 
 .hero-grid {
 	display: grid;
-	grid-template-columns: 5fr 7fr;
+	grid-template-columns: 4fr 8fr;
 	align-items: end;
 	gap: 3rem;
 	margin-top: clamp(2.5rem, 5vw, 4rem);
@@ -672,8 +672,16 @@ footer.spread {
 
 /* ---- Narrow screens -------------------------------------------------------------------- */
 
+@media (max-width: 1200px) {
+	.hero-grid {
+		grid-template-columns: 1fr;
+	}
+	.flow {
+		max-width: 52rem;
+	}
+}
+
 @media (max-width: 960px) {
-	.hero-grid,
 	.split {
 		grid-template-columns: 1fr;
 	}
