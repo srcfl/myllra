@@ -10,26 +10,26 @@ useDefault = true
 description = "Made-up Slack bot token in the scrubber's tests"
 condition = "AND"
 targetRules = ["slack-bot-token", "generic-api-key"]
-paths = ['''^(src/server/secrets\.rs|tests/hooks\.rs)$''']
+paths = ['''^(src/server/secrets\.rs|internal/secrets/[^/]+_test\.go|tests/hooks\.rs)$''']
 regexes = ['''xoxb-1234567890-1234567890123-AbCdEfGhIjKl[A-Za-z0-9]*''']
 
 [[allowlists]]
 description = "Made-up Google API key in the scrubber's tests"
 condition = "AND"
 targetRules = ["gcp-api-key"]
-paths = ['''^src/server/secrets\.rs$''']
+paths = ['''^(src/server/secrets\.rs|internal/secrets/[^/]+_test\.go)$''']
 regexes = ['''AIzaSyA1234567890_abcdefghijklmnopqrstu[A-Za-z0-9_-]*''']
 
 [[allowlists]]
 description = "Made-up Stripe key in the scrubber's tests"
 condition = "AND"
 targetRules = ["stripe-access-token"]
-paths = ['''^src/server/secrets\.rs$''']
+paths = ['''^(src/server/secrets\.rs|internal/secrets/[^/]+_test\.go)$''']
 regexes = ['''sk_live_51AbCdEfGhIjKlMnOpQr[A-Za-z0-9]*''']
 
 [[allowlists]]
 description = "Made-up PEM block (not a key) in the scrubber's tests"
 condition = "AND"
 targetRules = ["private-key"]
-paths = ['''^src/server/secrets\.rs$''']
+paths = ['''^(src/server/secrets\.rs|internal/secrets/[^/]+_test\.go)$''']
 regexes = ['''-----BEGIN RSA PRIVATE KEY-----\\nMIIabc\\ndef\\n-----END RSA PRIVATE KEY-----''']
