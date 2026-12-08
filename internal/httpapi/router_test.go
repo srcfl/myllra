@@ -3,65 +3,32 @@ package httpapi
 import (
 	"net/http"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
 )
 
-// rustRoutes reads the route list out of the Rust router (src/server/http/mod.rs): each
-// method and pattern, in the order the file gives them.
+// rustRoutes is the route list of the Rust router (src/server/http/mod.rs at the tag
+// go-port-rust-oracle), each method and pattern in the order the file gave them, as
+// testdata/rust_routes.txt holds it: "<METHOD> <pattern>" a line, ANY for any().
 func rustRoutes(t *testing.T) [][2]string {
-	src, err := os.ReadFile("../../src/server/http/mod.rs")
+	src, err := os.ReadFile("testdata/rust_routes.txt")
 	if err != nil {
-		t.Skip("no src/server/http/mod.rs: the Rust build is gone")
+		t.Fatal(err)
 	}
-	text := string(src)
-	start := strings.Index(text, "Router::new()")
-	end := strings.Index(text, ".fallback(no_route)")
-	if start < 0 || end < start {
-		t.Fatal("cannot find the router in mod.rs")
-	}
-	text = text[start:end]
-	pathRe := regexp.MustCompile(`^\s*(?:&api\("([^"]*)"\)|"([^"]*)")\s*,`)
-	methodRe := regexp.MustCompile(`(?:^|[\s.(])(get|post|put|delete|patch|any)\(`)
 	var out [][2]string
-	for {
-		i := strings.Index(text, ".route(")
-		if i < 0 {
-			break
+	for line := range strings.Lines(string(src)) {
+		method, pattern, ok := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
+		if !ok {
+			t.Fatalf("cannot read %q", line)
 		}
-		text = text[i+len(".route("):]
-		// The arguments end at the parenthesis that closes .route(.
-		depth, j := 1, 0
-		for ; depth > 0; j++ {
-			switch text[j] {
-			case '(':
-				depth++
-			case ')':
-				depth--
-			}
+		if method == "ANY" {
+			method = ""
 		}
-		args := text[:j-1]
-		text = text[j:]
-		m := pathRe.FindStringSubmatch(args)
-		if m == nil {
-			t.Fatalf("cannot read the path of .route(%s)", args)
-		}
-		pattern := m[2]
-		if strings.Contains(m[0], "&api(") {
-			pattern = "/api/v1" + m[1]
-		}
-		for _, mm := range methodRe.FindAllStringSubmatch(args[len(m[0]):], -1) {
-			method := strings.ToUpper(mm[1])
-			if method == "ANY" {
-				method = ""
-			}
-			out = append(out, [2]string{method, pattern})
-		}
+		out = append(out, [2]string{method, pattern})
 	}
 	if len(out) < 90 {
-		t.Fatalf("read only %d routes from mod.rs", len(out))
+		t.Fatalf("read only %d routes", len(out))
 	}
 	return out
 }
