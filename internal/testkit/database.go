@@ -20,11 +20,6 @@ import (
 // DirectPool is the size of the pool a test gets to its own database.
 const DirectPool = 4
 
-// slots allows at most this many test databases at once in one test binary. Postgres on the
-// test machine also serves other databases, so the harness keeps its share of connections
-// small: six servers with their direct pools stay under about 60.
-var slots = make(chan struct{}, 6)
-
 // CheckTestURL checks TEST_DATABASE_URL before anything connects through it: it must be a
 // postgres URL whose path names a database ending in _test, and nothing in its query may name
 // another database. A dbname= parameter overrides the path, so a URL such as
@@ -85,11 +80,11 @@ func baseURL(t testing.TB) *url.URL {
 // database's URL. t fails when TEST_DATABASE_URL is unset.
 //
 // It never writes to the database TEST_DATABASE_URL names, and drops only databases it made.
+// It waits while too many test databases are open (see PerProcess).
 func EmptyDB(t testing.TB) string {
 	t.Helper()
 	base := baseURL(t)
-	slots <- struct{}{}
-	t.Cleanup(func() { <-slots })
+	slots.take(t, base.String())
 
 	name := "myllra_" + randomHex(16) + "_test"
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

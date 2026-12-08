@@ -204,7 +204,9 @@ one of these must implement `String`/`LogValue` to hide it.
 - Golden bytes beat structural comparisons for anything on the wire.
 - Tests that need Postgres use `testkit.NewDB`/`testkit.Start`, which fail (not skip) when
   `TEST_DATABASE_URL` is unset, as the Rust harness did. They refuse a database whose name does
-  not end in `_test`.
+  not end in `_test`. A top-level test and its subtests hold one slot while they have databases
+  open: at most `testkit.PerProcess` per test binary, and across all of `go test ./...` no more
+  than Postgres's `max_connections` has room for (session advisory locks in the base database).
 - The Rust integration tests in `tests/` stay the acceptance suite. Running them against the Go
   binary is not part of any unit.
 

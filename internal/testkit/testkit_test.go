@@ -3,8 +3,11 @@ package testkit_test
 import (
 	"context"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/srcfl/myllra/internal/api"
 	"github.com/srcfl/myllra/internal/testkit"
@@ -103,6 +106,46 @@ func TestTheDatabasesAreDroppedWhenTheTestEnds(t *testing.T) {
 	}
 	if left {
 		t.Fatalf("%s is still there", name)
+	}
+}
+
+func TestATestAndItsSubtestsShareOneSlot(t *testing.T) {
+	t.Run("two databases and a subtest", func(t *testing.T) {
+		testkit.NewDB(t)
+		testkit.NewDB(t)
+		t.Run("one more", func(t *testing.T) {
+			testkit.NewDB(t)
+			if n := testkit.HeldSlots(t); n != 1 {
+				t.Fatalf("%d slots held", n)
+			}
+			// Another process, here another session, cannot take it.
+			other, err := pgx.Connect(context.Background(), os.Getenv("TEST_DATABASE_URL"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer other.Close(context.Background())
+			for _, n := range testkit.MySlots() {
+				var got bool
+				if err := other.QueryRow(context.Background(), "select pg_try_advisory_lock($1, $2)", testkit.SlotClass, n).Scan(&got); err != nil || got {
+					t.Fatalf("another session took slot %d (%v)", n, err)
+				}
+			}
+		})
+		if n := testkit.HeldSlots(t); n != 1 {
+			t.Fatalf("%d slots held", n)
+		}
+	})
+	if n := testkit.HeldSlots(t); n != 0 {
+		t.Fatalf("%d slots held after the databases were dropped", n)
+	}
+}
+
+func TestTheSlotsFitWhatPostgresHasRoomFor(t *testing.T) {
+	// 100 connections less 3 for superusers, as compose.yaml and CI run Postgres.
+	for room, want := range map[int]int{97: 7, 597: 57, 30: 1, 0: 1} {
+		if got := testkit.SlotsFor(room); got != want {
+			t.Errorf("room for %d connections: %d slots, not %d", room, got, want)
+		}
 	}
 }
 
