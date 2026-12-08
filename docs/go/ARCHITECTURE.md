@@ -72,6 +72,7 @@ internal/outbound          the webhook delivery worker (outgoing.rs, task half)
 internal/httpapi           router, middleware, route table, REST handlers (http/mod.rs, handlers.rs)
 internal/server            composition root: Config, Start, Running, Serve, Migrate
 internal/testkit           the Go test harness (tests/common/mod.rs)
+internal/testkit/fake      the fake server the command line's tests run against (tests/cli_support)
 
 ── command line ────────────────────────────────────────────────────────────────────────
 internal/cli/cmdenv        Global flags, Env, Run (stdio), Outcome, Fail, Emit/EmitJSON/Note
@@ -102,6 +103,8 @@ leaves (rules … jose)                        ← may import base, apierr, each
 core                                         ← base + leaves + platform
   ↑
 httpx, web → auth, extoauth, oauthbroker, portal, mcp, outbound → httpapi → server → testkit
+
+testkit/fake                                 ← base only, so the tests of any package may use it
 
 cli/cmdenv, cli/argv, render, envfile        ← base only
   ↑

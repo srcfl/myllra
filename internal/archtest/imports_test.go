@@ -73,7 +73,10 @@ var allowed = map[string][]string{
 	"internal/server": join(base, leaves, platform, edge, []string{"internal/core", "internal/auth",
 		"internal/extoauth", "internal/oauthbroker", "internal/portal", "internal/mcp", "internal/httpapi",
 		"internal/outbound"}),
-	"internal/testkit": join(base, leaves, platform, edge, []string{"internal/core", "internal/server"}),
+	"internal/testkit": join(base, leaves, platform, edge, []string{"internal/core", "internal/server",
+		"internal/testkit/fake"}),
+	// The fake server of the command line's tests knows only the wire.
+	"internal/testkit/fake": base,
 
 	// The command line never reaches into the server's insides: only api for the wire, and
 	// server itself for myllra serve and migrate.
