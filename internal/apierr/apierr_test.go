@@ -1,11 +1,23 @@
 package apierr
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/srcfl/myllra/internal/api"
+	"github.com/srcfl/myllra/internal/db"
 )
 
 // error.rs tests::the_body_carries_code_message_and_claim
@@ -45,5 +57,38 @@ func TestClassifyPassesErrorsThrough(t *testing.T) {
 	}
 	if Classify(errors.New("boom"), nil).Status != 500 {
 		t.Fatal("anything else is 500")
+	}
+}
+
+// error.rs tests::an_unreachable_database_is_503: sqlx's PoolTimedOut, PoolClosed, Io and
+// WorkerCrashed, as pgx gives them.
+func TestAnUnreachableDatabaseIs503(t *testing.T) {
+	refused := &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
+	_, connect := pgconn.Connect(context.Background(), "postgres://nobody@127.0.0.1:1/nothing?connect_timeout=2")
+	for _, err := range []error{
+		db.ErrPoolTimedOut,
+		fmt.Errorf("list: %w", db.ErrPoolTimedOut),
+		errors.New("closed pool"),
+		refused,
+		connect,
+		io.ErrUnexpectedEOF,
+	} {
+		got := Classify(err, slog.New(slog.DiscardHandler))
+		if got.Status != http.StatusServiceUnavailable || got.Code != api.CodeUnavailable || got.Message != DatabaseUnreachable {
+			t.Errorf("%v: %+v", err, got)
+		}
+	}
+	if got := Classify(context.DeadlineExceeded, nil); got.Status != http.StatusServiceUnavailable || got.Message != RequestTooSlow {
+		t.Errorf("a request past its time: %+v", got)
+	}
+}
+
+// error.rs tests::other_database_failures_are_500
+func TestOtherDatabaseFailuresAre500(t *testing.T) {
+	for _, err := range []error{pgx.ErrNoRows, errors.New("odd"), &pgconn.PgError{Code: "23505"}} {
+		got := Classify(err, slog.New(slog.DiscardHandler))
+		if got.Status != http.StatusInternalServerError || got.Code != api.CodeInternal {
+			t.Errorf("%v: %+v", err, got)
+		}
 	}
 }
