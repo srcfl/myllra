@@ -67,6 +67,8 @@ func IsUnreachable(err error) bool {
 	var connect *pgconn.ConnectError
 	var netErr net.Error
 	switch {
+	case errors.Is(err, ErrPoolTimedOut):
+		return true
 	case errors.As(err, &connect), errors.As(err, &netErr):
 		return true
 	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, net.ErrClosed):
