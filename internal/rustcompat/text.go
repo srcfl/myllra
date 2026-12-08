@@ -7,14 +7,17 @@
 package rustcompat
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 )
 
 // Debug is Rust's {:?} of a string: in double quotes, with \" \\ \n \r \t \0 escaped, and any
-// character that does not print, or that combines with the one before it, as \u{hex}.
+// character that does not print, or that combines with the one before it, as \u{hex}. Which
+// characters those are comes from Rust 1.95's own tables (escapes.go): Go's Unicode tables are
+// older, and would print some characters that Rust escaped.
 func Debug(s string) string {
 	var b strings.Builder
 	b.Grow(len(s) + 2)
@@ -34,7 +37,7 @@ func Debug(s string) string {
 		case 0:
 			b.WriteString(`\0`)
 		default:
-			if graphemeExtend(r) || !unicode.IsPrint(r) {
+			if escapes(r) {
 				fmt.Fprintf(&b, `\u{%x}`, r)
 			} else {
 				b.WriteRune(r)
@@ -45,9 +48,17 @@ func Debug(s string) string {
 	return b.String()
 }
 
-// graphemeExtend is Unicode's Grapheme_Extend property: Mn, Me and Other_Grapheme_Extend.
-func graphemeExtend(r rune) bool {
-	return unicode.In(r, unicode.Mn, unicode.Me, unicode.Other_Grapheme_Extend)
+// escapes reports whether Rust's Debug writes r as \u{…}: a character Rust 1.95's tables call
+// not printable (a control or format character, a separator other than the space, a private or
+// unassigned one) or grapheme extending (a combining mark and the like).
+func escapes(r rune) bool {
+	if r >= 0x20 && r < 0x7f {
+		return false
+	}
+	i, _ := slices.BinarySearchFunc(rustEscapedRanges[:], r, func(span [2]rune, r rune) int {
+		return cmp.Compare(span[1], r)
+	})
+	return i < len(rustEscapedRanges) && rustEscapedRanges[i][0] <= r
 }
 
 // Lossy is String::from_utf8_lossy: each maximal ill-formed part becomes one U+FFFD. Go's own

@@ -6,9 +6,9 @@ start = [(s, e) for p, s, e in rows if p == "start"]
 assert inside == start, "Rust escapes a char the same way wherever it stands"
 
 out = []
-out.append("// Code generated from testdata/rust_debug_escapes.json by testdata/serde-oracle; DO NOT EDIT.")
+out.append("// Code generated from testdata/rust_debug_escapes.json by ../jsonx/testdata/serde-oracle; DO NOT EDIT.")
 out.append("")
-out.append("package jsonx")
+out.append("package rustcompat")
 out.append("")
 out.append("// rustEscapedRanges are the chars, first and last of each run, that Rust 1.95's Debug for str")
 out.append("// writes as \\u{…}: those its tables call not printable or grapheme extending. Go's own Unicode")

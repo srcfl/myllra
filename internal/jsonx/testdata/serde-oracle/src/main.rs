@@ -2,7 +2,7 @@
 //! what serde_json::from_slice, serde_json::from_value or axum's Query pipeline
 //! (serde_path_to_error over serde_urlencoded over form_urlencoded) made of it, built with the
 //! project's toolchain (rust-toolchain.toml) and crate versions. Its "escapes" mode writes the
-//! chars that str's Debug writes as \u{…}, which decode_escapes.go is generated from.
+//! chars that str's Debug writes as \u{…}, which rustcompat/escapes.go is generated from.
 //!
 //! The Rust types here are mirrored field for field in jsonx's decode_test.go; the request types
 //! are src/api.rs itself. To write the golden files again, from internal/jsonx/testdata:
@@ -12,8 +12,8 @@
 //! cargo +1.95.0 build --manifest-path serde-oracle/Cargo.toml
 //! python3 serde-oracle/cases.py | $CARGO_TARGET_DIR/debug/serde-oracle > /tmp/golden.json
 //! python3 serde-oracle/split.py /tmp/golden.json serde_golden.json ../../api/testdata/serde_golden.json
-//! $CARGO_TARGET_DIR/debug/serde-oracle escapes > rust_debug_escapes.json
-//! python3 serde-oracle/gen_escapes.py rust_debug_escapes.json ../decode_escapes.go
+//! $CARGO_TARGET_DIR/debug/serde-oracle escapes > ../../rustcompat/testdata/rust_debug_escapes.json
+//! python3 serde-oracle/gen_escapes.py ../../rustcompat/testdata/rust_debug_escapes.json ../../rustcompat/escapes.go
 //! ```
 
 use std::collections::BTreeMap;

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"unicode"
 )
 
 // The golden texts in testdata came from the Rust build's own libraries: {:?},
@@ -43,6 +44,42 @@ func TestDebugAndLossyReadAsRustWroteThem(t *testing.T) {
 		// The golden value is the {:?} of the mended string.
 		if got := Debug(Lossy(b)); got != c[1] {
 			t.Errorf("Lossy(%s) = %s, want %s", c[0], got, c[1])
+		}
+	}
+}
+
+// TestDebugEscapesLikeRust195 checks every char against the runs Rust 1.95 (the project's
+// toolchain) writes as \u{…} in a str's Debug, both inside a string and at its start
+// (testdata/rust_debug_escapes.json, from the "escapes" mode of jsonx's serde oracle, which
+// escapes.go is generated from).
+func TestDebugEscapesLikeRust195(t *testing.T) {
+	raw, err := os.ReadFile("testdata/rust_debug_escapes.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows [][3]any // place, first char, last char
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		t.Fatal(err)
+	}
+	for place, prefix := range map[string]string{"inside": "a", "start": ""} {
+		want := map[rune]bool{}
+		for _, r := range rows {
+			if r[0] == place {
+				for c := rune(r[1].(float64)); c <= rune(r[2].(float64)); c++ {
+					want[c] = true
+				}
+			}
+		}
+		if len(want) == 0 {
+			t.Fatalf("no runs for %s", place)
+		}
+		for c := rune(0); c <= unicode.MaxRune; c++ {
+			if c >= 0xd800 && c <= 0xdfff {
+				continue
+			}
+			if got := strings.Contains(Debug(prefix+string(c)), `\u{`); got != want[c] {
+				t.Errorf("%s U+%04X: Go escapes %v, Rust %v", place, c, got, want[c])
+			}
 		}
 	}
 }

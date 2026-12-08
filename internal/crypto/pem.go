@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/srcfl/myllra/internal/jsonx"
+	"github.com/srcfl/myllra/internal/rustcompat"
 )
 
 // The PEM sections the Rust build's reader (rustls-pemfile 2 over rustls-pki-types 1.16) knows:
@@ -50,14 +50,14 @@ func (r *pemReader) next() (pemSection, bool, error) {
 		line, ok := r.line()
 		if !ok {
 			if open {
-				return pemSection{}, false, fmt.Errorf("section end %s missing", jsonx.RustDebugString(lossy(label)))
+				return pemSection{}, false, fmt.Errorf("section end %s missing", rustcompat.Debug(lossy(label)))
 			}
 			return pemSection{}, false, nil
 		}
 		if bytes.HasPrefix(line, []byte("-----BEGIN ")) {
 			start, ok := beginLabel(line)
 			if !ok {
-				return pemSection{}, false, fmt.Errorf("illegal section start: %s", jsonx.RustDebugString(lossy(line)))
+				return pemSection{}, false, fmt.Errorf("illegal section start: %s", rustcompat.Debug(lossy(line)))
 			}
 			// A second BEGIN before an END takes over the section, and keeps the base64 so far.
 			label, open = start, true

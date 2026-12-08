@@ -1,7 +1,6 @@
 package jsonx
 
 import (
-	"cmp"
 	"encoding"
 	"fmt"
 	"reflect"
@@ -9,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/srcfl/myllra/internal/rustcompat"
 )
 
 // DecodeError is a body or argument that does not fit its type, worded as serde_json words it
@@ -188,7 +189,7 @@ const (
 
 func unexpBool(b bool) string { return "boolean `" + strconv.FormatBool(b) + "`" }
 
-func unexpStr(s string) string { return "string " + RustDebugString(s) }
+func unexpStr(s string) string { return "string " + rustcompat.Debug(s) }
 
 func unexpNumber(n Number) string {
 	switch n.kind {
@@ -698,54 +699,6 @@ func (m *valueMap) nextKey() (string, bool, error) {
 
 func (m *valueMap) value() (source, error) {
 	return valueSource{m.members[m.keys[m.pos-1]]}, nil
-}
-
-// ---- Rust's Debug for str ---------------------------------------------------------------
-
-// RustDebugString writes s as Rust's {:?} writes a str, which is how serde quotes a string in
-// "invalid type: string \"x\"": in double quotes, with \" \\ \n \r \t \0 escaped, and every
-// character that is not printable, and every grapheme extender, as \u{hex}, by Rust 1.95's
-// Unicode tables.
-func RustDebugString(s string) string {
-	var b strings.Builder
-	b.WriteByte('"')
-	for _, r := range s {
-		switch r {
-		case '"':
-			b.WriteString(`\"`)
-		case '\\':
-			b.WriteString(`\\`)
-		case '\n':
-			b.WriteString(`\n`)
-		case '\r':
-			b.WriteString(`\r`)
-		case '\t':
-			b.WriteString(`\t`)
-		case 0:
-			b.WriteString(`\0`)
-		default:
-			if rustEscapes(r) {
-				b.WriteString(`\u{` + strconv.FormatInt(int64(r), 16) + `}`)
-			} else {
-				b.WriteRune(r)
-			}
-		}
-	}
-	b.WriteByte('"')
-	return b.String()
-}
-
-// rustEscapes reports whether Rust's Debug writes r as \u{…}: a character Rust 1.95's tables call
-// not printable (a control or format character, a separator other than the space, a private or
-// unassigned one) or grapheme extending (a combining mark and the like).
-func rustEscapes(r rune) bool {
-	if r >= 0x20 && r < 0x7f {
-		return false
-	}
-	i, _ := slices.BinarySearchFunc(rustEscapedRanges[:], r, func(span [2]rune, r rune) int {
-		return cmp.Compare(span[1], r)
-	})
-	return i < len(rustEscapedRanges) && rustEscapedRanges[i][0] <= r
 }
 
 func sortedKeys(m map[string]Value) []string {

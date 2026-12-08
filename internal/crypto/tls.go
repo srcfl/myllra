@@ -11,7 +11,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/srcfl/myllra/internal/jsonx"
+	"github.com/srcfl/myllra/internal/rustcompat"
 )
 
 // curves are the key exchanges the Rust build's rustls offered (aws-lc-rs with
@@ -77,7 +77,7 @@ func loadKeyPair(certPath, keyPath string) (tls.Certificate, error) {
 	for r := (pemReader{rest: certPEM}); ; {
 		section, ok, err := r.next()
 		if err != nil {
-			return tls.Certificate{}, fmt.Errorf("could not parse TLS certificates from %s: %w", quote(certPath), err)
+			return tls.Certificate{}, fmt.Errorf("could not parse TLS certificates from %s: %w", rustcompat.Debug(certPath), err)
 		}
 		if !ok {
 			break
@@ -87,7 +87,7 @@ func loadKeyPair(certPath, keyPath string) (tls.Certificate, error) {
 		}
 	}
 	if len(chain) == 0 {
-		return tls.Certificate{}, fmt.Errorf("no certificates found in %s", quote(certPath))
+		return tls.Certificate{}, fmt.Errorf("no certificates found in %s", rustcompat.Debug(certPath))
 	}
 
 	keyPEM, err := readFile(keyPath, "could not open TLS private key", "could not parse TLS private key from")
@@ -98,10 +98,10 @@ func loadKeyPair(certPath, keyPath string) (tls.Certificate, error) {
 	for r := (pemReader{rest: keyPEM}); key == nil; {
 		section, ok, err := r.next()
 		if err != nil {
-			return tls.Certificate{}, fmt.Errorf("could not parse TLS private key from %s: %w", quote(keyPath), err)
+			return tls.Certificate{}, fmt.Errorf("could not parse TLS private key from %s: %w", rustcompat.Debug(keyPath), err)
 		}
 		if !ok {
-			return tls.Certificate{}, fmt.Errorf("no private key found in %s", quote(keyPath))
+			return tls.Certificate{}, fmt.Errorf("no private key found in %s", rustcompat.Debug(keyPath))
 		}
 		switch section.label {
 		case pemRSAPrivateKey, pemPrivateKey, pemECPrivateKey:
@@ -153,18 +153,15 @@ func parsePrivateKey(section pemSection) (crypto.Signer, error) {
 func readFile(path, openText, readText string) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, fmt.Errorf("%s %s: %w", openText, quote(path), osError{err})
+		return nil, fmt.Errorf("%s %s: %w", openText, rustcompat.Debug(path), osError{err})
 	}
 	defer f.Close()
 	data, err := io.ReadAll(f)
 	if err != nil {
-		return nil, fmt.Errorf("%s %s: %w", readText, quote(path), osError{err})
+		return nil, fmt.Errorf("%s %s: %w", readText, rustcompat.Debug(path), osError{err})
 	}
 	return data, nil
 }
-
-// quote is Rust's {:?} of a path given as a str.
-func quote(path string) string { return jsonx.RustDebugString(path) }
 
 // osError reads as Rust's io::Error does for an OS error: the C library's text and the number,
 // as in "No such file or directory (os error 2)".

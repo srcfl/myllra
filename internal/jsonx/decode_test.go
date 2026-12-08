@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"unicode"
 )
 
 // The types below mirror the Rust types of the serde oracle (testdata/serde-oracle), field for
@@ -279,58 +278,6 @@ func TestDecodeNeedsAPointer(t *testing.T) {
 	}
 	if err := DecodeQuery("", new(int)); err == nil {
 		t.Fatal("a query needs a struct")
-	}
-}
-
-func TestRustDebugString(t *testing.T) {
-	for in, want := range map[string]string{
-		"plain":        `"plain"`,
-		"q\"b\\":       `"q\"b\\"`,
-		"'":            `"'"`,
-		"\x00\x07\x7f": `"\0\u{7}\u{7f}"`,
-		"é":            `"é"`,
-		"\u00a0":       `"\u{a0}"`,
-		"\U0001F600":   `"` + "\U0001F600" + `"`,
-	} {
-		if got := RustDebugString(in); got != want {
-			t.Errorf("%q: got %s want %s", in, got, want)
-		}
-	}
-}
-
-// TestRustDebugEscapesLikeRust195 checks every char against the runs Rust 1.95 (the project's
-// toolchain) writes as \u{…} in a str's Debug, both inside a string and at its start
-// (testdata/rust_debug_escapes.json, from the oracle's "escapes" mode, which decode_escapes.go is
-// generated from).
-func TestRustDebugEscapesLikeRust195(t *testing.T) {
-	raw, err := os.ReadFile("testdata/rust_debug_escapes.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var rows [][3]any // place, first char, last char
-	if err := json.Unmarshal(raw, &rows); err != nil {
-		t.Fatal(err)
-	}
-	for place, prefix := range map[string]string{"inside": "a", "start": ""} {
-		want := map[rune]bool{}
-		for _, r := range rows {
-			if r[0] == place {
-				for c := rune(r[1].(float64)); c <= rune(r[2].(float64)); c++ {
-					want[c] = true
-				}
-			}
-		}
-		if len(want) == 0 {
-			t.Fatalf("no runs for %s", place)
-		}
-		for c := rune(0); c <= unicode.MaxRune; c++ {
-			if c >= 0xd800 && c <= 0xdfff {
-				continue
-			}
-			if got := strings.Contains(RustDebugString(prefix+string(c)), `\u{`); got != want[c] {
-				t.Errorf("%s U+%04X: Go escapes %v, Rust %v", place, c, got, want[c])
-			}
-		}
 	}
 }
 

@@ -33,8 +33,9 @@ internal/version           Version, embedded from internal/version/VERSION, the 
 internal/jsonx             serde-compatible JSON writer/reader, Value (serde_json::Value)
 internal/api               src/api.rs: every wire type, header, prefix, code, limit
 internal/htmlx             the one HTML escaper (& < > " ')
-internal/rustcompat        Rust's text forms that reach users: {:?} of a string, from_utf8_lossy,
-                           io::Error (musl's texts), create_dir_all, PathBuf joins, url::Url::parse
+internal/rustcompat        Rust's text forms that reach users: {:?} of a string (Rust 1.95's
+                           Unicode tables), from_utf8_lossy, io::Error (musl's texts),
+                           create_dir_all, PathBuf joins, url::Url::parse
 internal/tomlx             config files read by serde's rules on BurntSushi's parser: required and
                            default fields, enums, deny_unknown_fields, toml 0.8's error texts
 
@@ -92,8 +93,8 @@ what each package may import, and `go test` fails on any import outside it. If y
 or an import edge, add it in that test and explain it here.
 
 ```
-base (version, jsonx, api, htmlx, rustcompat, tomlx)
-  ↑
+base (version, jsonx, api, htmlx, rustcompat, tomlx)  ← api imports jsonx; jsonx and tomlx
+  ↑                                                       import rustcompat, which imports nothing
 db, apierr                                   ← platform
   ↑
 leaves (rules … jose)                        ← may import base, apierr, each other

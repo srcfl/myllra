@@ -1,6 +1,6 @@
-// Code generated from testdata/rust_debug_escapes.json by testdata/serde-oracle; DO NOT EDIT.
+// Code generated from testdata/rust_debug_escapes.json by ../jsonx/testdata/serde-oracle; DO NOT EDIT.
 
-package jsonx
+package rustcompat
 
 // rustEscapedRanges are the chars, first and last of each run, that Rust 1.95's Debug for str
 // writes as \u{…}: those its tables call not printable or grapheme extending. Go's own Unicode

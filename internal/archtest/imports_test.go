@@ -35,7 +35,7 @@ func join(groups ...[]string) []string {
 // fails the test: add it, and say why in ARCHITECTURE.md.
 var allowed = map[string][]string{
 	"internal/version": nil,
-	"internal/jsonx":   nil,
+	"internal/jsonx":   {"internal/rustcompat"},
 	"internal/htmlx":   nil,
 	"internal/api":     {"internal/jsonx"},
 	"migrations":       nil,
