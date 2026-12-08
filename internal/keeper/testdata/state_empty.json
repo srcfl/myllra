@@ -1,0 +1,19 @@
+{
+  "handled": {},
+  "ci": {
+    "red": false,
+    "tries": 0,
+    "escalated": false
+  },
+  "health": {
+    "fails": 0,
+    "alerted": false,
+    "down_secs": 0
+  },
+  "tally": {
+    "found": 0,
+    "took": 0,
+    "done": 0,
+    "handed_back": 0
+  }
+}

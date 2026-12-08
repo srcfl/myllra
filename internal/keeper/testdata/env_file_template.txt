@@ -1,0 +1,6 @@
+# Variables for the workers of myllra keeper, one NAME=value per line. Keep this file
+# mode 0600, out of every repository, and out of chats. No shell reads it.
+#
+# A login for Claude Code that needs no one at the keyboard: run `claude setup-token` and
+# put what it prints after the = below, without the #.
+# CLAUDE_CODE_OAUTH_TOKEN=
