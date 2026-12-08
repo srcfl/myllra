@@ -3,109 +3,30 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/srcfl/myllra/internal/api"
 	"github.com/srcfl/myllra/internal/cli/cmdenv"
 	"github.com/srcfl/myllra/internal/client"
+	"github.com/srcfl/myllra/internal/testkit/fake"
 )
 
-// The commands whose subtle part is a sequence of calls, against a fake server in the manner of
-// tests/cli_support; tests/ holds the whole acceptance suite.
+// The commands whose subtle part is a sequence of calls, against the fake server of
+// tests/cli_support (testkit/fake); tests/ holds the whole acceptance suite.
 
 const (
-	testKey     = "myllra_sk_test-key-for-the-cli"
+	testKey     = fake.Key
 	olderKey    = "myllra_sk_test-key-of-an-older-login"
-	testSession = "test-host/cli"
+	testSession = fake.Session
 )
 
-// seen is a request the fake server got.
-type seen struct {
-	Method, Path string
-	Header       http.Header
-	Body         string
-}
-
-type canned struct {
-	status      int
-	body        string
-	contentType string
-}
-
-// fake answers each method and path with the replies queued for it, in order, and 404 when none
-// is left.
-type fake struct {
-	t       *testing.T
-	srv     *httptest.Server
-	mu      sync.Mutex
-	replies map[string][]canned
-	log     []seen
-}
-
-func startFake(t *testing.T) *fake {
-	f := &fake{t: t, replies: map[string][]canned{}}
-	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		f.mu.Lock()
-		f.log = append(f.log, seen{Method: r.Method, Path: r.URL.Path, Header: r.Header.Clone(), Body: string(body)})
-		key := r.Method + " " + r.URL.Path
-		queue := f.replies[key]
-		var c canned
-		if len(queue) > 0 {
-			c, f.replies[key] = queue[0], queue[1:]
-		} else {
-			c = canned{404, `{"error":{"code":"not_found","message":"Nothing here."}}`, "application/json"}
-		}
-		f.mu.Unlock()
-		if c.contentType != "" {
-			w.Header().Set("Content-Type", c.contentType)
-		}
-		w.WriteHeader(c.status)
-		_, _ = io.WriteString(w, c.body)
-	}))
-	t.Cleanup(f.srv.Close)
-	return f
-}
-
-func (f *fake) queue(method, path string, c canned) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.replies[method+" "+path] = append(f.replies[method+" "+path], c)
-}
-
-func (f *fake) reply(method, path string, status int, v any) {
-	b, err := json.Marshal(v)
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	f.queue(method, path, canned{status, string(b), "application/json"})
-}
-
-func (f *fake) replyError(method, path string, status int, code, message string) {
-	f.reply(method, path, status, api.ErrorBody{Error: api.ErrorDetail{Code: code, Message: message}})
-}
-
-func (f *fake) replyEmpty(method, path string, status int) {
-	f.queue(method, path, canned{status: status})
-}
-
-func (f *fake) seen() []seen {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]seen(nil), f.log...)
-}
-
 // serverRun is a run against the fake server, with a home of its own and env added to it.
-func serverRun(t *testing.T, f *fake, env map[string]string) (*cmdenv.Run, *strings.Builder, *strings.Builder) {
-	vars := map[string]string{"HOME": t.TempDir(), "MYLLRA_URL": f.srv.URL, "MYLLRA_KEY": testKey,
+func serverRun(t *testing.T, f *fake.Server, env map[string]string) (*cmdenv.Run, *strings.Builder, *strings.Builder) {
+	vars := map[string]string{"HOME": t.TempDir(), "MYLLRA_URL": f.URL, "MYLLRA_KEY": testKey,
 		"MYLLRA_SESSION": testSession}
 	for k, v := range env {
 		if v == "" {
@@ -147,7 +68,7 @@ func postReply(id int64) api.PostResponse {
 	return api.PostResponse{Message: message(id, "hi"), UnknownMentions: []string{}}
 }
 
-func clientIDOf(t *testing.T, s seen) string {
+func clientIDOf(t *testing.T, s fake.Seen) string {
 	t.Helper()
 	var body struct {
 		ClientID string `json:"client_id"`
@@ -166,9 +87,9 @@ func shortRetryPause(t *testing.T) {
 
 func TestPostRetriesOnceWithTheSameClientID(t *testing.T) {
 	shortRetryPause(t)
-	f := startFake(t)
-	f.replyError("POST", postPath, 503, "unavailable", "The database is away.")
-	f.reply("POST", postPath, 201, postReply(422))
+	f := fake.Start(t)
+	f.ReplyError("POST", postPath, 503, "unavailable", "The database is away.")
+	f.Reply("POST", postPath, 201, postReply(422))
 	r, out, _ := serverRun(t, f, nil)
 	if err := command(t, func() (cmdenv.Outcome, error) {
 		return Post(t.Context(), r, PostArgs{Channel: "alarms", Text: ptr("hi")})
@@ -178,7 +99,7 @@ func TestPostRetriesOnceWithTheSameClientID(t *testing.T) {
 	if out.String() != "posted 422 in #alarms as tobias-claude\n" {
 		t.Errorf("%q", out.String())
 	}
-	got := f.seen()
+	got := f.Seen()
 	if len(got) != 2 || clientIDOf(t, got[0]) != clientIDOf(t, got[1]) || got[0].Body != got[1].Body {
 		t.Errorf("%+v", got)
 	}
@@ -186,39 +107,39 @@ func TestPostRetriesOnceWithTheSameClientID(t *testing.T) {
 
 func TestPostGivesUpAfterOneRetry(t *testing.T) {
 	shortRetryPause(t)
-	f := startFake(t)
-	f.replyError("POST", postPath, 503, "unavailable", "The database is away.")
-	f.queue("POST", postPath, canned{502, "<html>bad gateway</html>", "text/html"})
-	f.reply("POST", postPath, 201, postReply(423))
+	f := fake.Start(t)
+	f.ReplyError("POST", postPath, 503, "unavailable", "The database is away.")
+	f.ReplyText("POST", postPath, 502, "<html>bad gateway</html>", "text/html")
+	f.Reply("POST", postPath, 201, postReply(423))
 	r, out, _ := serverRun(t, f, nil)
 	err := command(t, func() (cmdenv.Outcome, error) {
 		return Post(t.Context(), r, PostArgs{Channel: "alarms", Text: ptr("hi")})
 	})
-	if statusOf(err) != 502 || out.Len() > 0 || len(f.seen()) != 2 {
-		t.Errorf("%v %q %d", err, out.String(), len(f.seen()))
+	if statusOf(err) != 502 || out.Len() > 0 || len(f.Seen()) != 2 {
+		t.Errorf("%v %q %d", err, out.String(), len(f.Seen()))
 	}
 }
 
 func TestPostDoesNotRetryA4xx(t *testing.T) {
 	shortRetryPause(t)
-	f := startFake(t)
-	f.replyError("POST", postPath, 422, "secret_in_text", "The text holds what looks like a GitHub token.")
+	f := fake.Start(t)
+	f.ReplyError("POST", postPath, 422, "secret_in_text", "The text holds what looks like a GitHub token.")
 	r, _, _ := serverRun(t, f, nil)
 	err := command(t, func() (cmdenv.Outcome, error) {
 		return Post(t.Context(), r, PostArgs{Channel: "alarms", Text: ptr("hi")})
 	})
-	if statusOf(err) != 422 || len(f.seen()) != 1 {
-		t.Errorf("%v %d", err, len(f.seen()))
+	if statusOf(err) != 422 || len(f.Seen()) != 1 {
+		t.Errorf("%v %d", err, len(f.Seen()))
 	}
 }
 
 func TestPostWithEmptyInputFailsBeforeSending(t *testing.T) {
-	f := startFake(t)
+	f := fake.Start(t)
 	r, _, _ := serverRun(t, f, nil)
 	r.Stdin = strings.NewReader("\n")
 	err := command(t, func() (cmdenv.Outcome, error) { return Post(t.Context(), r, PostArgs{Channel: "alarms"}) })
-	if failText(t, err) != "the text is empty" || len(f.seen()) != 0 {
-		t.Error(err, f.seen())
+	if failText(t, err) != "the text is empty" || len(f.Seen()) != 0 {
+		t.Error(err, f.Seen())
 	}
 }
 
@@ -229,14 +150,14 @@ func lease(id int64, resource, agent string) api.Lease {
 
 // By resource, the CLI finds its own lease on exactly that resource.
 func TestLeaseReleaseByResource(t *testing.T) {
-	f := startFake(t)
-	f.reply("GET", "/api/v1/leases", 200, api.LeasesResponse{Leases: []api.Lease{
+	f := fake.Start(t)
+	f.Reply("GET", "/api/v1/leases", 200, api.LeasesResponse{Leases: []api.Lease{
 		lease(6, "myllra:src/server/*", "tobias-claude"),
 		lease(7, "myllra:src/server/**", "fredrik-claude"),
 		lease(4, "myllra:src/server/*", "fredrik-claude"),
 	}})
-	f.reply("GET", "/api/v1/me", 200, meAs("fredrik-claude"))
-	f.replyEmpty("DELETE", "/api/v1/leases/4", 204)
+	f.Reply("GET", "/api/v1/me", 200, meAs("fredrik-claude"))
+	f.ReplyEmpty("DELETE", "/api/v1/leases/4", 204)
 	r, out, _ := serverRun(t, f, nil)
 	if err := command(t, func() (cmdenv.Outcome, error) {
 		return Lease(t.Context(), r, LeaseArgs{Name: "rm", Lease: "myllra:src/server/*"})
@@ -246,26 +167,26 @@ func TestLeaseReleaseByResource(t *testing.T) {
 	if out.String() != "released lease 4\n" {
 		t.Errorf("%q", out.String())
 	}
-	if got := f.seen(); got[len(got)-1].Method != "DELETE" || got[len(got)-1].Path != "/api/v1/leases/4" {
+	if got := f.Seen(); got[len(got)-1].Method != "DELETE" || got[len(got)-1].Path != "/api/v1/leases/4" {
 		t.Errorf("%+v", got)
 	}
 
 	// None of its own: nothing is released.
-	f = startFake(t)
-	f.reply("GET", "/api/v1/leases", 200, api.LeasesResponse{Leases: []api.Lease{lease(6, "db-1", "tobias-claude")}})
-	f.reply("GET", "/api/v1/me", 200, meAs("fredrik-claude"))
+	f = fake.Start(t)
+	f.Reply("GET", "/api/v1/leases", 200, api.LeasesResponse{Leases: []api.Lease{lease(6, "db-1", "tobias-claude")}})
+	f.Reply("GET", "/api/v1/me", 200, meAs("fredrik-claude"))
 	r, _, _ = serverRun(t, f, nil)
 	err := command(t, func() (cmdenv.Outcome, error) {
 		return Lease(t.Context(), r, LeaseArgs{Name: "release", Lease: "db-1"})
 	})
-	if failText(t, err) != "your agent holds no live lease on db-1" || len(f.seen()) != 2 {
-		t.Error(err, f.seen())
+	if failText(t, err) != "your agent holds no live lease on db-1" || len(f.Seen()) != 2 {
+		t.Error(err, f.Seen())
 	}
 }
 
 func TestExportAsJSONPrintsTheBodyAsItCame(t *testing.T) {
-	f := startFake(t)
-	f.queue("GET", postPath, canned{200, `{"messages":[],"from_a_newer_server":true}`, "application/json"})
+	f := fake.Start(t)
+	f.ReplyText("GET", postPath, 200, `{"messages":[],"from_a_newer_server":true}`, "application/json")
 	r, out, _ := serverRun(t, f, nil)
 	if err := command(t, func() (cmdenv.Outcome, error) {
 		return Export(t.Context(), r, ExportArgs{Channel: "alarms", Limit: 500, Format: ExportJSON})
@@ -278,8 +199,8 @@ func TestExportAsJSONPrintsTheBodyAsItCame(t *testing.T) {
 }
 
 func TestAuditVerifyFailsWhenTheChainBreaks(t *testing.T) {
-	f := startFake(t)
-	f.reply("GET", "/api/v1/admin/audit/verify", 200, api.AuditVerifyResponse{Entries: 9,
+	f := fake.Start(t)
+	f.Reply("GET", "/api/v1/admin/audit/verify", 200, api.AuditVerifyResponse{Entries: 9,
 		Broken: &api.AuditBreak{Seq: 5, ID: 41, Reason: api.AuditChanged}})
 	r, out, _ := serverRun(t, f, map[string]string{"MYLLRA_ADMIN_TOKEN": "test-admin-token"})
 	err := command(t, func() (cmdenv.Outcome, error) {
@@ -305,10 +226,10 @@ func configFile(t *testing.T, r *cmdenv.Run, text string) string {
 }
 
 // loginRun is myllra login --url FAKE --key testKey, over a file that holds olderKey unnamed.
-func loginRun(t *testing.T, f *fake) (*cmdenv.Run, *strings.Builder, string) {
+func loginRun(t *testing.T, f *fake.Server) (*cmdenv.Run, *strings.Builder, string) {
 	r, out, _ := serverRun(t, f, map[string]string{"MYLLRA_URL": "", "MYLLRA_KEY": ""})
-	r.URL, r.Key = &f.srv.URL, ptr(testKey)
-	path := configFile(t, r, fmt.Sprintf("url = %q\nkey = %q\n", f.srv.URL, olderKey))
+	r.URL, r.Key = &f.URL, ptr(testKey)
+	path := configFile(t, r, fmt.Sprintf("url = %q\nkey = %q\n", f.URL, olderKey))
 	return r, out, path
 }
 
@@ -318,9 +239,9 @@ func TestLoginSettlesAKeyFromAnOlderLogin(t *testing.T) {
 	}
 
 	// The server is asked whose the new key is, then whose the old one is: it gets that name.
-	f := startFake(t)
-	f.reply("GET", "/api/v1/me", 200, meAs("fredrik-claude"))
-	f.reply("GET", "/api/v1/me", 200, meAs("Fredrik-Agy"))
+	f := fake.Start(t)
+	f.Reply("GET", "/api/v1/me", 200, meAs("fredrik-claude"))
+	f.Reply("GET", "/api/v1/me", 200, meAs("Fredrik-Agy"))
 	r, out, path := loginRun(t, f)
 	if err := login(r); err != nil {
 		t.Fatal(err)
@@ -332,7 +253,7 @@ func TestLoginSettlesAKeyFromAnOlderLogin(t *testing.T) {
 	if written.Key != nil || written.Agents["fredrik-claude"].Key != testKey || written.Agents["fredrik-agy"].Key != olderKey {
 		t.Errorf("%+v", written)
 	}
-	if got := f.seen(); len(got) != 2 || got[1].Header.Get("Authorization") != "Bearer "+olderKey {
+	if got := f.Seen(); len(got) != 2 || got[1].Header.Get("Authorization") != "Bearer "+olderKey {
 		t.Errorf("%+v", got)
 	}
 	if !strings.Contains(out.String(), "the file now has keys for") || strings.Contains(out.String(), "myllra_sk_") {
@@ -340,9 +261,9 @@ func TestLoginSettlesAKeyFromAnOlderLogin(t *testing.T) {
 	}
 
 	// One the server no longer knows is dropped.
-	f = startFake(t)
-	f.reply("GET", "/api/v1/me", 200, meAs("fredrik-claude"))
-	f.replyError("GET", "/api/v1/me", 401, "unauthorized", "Unknown key.")
+	f = fake.Start(t)
+	f.Reply("GET", "/api/v1/me", 200, meAs("fredrik-claude"))
+	f.ReplyError("GET", "/api/v1/me", 401, "unauthorized", "Unknown key.")
 	r, out, path = loginRun(t, f)
 	if err := login(r); err != nil {
 		t.Fatal(err)
@@ -357,9 +278,9 @@ func TestLoginSettlesAKeyFromAnOlderLogin(t *testing.T) {
 	}
 
 	// One the server could not be asked about stays, with no name.
-	f = startFake(t)
-	f.reply("GET", "/api/v1/me", 200, meAs("fredrik-claude"))
-	f.replyError("GET", "/api/v1/me", 503, "unavailable", "Try again.")
+	f = fake.Start(t)
+	f.Reply("GET", "/api/v1/me", 200, meAs("fredrik-claude"))
+	f.ReplyError("GET", "/api/v1/me", 503, "unavailable", "Try again.")
 	r, _, path = loginRun(t, f)
 	if err := login(r); err != nil {
 		t.Fatal(err)
@@ -373,21 +294,21 @@ func TestLoginSettlesAKeyFromAnOlderLogin(t *testing.T) {
 	}
 
 	// The same key again is no older key.
-	f = startFake(t)
-	f.reply("GET", "/api/v1/me", 200, meAs("fredrik-claude"))
+	f = fake.Start(t)
+	f.Reply("GET", "/api/v1/me", 200, meAs("fredrik-claude"))
 	r, _, path = loginRun(t, f)
 	r.Key = ptr(olderKey)
 	if err := login(r); err != nil {
 		t.Fatal(err)
 	}
-	if written, err = client.ReadFile(path); err != nil || written.Key != nil || len(f.seen()) != 1 {
-		t.Errorf("%+v %v %d", written, err, len(f.seen()))
+	if written, err = client.ReadFile(path); err != nil || written.Key != nil || len(f.Seen()) != 1 {
+		t.Errorf("%+v %v %d", written, err, len(f.Seen()))
 	}
 }
 
 func TestLoginRefusesAKeyThatIsNotTheAgentTheRunNames(t *testing.T) {
-	f := startFake(t)
-	f.reply("GET", "/api/v1/me", 200, meAs("fredrik-claude"))
+	f := fake.Start(t)
+	f.Reply("GET", "/api/v1/me", 200, meAs("fredrik-claude"))
 	r, _, path := loginRun(t, f)
 	r.ActingAs = ptr("fredrik-agy")
 	before, _ := os.ReadFile(path)
@@ -401,13 +322,13 @@ func TestLoginRefusesAKeyThatIsNotTheAgentTheRunNames(t *testing.T) {
 }
 
 func TestLoginDoesNotMixTwoServersInOneFile(t *testing.T) {
-	f := startFake(t)
+	f := fake.Start(t)
 	r, _, _ := loginRun(t, f)
 	path := configFile(t, r, "url = \"https://other.example\"\n\n[agents.fredrik-agy]\nkey = \"myllra_sk_for-the-other-server\"\n")
 	err := command(t, func() (cmdenv.Outcome, error) { return Login(t.Context(), r, LoginArgs{}) })
-	want := path + " has keys for https://other.example, not for " + f.srv.URL + "; keep them apart: set MYLLRA_CONFIG " +
+	want := path + " has keys for https://other.example, not for " + f.URL + "; keep them apart: set MYLLRA_CONFIG " +
 		"to another file for this server, or remove " + path + " to start over"
-	if failText(t, err) != want || len(f.seen()) != 0 {
+	if failText(t, err) != want || len(f.Seen()) != 0 {
 		t.Errorf("%v, want %q", err, want)
 	}
 }
