@@ -1,0 +1,216 @@
+package httpapi
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/srcfl/myllra/internal/api"
+	"github.com/srcfl/myllra/internal/apierr"
+	"github.com/srcfl/myllra/internal/httpx"
+	"github.com/srcfl/myllra/internal/version"
+)
+
+// What wraps every request, outermost first, as the Rust build layered it:
+//
+//  1. security headers, set on whatever the handler answers (they win over the handler's own);
+//  2. the request log, one line when the status is known;
+//  3. the 35-second limit, and the buffer that lets an answer go out whole, with its length;
+//  4. the 64 KiB body limit.
+//
+// The router matches before all of them, so each knows the route: the log names its pattern,
+// the headers leave /healthz cacheable, and streams are neither buffered nor cut off.
+
+// serve runs one request through the middleware and its endpoint.
+func (s *surface) serve(w http.ResponseWriter, r *http.Request) {
+	f := s.router.lookup(r.Method, r.URL.EscapedPath())
+	pattern, ep, stream := "-", endpoint(noRoute), false
+	if f.res != nil {
+		pattern = f.res.pattern
+		ep = wrongMethod(f.res.allow)
+		if f.route != nil {
+			ep, stream = f.route.handle, f.route.stream
+			setPathValues(r, f.params)
+		}
+	}
+	s.svc.Metrics.TotalRequests.Add(1)
+
+	hw := &headerHook{ResponseWriter: w}
+	hw.before = append(hw.before, securityHeaders(pattern == "/healthz"), s.requestLog(r.Method, pattern))
+	r.Body = limitBody(r.Body)
+	if stream {
+		s.run(ep, hw, r)
+	} else {
+		s.runWhole(ep, hw, r)
+	}
+	if !hw.wrote && r.Context().Err() == nil {
+		hw.WriteHeader(http.StatusOK)
+	}
+}
+
+// run calls the endpoint and writes its failure, if it has one.
+func (s *surface) run(ep endpoint, w http.ResponseWriter, r *http.Request) {
+	err := ep(s, w, r)
+	if err == nil {
+		return
+	}
+	if errors.Is(err, context.Canceled) && r.Context().Err() != nil {
+		return // the client went away; there is no one to answer
+	}
+	httpx.WriteError(w, apierr.Classify(err, s.log))
+}
+
+// runWhole runs a non-streaming endpoint under the 35-second limit and sends its answer in one
+// piece, with Content-Length, the way hyper sent a full body (HEAD included). An answer that is
+// not ready when the time is up is thrown away and the request is answered 503, as the Rust
+// build's timeout did; the context's deadline is what stops the work itself.
+func (s *surface) runWhole(ep endpoint, w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
+	defer cancel()
+	buf := &bufferedWriter{header: w.Header()}
+	s.run(ep, buf, r.WithContext(ctx))
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		for k := range w.Header() {
+			delete(w.Header(), k)
+		}
+		httpx.WriteError(w, apierr.Unavailable(apierr.RequestTooSlow))
+	case r.Context().Err() != nil:
+		// The client went away.
+	default:
+		buf.sendTo(w)
+	}
+}
+
+// bufferedWriter holds an answer until the endpoint is done. Its headers are the real ones.
+type bufferedWriter struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func (b *bufferedWriter) Header() http.Header { return b.header }
+
+func (b *bufferedWriter) WriteHeader(status int) {
+	if b.status == 0 && status >= 200 {
+		b.status = status
+	}
+}
+
+func (b *bufferedWriter) Write(p []byte) (int, error) {
+	b.WriteHeader(http.StatusOK)
+	return b.body.Write(p)
+}
+
+func (b *bufferedWriter) sendTo(w http.ResponseWriter) {
+	status := b.status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	// hyper sends no length with 1xx, 204 and 304, and the exact length with every other full
+	// body.
+	if status != http.StatusNoContent && status != http.StatusNotModified && w.Header().Get("Content-Length") == "" {
+		w.Header().Set("Content-Length", strconv.Itoa(b.body.Len()))
+	}
+	w.WriteHeader(status)
+	_, _ = w.Write(b.body.Bytes())
+}
+
+// headerHook calls each of before once, in order, just before the status line goes out.
+type headerHook struct {
+	http.ResponseWriter
+	before []func(h http.Header, status int)
+	wrote  bool
+}
+
+func (h *headerHook) WriteHeader(status int) {
+	if h.wrote || status < 200 {
+		h.ResponseWriter.WriteHeader(status)
+		return
+	}
+	h.wrote = true
+	for _, f := range h.before {
+		f(h.Header(), status)
+	}
+	h.ResponseWriter.WriteHeader(status)
+}
+
+func (h *headerHook) Write(p []byte) (int, error) {
+	if !h.wrote {
+		h.WriteHeader(http.StatusOK)
+	}
+	return h.ResponseWriter.Write(p)
+}
+
+// Flush sends what was written so far; a stream needs it.
+func (h *headerHook) Flush() {
+	if !h.wrote {
+		h.WriteHeader(http.StatusOK)
+	}
+	_ = http.NewResponseController(h.ResponseWriter).Flush()
+}
+
+func (h *headerHook) Unwrap() http.ResponseWriter { return h.ResponseWriter }
+
+// securityHeaders go on every answer and replace any the handler set: nosniff, no referrer, no
+// framing, the server's version under its name and under the name CLIs from before the rename
+// read, and no-store everywhere but /healthz.
+func securityHeaders(healthz bool) func(http.Header, int) {
+	return func(h http.Header, _ int) {
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set(api.ServerVersionHeader, version.Version)
+		// CLIs from before the rename read this one to say that an update is out.
+		h.Set(api.LegacyServerVersionHeader, version.Version)
+		if !healthz {
+			h.Set("Cache-Control", "no-store")
+		}
+	}
+}
+
+// requestLog writes one line per request: method, the route's pattern, status and time. Never
+// the path itself, which can hold a hook's token, and never a query string, a header or a body.
+// The time runs until the status is known, so a stream counts until it starts.
+func (s *surface) requestLog(method, pattern string) func(http.Header, int) {
+	started := time.Now()
+	return func(_ http.Header, status int) {
+		s.log.LogAttrs(context.Background(), slog.LevelInfo, "request",
+			slog.String("method", method),
+			slog.String("route", pattern),
+			slog.Int("status", status),
+			slog.Int64("ms", time.Since(started).Milliseconds()),
+		)
+	}
+}
+
+// limitBody lets a handler read at most one byte past the 64 KiB limit. httpx.ReadBody reads up
+// to that byte and answers 413 too_large itself; a reader that goes on gets
+// *http.MaxBytesError, so no handler can read more. The body is only refused when a handler
+// reads it, as axum's DefaultBodyLimit did: GET /api/v1/me with a large body still answers.
+func limitBody(body io.ReadCloser) io.ReadCloser {
+	if body == nil || body == http.NoBody {
+		return body
+	}
+	return http.MaxBytesReader(nil, body, httpx.MaxBodyBytes+1)
+}
+
+// noRoute answers a path no route has.
+func noRoute(_ *surface, w http.ResponseWriter, _ *http.Request) error {
+	return apierr.NotFound("No route has this path; check the address against SPEC.md.")
+}
+
+// wrongMethod answers a known path with a method it does not take.
+func wrongMethod(allow string) endpoint {
+	return func(_ *surface, w http.ResponseWriter, _ *http.Request) error {
+		if allow != "" {
+			w.Header().Set("Allow", allow)
+		}
+		return apierr.MethodNotAllowed("This route does not take this method; check the method.")
+	}
+}

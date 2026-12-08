@@ -1,0 +1,13 @@
+HTTP/1.1 405 Method Not Allowed
+allow: GET,HEAD,POST
+cache-control: no-store
+connection: close
+content-length: 96
+content-type: application/json
+myller-version: 0.11.1
+myllra-version: 0.11.1
+referrer-policy: no-referrer
+x-content-type-options: nosniff
+x-frame-options: DENY
+
+{"error":{"code":"invalid","message":"This route does not take this method; check the method."}}

@@ -54,7 +54,7 @@ var allowed = map[string][]string{
 	"internal/jose":     join(base, leaves, []string{"internal/apierr"}),
 
 	"internal/httpx": join(base, []string{"internal/apierr"}),
-	"internal/web":   {"internal/htmlx", "internal/version"},
+	"internal/web":   {"internal/htmlx", "internal/version", "internal/jsonx"},
 
 	"internal/core": join(base, leaves, platform),
 
