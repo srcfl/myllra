@@ -16,7 +16,7 @@ const module = "github.com/srcfl/myllra/"
 
 // Groups of packages, by path below the module.
 var (
-	base     = []string{"internal/version", "internal/jsonx", "internal/api", "internal/rustcompat", "internal/tomlx"}
+	base     = []string{"internal/version", "internal/jsonx", "internal/api", "internal/rustcompat", "internal/tomlx", "internal/tlsx"}
 	leaves   = []string{"internal/rules", "internal/mentions", "internal/secrets", "internal/tokens", "internal/crypto", "internal/limits", "internal/incoming", "internal/gate", "internal/egress", "internal/jose"}
 	platform = []string{"internal/db", "migrations", "internal/apierr"}
 	edge     = []string{"internal/httpx", "internal/htmlx", "internal/web"}
@@ -45,6 +45,10 @@ var allowed = map[string][]string{
 	// The Rust build's text forms (rustcompat), and its serde/toml config reading (tomlx).
 	"internal/rustcompat": nil,
 	"internal/tomlx":      {"internal/rustcompat"},
+	// rustls as the Rust build had it, Mozilla's roots included, for the server and every
+	// outgoing client (tlsx); genroots writes those roots from the webpki-roots crate.
+	"internal/tlsx":          nil,
+	"internal/tlsx/genroots": nil,
 
 	"internal/rules":    join(base, leaves, []string{"internal/apierr"}),
 	"internal/mentions": join(base, leaves, []string{"internal/apierr"}),

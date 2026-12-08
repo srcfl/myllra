@@ -16,6 +16,7 @@ import (
 	"github.com/srcfl/myllra/internal/client"
 	"github.com/srcfl/myllra/internal/jsonx"
 	"github.com/srcfl/myllra/internal/rustcompat"
+	"github.com/srcfl/myllra/internal/tlsx"
 	"github.com/srcfl/myllra/internal/version"
 )
 
@@ -92,7 +93,8 @@ func checkText(local string, server, release *string, serverNewer, releaseNewer 
 }
 
 // probeServerVersion is the version the server at base says it runs on /healthz, if it answers
-// within 5 seconds and says one.
+// within 5 seconds and says one. Its client trusts Mozilla's roots alone (tlsx.Transport), as
+// the Rust build's did.
 func probeServerVersion(ctx context.Context, base string) *string {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -100,7 +102,9 @@ func probeServerVersion(ctx context.Context, base string) *string {
 	if err != nil {
 		return nil
 	}
-	resp, err := http.DefaultClient.Do(req)
+	hc := &http.Client{Transport: tlsx.Transport(0)}
+	defer hc.CloseIdleConnections()
+	resp, err := hc.Do(req)
 	if err != nil {
 		return nil
 	}

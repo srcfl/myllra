@@ -39,6 +39,9 @@ internal/rustcompat        Rust's text forms that reach users: {:?} of a string 
                            create_dir_all, PathBuf joins, url::Url::parse
 internal/tomlx             config files read by serde's rules on BurntSushi's parser: required and
                            default fields, enums, deny_unknown_fields, toml 0.8's error texts
+internal/tlsx              rustls as the Rust build had it: key exchanges and suites (Config), and
+                           for every outgoing client Mozilla's roots alone (roots.pem, written from
+                           webpki-roots by tlsx/genroots), ClientConfig and reqwest's Transport
 
 ── server platform ──────────────────────────────────────────────────────────────────────
 internal/db                pool, Querier, InTx, advisory-lock registry, sqlx-compatible
@@ -50,7 +53,7 @@ internal/rules             names, sizes, sessions, limits (rules.rs)
 internal/mentions          @name parsing (mentions.rs)
 internal/secrets           secret shapes, masking (secrets.rs)
 internal/tokens            key/token minting and hashes (tokens.rs)
-internal/crypto            enc:v1: AES-256-GCM secrets, TLS config (src/crypto.rs)
+internal/crypto            enc:v1: AES-256-GCM secrets, the server's TLS files (src/crypto.rs)
 internal/limits            rate limiters, throttles, samplers, stream tracker, metrics (limits.rs)
 internal/incoming          a hook body into text + dedup key (incoming.rs)
 internal/gate              partner gate Layer 1, PII masking, classifier seam (gate.rs)
@@ -99,8 +102,9 @@ what each package may import, and `go test` fails on any import outside it. If y
 or an import edge, add it in that test and explain it here.
 
 ```
-base (version, jsonx, api, htmlx, rustcompat, tomlx)  ← api imports jsonx; jsonx and tomlx
-  ↑                                                       import rustcompat, which imports nothing
+base (version, jsonx, api, htmlx, rustcompat, tomlx, tlsx)  ← api imports jsonx; jsonx and
+  ↑                                                 tomlx import rustcompat; rustcompat and tlsx
+                                                    import nothing
 db, apierr                                   ← platform
   ↑
 leaves (rules … jose)                        ← may import base, apierr, each other
@@ -144,6 +148,7 @@ Two rules matter most:
 | 13 | **CLI seams.** Commands run on a `*cmdenv.Run` (stdio and env passed in), so they can be tested without starting a process. `client.TokenSource` replaces the client's own config-file writes. One `client.Follow` reads the SSE stream for `listen`, `claude-channel` and the bridge. `render` is its own package, so the keeper and bridge can use it. | The Rust CLI could only be tested by running the binary, and three loops parsed SSE separately. |
 | 14 | **An archtest on imports** (see above). | It keeps refactors 1–13 from coming undone. |
 | 15 | **Rust's text forms and serde's config rules live once.** `rustcompat` holds how the Rust build printed a `{:?}` string, mended bad UTF-8, worded an I/O error and joined a path, and what `url::Url::parse` accepted. `tomlx` reads TOML configs with serde's required/default/enum rules and error texts, as `jsonx` does for JSON. | Each unit that printed one of these texts was writing its own copy (the client, the bridge, the keeper, core), and the copies drift. A config typo now reads `unknown variant \`foo\`, expected one of …` in Go as it did in Rust. |
+| 16 | **One outgoing TLS and transport.** `tlsx` carries Mozilla's roots in the binary (`roots.pem`, written by `tlsx/genroots` from the webpki-roots crate the Rust build locked, with Mozilla's name constraints applied as webpki did) and trusts no others. Every outgoing client (CLI, bridge, keeper, `update --check`, webhooks, Google sign-in, external OAuth) gets its TLS from `tlsx.ClientConfig` and, except the webhook client with its own dialer, its transport from `tlsx.Transport(connect)`: HTTP/1.1, no compression, the proxy from the environment. The server's TLS (`crypto.ServerTLSConfig`) shares `tlsx.Config`. | reqwest with `rustls-tls-webpki-roots` never read the system store, and Go's default does. Left as it was, the static binary failed every HTTPS call on a host without a CA bundle (FROM scratch, Alpine without ca-certificates, some CI sandboxes), and trusted roots from the system store and `SSL_CERT_FILE` that the Rust build refused. Five clients also cloned `http.DefaultTransport` and each set HTTP/1.1, compression and the connect timeout by hand, two of them not at all. |
 
 ### Rejected
 
@@ -334,6 +339,10 @@ Each unit checks the items that apply to it before it reports done.
 - [ ] **Secrets at rest.** SHA-256 token hashes (and SHA-512 where Rust used it), the `enc:v1:`
       AES-256-GCM format and key derivation, and webhook HMAC signatures (golden vectors in
       `api_test.go`), all byte-identical.
+- [ ] **Outgoing TLS.** Every HTTPS client trusts Mozilla's roots alone, from `tlsx` (webpki-roots
+      1.0.12 in the Rust build), never the system store, `SSL_CERT_FILE` or `SSL_CERT_DIR`; it
+      offers ALPN `http/1.1` and rustls' key exchanges. A new client starts from `tlsx.Transport`
+      or `tlsx.ClientConfig`, never from `http.DefaultTransport` or `http.DefaultClient`.
 - [ ] **Audit chain.** Entries are written so that the database trigger computes the same hash.
       `detail` JSON has sorted keys exactly as serde_json wrote it, and `verify` recomputes the
       chain the same way.

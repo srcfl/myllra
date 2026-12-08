@@ -39,6 +39,7 @@ import (
 	"github.com/srcfl/myllra/internal/client"
 	"github.com/srcfl/myllra/internal/render"
 	"github.com/srcfl/myllra/internal/rustcompat"
+	"github.com/srcfl/myllra/internal/tlsx"
 )
 
 // Watch is one thing the keeper looks at.
@@ -696,16 +697,10 @@ func healthAlarm(url string, since time.Time, reason string) string {
 }
 
 // newProber is the HTTP client for /healthz, made as the Rust build made its own: 5 seconds to
-// connect, 10 for the whole look, HTTP/1.1, no compression, the proxy from the environment.
+// connect, 10 for the whole look, and tlsx.Transport's Mozilla roots alone, HTTP/1.1, no
+// compression and the proxy from the environment.
 func newProber() *http.Client {
-	t := http.DefaultTransport.(*http.Transport).Clone()
-	t.DialContext = (&net.Dialer{Timeout: probeConnect, KeepAlive: 30 * time.Second}).DialContext
-	t.DisableCompression = true
-	t.ForceAttemptHTTP2 = false
-	var only http.Protocols
-	only.SetHTTP1(true)
-	t.Protocols = &only
-	return &http.Client{Transport: t, Timeout: probeTimeout}
+	return &http.Client{Transport: tlsx.Transport(probeConnect), Timeout: probeTimeout}
 }
 
 // look is one look at /healthz: up when it answers 2xx with {"ok":true} in the body (spaces

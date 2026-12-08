@@ -18,7 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/srcfl/myllra/internal/crypto"
+	"github.com/srcfl/myllra/internal/tlsx"
 	"github.com/srcfl/myllra/internal/version"
 )
 
@@ -172,14 +172,15 @@ func (e *connectError) Unwrap() error { return e.err }
 // later points inward gets nowhere. It follows no redirect (a 3xx is the answer) and uses no
 // proxy, so neither can lead it around that check. It speaks HTTP/1.1, as the Rust build's
 // client did, sends Accept: */* and User-Agent: myllra/<version> unless a request sets its own,
-// and gives up on a post after PostTimeout. TLS comes from crypto.ClientTLSConfig, made at the
-// first https post. The error is always nil; the Rust build's could fail to make its client.
+// and gives up on a post after PostTimeout. TLS comes from tlsx.ClientConfig, so it trusts
+// Mozilla's roots alone as the Rust build did, made at the first https post. The error is always
+// nil; the Rust build's could fail to make its client.
 func NewClient(local bool) (*http.Client, error) {
 	return newClient(local, PostTimeout, ConnectTimeout), nil
 }
 
 func newClient(local bool, timeout, connect time.Duration) *http.Client {
-	d := &dialer{local: local, connect: connect, tlsConfig: sync.OnceValue(crypto.ClientTLSConfig)}
+	d := &dialer{local: local, connect: connect, tlsConfig: sync.OnceValue(tlsx.ClientConfig)}
 	transport := &http.Transport{
 		Proxy:          nil,
 		DialContext:    d.plain,
@@ -216,9 +217,9 @@ func (d *dialer) tls(ctx context.Context, network, addr string) (net.Conn, error
 		return nil, err
 	}
 	host, _, _ := net.SplitHostPort(addr)
+	// ClientConfig offers ALPN http/1.1 alone.
 	config := d.tlsConfig().Clone()
 	config.ServerName = host
-	config.NextProtos = []string{"http/1.1"}
 	tc := tls.Client(conn, config)
 	if err := tc.HandshakeContext(ctx); err != nil {
 		_ = conn.Close()

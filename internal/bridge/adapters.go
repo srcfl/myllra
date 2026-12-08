@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -19,6 +18,7 @@ import (
 	"github.com/srcfl/myllra/internal/envfile"
 	"github.com/srcfl/myllra/internal/jsonx"
 	"github.com/srcfl/myllra/internal/rustcompat"
+	"github.com/srcfl/myllra/internal/tlsx"
 )
 
 // How a matched message reaches a worker: a process (exec, claude, herdr, antigravity's agy CLI)
@@ -552,14 +552,9 @@ func dispatchAntigravityHTTP(ctx context.Context, req *DispatchRequest, rawEndpo
 	if err != nil {
 		return DispatchOutcome{}, fmt.Errorf("route %s ConversationService request failed: builder error", name)
 	}
-	httpClient := &http.Client{
-		Timeout: timeout,
-		Transport: &http.Transport{
-			Proxy:              http.ProxyFromEnvironment,
-			DialContext:        (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
-			DisableCompression: true,
-		},
-	}
+	// reqwest's client: Mozilla's roots alone, HTTP/1.1, no compression, the proxy from the
+	// environment, 10 seconds to connect.
+	httpClient := &http.Client{Timeout: timeout, Transport: tlsx.Transport(10 * time.Second)}
 	defer httpClient.CloseIdleConnections()
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, parsed.String(), bytes.NewReader(body))
 	if err != nil {

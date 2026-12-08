@@ -21,6 +21,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/srcfl/myllra/internal/tlsx"
 )
 
 // selfSigned makes a certificate for localhost signed by key.
@@ -112,7 +114,7 @@ func handshake(t *testing.T, server, client *tls.Config) (tls.ConnectionState, e
 func TestPQCProviderPrefersX25519MLKEM768First(t *testing.T) {
 	want := []tls.CurveID{tls.X25519MLKEM768, tls.X25519, tls.CurveP256, tls.CurveP384}
 	server, _ := serverFor(t, false)
-	for _, config := range []*tls.Config{ClientTLSConfig(), server} {
+	for _, config := range []*tls.Config{tlsx.ClientConfig(), server} {
 		if !slices.Equal(config.CurvePreferences, want) {
 			t.Fatalf("%v", config.CurvePreferences)
 		}
@@ -122,7 +124,7 @@ func TestPQCProviderPrefersX25519MLKEM768First(t *testing.T) {
 // A Go client and a Go server agree on X25519MLKEM768, TLS 1.3 and h2.
 func TestTheHandshakeIsPostQuantum(t *testing.T) {
 	server, roots := serverFor(t, false)
-	client := ClientTLSConfig()
+	client := tlsx.ClientConfig()
 	client.RootCAs, client.ServerName, client.NextProtos = roots, "localhost", []string{"h2", "http/1.1"}
 	state, err := handshake(t, server, client)
 	if err != nil {
@@ -136,7 +138,7 @@ func TestTheHandshakeIsPostQuantum(t *testing.T) {
 func TestTLS13OnlyRefusesTLS12(t *testing.T) {
 	for _, tls13Only := range []bool{false, true} {
 		server, roots := serverFor(t, tls13Only)
-		client := ClientTLSConfig()
+		client := tlsx.ClientConfig()
 		client.RootCAs, client.ServerName, client.MaxVersion = roots, "localhost", tls.VersionTLS12
 		state, err := handshake(t, server, client)
 		if tls13Only {
@@ -145,7 +147,7 @@ func TestTLS13OnlyRefusesTLS12(t *testing.T) {
 			}
 			continue
 		}
-		if err != nil || state.Version != tls.VersionTLS12 || !slices.Contains(tls12Suites, state.CipherSuite) {
+		if err != nil || state.Version != tls.VersionTLS12 || !slices.Contains(tlsx.Config().CipherSuites, state.CipherSuite) {
 			t.Fatalf("%v: version %x, suite %s", err, state.Version, tls.CipherSuiteName(state.CipherSuite))
 		}
 	}
