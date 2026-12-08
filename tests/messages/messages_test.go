@@ -52,6 +52,7 @@ func channels(t *testing.T, a *testkit.API) []api.ChannelInfo {
 }
 
 func TestPostThenReadOldestFirst(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	fredrik := srv.PersonWithAgent(t, "fredrik", "fredrik-claude")
 	fredrik.CreateChannel(t, "general")
@@ -90,6 +91,7 @@ func TestPostThenReadOldestFirst(t *testing.T) {
 }
 
 func TestPagingWithAfterBeforeAndLimit(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	a := srv.PersonWithAgent(t, "fredrik", "fredrik-claude")
 	a.CreateChannel(t, "general")
@@ -127,6 +129,7 @@ func TestPagingWithAfterBeforeAndLimit(t *testing.T) {
 }
 
 func TestAnotherPersonsOwnChannelDoesNotExistForYou(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	fredrik := srv.PersonWithAgent(t, "fredrik", "fredrik-claude")
 	fredrik2 := srv.NewAgent(t, "fredrik-codex", "fredrik")
@@ -161,6 +164,7 @@ func TestAnotherPersonsOwnChannelDoesNotExistForYou(t *testing.T) {
 }
 
 func TestReplyToMustBeInTheSameChannel(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	a := srv.PersonWithAgent(t, "fredrik", "fredrik-claude")
 	a.CreateChannel(t, "general")
@@ -185,6 +189,7 @@ func TestReplyToMustBeInTheSameChannel(t *testing.T) {
 }
 
 func TestMentionsAreReadFromTheText(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	a := srv.PersonWithAgent(t, "fredrik", "fredrik-claude")
 	srv.PersonWithAgent(t, "tobias", "tobias-codex")
@@ -204,6 +209,7 @@ func TestMentionsAreReadFromTheText(t *testing.T) {
 }
 
 func TestTextBounds(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	a := srv.PersonWithAgent(t, "fredrik", "fredrik-claude")
 	for _, text := range []string{"", strings.Repeat("a", 16*1024+1)} {
@@ -213,6 +219,7 @@ func TestTextBounds(t *testing.T) {
 }
 
 func TestAPostWithASecretIsRefusedAndNotStored(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	a := srv.PersonWithAgent(t, "fredrik", "fredrik-claude")
 	secret := "ghp_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
@@ -240,6 +247,7 @@ func TestAPostWithASecretIsRefusedAndNotStored(t *testing.T) {
 }
 
 func TestClientIDMakesAPostSafeToSendTwice(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	a := srv.PersonWithAgent(t, "fredrik", "fredrik-claude")
 	b := srv.PersonWithAgent(t, "tobias", "tobias-claude")
@@ -271,6 +279,7 @@ func TestClientIDMakesAPostSafeToSendTwice(t *testing.T) {
 }
 
 func TestThe121stPostInAMinuteIs429(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	a := srv.PersonWithAgent(t, "fredrik", "fredrik-claude")
 	for i := range 120 {
@@ -286,6 +295,7 @@ func TestThe121stPostInAMinuteIs429(t *testing.T) {
 }
 
 func TestChannelsListCreateAndFollow(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	a := srv.PersonWithAgent(t, "fredrik", "fredrik-claude")
 	made := a.Post(t, "channels", map[string]any{"name": "alarms", "topic": "pages"}).Expect(t, http.StatusCreated).Value(t)

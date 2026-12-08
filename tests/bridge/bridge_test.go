@@ -188,6 +188,7 @@ func pidAlive(pid string) bool {
 }
 
 func TestBridgeInitWritesValidPrivateConfig(t *testing.T) {
+	t.Parallel()
 	home := testkit.Home(t)
 	cfgPath := filepath.Join(home, "custom", "bridge.toml")
 
@@ -261,6 +262,7 @@ command = ["{exec_script}"]
 func rfc3339(at time.Time) string { return at.UTC().Format("2006-01-02T15:04:05.999999999-07:00") }
 
 func TestBridgeOnceExecClaudeWarmResumeAutoClaimAndUntrustedE2E(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	fa := srv.PersonWithAgent(t, "fredrik", "fredrik-agy")
 	srv.CreateAgent(t, "fredrik-claude", "fredrik")
@@ -442,6 +444,7 @@ printf '\n---\n' >> {log}
 }
 
 func TestBridgeLiveSSEStreamDispatchesAndAcks(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	fa := srv.PersonWithAgent(t, "fredrik", "fredrik-agy")
 	srv.CreateAgent(t, "fredrik-claude", "fredrik")
@@ -574,6 +577,7 @@ func (cs *conversationService) taken() []conversationCall {
 }
 
 func TestBridgeAntigravityHTTPAndAgyCLIWarmResumeE2E(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	fa := srv.PersonWithAgent(t, "fredrik", "fredrik-claude")
 	srv.CreateAgent(t, "fredrik-agy", "fredrik")
@@ -690,6 +694,7 @@ antigravity_model = "pro"
 }
 
 func TestBridgeInstallAndUninstallServiceDryRunAndNoLoad(t *testing.T) {
+	t.Parallel()
 	home := testkit.Home(t)
 	cfgPath := filepath.Join(home, "bridge.toml")
 	testkit.Myllra(t, home).Args("bridge", "init", "--config", cfgPath).RunWithin(limit).OK(t)
@@ -724,6 +729,7 @@ func TestBridgeInstallAndUninstallServiceDryRunAndNoLoad(t *testing.T) {
 }
 
 func TestBridgePerAskWorkersReleaseOpenAsksAndDieAtTheirTimeout(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	fa := srv.PersonWithAgent(t, "fredrik", "fredrik-agy")
 	srv.CreateAgent(t, "fredrik-claude", "fredrik")
@@ -819,6 +825,7 @@ command = ["{slow}"]
 }
 
 func TestBridgeWorktreeWorkersRunInAFreshWorktreeAndKeepOnlyDirtyOnes(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	fa := srv.PersonWithAgent(t, "fredrik", "fredrik-agy")
 	srv.CreateAgent(t, "fredrik-claude", "fredrik")
@@ -931,6 +938,7 @@ command = ["{worker}"]
 }
 
 func TestBridgeLeavesAnAnsweredAskForAPersonToThem(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	fa := srv.PersonWithAgent(t, "fredrik", "fredrik-agy")
 	srv.CreateAgent(t, "fredrik-claude", "fredrik")

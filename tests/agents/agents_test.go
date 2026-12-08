@@ -143,6 +143,7 @@ func byActor(t *testing.T, entries []api.AuditEntry, agent string) api.AuditEntr
 
 // agents.rs the_default_agent_creates_lists_describes_and_manages_keys
 func TestTheDefaultAgentCreatesListsDescribesAndManagesKeys(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	def := johan(t, srv)
 
@@ -228,6 +229,7 @@ func TestTheDefaultAgentCreatesListsDescribesAndManagesKeys(t *testing.T) {
 
 // agents.rs omitted_scopes_copy_ordinary_ones_and_mcp_create_works
 func TestOmittedScopesCopyOrdinaryOnesAndMCPCreateWorks(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	def := johan(t, srv)
 
@@ -280,6 +282,7 @@ func TestOmittedScopesCopyOrdinaryOnesAndMCPCreateWorks(t *testing.T) {
 
 // agents.rs a_non_default_agent_is_forbidden_and_does_not_burn_the_budget
 func TestANonDefaultAgentIsForbiddenAndDoesNotBurnTheBudget(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	def := johan(t, srv)
 	other := srv.NewAgent(t, "johan-lab", "johan")
@@ -305,6 +308,7 @@ func TestANonDefaultAgentIsForbiddenAndDoesNotBurnTheBudget(t *testing.T) {
 
 // agents.rs another_persons_agents_are_not_found_and_handles_collide
 func TestAnotherPersonsAgentsAreNotFoundAndHandlesCollide(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	def := johan(t, srv)
 	srv.CreatePerson(t, "fredrik")
@@ -342,6 +346,7 @@ func TestAnotherPersonsAgentsAreNotFoundAndHandlesCollide(t *testing.T) {
 
 // agents.rs scopes_cannot_be_escalated_and_agents_scope_is_explicit
 func TestScopesCannotBeEscalatedAndAgentsScopeIsExplicit(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	def := johan(t, srv)
 	specialist := srv.NewAgent(t, "johan-lab", "johan")
@@ -381,6 +386,7 @@ func TestScopesCannotBeEscalatedAndAgentsScopeIsExplicit(t *testing.T) {
 
 // agents.rs bad_handles_defaults_and_secrets_are_refused
 func TestBadHandlesDefaultsAndSecretsAreRefused(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	def := johan(t, srv)
 
@@ -414,6 +420,7 @@ func spendBudget(t *testing.T, def *testkit.API) {
 
 // agents.rs the_eleventh_change_in_a_minute_is_limited
 func TestTheEleventhChangeInAMinuteIsLimited(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	def := johan(t, srv)
 	spendBudget(t, def)
@@ -425,6 +432,7 @@ func TestTheEleventhChangeInAMinuteIsLimited(t *testing.T) {
 
 // agents.rs a_forbidden_change_is_audited_once_a_minute_and_counted_every_time
 func TestAForbiddenChangeIsAuditedOnceAMinuteAndCountedEveryTime(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	def := johan(t, srv)
 	other := srv.NewAgent(t, "johan-lab", "johan")
@@ -526,6 +534,7 @@ func TestAForbiddenChangeIsAuditedOnceAMinuteAndCountedEveryTime(t *testing.T) {
 
 // agents.rs asking_for_a_scope_one_lacks_is_a_refused_change
 func TestAskingForAScopeOneLacksIsARefusedChange(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	def := johan(t, srv)
 	def.Post(t, "agents", map[string]any{"handle": "johan-boss", "scopes": []string{"read", "agents"}}).
@@ -546,6 +555,7 @@ func TestAskingForAScopeOneLacksIsARefusedChange(t *testing.T) {
 
 // agents.rs a_spent_budget_is_counted_and_audited_once_a_minute_per_person
 func TestASpentBudgetIsCountedAndAuditedOnceAMinutePerPerson(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	def := johan(t, srv)
 	spendBudget(t, def)
@@ -594,6 +604,7 @@ func TestASpentBudgetIsCountedAndAuditedOnceAMinutePerPerson(t *testing.T) {
 
 // agents.rs many_agents_of_one_person_cost_the_log_one_entry_a_minute_per_change
 func TestManyAgentsOfOnePersonCostTheLogOneEntryAMinutePerChange(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	johan(t, srv)
 	bots := make([]*testkit.API, 5)

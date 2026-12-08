@@ -625,6 +625,7 @@ func expectActor(t *testing.T, e api.AuditEntry, handle string) {
 // TestGoogleOAuthBrokerFullPKCEFlowAndRefreshReuseDetection is
 // google_oauth_broker_full_pkce_flow_and_refresh_reuse_detection.
 func TestGoogleOAuthBrokerFullPKCEFlowAndRefreshReuseDetection(t *testing.T) {
+	t.Parallel()
 	s := startSite(t, "google-client-id-1", "google-client-secret-1")
 
 	// 1. Metadata endpoints advertise Myllra itself as the authorization server.
@@ -727,6 +728,7 @@ func TestGoogleOAuthBrokerFullPKCEFlowAndRefreshReuseDetection(t *testing.T) {
 // TestGoogleOAuthPortalSelfServiceAndOwnershipIsolation is
 // google_oauth_portal_self_service_and_ownership_isolation.
 func TestGoogleOAuthPortalSelfServiceAndOwnershipIsolation(t *testing.T) {
+	t.Parallel()
 	s := startSite(t, "google-portal-1", "")
 
 	// 1. Unauthenticated /portal serves HTML with CSP header and Google login link.
@@ -812,6 +814,7 @@ func TestGoogleOAuthPortalSelfServiceAndOwnershipIsolation(t *testing.T) {
 // TestPortalWithoutGoogleOAuthShowsSetupInstructions is
 // portal_without_google_oauth_shows_setup_instructions.
 func TestPortalWithoutGoogleOAuthShowsSetupInstructions(t *testing.T) {
+	t.Parallel()
 	srv := testkit.Start(t)
 	page := browser{api: srv.Anon().NoRedirects()}.get(t, "/portal", nil).Expect(t, http.StatusOK)
 	has(t, "the portal", string(page.Body), "MYLLRA_GOOGLE_CLIENT_ID")
@@ -822,6 +825,7 @@ func TestPortalWithoutGoogleOAuthShowsSetupInstructions(t *testing.T) {
 // TestGoogleOAuthClaimsPreprovisionedPersonWithoutEmail is
 // google_oauth_claims_preprovisioned_person_without_email.
 func TestGoogleOAuthClaimsPreprovisionedPersonWithoutEmail(t *testing.T) {
+	t.Parallel()
 	s := startSite(t, "google-claim-1", "google-claim-secret")
 
 	// Pre-provision alice with no email and a custom agent.
@@ -843,6 +847,7 @@ func TestGoogleOAuthClaimsPreprovisionedPersonWithoutEmail(t *testing.T) {
 // TestAdminMergePersonMovesAgentsEmailSessionsAndSetsDefault is
 // admin_merge_person_moves_agents_email_sessions_and_sets_default.
 func TestAdminMergePersonMovesAgentsEmailSessionsAndSetsDefault(t *testing.T) {
+	t.Parallel()
 	s := startSite(t, "google-merge-1", "google-merge-secret")
 
 	// 1. Pre-provisioned person with no email + one agent.
@@ -904,6 +909,7 @@ func TestAdminMergePersonMovesAgentsEmailSessionsAndSetsDefault(t *testing.T) {
 // TestGoogleOAuthCLICallbackSupportsHeadlessRemotePKCEAndEscapesHTML is
 // google_oauth_cli_callback_supports_headless_remote_pkce_and_escapes_html.
 func TestGoogleOAuthCLICallbackSupportsHeadlessRemotePKCEAndEscapesHTML(t *testing.T) {
+	t.Parallel()
 	s := startSite(t, "google-cli-cb-1", "google-cli-cb-secret")
 
 	meta := s.Anon().Get(t, "/.well-known/oauth-authorization-server").Expect(t, http.StatusOK).Value(t)
@@ -954,6 +960,7 @@ func TestGoogleOAuthCLICallbackSupportsHeadlessRemotePKCEAndEscapesHTML(t *testi
 // TestARequestedAgentMustBeOnesOwnAndStaysThroughRefresh is
 // a_requested_agent_must_be_ones_own_and_stays_through_refresh.
 func TestARequestedAgentMustBeOnesOwnAndStaysThroughRefresh(t *testing.T) {
+	t.Parallel()
 	// The command line's way back: a named agent's code comes without a page.
 	c := startBroker(t)
 	s := c.s
@@ -1045,6 +1052,7 @@ func TestARequestedAgentMustBeOnesOwnAndStaysThroughRefresh(t *testing.T) {
 // TestANewPersonMayNameTheirMCPAgentBeforeItExists is
 // a_new_person_may_name_their_mcp_agent_before_it_exists.
 func TestANewPersonMayNameTheirMCPAgentBeforeItExists(t *testing.T) {
+	t.Parallel()
 	c := startBroker(t)
 	c.redirect = loopbackRedirect
 	back := c.signIn(t, "frida@sourceful.energy", pairs{{"requested_agent", "frida-mcp"}}).Expect(t, http.StatusFound)
@@ -1059,6 +1067,7 @@ func TestANewPersonMayNameTheirMCPAgentBeforeItExists(t *testing.T) {
 // TestANamedAgentGoesToAnyOtherClientOnlyOnceThePersonConfirmsIt is
 // a_named_agent_goes_to_any_other_client_only_once_the_person_confirms_it.
 func TestANamedAgentGoesToAnyOtherClientOnlyOnceThePersonConfirmsIt(t *testing.T) {
+	t.Parallel()
 	c := startBroker(t)
 	s := c.s
 	s.CreatePerson(t, "viktor")
@@ -1117,6 +1126,7 @@ func TestANamedAgentGoesToAnyOtherClientOnlyOnceThePersonConfirmsIt(t *testing.T
 // TestTheActorOfASignInIsNamedAlikeHoweverTheAgentWasHad is
 // the_actor_of_a_sign_in_is_named_alike_however_the_agent_was_had.
 func TestTheActorOfASignInIsNamedAlikeHoweverTheAgentWasHad(t *testing.T) {
+	t.Parallel()
 	c := startBroker(t)
 	s := c.s
 	s.CreatePerson(t, "viktor")
@@ -1147,6 +1157,7 @@ func TestTheActorOfASignInIsNamedAlikeHoweverTheAgentWasHad(t *testing.T) {
 // TestWithoutAChoiceASignInGetsTheMCPAgentAsBefore is
 // without_a_choice_a_sign_in_gets_the_mcp_agent_as_before.
 func TestWithoutAChoiceASignInGetsTheMCPAgentAsBefore(t *testing.T) {
+	t.Parallel()
 	c := startBroker(t)
 	s := c.s
 
@@ -1181,6 +1192,7 @@ func TestWithoutAChoiceASignInGetsTheMCPAgentAsBefore(t *testing.T) {
 // TestAPersonWithSeveralAgentsPicksOneAndThePickIsChecked is
 // a_person_with_several_agents_picks_one_and_the_pick_is_checked.
 func TestAPersonWithSeveralAgentsPicksOneAndThePickIsChecked(t *testing.T) {
+	t.Parallel()
 	c := startBroker(t)
 	s := c.s
 	s.CreatePerson(t, "viktor")
@@ -1250,6 +1262,7 @@ func TestAPersonWithSeveralAgentsPicksOneAndThePickIsChecked(t *testing.T) {
 
 // TestAnAgentThatRanOutGetsNoMoreTokens is an_agent_that_ran_out_gets_no_more_tokens.
 func TestAnAgentThatRanOutGetsNoMoreTokens(t *testing.T) {
+	t.Parallel()
 	c := startBroker(t)
 	s := c.s
 	c.redirect = loopbackRedirect
@@ -1279,6 +1292,7 @@ func TestAnAgentThatRanOutGetsNoMoreTokens(t *testing.T) {
 // TestAnAgentThatRanOutIsNeitherOfferedNorCounted is
 // an_agent_that_ran_out_is_neither_offered_nor_counted.
 func TestAnAgentThatRanOutIsNeitherOfferedNorCounted(t *testing.T) {
+	t.Parallel()
 	c := startBroker(t)
 	s := c.s
 	s.CreatePerson(t, "dana")
@@ -1304,6 +1318,7 @@ func TestAnAgentThatRanOutIsNeitherOfferedNorCounted(t *testing.T) {
 // TestAMCPAgentThatRanOutGivesWayToTheOldestLiveAgent is
 // a_mcp_agent_that_ran_out_gives_way_to_the_oldest_live_agent.
 func TestAMCPAgentThatRanOutGivesWayToTheOldestLiveAgent(t *testing.T) {
+	t.Parallel()
 	// <handle>-mcp that ran out keeps its handle, so it is not made again; a sign-in that names
 	// no agent and has nothing to pick gets the oldest live agent instead, as it does when -mcp
 	// was removed.
@@ -1326,6 +1341,7 @@ func TestAMCPAgentThatRanOutGivesWayToTheOldestLiveAgent(t *testing.T) {
 // TestWhatChangedWhileThePageWasOpenIsCheckedAgain is
 // what_changed_while_the_page_was_open_is_checked_again.
 func TestWhatChangedWhileThePageWasOpenIsCheckedAgain(t *testing.T) {
+	t.Parallel()
 	c := startBroker(t)
 	s := c.s
 	s.CreatePerson(t, "viktor")

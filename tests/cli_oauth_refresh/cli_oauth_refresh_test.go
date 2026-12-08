@@ -163,6 +163,7 @@ func expectNotIn(t *testing.T, what, text string, parts ...string) {
 
 // TestARefusedTokenIsRenewedOnceAndWrittenBack is a_refused_token_is_renewed_once_and_written_back.
 func TestARefusedTokenIsRenewedOnceAndWrittenBack(t *testing.T) {
+	t.Parallel()
 	f := fake.Start(t)
 	home := testkit.Home(t)
 	path := signedIn.write(t, home, f)
@@ -204,6 +205,7 @@ func TestARefusedTokenIsRenewedOnceAndWrittenBack(t *testing.T) {
 // TestARefreshTheServerRefusesSaysToSignInAgainAndKeepsTheFile is
 // a_refresh_the_server_refuses_says_to_sign_in_again_and_keeps_the_file.
 func TestARefreshTheServerRefusesSaysToSignInAgainAndKeepsTheFile(t *testing.T) {
+	t.Parallel()
 	f := fake.Start(t)
 	home := testkit.Home(t)
 	path := signedIn.write(t, home, f)
@@ -223,6 +225,7 @@ func TestARefreshTheServerRefusesSaysToSignInAgainAndKeepsTheFile(t *testing.T) 
 
 // TestAKeyWithoutARefreshTokenIsNotRenewed is a_key_without_a_refresh_token_is_not_renewed.
 func TestAKeyWithoutARefreshTokenIsNotRenewed(t *testing.T) {
+	t.Parallel()
 	f := fake.Start(t)
 	home := testkit.Home(t)
 	signedInWithout.write(t, home, f)
@@ -234,6 +237,7 @@ func TestAKeyWithoutARefreshTokenIsNotRenewed(t *testing.T) {
 
 // TestAKeyFromTheEnvironmentIsNotRenewed is a_key_from_the_environment_is_not_renewed.
 func TestAKeyFromTheEnvironmentIsNotRenewed(t *testing.T) {
+	t.Parallel()
 	f := fake.Start(t)
 	home := testkit.Home(t)
 	signedIn.write(t, home, f)
@@ -246,6 +250,7 @@ func TestAKeyFromTheEnvironmentIsNotRenewed(t *testing.T) {
 // TestATokenAboutToRunOutIsRenewedBeforeItIsSent is
 // a_token_about_to_run_out_is_renewed_before_it_is_sent.
 func TestATokenAboutToRunOutIsRenewedBeforeItIsSent(t *testing.T) {
+	t.Parallel()
 	f := fake.Start(t)
 	home := testkit.Home(t)
 	path := signedInExpiring(-5*time.Second).write(t, home, f)
@@ -280,6 +285,7 @@ func TestATokenAboutToRunOutIsRenewedBeforeItIsSent(t *testing.T) {
 
 // TestATokenWithTimeLeftIsSentAsItIs is a_token_with_time_left_is_sent_as_it_is.
 func TestATokenWithTimeLeftIsSentAsItIs(t *testing.T) {
+	t.Parallel()
 	f := fake.Start(t)
 	home := testkit.Home(t)
 	signedInExpiring(30*time.Minute).write(t, home, f)
@@ -297,6 +303,7 @@ func TestATokenWithTimeLeftIsSentAsItIs(t *testing.T) {
 // TestARenewalThatFailsForOtherReasonsDoesNotTellToSignInAgain is
 // a_renewal_that_fails_for_other_reasons_does_not_tell_to_sign_in_again.
 func TestARenewalThatFailsForOtherReasonsDoesNotTellToSignInAgain(t *testing.T) {
+	t.Parallel()
 	f := fake.Start(t)
 	home := testkit.Home(t)
 	path := signedIn.write(t, home, f)
@@ -316,6 +323,7 @@ func TestARenewalThatFailsForOtherReasonsDoesNotTellToSignInAgain(t *testing.T) 
 // TestCommandsThatRunAtOnceSpendTheRefreshTokenOnce is
 // commands_that_run_at_once_spend_the_refresh_token_once.
 func TestCommandsThatRunAtOnceSpendTheRefreshTokenOnce(t *testing.T) {
+	t.Parallel()
 	f := fake.Start(t)
 	home := testkit.Home(t)
 	path := signedInExpiring(-5*time.Second).write(t, home, f)
@@ -351,6 +359,7 @@ func TestCommandsThatRunAtOnceSpendTheRefreshTokenOnce(t *testing.T) {
 // TestARequestIsRetriedOnceAfterARenewalNotInALoop is
 // a_request_is_retried_once_after_a_renewal_not_in_a_loop.
 func TestARequestIsRetriedOnceAfterARenewalNotInALoop(t *testing.T) {
+	t.Parallel()
 	f := fake.Start(t)
 	home := testkit.Home(t)
 	path := signedIn.write(t, home, f)
