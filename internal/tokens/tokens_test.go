@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+
+	"github.com/srcfl/myllra/internal/testkit/golden"
 )
 
 // tokens.rs tests::agent_key_has_prefix_and_43_characters_of_base64
@@ -101,14 +103,14 @@ func TestRandomLabelIsURLSafeBase64(t *testing.T) {
 // The hashes the Rust build keeps are the Go build's (testdata/rust_golden.jsonl, written by
 // internal/rules/testdata/leaves-oracle).
 func TestRustGolden(t *testing.T) {
-	for _, c := range readGolden(t) {
+	for _, c := range golden.Read(t) {
 		switch c.Fn {
 		case "tokens.hash":
-			sum := Hash(c.str(0))
-			c.same(hex.EncodeToString(sum[:]))
+			sum := Hash(c.Str(0))
+			c.Same(hex.EncodeToString(sum[:]))
 		case "tokens.hash_512":
-			sum := Hash512(c.str(0))
-			c.same(hex.EncodeToString(sum[:]))
+			sum := Hash512(c.Str(0))
+			c.Same(hex.EncodeToString(sum[:]))
 		default:
 			t.Fatalf("no case %s", c.Fn)
 		}

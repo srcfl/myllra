@@ -10,6 +10,7 @@ import (
 
 	"github.com/srcfl/myllra/internal/api"
 	"github.com/srcfl/myllra/internal/apierr"
+	"github.com/srcfl/myllra/internal/testkit/golden"
 )
 
 func ptr(s string) *string { return &s }
@@ -171,23 +172,23 @@ func TestPrintingHidesTheText(t *testing.T) {
 // written by internal/rules/testdata/leaves-oracle): which bodies count as JSON, the
 // pretty-printed text, the masking and the key, and each refusal to the word.
 func TestRustGolden(t *testing.T) {
-	for _, c := range readGolden(t) {
+	for _, c := range golden.Read(t) {
 		if c.Fn != "incoming.parse" {
 			t.Fatalf("no case %s", c.Fn)
 		}
-		got, err := Parse(bodyArg(c, 0), c.optStr(1))
+		got, err := Parse(bodyArg(c, 0), c.OptStr(1))
 		if err != nil {
-			c.same(answer[any](nil, err))
+			c.Same(golden.Answer[any](nil, err))
 			continue
 		}
-		c.same(answer(map[string]any{"text": got.Text, "key": got.Key}, nil))
+		c.Same(golden.Answer(map[string]any{"text": got.Text, "key": got.Key}, nil))
 	}
 }
 
 // bodyArg reads a body: a string, or {"hex": ...} for bytes that are not UTF-8.
-func bodyArg(c goldenCase, i int) []byte {
+func bodyArg(c golden.Case, i int) []byte {
 	var arg any
-	c.arg(i, &arg)
+	c.Arg(i, &arg)
 	switch v := arg.(type) {
 	case string:
 		return []byte(v)
@@ -196,6 +197,6 @@ func bodyArg(c goldenCase, i int) []byte {
 			return body
 		}
 	}
-	c.t.Fatalf("a body: %s", c.Args[i])
+	c.T().Fatalf("a body: %s", c.Args[i])
 	return nil
 }

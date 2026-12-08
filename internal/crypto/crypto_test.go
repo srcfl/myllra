@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+
+	"github.com/srcfl/myllra/internal/testkit/golden"
 )
 
 func mustCipher(t *testing.T, master string) *SecretCipher {
@@ -109,15 +111,15 @@ func TestPrintingHidesTheKey(t *testing.T) {
 // encoding. Error texts are compared up to their first colon: what follows is the base64
 // library's own detail, and no error text leaves the server.
 func TestRustGolden(t *testing.T) {
-	for _, c := range readGolden(t) {
+	for _, c := range golden.Read(t) {
 		switch c.Fn {
 		case "crypto.from_secret":
-			_, err := NewSecretCipher(c.str(0))
-			c.same(answer[any](true, err))
+			_, err := NewSecretCipher(c.Str(0))
+			c.Same(golden.Answer[any](true, err))
 		case "crypto.encrypt":
-			master, plain, aad := c.str(0), c.str(1), c.str(2)
+			master, plain, aad := c.Str(0), c.Str(1), c.Str(2)
 			var stored string
-			c.out(&stored)
+			c.Want(&stored)
 			got, err := mustCipher(t, master).DecryptEncrypted(stored, []byte(aad))
 			if plain == "" {
 				if err == nil {
@@ -130,20 +132,20 @@ func TestRustGolden(t *testing.T) {
 			}
 		case "crypto.open":
 			var cipher *SecretCipher
-			if master := c.optStr(0); master != nil {
+			if master := c.OptStr(0); master != nil {
 				cipher = mustCipher(t, *master)
 			}
-			plain, err := OpenWebhookSecret(cipher, c.str(1), []byte(c.str(2)))
+			plain, err := OpenWebhookSecret(cipher, c.Str(1), []byte(c.Str(2)))
 			if err != nil {
 				err = fmt.Errorf("%s", firstPart(err.Error()))
 			}
 			var want map[string]any
-			c.out(&want)
+			c.Want(&want)
 			if text, failed := want["err"].(string); failed {
 				want["err"] = firstPart(text)
 				c.Out, _ = json.Marshal(want)
 			}
-			c.same(answer(plain, err))
+			c.Same(golden.Answer(plain, err))
 		default:
 			t.Fatalf("no case %s", c.Fn)
 		}

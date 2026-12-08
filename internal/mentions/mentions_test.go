@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"unicode"
+
+	"github.com/srcfl/myllra/internal/testkit/golden"
 )
 
 func p(text string) []string { return Parse(text) }
@@ -172,12 +174,12 @@ func TestCharClassesAreRusts(t *testing.T) {
 // Every answer the Rust build gave for the oracle's cases (testdata/rust_golden.jsonl, written by
 // internal/rules/testdata/leaves-oracle) is the Go build's answer too.
 func TestRustGolden(t *testing.T) {
-	for _, c := range readGolden(t) {
+	for _, c := range golden.Read(t) {
 		switch c.Fn {
 		case "mentions.parse":
-			c.same(Parse(c.str(0)))
+			c.Same(Parse(c.Str(0)))
 		case "mentions.is_handle":
-			c.same(IsHandle(c.str(0)))
+			c.Same(IsHandle(c.Str(0)))
 		default:
 			t.Fatalf("no case %s", c.Fn)
 		}

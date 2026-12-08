@@ -5,6 +5,8 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+
+	"github.com/srcfl/myllra/internal/testkit/golden"
 )
 
 const tail = "AbCdEfGhIjKlMnOp0123"
@@ -168,16 +170,16 @@ func TestPrintingShowsTheShapeOnly(t *testing.T) {
 // internal/rules/testdata/leaves-oracle): the same secrets at the same byte ranges, and the same
 // masked text.
 func TestRustGolden(t *testing.T) {
-	for _, c := range readGolden(t) {
+	for _, c := range golden.Read(t) {
 		switch c.Fn {
 		case "secrets.find":
 			found := [][]any{}
-			for _, f := range Find(c.str(0)) {
+			for _, f := range Find(c.Str(0)) {
 				found = append(found, []any{f.Start, f.End, f.Shape})
 			}
-			c.same(found)
+			c.Same(found)
 		case "secrets.mask":
-			c.same(MaskText(c.str(0)))
+			c.Same(MaskText(c.Str(0)))
 		default:
 			t.Fatalf("no case %s", c.Fn)
 		}
