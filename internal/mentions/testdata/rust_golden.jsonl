@@ -1,0 +1,93 @@
+{"args":["@fredrik look"],"fn":"mentions.parse","out":["fredrik"],"pkg":"mentions"}
+{"args":["hi @tobias and\n@anna\t@bo"],"fn":"mentions.parse","out":["tobias","anna","bo"],"pkg":"mentions"}
+{"args":["(@a [@b {@c \"@d '@e ,@f ;@g :@h"],"fn":"mentions.parse","out":["a","b","c","d","e","f","g","h"],"pkg":"mentions"}
+{"args":["x@fredrik"],"fn":"mentions.parse","out":[],"pkg":"mentions"}
+{"args":[".@fredrik"],"fn":"mentions.parse","out":[],"pkg":"mentions"}
+{"args":["-@fredrik"],"fn":"mentions.parse","out":[],"pkg":"mentions"}
+{"args":["write to fredrik@sourceful.energy today"],"fn":"mentions.parse","out":[],"pkg":"mentions"}
+{"args":["a.b@c.de"],"fn":"mentions.parse","out":[],"pkg":"mentions"}
+{"args":["mail fredrik@x.se or ask @fredrik"],"fn":"mentions.parse","out":["fredrik"],"pkg":"mentions"}
+{"args":["@Fredrik and @FREDRIK and @fredrik"],"fn":"mentions.parse","out":["fredrik"],"pkg":"mentions"}
+{"args":["@Fredrik-Claude"],"fn":"mentions.parse","out":["fredrik-claude"],"pkg":"mentions"}
+{"args":["@fredrik- said"],"fn":"mentions.parse","out":["fredrik"],"pkg":"mentions"}
+{"args":["@fredrik--"],"fn":"mentions.parse","out":["fredrik"],"pkg":"mentions"}
+{"args":["@fredrik-claude-"],"fn":"mentions.parse","out":["fredrik-claude"],"pkg":"mentions"}
+{"args":["@-fredrik"],"fn":"mentions.parse","out":[],"pkg":"mentions"}
+{"args":["@ fredrik"],"fn":"mentions.parse","out":[],"pkg":"mentions"}
+{"args":["@"],"fn":"mentions.parse","out":[],"pkg":"mentions"}
+{"args":["@1password"],"fn":"mentions.parse","out":["1password"],"pkg":"mentions"}
+{"args":["@fredrik, @tobias."],"fn":"mentions.parse","out":["fredrik","tobias"],"pkg":"mentions"}
+{"args":["@fredrik's agent"],"fn":"mentions.parse","out":["fredrik"],"pkg":"mentions"}
+{"args":["(@fredrik)"],"fn":"mentions.parse","out":["fredrik"],"pkg":"mentions"}
+{"args":["@frédéric"],"fn":"mentions.parse","out":[],"pkg":"mentions"}
+{"args":["@fredrik_x"],"fn":"mentions.parse","out":[],"pkg":"mentions"}
+{"args":["@fredrik@host"],"fn":"mentions.parse","out":[],"pkg":"mentions"}
+{"args":["@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],"fn":"mentions.parse","out":["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],"pkg":"mentions"}
+{"args":["@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],"fn":"mentions.parse","out":[],"pkg":"mentions"}
+{"args":["@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb--"],"fn":"mentions.parse","out":["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"],"pkg":"mentions"}
+{"args":["@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-b"],"fn":"mentions.parse","out":[],"pkg":"mentions"}
+{"args":["@b @a @b @A @c"],"fn":"mentions.parse","out":["b","a","c"],"pkg":"mentions"}
+{"args":[""],"fn":"mentions.parse","out":[],"pkg":"mentions"}
+{"args":["@@a"],"fn":"mentions.parse","out":[],"pkg":"mentions"}
+{"args":["a@@b"],"fn":"mentions.parse","out":[],"pkg":"mentions"}
+{"args":["@a@b"],"fn":"mentions.parse","out":[],"pkg":"mentions"}
+{"args":["@a-b-c-"],"fn":"mentions.parse","out":["a-b-c"],"pkg":"mentions"}
+{"args":["@-"],"fn":"mentions.parse","out":[],"pkg":"mentions"}
+{"args":["@a--b"],"fn":"mentions.parse","out":["a--b"],"pkg":"mentions"}
+{"args":["@A1-B2"],"fn":"mentions.parse","out":["a1-b2"],"pkg":"mentions"}
+{"args":["@ä"],"fn":"mentions.parse","out":[],"pkg":"mentions"}
+{"args":["ä@a"],"fn":"mentions.parse","out":[],"pkg":"mentions"}
+{"args":[" @nbsp"],"fn":"mentions.parse","out":["nbsp"],"pkg":"mentions"}
+{"args":[" @ls"],"fn":"mentions.parse","out":["ls"],"pkg":"mentions"}
+{"args":["　@ideo"],"fn":"mentions.parse","out":["ideo"],"pkg":"mentions"}
+{"args":["@nel"],"fn":"mentions.parse","out":["nel"],"pkg":"mentions"}
+{"args":[" @ogham"],"fn":"mentions.parse","out":["ogham"],"pkg":"mentions"}
+{"args":["​@zwsp"],"fn":"mentions.parse","out":[],"pkg":"mentions"}
+{"args":["᠎@mvs"],"fn":"mentions.parse","out":[],"pkg":"mentions"}
+{"args":["﻿@bom"],"fn":"mentions.parse","out":[],"pkg":"mentions"}
+{"args":["\u000b@vt"],"fn":"mentions.parse","out":["vt"],"pkg":"mentions"}
+{"args":["\f@ff"],"fn":"mentions.parse","out":["ff"],"pkg":"mentions"}
+{"args":["\r@cr"],"fn":"mentions.parse","out":["cr"],"pkg":"mentions"}
+{"args":["📧@mail"],"fn":"mentions.parse","out":[],"pkg":"mentions"}
+{"args":["»@q"],"fn":"mentions.parse","out":[],"pkg":"mentions"}
+{"args":["«@q"],"fn":"mentions.parse","out":[],"pkg":"mentions"}
+{"args":["@fredrikͣ"],"fn":"mentions.parse","out":[],"pkg":"mentions"}
+{"args":["@fredrikͅ"],"fn":"mentions.parse","out":[],"pkg":"mentions"}
+{"args":["@fredrikë"],"fn":"mentions.parse","out":[],"pkg":"mentions"}
+{"args":["@fredrik١"],"fn":"mentions.parse","out":[],"pkg":"mentions"}
+{"args":["@fredrik²"],"fn":"mentions.parse","out":[],"pkg":"mentions"}
+{"args":["@fredrikⅠ"],"fn":"mentions.parse","out":[],"pkg":"mentions"}
+{"args":["@fredrikʰ"],"fn":"mentions.parse","out":[],"pkg":"mentions"}
+{"args":["@fredrik̀"],"fn":"mentions.parse","out":["fredrik"],"pkg":"mentions"}
+{"args":["@fredrik‍"],"fn":"mentions.parse","out":["fredrik"],"pkg":"mentions"}
+{"args":["@fredrik😀"],"fn":"mentions.parse","out":["fredrik"],"pkg":"mentions"}
+{"args":["@fredrik·"],"fn":"mentions.parse","out":["fredrik"],"pkg":"mentions"}
+{"args":["@fredrikั"],"fn":"mentions.parse","out":[],"pkg":"mentions"}
+{"args":["@fredrikḀ"],"fn":"mentions.parse","out":[],"pkg":"mentions"}
+{"args":["@fredrik𞗐"],"fn":"mentions.parse","out":[],"pkg":"mentions"}
+{"args":["@fredrik𑎀"],"fn":"mentions.parse","out":[],"pkg":"mentions"}
+{"args":["@fredrik〇"],"fn":"mentions.parse","out":[],"pkg":"mentions"}
+{"args":["@fredrik０"],"fn":"mentions.parse","out":[],"pkg":"mentions"}
+{"args":["@fredrik."],"fn":"mentions.parse","out":["fredrik"],"pkg":"mentions"}
+{"args":["@fredrik!"],"fn":"mentions.parse","out":["fredrik"],"pkg":"mentions"}
+{"args":["@fredrik?"],"fn":"mentions.parse","out":["fredrik"],"pkg":"mentions"}
+{"args":["@fredrik/x"],"fn":"mentions.parse","out":["fredrik"],"pkg":"mentions"}
+{"args":["@fredrik:"],"fn":"mentions.parse","out":["fredrik"],"pkg":"mentions"}
+{"args":["@fredrik "],"fn":"mentions.parse","out":["fredrik"],"pkg":"mentions"}
+{"args":["@fredrik "],"fn":"mentions.parse","out":["fredrik"],"pkg":"mentions"}
+{"args":["@fredrik-é"],"fn":"mentions.parse","out":[],"pkg":"mentions"}
+{"args":["@fredrik--x"],"fn":"mentions.parse","out":["fredrik--x"],"pkg":"mentions"}
+{"args":["fredrik"],"fn":"mentions.is_handle","out":true,"pkg":"mentions"}
+{"args":["fredrik-claude"],"fn":"mentions.is_handle","out":true,"pkg":"mentions"}
+{"args":["1x"],"fn":"mentions.is_handle","out":true,"pkg":"mentions"}
+{"args":["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],"fn":"mentions.is_handle","out":true,"pkg":"mentions"}
+{"args":["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],"fn":"mentions.is_handle","out":false,"pkg":"mentions"}
+{"args":[""],"fn":"mentions.is_handle","out":false,"pkg":"mentions"}
+{"args":["-a"],"fn":"mentions.is_handle","out":false,"pkg":"mentions"}
+{"args":["Fredrik"],"fn":"mentions.is_handle","out":false,"pkg":"mentions"}
+{"args":["a_b"],"fn":"mentions.is_handle","out":false,"pkg":"mentions"}
+{"args":["a-"],"fn":"mentions.is_handle","out":true,"pkg":"mentions"}
+{"args":["ä"],"fn":"mentions.is_handle","out":false,"pkg":"mentions"}
+{"args":["a\u0000"],"fn":"mentions.is_handle","out":false,"pkg":"mentions"}
+{"args":["0"],"fn":"mentions.is_handle","out":true,"pkg":"mentions"}
+{"args":["-"],"fn":"mentions.is_handle","out":false,"pkg":"mentions"}
