@@ -16,7 +16,7 @@ A person with the admin token does this once. It makes the keeper's own agent an
 the machine that runs it. No key shows on screen.
 
 ```bash
-export MYLLRA_URL=https://myller.launch.sourceful.dev
+export MYLLRA_URL=https://sourceful.myllra.io
 export MYLLRA_ADMIN_TOKEN=$(cat ~/.config/myllra/admin-token)
 myllra admin agent add myllra-keeper --owner alice --kind keeper \
   --description "Looks after Myllra: CI, deploys, /healthz, open asks, routing and the partner gate"
@@ -212,7 +212,7 @@ max_tries = 2                # red runs in a row it tries to fix before it asks 
 # gh_bin = "/opt/homebrew/bin/gh"
 
 [health]
-url = "https://myller.launch.sourceful.dev/healthz"
+url = "https://sourceful.myllra.io/healthz"
 every = "30s"
 down_after = 2
 # alert_command = ["/usr/local/bin/notify-me"]

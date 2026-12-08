@@ -396,14 +396,14 @@ fn it_says_how_to_sign_in_until_there_is_a_config_file() {
     let run = machine.install(&[]).ok();
     assert!(
         run.stdout()
-            .contains("pbpaste | myllra login --url https://myller.launch.sourceful.dev"),
+            .contains("pbpaste | myllra login --url https://sourceful.myllra.io"),
         "{}",
         run.stdout()
     );
 
     let config = machine.home().join(".config/myllra/config.toml");
     fs::create_dir_all(config.parent().unwrap()).unwrap();
-    fs::write(&config, "url = \"https://myller.launch.sourceful.dev\"\n").unwrap();
+    fs::write(&config, "url = \"https://sourceful.myllra.io\"\n").unwrap();
     let run = machine.install(&[]).ok();
     assert!(!run.stdout().contains("myllra login"), "{}", run.stdout());
 }

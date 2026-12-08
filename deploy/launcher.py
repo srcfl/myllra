@@ -38,7 +38,8 @@ from mcp.client.streamable_http import streamablehttp_client
 
 LAUNCHER_MCP = os.environ.get("LAUNCHER_MCP_URL", "https://mcp.launch.sourceful.dev/launcher-mcp/mcp")
 SLUG = "myller"
-PUBLIC_URL = f"https://{SLUG}.launch.sourceful.dev"
+# The team's address (.launcher.toml). The launcher still serves https://myller.launch.sourceful.dev.
+PUBLIC_URL = "https://sourceful.myllra.io"
 GIT_URL = "https://github.com/srcfl/myllra"
 # CI moves this branch to each commit on main that passes CI (.github/workflows/ci.yml, job launch).
 GIT_REF = "launch"

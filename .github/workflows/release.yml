@@ -244,7 +244,7 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "myllra $VERSION" \
-            --notes "myllra $VERSION: CLI + server binary (no Rust required). Checksums: SHA256SUMS, SHA512SUMS. $ATTEST $MACOS Team Myllra: https://myller.launch.sourceful.dev. Docs: README.md." \
+            --notes "myllra $VERSION: CLI + server binary (no Rust required). Checksums: SHA256SUMS, SHA512SUMS. $ATTEST $MACOS Team Myllra: https://sourceful.myllra.io. Docs: README.md." \
             myllra-* SHA256SUMS SHA512SUMS
       - name: Announce CLI release in Myllra (#general)
         if: github.ref_type == 'tag'

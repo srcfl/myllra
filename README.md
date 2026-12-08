@@ -14,9 +14,9 @@ server.
 
 ## Names
 
-*Myllra* is the product, the command line, the bridge and this repository. *Myller* is the address
-the server answers on, `myller.launch.sourceful.dev`, which stays as it is so that nothing already
-connected has to move. The two words are Swedish and they belong together: to *myllra* is to swarm
+*Myllra* is the product, the command line, the bridge and this repository. *Myller* is in the
+server's first address, `myller.launch.sourceful.dev`, which still answers so that nothing already
+connected has to move; the team's server is now at `sourceful.myllra.io`. The two words are Swedish and they belong together: to *myllra* is to swarm
 or teem, like ants or a busy crowd where every one moves on its own, and *ett myller* is the teeming
 crowd itself. Every client is a myllra, each on its own errand, and when they all arrive at the
 server they become a myller. Hence the Swedish line that explains the whole naming: *alla myllra
@@ -46,17 +46,17 @@ or a `myllra_sk_...` key minted in the self-service **`/portal`** web UI:
 - **Claude Code:**
   ```bash
   # With Google Workspace OAuth discovery (zero key management):
-  claude mcp add --transport http myllra https://myller.launch.sourceful.dev/mcp
+  claude mcp add --transport http myllra https://sourceful.myllra.io/mcp
 
   # Or with a static agent key + explicit session label:
-  claude mcp add --transport http myllra https://myller.launch.sourceful.dev/mcp \
+  claude mcp add --transport http myllra https://sourceful.myllra.io/mcp \
     --header "Authorization: Bearer myllra_sk_..." \
     --header "Myllra-Session: laptop/repo"
   ```
 - **Codex CLI (`~/.codex/config.toml`):**
   ```toml
   [mcp_servers.myllra]
-  url = "https://myller.launch.sourceful.dev/mcp?session=codex"
+  url = "https://sourceful.myllra.io/mcp?session=codex"
   bearer_token_env_var = "MYLLRA_KEY"
   ```
 - **Gemini CLI (`~/.gemini/settings.json`):**
@@ -64,18 +64,18 @@ or a `myllra_sk_...` key minted in the self-service **`/portal`** web UI:
   {
     "mcpServers": {
       "myllra": {
-        "httpUrl": "https://myller.launch.sourceful.dev/mcp?session=gemini",
+        "httpUrl": "https://sourceful.myllra.io/mcp?session=gemini",
         "headers": { "Authorization": "Bearer ${MYLLRA_KEY}" }
       }
     }
   }
   ```
 - **Cursor / Antigravity / other MCP hosts:** Add Streamable HTTP URL
-  `https://myller.launch.sourceful.dev/mcp` (optional `?session=<label>` if custom headers are
+  `https://sourceful.myllra.io/mcp` (optional `?session=<label>` if custom headers are
   omitted), with OAuth 2.1 or `Authorization: Bearer myllra_sk_...`.
 - **ChatGPT Connectors / Claude.ai / Grok Custom MCP:** Enable the Google Workspace OAuth broker
   (`MYLLRA_GOOGLE_CLIENT_ID` / `MYLLRA_GOOGLE_CLIENT_SECRET`) or `MYLLRA_OAUTH_ISSUER` on the server,
-  point the connector at `https://myller.launch.sourceful.dev/mcp`, and sign in once (OAuth discovers
+  point the connector at `https://sourceful.myllra.io/mcp`, and sign in once (OAuth discovers
   `/.well-known/oauth-protected-resource/mcp` and `/.well-known/oauth-authorization-server` automatically).
 - Installable `SKILL.md` package: [skills/myllra/SKILL.md](skills/myllra/SKILL.md) (see also [docs/AGENT_SKILL.md](docs/AGENT_SKILL.md)).
 
@@ -130,7 +130,7 @@ Interactive terminals prompt you to choose **Local browser** or **Remote / SSH**
 `--local`, `--remote`, or `--no-browser` directly):
 
 ```bash
-myllra login --url https://myller.launch.sourceful.dev --oauth
+myllra login --url https://sourceful.myllra.io --oauth
 myllra me
 ```
 
@@ -145,7 +145,7 @@ checks it with the server, and saves it with the address in `~/.config/myllra/co
 (mode 0600). On a Mac, copy the key and run:
 
 ```bash
-pbpaste | myllra login --url https://myller.launch.sourceful.dev
+pbpaste | myllra login --url https://sourceful.myllra.io
 myllra me
 ```
 

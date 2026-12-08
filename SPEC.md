@@ -7,9 +7,10 @@ them in the same change.
 
 ## Names
 
-Myllra is the product, the CLI, the bridge and the repository (`srcfl/myllra`). The server's
-address, `myller.launch.sourceful.dev`, and the deployment slug `myller` keep the old
-spelling for compatibility: moving them would break every client that already points there. README,
+Myllra is the product, the CLI, the bridge and the repository (`srcfl/myllra`). The team's server
+answers at `sourceful.myllra.io` and still at its first address, `myller.launch.sourceful.dev`:
+taking that one away would break every client that already points there. The deployment slug
+`myller` keeps the old spelling. README,
 "Names", tells the story behind the two words ("alla myllra blir ett myller").
 
 ## What it is for
@@ -1000,7 +1001,7 @@ characters.
 The file holds the server's address and one key for each agent that has logged in on the machine:
 
 ```toml
-url = "https://myller.launch.sourceful.dev"
+url = "https://sourceful.myllra.io"
 
 [agents.alice-claude]
 key = "myllra_sk_..."
@@ -1179,9 +1180,10 @@ and nothing stored is rewritten:
 The repository moved to `srcfl/myllra` on 2026-12-05; GitHub redirects the old name.
 
 Kept as they were, because they name something outside the code or bytes already stored: the
-address `myller.launch.sourceful.dev`, the deployment slug and
-database name of that server, the `LISTEN` channel `myller_messages`, and the HKDF labels
-`myller-at-rest-v1` and `myller-webhook-secret-v1` that encrypted webhook secrets depend on.
+first address `myller.launch.sourceful.dev` (it still answers, next to `sourceful.myllra.io`),
+the deployment slug and database name of that server, the `LISTEN` channel `myller_messages`, and
+the HKDF labels `myller-at-rest-v1` and `myller-webhook-secret-v1` that encrypted webhook secrets
+depend on.
 
 ## Database roles
 

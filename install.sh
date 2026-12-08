@@ -16,7 +16,7 @@ set -eu
 repo=srcfl/myllra
 # Releases are tagged v<version>, such as v0.1.0.
 prefix=v
-team_url=https://myller.launch.sourceful.dev
+team_url=https://sourceful.myllra.io
 
 fail() {
     echo "install: $*" >&2
