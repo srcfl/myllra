@@ -1,0 +1,257 @@
+package core_test
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/srcfl/myllra/internal/apierr"
+	"github.com/srcfl/myllra/internal/core"
+	"github.com/srcfl/myllra/internal/db"
+	"github.com/srcfl/myllra/internal/testkit"
+)
+
+// The tests here run CallerForExternalOAuth against Postgres. They are skipped without
+// TEST_DATABASE_URL, and while they reach code another unit of the Go port has not ported yet.
+
+// oauthSkipUntilPorted, deferred first in a test, skips it when it reaches a "not ported: <unit>"
+// stub of another unit, and fails it on any other panic.
+func oauthSkipUntilPorted(t *testing.T) {
+	t.Helper()
+	if r := recover(); r != nil {
+		if s, ok := r.(string); ok && strings.HasPrefix(s, "not ported: ") {
+			t.Skipf("needs code another unit ports (%s)", s)
+		}
+		panic(r)
+	}
+}
+
+type oauthEnv struct {
+	s   *core.Service
+	db  *db.DB
+	ctx context.Context
+}
+
+func newOAuthEnv(t *testing.T) *oauthEnv {
+	t.Helper()
+	if os.Getenv("TEST_DATABASE_URL") == "" {
+		t.Skip("TEST_DATABASE_URL is not set")
+	}
+	d := testkit.NewDB(t)
+	s := core.New(core.Deps{DB: d, Log: slog.New(slog.DiscardHandler), PublicURL: testkit.PublicURL})
+	return &oauthEnv{s: s, db: d, ctx: context.Background()}
+}
+
+func (e *oauthEnv) exec(t *testing.T, sql string, args ...any) {
+	t.Helper()
+	if _, err := e.db.Pool.Exec(e.ctx, sql, args...); err != nil {
+		t.Fatalf("%s: %v", sql, err)
+	}
+}
+
+// person makes a person with an e-mail address and their own channel, as the admin API would.
+func (e *oauthEnv) person(t *testing.T, handle, email string) int64 {
+	t.Helper()
+	var id int64
+	if err := e.db.Pool.QueryRow(e.ctx, "insert into persons (handle, name, email) values ($1, $2, $3) returning id",
+		handle, "Person "+handle, email).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	e.exec(t, "insert into channels (name, kind, owner_id) values ($1, 'own', $2)", "own-"+handle, id)
+	return id
+}
+
+func (e *oauthEnv) agent(t *testing.T, handle string, owner int64, scopes ...string) int64 {
+	t.Helper()
+	if scopes == nil {
+		scopes = core.DefaultScopes
+	}
+	var id int64
+	if err := e.db.Pool.QueryRow(e.ctx,
+		"insert into agents (handle, name, kind, owner_id, scopes) values ($1, $1, 'test', $2, $3) returning id",
+		handle, owner, scopes).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func wantOAuthRefusal(t *testing.T, what string, err error, status int, message string) {
+	t.Helper()
+	var e *apierr.Error
+	if !errors.As(err, &e) || e.Status != status || e.Message != message {
+		t.Errorf("%s: %v, want %d %q", what, err, status, message)
+	}
+}
+
+func TestExternalOAuthProvisionsTheOAuthAgent(t *testing.T) {
+	defer oauthSkipUntilPorted(t)
+	e := newOAuthEnv(t)
+	fredrik := e.person(t, "fredrik", "Fredrik@Sourceful.Energy")
+
+	c, err := e.s.CallerForExternalOAuth(e.ctx, "  fredrik@sourceful.energy ", nil, nil, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Handle != "fredrik-oauth" || c.Name != "fredrik-oauth" || c.Kind != "oauth" || c.OwnerID != fredrik ||
+		c.OwnerHandle != "fredrik" || c.OwnChannel != "own-fredrik" || c.KeyID != 0 || c.Session != "default" ||
+		c.PartnerOrgID != nil || !slices.Equal(c.Scopes, core.DefaultScopes) {
+		t.Fatalf("caller %+v", c)
+	}
+	var description string
+	var defaultAgent *int64
+	if err := e.db.Pool.QueryRow(e.ctx,
+		"select a.description, p.default_agent_id from agents a join persons p on p.id = a.owner_id where a.id = $1",
+		c.AgentID).Scan(&description, &defaultAgent); err != nil {
+		t.Fatal(err)
+	}
+	if description != "" || defaultAgent != nil {
+		t.Errorf("the oauth agent has description %q and is the default %v; the Rust build made neither", description, defaultAgent)
+	}
+
+	// The second token finds it, with the token's scopes held to the agent's, in its order.
+	again, err := e.s.CallerForExternalOAuth(e.ctx, "fredrik@sourceful.energy", []string{"write", "agents", "read"}, nil, "s2")
+	if err != nil || again.AgentID != c.AgentID || !slices.Equal(again.Scopes, []string{"read", "write"}) || again.Session != "s2" {
+		t.Fatalf("again: %+v, %v", again, err)
+	}
+	var n int
+	_ = e.db.Pool.QueryRow(e.ctx, "select count(*) from agents where owner_id = $1", fredrik).Scan(&n)
+	if n != 1 {
+		t.Errorf("%d agents after two tokens", n)
+	}
+	// A token whose myllra scopes the agent lacks holds none.
+	none, err := e.s.CallerForExternalOAuth(e.ctx, "fredrik@sourceful.energy", []string{"agents"}, nil, "s3")
+	if err != nil || none.Scopes == nil || len(none.Scopes) != 0 {
+		t.Fatalf("no shared scope: %+v, %v", none, err)
+	}
+}
+
+func TestExternalOAuthNamedAgent(t *testing.T) {
+	defer oauthSkipUntilPorted(t)
+	e := newOAuthEnv(t)
+	fredrik := e.person(t, "fredrik", "fredrik@sourceful.energy")
+	anna := e.person(t, "anna", "anna@sourceful.energy")
+	bot := e.agent(t, "fredrik-bot", fredrik, "read", "write", "agents")
+	e.agent(t, "anna-bot", anna)
+	expired := e.agent(t, "fredrik-old", fredrik)
+	e.exec(t, "update agents set expires_at = now() - interval '1 minute' where id = $1", expired)
+
+	c, err := e.s.CallerForExternalOAuth(e.ctx, "fredrik@sourceful.energy", nil, oauthPtr("fredrik-bot"), "default")
+	if err != nil || c.AgentID != bot || !slices.Equal(c.Scopes, []string{"read", "write", "agents"}) {
+		t.Fatalf("named: %+v, %v", c, err)
+	}
+	for _, name := range []string{"anna-bot", "fredrik-old", "Fredrik-Bot", "nobody", ""} {
+		_, err := e.s.CallerForExternalOAuth(e.ctx, "fredrik@sourceful.energy", nil, oauthPtr(name), "default")
+		wantOAuthRefusal(t, name, err, 403, `No live agent named "`+name+`" belongs to fredrik.`)
+	}
+	// Naming an agent makes nothing.
+	var n int
+	_ = e.db.Pool.QueryRow(e.ctx, "select count(*) from agents where handle = 'fredrik-oauth'").Scan(&n)
+	if n != 0 {
+		t.Error("naming an agent made fredrik-oauth")
+	}
+	_, err = e.s.CallerForExternalOAuth(e.ctx, "fredrik@sourceful.energy", nil, oauthPtr("bot\x00"), "default")
+	wantOAuthRefusal(t, "a NUL in the agent", err, 400, "agent holds a NUL character (U+0000); take it out and send again.")
+}
+
+func TestExternalOAuthRefusals(t *testing.T) {
+	defer oauthSkipUntilPorted(t)
+	e := newOAuthEnv(t)
+	gone := e.person(t, "gone", "gone@sourceful.energy")
+	e.exec(t, "update persons set removed_at = now() where id = $1", gone)
+
+	for _, email := range []string{"nobody@sourceful.energy", "gone@sourceful.energy", ""} {
+		_, err := e.s.CallerForExternalOAuth(e.ctx, email, nil, nil, "default")
+		wantOAuthRefusal(t, email, err, 403, "No live Myllra person has this e-mail address; ask an admin to add you.")
+	}
+	_, err := e.s.CallerForExternalOAuth(e.ctx, "gone@sourceful.energy\x00", nil, nil, "default")
+	wantOAuthRefusal(t, "a NUL in the e-mail", err, 400, "email holds a NUL character (U+0000); take it out and send again.")
+}
+
+// When <handle>-oauth cannot be made, the person's oldest agent that was not removed is used.
+func TestExternalOAuthFallsBackToTheOldestAgent(t *testing.T) {
+	defer oauthSkipUntilPorted(t)
+	e := newOAuthEnv(t)
+
+	// The handle is taken by someone else.
+	taken := e.person(t, "taken", "taken@sourceful.energy")
+	other := e.person(t, "other", "other@sourceful.energy")
+	e.agent(t, "taken-oauth", other)
+	first := e.agent(t, "taken-first", taken)
+	e.agent(t, "taken-second", taken)
+	c, err := e.s.CallerForExternalOAuth(e.ctx, "taken@sourceful.energy", nil, nil, "default")
+	if err != nil || c.AgentID != first {
+		t.Fatalf("taken handle: %+v, %v", c, err)
+	}
+
+	// The handle would be longer than 32 characters.
+	long := strings.Repeat("l", 27)
+	longID := e.person(t, long, "long@sourceful.energy")
+	removed := e.agent(t, long[:20]+"-a", longID)
+	e.exec(t, "update agents set removed_at = now() where id = $1", removed)
+	ranOut := e.agent(t, long[:20]+"-b", longID)
+	e.exec(t, "update agents set expires_at = now() - interval '1 minute' where id = $1", ranOut)
+	c, err = e.s.CallerForExternalOAuth(e.ctx, "long@sourceful.energy", nil, nil, "default")
+	if err != nil || c.AgentID != ranOut {
+		t.Fatalf("long handle: %+v, %v (the oldest agent is taken even when it ran out, as in the Rust build)", c, err)
+	}
+
+	// The handle is taken by a removed agent of the person's own, and they have no other.
+	alone := e.person(t, "alone", "alone@sourceful.energy")
+	old := e.agent(t, "alone-oauth", alone)
+	e.exec(t, "update agents set removed_at = now() where id = $1", old)
+	_, err = e.s.CallerForExternalOAuth(e.ctx, "alone@sourceful.energy", nil, nil, "default")
+	wantOAuthRefusal(t, "no agent", err, 403, "No live agent exists for alone; ask an admin to make one.")
+}
+
+// An <handle>-oauth agent that ran out is missed by the first look, then found under the lock:
+// the Rust build answers with it, and so does this one.
+func TestExternalOAuthTakesAnOAuthAgentThatRanOut(t *testing.T) {
+	defer oauthSkipUntilPorted(t)
+	e := newOAuthEnv(t)
+	fredrik := e.person(t, "fredrik", "fredrik@sourceful.energy")
+	oauth := e.agent(t, "fredrik-oauth", fredrik)
+	e.exec(t, "update agents set expires_at = now() - interval '1 minute' where id = $1", oauth)
+	c, err := e.s.CallerForExternalOAuth(e.ctx, "fredrik@sourceful.energy", nil, nil, "default")
+	if err != nil || c.AgentID != oauth {
+		t.Fatalf("%+v, %v", c, err)
+	}
+}
+
+func TestExternalOAuthPartnerScopes(t *testing.T) {
+	defer oauthSkipUntilPorted(t)
+	e := newOAuthEnv(t)
+	host := e.person(t, "host", "host@sourceful.energy")
+	var org int64
+	if err := e.db.Pool.QueryRow(e.ctx, "insert into partner_orgs (slug, name, owner_id) values ('acme', 'Acme', $1) returning id",
+		host).Scan(&org); err != nil {
+		t.Fatal(err)
+	}
+	partner := e.person(t, "pat", "pat@acme.example")
+	e.exec(t, "update persons set partner_org_id = $1 where id = $2", org, partner)
+	var bot int64
+	if err := e.db.Pool.QueryRow(e.ctx,
+		`insert into agents (handle, name, kind, owner_id, scopes, expires_at)
+         values ('pat-bot', 'pat-bot', 'test', $1, '{read,write}', now() + interval '1 day') returning id`,
+		partner).Scan(&bot); err != nil {
+		t.Fatal(err)
+	}
+	c, err := e.s.CallerForExternalOAuth(e.ctx, "pat@acme.example", []string{"write", "hooks"}, oauthPtr("pat-bot"), "default")
+	if err != nil || !slices.Equal(c.Scopes, []string{"write"}) || c.PartnerOrgID == nil || *c.PartnerOrgID != org ||
+		c.PartnerOrg == nil || *c.PartnerOrg != "acme" {
+		t.Fatalf("partner: %+v, %v", c, err)
+	}
+	// The scope filter is applied whatever the agent holds.
+	e.exec(t, "alter table agents disable trigger agents_partner_guard")
+	e.exec(t, "update agents set scopes = '{read,write,hooks}' where id = $1", bot)
+	e.exec(t, "alter table agents enable trigger agents_partner_guard")
+	c, err = e.s.CallerForExternalOAuth(e.ctx, "pat@acme.example", nil, oauthPtr("pat-bot"), "default")
+	if err != nil || !slices.Equal(c.Scopes, []string{"read", "write"}) {
+		t.Fatalf("partner with a host scope: %+v, %v", c, err)
+	}
+}
+
+func oauthPtr[T any](v T) *T { return &v }

@@ -1145,7 +1145,7 @@ so that 2 means one thing.
 | `MYLLRA_OAUTH_ISSUER` | enables external OAuth 2.1 when set (issuer base URL; serves RFC 9728 metadata) |
 | `MYLLRA_OAUTH_JWKS_URL` | explicit JWKS URI (else OIDC discovered) |
 | `MYLLRA_OAUTH_INTROSPECTION_URL`, `MYLLRA_OAUTH_CLIENT_ID`, `MYLLRA_OAUTH_CLIENT_SECRET` | optional RFC 7662 opaque token introspection config |
-| `MYLLRA_OAUTH_AUDIENCE`, `MYLLRA_OAUTH_MAX_TOKEN_AGE_SECS` | expected token `aud` (default `MYLLRA_PUBLIC_URL`) and max `exp - iat` (default 86400) |
+| `MYLLRA_OAUTH_AUDIENCE`, `MYLLRA_OAUTH_MAX_TOKEN_AGE_SECS` | expected token `aud` (default `MYLLRA_PUBLIC_URL/mcp`, which is always taken too) and max `exp - iat` (default 3600) |
 | `MYLLRA_OAUTH_ALLOWED_DOMAINS` | optional comma-separated lowercase email domain allowlist for external OAuth 2.1 |
 | `MYLLRA_GOOGLE_CLIENT_ID`, `MYLLRA_GOOGLE_CLIENT_SECRET` | enables the built-in Google Workspace OAuth 2.1 broker + `/portal` when set |
 | `MYLLRA_GOOGLE_ALLOWED_DOMAINS` | comma-separated lowercase Google Workspace domain allowlist (e.g. `example.com`) |
