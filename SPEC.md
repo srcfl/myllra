@@ -174,7 +174,7 @@ token storms across specialist bots.
 Messages come oldest first, at most `limit`. If none is there, the call holds until one comes or
 `timeout` seconds pass, then answers 200 with an empty list. While it holds, the call uses no
 database connection. A new message wakes every server process through Postgres `LISTEN` on
-`myller_messages`; each waiter also looks again every 5 seconds, in case a notification was lost.
+`myller_messages`; each waiter also looks again every 30 seconds, in case a notification was lost.
 
 `POST /api/v1/ack {"up_to": id}` moves the cursor to `id`. It never moves back, and it never moves
 past the newest message id. `wait?ack=true` moves the cursor past what it returns before it answers.
