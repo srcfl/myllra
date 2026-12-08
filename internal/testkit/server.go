@@ -15,6 +15,7 @@ import (
 	"github.com/srcfl/myllra/internal/api"
 	"github.com/srcfl/myllra/internal/db"
 	"github.com/srcfl/myllra/internal/server"
+	"github.com/srcfl/myllra/internal/tokens"
 )
 
 // PublicURL is what a test server sets as its public address; hook URLs start with it.
@@ -24,28 +25,35 @@ const PublicURL = "http://myllra.test"
 // takes one more.
 const ServerPool = 4
 
-// Server is a running server on its own database.
+// Server is a running server on its own database (TestServer in tests/common).
 type Server struct {
 	// URL is http://127.0.0.1:<port>, no trailing slash.
 	URL string
 	// AdminToken is nil when the admin API is off.
 	AdminToken *string
-	// DB is a direct pool to the test database, for checks and changes the API does not offer.
+	// DB is a direct pool to the test database, for checks and for changes the API does not
+	// offer, such as making a claim run out.
 	DB *db.DB
-	// Config is what the server was started with, and after the first start its real address,
-	// so Restart comes back on the same port.
-	Config server.Config
+	// DBName is the test database's name, myllra_<random>_test.
+	DBName string
 
+	// config is what the server was started with, and after the first start its real address,
+	// so Restart comes back on the same port.
+	config  server.Config
 	running *server.Running
 	log     *testLog
 }
 
-// Start starts a server with the admin API on, on a fresh database, and stops it when t ends;
-// customize may change the configuration first (nil changes nothing). The server's log is
-// shown when t fails.
-func Start(t testing.TB, customize func(*server.Config)) *Server {
+// WithoutAdmin starts a server whose admin API is off. People, agents and keys can still be made
+// with Server.SeedAgent, which writes to the database directly.
+func WithoutAdmin(c *server.Config) { c.AdminToken = nil }
+
+// Start makes a fresh database and starts a server on it with the admin API on, and stops it
+// and drops the database when t ends. Each customize changes the configuration first, in order:
+// WithoutAdmin, or a func of the test's own. The server's log is shown when t fails.
+func Start(t testing.TB, customize ...func(*server.Config)) *Server {
 	t.Helper()
-	url := EmptyDB(t)
+	url, name := emptyDB(t)
 	token := randomText(48)
 	pool := uint32(ServerPool)
 	cfg := server.DefaultConfig()
@@ -55,36 +63,39 @@ func Start(t testing.TB, customize func(*server.Config)) *Server {
 	cfg.PublicURL = PublicURL
 	cfg.PoolSize = &pool
 	cfg.WebhooksLocal = true
-	if customize != nil {
-		customize(&cfg)
+	for _, change := range customize {
+		change(&cfg)
 	}
-	s := &Server{AdminToken: cfg.AdminToken, Config: cfg, log: &testLog{}}
+	s := &Server{AdminToken: cfg.AdminToken, DBName: name, config: cfg, log: &testLog{}}
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the server's log:\n%s", s.log.String())
 		}
 	})
-	s.start(t)
-	s.Config.Bind = s.running.Addr
-	s.URL = "http://" + s.running.Addr.String()
+	s.start(t, "the server starts")
+	s.URL = "http://" + s.config.Bind.String()
 	s.DB = open(t, url)
-	t.Cleanup(s.Shutdown)
+	t.Cleanup(func() { s.Shutdown(t) })
 	return s
 }
 
-func (s *Server) start(t testing.TB) {
+// start starts the server with s.config, and writes the address it really listens on back
+// into it. expect is what t says when the server does not start.
+func (s *Server) start(t testing.TB, expect string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	running, err := server.Start(ctx, s.Config, slog.New(slog.NewJSONHandler(s.log, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	running, err := server.Start(ctx, s.config, slog.New(slog.NewJSONHandler(s.log, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	if err != nil {
-		t.Fatalf("the server starts: %v", err)
+		t.Fatalf("%s: %v", expect, err)
 	}
 	s.running = running
+	s.config.Bind = running.Addr
 }
 
 // Shutdown stops the server the way SIGTERM would, and waits until it has. The database stays.
-func (s *Server) Shutdown() {
+func (s *Server) Shutdown(t testing.TB) {
+	t.Helper()
 	if s.running != nil {
 		s.running.Shutdown(context.Background())
 		s.running = nil
@@ -95,17 +106,17 @@ func (s *Server) Shutdown() {
 // as a deploy does. Clients that knew the old server reach the new one at the same URL.
 func (s *Server) Restart(t testing.TB) {
 	t.Helper()
-	s.Shutdown()
-	s.start(t)
+	s.Shutdown(t)
+	s.start(t, "the server starts again on the same address")
 }
 
 // Anon is a client with no key.
-func (s *Server) Anon() *API { return &API{Base: s.URL, HTTP: httpClient} }
+func (s *Server) Anon() *API { return &API{http: httpClient, base: s.URL} }
 
 // Agent is a client that sends this key.
 func (s *Server) Agent(key string) *API {
 	a := s.Anon()
-	a.Key = &key
+	a.key = &key
 	return a
 }
 
@@ -121,7 +132,8 @@ func (s *Server) Admin() *API {
 func (s *Server) CreatePerson(t testing.TB, handle string) api.PersonInfo {
 	t.Helper()
 	var made api.PersonResponse
-	s.Admin().Post(t, "admin/persons", map[string]any{"handle": handle, "name": "Person " + handle}).Expect(t, http.StatusCreated, &made)
+	s.Admin().Post(t, "admin/persons", map[string]any{"handle": handle, "name": "Person " + handle}).
+		Expect(t, http.StatusCreated).JSON(t, &made)
 	return made.Person
 }
 
@@ -129,7 +141,8 @@ func (s *Server) CreatePerson(t testing.TB, handle string) api.PersonInfo {
 func (s *Server) CreateAgent(t testing.TB, handle, owner string) api.AgentInfo {
 	t.Helper()
 	var made api.AgentResponse
-	s.Admin().Post(t, "admin/agents", map[string]any{"handle": handle, "owner": owner, "kind": "test"}).Expect(t, http.StatusCreated, &made)
+	s.Admin().Post(t, "admin/agents", map[string]any{"handle": handle, "owner": owner, "kind": "test"}).
+		Expect(t, http.StatusCreated).JSON(t, &made)
 	return made.Agent
 }
 
@@ -137,7 +150,8 @@ func (s *Server) CreateAgent(t testing.TB, handle, owner string) api.AgentInfo {
 func (s *Server) CreateKey(t testing.TB, agent string) string {
 	t.Helper()
 	var made api.KeyResponse
-	s.Admin().Post(t, "admin/agents/"+agent+"/keys", map[string]any{}).Expect(t, http.StatusCreated, &made)
+	s.Admin().Post(t, "admin/agents/"+agent+"/keys", map[string]any{}).
+		Expect(t, http.StatusCreated).JSON(t, &made)
 	if made.Secret == nil {
 		t.Fatal("a new key comes with its secret")
 	}
@@ -158,6 +172,53 @@ func (s *Server) PersonWithAgent(t testing.TB, person, agent string) *API {
 	return s.NewAgent(t, agent, person)
 }
 
+// SeedAgent is PersonWithAgent straight into the database, for a server whose admin API is off:
+// the person (named as their handle) with an own channel, the agent, and a key, which it
+// returns.
+func (s *Server) SeedAgent(t testing.TB, person, agent string) string {
+	t.Helper()
+	ctx := context.Background()
+	var personID, agentID int64
+	if err := s.DB.Pool.QueryRow(ctx, "insert into persons (handle, name) values ($1, $1) returning id", person).Scan(&personID); err != nil {
+		t.Fatalf("insert a person: %v", err)
+	}
+	if _, err := s.DB.Pool.Exec(ctx, "insert into channels (name, kind, owner_id) values ($1, 'own', $2)", "own-"+person, personID); err != nil {
+		t.Fatalf("insert an own channel: %v", err)
+	}
+	if err := s.DB.Pool.QueryRow(ctx, "insert into agents (handle, name, owner_id) values ($1, $1, $2) returning id", agent, personID).Scan(&agentID); err != nil {
+		t.Fatalf("insert an agent: %v", err)
+	}
+	key := api.AgentKeyPrefix + randomText(43)
+	hash := tokens.Hash(key)
+	if _, err := s.DB.Pool.Exec(ctx, "insert into agent_keys (agent_id, hash, prefix) values ($1, $2, $3)",
+		agentID, hash[:], key[:tokens.KeyPrefixChars]); err != nil {
+		t.Fatalf("insert a key: %v", err)
+	}
+	return key
+}
+
+// ExpireClaim makes the claim on this message run out, by moving its end into the past.
+func (s *Server) ExpireClaim(t testing.TB, messageID int64) {
+	t.Helper()
+	if _, err := s.DB.Pool.Exec(context.Background(),
+		"update claims set expires_at = now() - interval '1 second' where message_id = $1", messageID); err != nil {
+		t.Fatalf("expire a claim: %v", err)
+	}
+}
+
+// HasCursor reports whether this agent's session has a cursor, which its first wait makes.
+func (s *Server) HasCursor(t testing.TB, agent, session string) bool {
+	t.Helper()
+	var has bool
+	err := s.DB.Pool.QueryRow(context.Background(),
+		`select exists (select 1 from cursors c join agents a on a.id = c.agent_id
+		                 where a.handle = $1 and c.session = $2)`, agent, session).Scan(&has)
+	if err != nil {
+		t.Fatalf("look for a cursor: %v", err)
+	}
+	return has
+}
+
 // NewestID is the newest message id in the database, or 0.
 func (s *Server) NewestID(t testing.TB) int64 {
 	t.Helper()
@@ -168,7 +229,7 @@ func (s *Server) NewestID(t testing.TB) int64 {
 	return id
 }
 
-// HookPath is the path of a hook's address on this server: /in/<token>.
+// HookPath is the path of a hook's address, to post to this server: /in/<token>.
 func HookPath(t testing.TB, hookURL string) string {
 	t.Helper()
 	path, ok := strings.CutPrefix(hookURL, PublicURL)
@@ -196,6 +257,7 @@ func (l *testLog) String() string {
 	return l.buf.String()
 }
 
+// randomText is chars letters and digits.
 func randomText(chars int) string {
 	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 	b := make([]byte, chars)

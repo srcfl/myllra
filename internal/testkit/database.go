@@ -83,10 +83,17 @@ func baseURL(t testing.TB) *url.URL {
 // It waits while too many test databases are open (see PerProcess).
 func EmptyDB(t testing.TB) string {
 	t.Helper()
+	made, _ := emptyDB(t)
+	return made
+}
+
+// emptyDB is EmptyDB, which also gives the new database's name.
+func emptyDB(t testing.TB) (dbURL, name string) {
+	t.Helper()
 	base := baseURL(t)
 	slots.take(t, base.String())
 
-	name := "myllra_" + randomHex(16) + "_test"
+	name = "myllra_" + randomHex(16) + "_test"
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	conn, err := pgx.Connect(ctx, base.String())
@@ -103,7 +110,7 @@ func EmptyDB(t testing.TB) string {
 	made := *base
 	made.Path = "/" + name
 	made.RawPath = ""
-	return made.String()
+	return made.String(), name
 }
 
 // dropDatabase drops a database the harness made. with (force) ends any connection left.

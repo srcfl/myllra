@@ -3,13 +3,16 @@ package testkit_test
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/srcfl/myllra/internal/api"
+	"github.com/srcfl/myllra/internal/server"
 	"github.com/srcfl/myllra/internal/testkit"
 )
 
@@ -149,18 +152,110 @@ func TestTheSlotsFitWhatPostgresHasRoomFor(t *testing.T) {
 	}
 }
 
-// A server on its own database, with clients bound to a key and a session. It needs the whole
-// server, so it waits for the units that port the transports.
+// A server on its own database, with clients bound to a key and a session, that comes back on
+// the same address after a restart.
 func TestAServerAnswersItsClients(t *testing.T) {
-	srv := testkit.Start(t, nil)
-	if srv.AdminToken == nil || !strings.HasPrefix(srv.URL, "http://127.0.0.1:") {
+	srv := testkit.Start(t)
+	if srv.AdminToken == nil || !strings.HasPrefix(srv.URL, "http://127.0.0.1:") || !strings.HasSuffix(srv.DBName, "_test") {
 		t.Fatalf("%+v", srv)
 	}
-	srv.Anon().Get(t, "/healthz").Expect(t, http.StatusOK, nil)
+	srv.Anon().Get(t, "/healthz").Expect(t, http.StatusOK)
 	fredrik := srv.PersonWithAgent(t, "fredrik", "fredrik-a").Session("laptop/web")
 	var me api.Me
-	fredrik.Get(t, "me").Expect(t, http.StatusOK, &me)
+	fredrik.Get(t, "me").Expect(t, http.StatusOK).JSON(t, &me)
+	if me.Agent.Handle != "fredrik-a" || me.Session != "laptop/web" {
+		t.Fatalf("%+v", me)
+	}
 	srv.Anon().Get(t, "me").ExpectError(t, http.StatusUnauthorized, "unauthorized")
 	srv.Restart(t)
-	fredrik.Get(t, "me").Expect(t, http.StatusOK, nil)
+	fredrik.Get(t, "me").Expect(t, http.StatusOK)
+}
+
+// The helpers for posts, waits, channels and claims that tests/common had.
+func TestTheHelpersPostWaitFollowAndExpire(t *testing.T) {
+	srv := testkit.Start(t)
+	fredrik := srv.PersonWithAgent(t, "fredrik", "fredrik-a")
+	tobias := srv.PersonWithAgent(t, "tobias", "tobias-a").Session("macbook/infra")
+	tobias.CreateChannel(t, "alarms")
+	fredrik.Follow(t, "alarms")
+	if srv.HasCursor(t, "fredrik-a", "default") {
+		t.Fatal("a cursor before the first wait")
+	}
+	if cursor := fredrik.StartCursor(t); cursor != srv.NewestID(t) {
+		t.Fatalf("the cursor starts at %d, not the newest message", cursor)
+	}
+	if !srv.HasCursor(t, "fredrik-a", "default") || srv.HasCursor(t, "tobias-a", "macbook/infra") {
+		t.Fatal("the first wait makes the cursor of its own session only")
+	}
+
+	said := tobias.Say(t, "alarms", "Disk on db-1 is 91 % full.")
+	ask := tobias.Ask(t, "alarms", "Who takes it?")
+	if said.Ask || !ask.Ask || ask.Channel != "alarms" || srv.NewestID(t) != ask.ID {
+		t.Fatalf("%+v %+v", said, ask)
+	}
+	heard := fredrik.Wait(t, "timeout=0")
+	if len(heard.Messages) != 2 || heard.Messages[0].ID != said.ID || heard.Messages[1].ID != ask.ID {
+		t.Fatalf("%+v", heard)
+	}
+
+	claim := "messages/" + strconv.FormatInt(ask.ID, 10) + "/claim"
+	fredrik.Post(t, claim, map[string]any{}).Expect(t, http.StatusOK)
+	tobias.Post(t, claim, map[string]any{}).ExpectError(t, http.StatusConflict, "claimed")
+	srv.ExpireClaim(t, ask.ID)
+	got := tobias.Get(t, "messages/"+strconv.FormatInt(ask.ID, 10)).Expect(t, http.StatusOK).Value(t)
+	if state, _ := got.Get("message").Get("claim").Get("state").AsString(); state != "expired" {
+		t.Fatalf("the claim is %q after it ran out: %s", state, got)
+	}
+	tobias.Post(t, claim, map[string]any{}).Expect(t, http.StatusOK)
+}
+
+// tests/common's start_without_admin and seed_agent.
+func TestAServerWithoutAdminTakesSeededAgents(t *testing.T) {
+	srv := testkit.Start(t, testkit.WithoutAdmin)
+	if srv.AdminToken != nil {
+		t.Fatal("an admin token without the admin API")
+	}
+	key := srv.SeedAgent(t, "fredrik", "fredrik-a")
+	if !strings.HasPrefix(key, "myllra_sk_") || len(key) != len("myllra_sk_")+43 {
+		t.Fatalf("a seeded key of %d characters", len(key))
+	}
+	var me api.Me
+	srv.Agent(key).Get(t, "me").Expect(t, http.StatusOK).JSON(t, &me)
+	if me.Agent.Handle != "fredrik-a" || me.Owner.Handle != "fredrik" || me.OwnChannel != "own-fredrik" {
+		t.Fatalf("%+v", me)
+	}
+	defer func() {
+		if recover() == nil {
+			t.Fatal("Admin did not panic without an admin token")
+		}
+	}()
+	srv.Admin()
+}
+
+// A test's customizations reach the server's configuration, after the harness's own.
+func TestStartTakesTheTestsChanges(t *testing.T) {
+	var seen server.Config
+	srv := testkit.Start(t, func(c *server.Config) { c.AllowedOrigins = []string{"https://claude.ai"} },
+		func(c *server.Config) { seen = *c })
+	if seen.PublicURL != testkit.PublicURL || !seen.WebhooksLocal || len(seen.AllowedOrigins) != 1 || seen.AdminToken == nil {
+		t.Fatalf("%v", seen)
+	}
+	srv.Anon().Get(t, "/healthz").Expect(t, http.StatusOK)
+}
+
+func TestARedirectComesBackAsItCameWhenAsked(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/from" {
+			http.Redirect(w, r, "/to", http.StatusSeeOther)
+			return
+		}
+		_, _ = w.Write([]byte(`{"here":true}`))
+	}))
+	defer target.Close()
+	srv := &testkit.Server{URL: target.URL}
+	srv.Anon().Get(t, "/from").Expect(t, http.StatusOK)
+	got := srv.Anon().NoRedirects().Get(t, "/from").Expect(t, http.StatusSeeOther)
+	if got.Header.Get("Location") != "/to" {
+		t.Fatalf("%v", got.Header)
+	}
 }
