@@ -1,0 +1,727 @@
+package core
+
+// Person-first smart routing, per-person default fallback bots, and routing feedback
+// (ops/routing.rs).
+//
+// Callers address a human (viktor, fredrik) and an intent (testby-projektet). The router
+// scores that person's live agents by active skills, handle and name, description, and skill
+// about, falls back cleanly to the person's default agent when uncertain or unmatched, records
+// every decision in routing_events, and surfaces misses for humans and self-healing agents.
+//
+// The file has three layers. Reading text (Tokenize, affirmed) and deciding (resolvePerson,
+// classifyCandidates) are plain functions with no I/O, so the routing misses the tests pin run
+// without a database. resolveRoute reads the person and their agents; the Service methods record
+// and answer.
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/srcfl/myllra/internal/api"
+	"github.com/srcfl/myllra/internal/apierr"
+	"github.com/srcfl/myllra/internal/db"
+	"github.com/srcfl/myllra/internal/rules"
+)
+
+// routeStopWords are words that say nothing about which agent is meant.
+var routeStopWords = routingWords(
+	// English
+	"the", "and", "for", "with", "that", "this", "from", "to", "of", "in", "on", "at", "by", "is",
+	"be", "or", "an", "as", "bot", "agent", "you", "your", "me", "my", "we", "our", "it", "not",
+	"if", "so", "but", "do", "can", "will", "please",
+	// Like "bot" and "agent", "mcp" says how an agent connects, not what it handles: every
+	// <person>-mcp agent is named and described with it, so a post about an MCP server must
+	// not tie that agent with the specialist it is about (routing miss #24).
+	"mcp",
+	// Swedish
+	"och", "att", "som", "för", "med", "till", "den", "det", "en", "ett", "på", "av", "om", "är",
+	"jag", "min", "din", "vill", "ska", "kan", "har", "skicka", "hanterar",
+	// Swedish pronouns and particles: a description such as "Vet du inte vem…, fråga mig" must not
+	// win a route on filler words that any Swedish message carries (ask #161).
+	"du", "dig", "mig", "mej", "dej", "vi", "oss", "ni", "de", "dem", "han", "hon", "sig", "mitt",
+	"mina", "ditt", "dina", "sin", "sitt", "sina", "inte", "så", "men", "eller", "när", "där",
+	"här", "vad", "vem", "hur", "nu", "då", "också", "bara", "gärna", "ju", "nog", "göra",
+	// The rest of the pronouns: "hans" in "Han tror att du har bollen där" tied an agent whose
+	// description said "hans standardbot" with the one meant (routing miss #32).
+	"hans", "hennes", "honom", "henne", "deras", "dess", "vår", "våra", "vårt", "er", "era", "ert",
+)
+
+// routeNegations are words that say an agent does not take what follows them in the sentence:
+// "Skicka inte frågor hit", "Ingen strategi, ekonomi, inkorg", "not for invoices". "n't" counts
+// as well.
+var routeNegations = routingWords(
+	"inte", "ej", "ingen", "inget", "inga", "aldrig", "not", "no", "never", "nor",
+)
+
+func routingWords(words ...string) map[string]bool {
+	set := make(map[string]bool, len(words))
+	for _, w := range words {
+		set[w] = true
+	}
+	return set
+}
+
+const (
+	// scoreThreshold is the least score that can win a route.
+	scoreThreshold int32 = 20
+	// clearMargin is how far the winner must lead the second, which must also score at most two
+	// thirds of the winner's.
+	clearMargin int32 = 15
+	// maxStoredQueryChars is how much of the target query routing_events keeps.
+	maxStoredQueryChars = 120
+	// recentlyActive is how long since an agent was last seen it still earns the active bonus.
+	recentlyActive = 24 * time.Hour
+)
+
+// fieldPoints are what one field of an agent earns for each intent token: exact when the field
+// holds the token, compound when a word of the field holds it or is held in it.
+type fieldPoints struct{ exact, compound int32 }
+
+// The fields of an agent, strongest first.
+var (
+	skillNamePoints   = fieldPoints{exact: 50, compound: 25}
+	identityPoints    = fieldPoints{exact: 35, compound: 25}
+	descriptionPoints = fieldPoints{exact: 20, compound: 14}
+	skillAboutPoints  = fieldPoints{exact: 15, compound: 14}
+)
+
+// activeBonus is what an agent seen in the last day earns on top, once it scores at all.
+const activeBonus int32 = 2
+
+// ResolvedRoute is a route and what it resolved to.
+type ResolvedRoute struct {
+	Response       api.RouteResponse
+	TargetAgentID  *int64
+	TargetPersonID *int64
+}
+
+// ---- reading text ----
+
+// Tokenize splits text into the router's terms: lowercase, each once, in order, without words
+// [removed]
+// gives its runs of letters and of digits (arc, 1003). It counts and classifies characters as
+// Rust does (chars(), char::is_alphanumeric), not as Go's unicode package does where they differ.
+func Tokenize(text string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, raw := range strings.FieldsFunc(text, notRustAlphanumeric) {
+		lower := rustLowercase(raw)
+		tokens := []string{lower}
+		// [removed]
+		// [removed]
+		if strings.ContainsFunc(lower, rustIsAlphabetic) && strings.ContainsFunc(lower, rustIsNumeric) {
+			tokens = append(tokens, letterAndDigitRuns(lower)...)
+		}
+		for _, token := range tokens {
+			if utf8.RuneCountInString(token) < 2 || routeStopWords[token] || seen[token] {
+				continue
+			}
+			seen[token] = true
+			out = append(out, token)
+		}
+	}
+	return out
+}
+
+func notRustAlphanumeric(r rune) bool { return !rustIsAlphanumeric(r) }
+
+// [removed]
+// gives arc, 1003.
+func letterAndDigitRuns(word string) []string {
+	var runs []string
+	start, lastNumeric := 0, false
+	for i, r := range word {
+		numeric := rustIsNumeric(r)
+		if i > 0 && numeric != lastNumeric {
+			runs = append(runs, word[start:i])
+			start = i
+		}
+		lastNumeric = numeric
+	}
+	if word != "" {
+		runs = append(runs, word[start:])
+	}
+	return runs
+}
+
+// affirmed is what a description says an agent takes: each sentence up to a word that negates
+// it. "Ingen strategi, ekonomi, inkorg eller sociala medier" names what an agent does not take,
+// so a post about the inbox must not go to it; and "lyssnar inte på inkommande, utom svar i
+// trådar" made "svara" tie an agent that takes no asks with the one meant (routing miss #33). A
+// sentence ends at '.', '!' or '?' before a space, at ';' and at a line break; a negation counts
+// only before a space, so "no-reply" negates nothing.
+func affirmed(text string) string {
+	chars := []rune(text)
+	var out, word strings.Builder
+	out.Grow(len(text))
+	negated := false
+	for i, c := range chars {
+		if rustIsAlphanumeric(c) || c == '\'' || c == '’' {
+			word.WriteRune(c)
+			continue
+		}
+		if !negated {
+			if unicode.IsSpace(c) && negates(rustLowercase(word.String())) {
+				negated = true
+			} else {
+				out.WriteString(word.String())
+			}
+		}
+		word.Reset()
+		switch c {
+		case '.', '!', '?':
+			if i+1 == len(chars) || unicode.IsSpace(chars[i+1]) {
+				negated = false
+			}
+		case ';', '\n':
+			negated = false
+		}
+		out.WriteRune(c)
+	}
+	if !negated {
+		out.WriteString(word.String())
+	}
+	return out.String()
+}
+
+// negates reports whether a lowercase word negates the rest of its sentence.
+func negates(word string) bool {
+	return routeNegations[word] || strings.HasSuffix(word, "n't") || strings.HasSuffix(word, "n’t")
+}
+
+// ownNameTokens are the tokens that name the person a route is for: their handle, each word of
+// their name, and the Swedish genitive of each (johans). Every agent of the person carries that
+// name, so it says nothing about which of them is meant. Scored, it lifted every candidate alike,
+// and a clear winner such as 77 against 42 became 112 against 77, too close to choose (routing
+// miss #31).
+func ownNameTokens(personHandle, personName string) map[string]bool {
+	out := map[string]bool{}
+	for _, token := range append(Tokenize(personHandle), Tokenize(personName)...) {
+		out[token+"s"] = true
+		out[token] = true
+	}
+	return out
+}
+
+// keepChars keeps the first max characters of s.
+func keepChars(s string, max int) string {
+	n := 0
+	for i := range s {
+		if n == max {
+			return s[:i]
+		}
+		n++
+	}
+	return s
+}
+
+// ---- deciding ----
+
+// routeAgent is one live agent of the person a route is for, as the router weighs it.
+type routeAgent struct {
+	id             int64
+	handle         string
+	name           string
+	description    string
+	isDefault      bool
+	activeRecently bool
+	skills         []routeSkill
+}
+
+// routeSkill is a skill of a session of the agent seen in the last day.
+type routeSkill struct {
+	name, about string
+}
+
+// isCompoundMatch reports two different tokens of at least 4 characters where one holds the
+// other, as testby and testbyprojektet.
+func isCompoundMatch(a, b string) bool {
+	return a != b && utf8.RuneCountInString(a) >= 4 && utf8.RuneCountInString(b) >= 4 &&
+		(strings.Contains(a, b) || strings.Contains(b, a))
+}
+
+// scoreField is the points one field of an agent earns: exact for each intent token the field
+// holds, else compound for a field token that contains the intent token or is contained in it.
+// Each field token earns once: "partners" and "partnership" in one post scored the word
+// "partner" of a description twice and made it a match on its own (routing miss #30). The intent
+// tokens it matched go into matched.
+func scoreField(field, intent []string, points fieldPoints, matched map[string]bool) int32 {
+	earned := map[string]bool{}
+	var score int32
+	for _, token := range intent {
+		if slices.Contains(field, token) {
+			earned[token] = true
+			score += points.exact
+			matched[token] = true
+		}
+	}
+	for _, token := range intent {
+		if slices.Contains(field, token) {
+			continue
+		}
+		i := slices.IndexFunc(field, func(t string) bool { return !earned[t] && isCompoundMatch(token, t) })
+		if i >= 0 {
+			earned[field[i]] = true
+			score += points.compound
+			matched[token] = true
+		}
+	}
+	return score
+}
+
+// scoreAgent scores one candidate agent against the intent's tokens. The words in ownName (the
+// person's name) are left out of the agent's fields as they are of the intent, so that "tors"
+// (Thursday) cannot match inside "Viktors" for every agent of Viktor alike.
+func scoreAgent(agent routeAgent, intent []string, ownName map[string]bool) api.RouteCandidate {
+	notOwn := func(t string) bool { return ownName[t] }
+	// appendNew adds the tokens that are not there yet, keeping the order.
+	appendNew := func(field []string, tokens []string) []string {
+		for _, t := range tokens {
+			if !ownName[t] && !slices.Contains(field, t) {
+				field = append(field, t)
+			}
+		}
+		return field
+	}
+
+	identity := appendNew(slices.DeleteFunc(Tokenize(agent.handle), notOwn), Tokenize(agent.name))
+	description := slices.DeleteFunc(Tokenize(affirmed(agent.description)), notOwn)
+	var skillNames, skillAbout []string
+	for _, s := range agent.skills {
+		if name := rustLowercase(s.name); !ownName[name] {
+			skillNames = append(skillNames, name)
+		}
+		skillAbout = appendNew(skillAbout, Tokenize(affirmed(s.about)))
+	}
+
+	matched := map[string]bool{}
+	score := scoreField(skillNames, intent, skillNamePoints, matched) +
+		scoreField(identity, intent, identityPoints, matched) +
+		scoreField(description, intent, descriptionPoints, matched) +
+		scoreField(skillAbout, intent, skillAboutPoints, matched)
+	if score > 0 && agent.activeRecently {
+		score += activeBonus
+	}
+
+	terms := make([]string, 0, len(matched))
+	for t := range matched {
+		terms = append(terms, t)
+	}
+	slices.Sort(terms)
+	return api.RouteCandidate{
+		Agent:        agent.handle,
+		Name:         agent.name,
+		Description:  agent.description,
+		IsDefault:    agent.isDefault,
+		Score:        score,
+		MatchedTerms: terms,
+	}
+}
+
+// livePerson is a person a route may be for.
+type livePerson struct {
+	id             int64
+	handle         string
+	name           string
+	defaultAgentID *int64
+}
+
+// resolvePerson finds the person a query refers to, or says why there is none:
+//  1. an exact case-insensitive match on handle or full name;
+//  2. a unique exact case-insensitive match on the first word of the name;
+//  3. a unique case-insensitive prefix of handle or name, for a query of 3 characters or more.
+func resolvePerson(persons []livePerson, rawQuery string) (*livePerson, string) {
+	q := rustLowercase(strings.TrimLeft(strings.TrimSpace(rawQuery), "@"))
+	for i, p := range persons {
+		if rustLowercase(p.handle) == q || rustLowercase(p.name) == q {
+			return &persons[i], ""
+		}
+	}
+
+	var firstWord []*livePerson
+	for i, p := range persons {
+		if words := strings.Fields(p.name); len(words) > 0 && rustLowercase(words[0]) == q {
+			firstWord = append(firstWord, &persons[i])
+		}
+	}
+	switch {
+	case len(firstWord) == 1:
+		return firstWord[0], ""
+	case len(firstWord) > 1:
+		return nil, fmt.Sprintf("Multiple people share the name \"%s\": %s. Address one by their exact @handle.",
+			rawQuery, atHandles(firstWord))
+	}
+
+	if utf8.RuneCountInString(q) >= 3 {
+		var prefix []*livePerson
+		for i, p := range persons {
+			if strings.HasPrefix(rustLowercase(p.handle), q) || strings.HasPrefix(rustLowercase(p.name), q) {
+				prefix = append(prefix, &persons[i])
+			}
+		}
+		switch {
+		case len(prefix) == 1:
+			return prefix[0], ""
+		case len(prefix) > 1:
+			return nil, fmt.Sprintf("Person query \"%s\" is ambiguous between %s. Address one by their exact @handle.",
+				rawQuery, atHandles(prefix))
+		}
+	}
+
+	return nil, fmt.Sprintf("No live person matches \"%s\".", rawQuery)
+}
+
+// atHandles lists persons as "@a, @b".
+func atHandles(persons []*livePerson) string {
+	handles := make([]string, len(persons))
+	for i, p := range persons {
+		handles[i] = "@" + p.handle
+	}
+	return strings.Join(handles, ", ")
+}
+
+// classifyCandidates decides among the live agents of one person, which the caller ensures are
+// not none: the agent the route goes to, why, and every candidate with its score, best first.
+func classifyCandidates(personHandle, personName, targetQuery string, agents []routeAgent, intent string) (api.RouteResponse, *int64) {
+	allIntent := Tokenize(intent)
+	ownName := ownNameTokens(personHandle, personName)
+	intentTokens := slices.DeleteFunc(slices.Clone(allIntent), func(t string) bool { return ownName[t] })
+	fallback := &agents[0]
+	if i := slices.IndexFunc(agents, func(a routeAgent) bool { return a.isDefault }); i >= 0 {
+		fallback = &agents[i]
+	}
+
+	type scored struct {
+		id        int64
+		candidate api.RouteCandidate
+	}
+	ranked := make([]scored, len(agents))
+	for i, a := range agents {
+		ranked[i] = scored{a.id, scoreAgent(a, intentTokens, ownName)}
+	}
+	// Best score first, then the default agent, then by handle.
+	slices.SortStableFunc(ranked, func(a, b scored) int {
+		if c := cmp.Compare(b.candidate.Score, a.candidate.Score); c != 0 {
+			return c
+		}
+		if a.candidate.IsDefault != b.candidate.IsDefault {
+			if a.candidate.IsDefault {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.candidate.Agent, b.candidate.Agent)
+	})
+	candidates := make([]api.RouteCandidate, len(ranked))
+	for i, r := range ranked {
+		candidates[i] = r.candidate
+	}
+
+	person := personHandle
+	answer := func(outcome api.RouteStatus, to string, toID int64, reason string, suggestion *string) (api.RouteResponse, *int64) {
+		return api.RouteResponse{
+			Outcome:     outcome,
+			TargetQuery: targetQuery,
+			Person:      &person,
+			TargetAgent: &to,
+			Reason:      reason,
+			Candidates:  candidates,
+			Suggestion:  suggestion,
+		}, &toID
+	}
+	toDefault := func(outcome api.RouteStatus, reason, suggestion string) (api.RouteResponse, *int64) {
+		return answer(outcome, fallback.handle, fallback.id, reason, &suggestion)
+	}
+
+	// A person with one agent has nothing to choose between: whatever the intent, the route is
+	// a match, not a fallback the keeper would report as a miss (routing miss #12).
+	if len(agents) == 1 {
+		only := agents[0]
+		return answer(api.RouteMatched, only.handle, only.id,
+			fmt.Sprintf("Routed to @%s's sole active agent @%s.", personHandle, only.handle), nil)
+	}
+
+	if len(intentTokens) == 0 {
+		what := "No routing intent provided"
+		if len(allIntent) > 0 {
+			what = "The routing intent names only @" + personHandle
+		}
+		return toDefault(api.RouteFallbackDefault,
+			fmt.Sprintf("%s; routed to @%s's default agent @%s for internal triage.", what, personHandle, fallback.handle),
+			fmt.Sprintf("Pass an intent describing the task or project to reach a specialist of @%s.", personHandle))
+	}
+
+	top := ranked[0]
+	if top.candidate.Score < scoreThreshold {
+		return toDefault(api.RouteFallbackDefault,
+			fmt.Sprintf("No specialist agent of @%s matched intent; routed to default agent @%s for internal routing.", personHandle, fallback.handle),
+			fmt.Sprintf("Have the target agent of @%s set a clear description (`PATCH /api/v1/me/profile` or `/portal`) or register a session skill.", personHandle))
+	}
+	second := ranked[1].candidate
+	if second.Score == 0 || (top.candidate.Score-second.Score >= clearMargin && top.candidate.Score*2 >= second.Score*3) {
+		return answer(api.RouteMatched, top.candidate.Agent, top.id,
+			fmt.Sprintf("Matched @%s for @%s on [%s] (score %d).", top.candidate.Agent, personHandle,
+				strings.Join(top.candidate.MatchedTerms, ", "), top.candidate.Score), nil)
+	}
+	return toDefault(api.RouteAmbiguousFallback,
+		fmt.Sprintf("Ambiguous routing for @%s between @%s (score %d) and @%s (score %d); fell back to default agent @%s.",
+			personHandle, top.candidate.Agent, top.candidate.Score, second.Agent, second.Score, fallback.handle),
+		"Clarify the intent or sharpen agent descriptions (PATCH /api/v1/me/profile or /portal) so one specialist wins cleanly.")
+}
+
+// ---- reading the person and their agents ----
+
+const (
+	routePersonsSQL = `select id, handle, name, default_agent_id
+           from persons
+          where removed_at is null
+            and partner_org_id is not distinct from $1
+          order by handle`
+
+	routeAgentsSQL = `select id, handle, name, description, last_seen_at
+           from agents
+          where owner_id = $1 and removed_at is null
+            and (expires_at is null or expires_at > now())
+          order by id asc`
+
+	routeSkillsSQL = `select distinct k.agent_id, k.name, k.about
+           from skills k
+           join cursors c on c.agent_id = k.agent_id and c.session = k.session
+          where k.agent_id = any($1)
+            and c.last_seen_at > now() - interval '24 hours'
+          order by k.name`
+
+	routeRecordSQL = `insert into routing_events
+             (caller_agent_id, target_person_id, target_query, intent, outcome, resolved_agent_id, reason)
+         values ($1, $2, $3, $4, $5, $6, $7)`
+)
+
+// resolveRoute resolves a route among the live persons of the caller's organisation (the host's
+// when partnerOrgID is nil). now is the clock the active bonus counts from.
+func resolveRoute(ctx context.Context, q db.Querier, now time.Time, partnerOrgID *int64, targetQuery, intent string) (ResolvedRoute, error) {
+	target := strings.TrimSpace(targetQuery)
+	if target == "" {
+		return ResolvedRoute{}, apierr.Invalid("Target person query cannot be empty.")
+	}
+	if err := rules.NoNul(target, "to"); err != nil {
+		return ResolvedRoute{}, err
+	}
+	if err := rules.NoNul(intent, "intent"); err != nil {
+		return ResolvedRoute{}, err
+	}
+
+	rows, _ := q.Query(ctx, routePersonsSQL, partnerOrgID)
+	persons, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (livePerson, error) {
+		var p livePerson
+		err := r.Scan(&p.id, &p.handle, &p.name, &p.defaultAgentID)
+		return p, err
+	})
+	if err != nil {
+		return ResolvedRoute{}, fmt.Errorf("route: list persons: %w", err)
+	}
+
+	person, why := resolvePerson(persons, target)
+	if person == nil {
+		suggestion := "Call who to list available people and their @handles."
+		return ResolvedRoute{Response: api.RouteResponse{
+			Outcome:     api.RouteUnroutable,
+			TargetQuery: target,
+			Reason:      why,
+			Suggestion:  &suggestion,
+		}}, nil
+	}
+
+	cutoff := now.Add(-recentlyActive)
+	rows, _ = q.Query(ctx, routeAgentsSQL, person.id)
+	agents, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (routeAgent, error) {
+		var a routeAgent
+		var lastSeen *time.Time
+		err := r.Scan(&a.id, &a.handle, &a.name, &a.description, &lastSeen)
+		a.activeRecently = lastSeen != nil && !lastSeen.Before(cutoff)
+		return a, err
+	})
+	if err != nil {
+		return ResolvedRoute{}, fmt.Errorf("route: list agents of person %d: %w", person.id, err)
+	}
+
+	if len(agents) == 0 {
+		handle := person.handle
+		suggestion := fmt.Sprintf("@%s can create a default agent in /portal (or via admin).", handle)
+		return ResolvedRoute{
+			Response: api.RouteResponse{
+				Outcome:     api.RouteUnroutable,
+				TargetQuery: target,
+				Person:      &handle,
+				Reason:      fmt.Sprintf("Person @%s has no active agents.", handle),
+				Suggestion:  &suggestion,
+			},
+			TargetPersonID: &person.id,
+		}, nil
+	}
+
+	ids := make([]int64, len(agents))
+	byID := make(map[int64]*routeAgent, len(agents))
+	for i := range agents {
+		ids[i] = agents[i].id
+		byID[agents[i].id] = &agents[i]
+	}
+	var skillOf int64
+	var skill routeSkill
+	rows, _ = q.Query(ctx, routeSkillsSQL, ids)
+	_, err = pgx.ForEachRow(rows, []any{&skillOf, &skill.name, &skill.about}, func() error {
+		if a := byID[skillOf]; a != nil {
+			a.skills = append(a.skills, skill)
+		}
+		return nil
+	})
+	if err != nil {
+		return ResolvedRoute{}, fmt.Errorf("route: list skills of person %d: %w", person.id, err)
+	}
+
+	// The person's default agent, when it is live; else their oldest live agent.
+	defaultIdx := 0
+	if person.defaultAgentID != nil {
+		if i := slices.IndexFunc(agents, func(a routeAgent) bool { return a.id == *person.defaultAgentID }); i >= 0 {
+			defaultIdx = i
+		}
+	}
+	agents[defaultIdx].isDefault = true
+
+	response, agentID := classifyCandidates(person.handle, person.name, target, agents, intent)
+	return ResolvedRoute{Response: response, TargetAgentID: agentID, TargetPersonID: &person.id}, nil
+}
+
+// ---- operations ----
+
+// ResolveAndRecord resolves a person-first route, records it in routing_events and counts it in
+// the metrics. c is nil for a route no agent asked for.
+func (s *Service) ResolveAndRecord(ctx context.Context, c *Caller, targetQuery, intent string) (ResolvedRoute, error) {
+	if err := RefuseSecrets(intent); err != nil {
+		return ResolvedRoute{}, err
+	}
+	var callerAgentID, partnerOrgID *int64
+	if c != nil {
+		callerAgentID, partnerOrgID = &c.AgentID, c.PartnerOrgID
+	}
+	resolved, err := resolveRoute(ctx, s.DB.Pool, s.Now(), partnerOrgID, targetQuery, intent)
+	if err != nil {
+		return ResolvedRoute{}, err
+	}
+
+	_, err = s.DB.Pool.Exec(ctx, routeRecordSQL,
+		callerAgentID,
+		resolved.TargetPersonID,
+		keepChars(strings.TrimSpace(targetQuery), maxStoredQueryChars),
+		keepChars(strings.TrimSpace(intent), rules.MaxRoutingIntentChars),
+		string(resolved.Response.Outcome),
+		resolved.TargetAgentID,
+		resolved.Response.Reason,
+	)
+	if err != nil {
+		return ResolvedRoute{}, fmt.Errorf("route: record: %w", err)
+	}
+
+	switch resolved.Response.Outcome {
+	case api.RouteMatched:
+		s.Metrics.RoutingMatched.Add(1)
+	case api.RouteFallbackDefault, api.RouteAmbiguousFallback:
+		s.Metrics.RoutingFallback.Add(1)
+	case api.RouteUnroutable:
+		s.Metrics.RoutingUnroutable.Add(1)
+	}
+	return resolved, nil
+}
+
+// Route is GET /api/v1/route.
+func (s *Service) Route(ctx context.Context, c *Caller, q api.RouteQuery) (api.RouteResponse, error) {
+	if err := c.RequireScope("read"); err != nil {
+		return api.RouteResponse{}, err
+	}
+	intent := ""
+	if q.Intent != nil {
+		intent = *q.Intent
+	}
+	resolved, err := s.ResolveAndRecord(ctx, c, q.To, intent)
+	if err != nil {
+		return api.RouteResponse{}, err
+	}
+	return resolved.Response, nil
+}
+
+// The routing feedback select. A host caller sees the events of host agents and of no agent; a
+// partner caller those of its own organisation's agents.
+const (
+	feedbackSelect = `select re.id, ca.handle as caller, re.target_query, p.handle as person,
+                    re.intent, re.outcome, ra.handle as resolved_agent, re.reason, re.created_at
+               from routing_events re
+               left join agents ca on ca.id = re.caller_agent_id
+               left join persons cp on cp.id = ca.owner_id
+               left join persons p on p.id = re.target_person_id
+               left join agents ra on ra.id = re.resolved_agent_id
+              where `
+	feedbackScope = `(($2::bigint is null and (re.caller_agent_id is null or cp.partner_org_id is null))
+                     or ($2::bigint is not null and cp.partner_org_id = $2))
+              order by re.id desc
+              limit $1`
+	feedbackIssuesSQL  = feedbackSelect + "re.outcome <> 'matched'\n                and " + feedbackScope
+	feedbackAllSQL     = feedbackSelect + feedbackScope
+	feedbackOutcomeSQL = feedbackSelect + "re.outcome = $3\n                and " + feedbackScope
+)
+
+// defaultFeedbackLimit is how many events feedback lists when the caller does not say.
+const defaultFeedbackLimit uint32 = 50
+
+// RoutingFeedback is GET /api/v1/routing/feedback.
+func (s *Service) RoutingFeedback(ctx context.Context, c *Caller, q api.RoutingFeedbackQuery) (api.RoutingFeedbackResponse, error) {
+	if err := c.RequireScope("read"); err != nil {
+		return api.RoutingFeedbackResponse{}, err
+	}
+	limit := defaultFeedbackLimit
+	if q.Limit != nil {
+		if *q.Limit < 1 || *q.Limit > rules.MaxReadLimit {
+			return api.RoutingFeedbackResponse{}, apierr.Invalid(fmt.Sprintf("limit must be 1 to %d.", rules.MaxReadLimit))
+		}
+		limit = *q.Limit
+	}
+	filter := "issues"
+	if q.Outcome != nil {
+		if trimmed := strings.TrimSpace(*q.Outcome); trimmed != "" {
+			filter = trimmed
+		}
+	}
+
+	sql, args := "", []any{int64(limit), c.PartnerOrgID}
+	switch filter {
+	case "issues":
+		sql = feedbackIssuesSQL
+	case "all":
+		sql = feedbackAllSQL
+	case string(api.RouteMatched), string(api.RouteFallbackDefault), string(api.RouteAmbiguousFallback), string(api.RouteUnroutable):
+		sql, args = feedbackOutcomeSQL, append(args, filter)
+	default:
+		return api.RoutingFeedbackResponse{}, apierr.Invalid(fmt.Sprintf(
+			"Unknown outcome filter \"%s\"; use issues, all, matched, fallback_default, ambiguous_fallback, or unroutable.", filter))
+	}
+
+	rows, _ := s.DB.Pool.Query(ctx, sql, args...)
+	events, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (api.RoutingEventInfo, error) {
+		var e api.RoutingEventInfo
+		var outcome string
+		err := r.Scan(&e.ID, &e.Caller, &e.TargetQuery, &e.Person, &e.Intent, &outcome, &e.ResolvedAgent, &e.Reason, &e.CreatedAt)
+		e.Outcome = api.RouteStatusFromDB(outcome)
+		e.CreatedAt = e.CreatedAt.UTC()
+		return e, err
+	})
+	if err != nil {
+		return api.RoutingFeedbackResponse{}, fmt.Errorf("routing feedback: %w", err)
+	}
+	return api.RoutingFeedbackResponse{Events: events}, nil
+}
