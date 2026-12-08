@@ -68,7 +68,7 @@ func fakeGH(t *testing.T, script string) (gh, args string) {
 	return gh, args
 }
 
-func readArgs(t *testing.T, path string) string {
+func readGHArgs(t *testing.T, path string) string {
 	t.Helper()
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -82,7 +82,7 @@ func TestTheLatestReleaseComesFromGH(t *testing.T) {
 	if got := (updater{gh: gh}).latestRelease(t.Context()); got == nil || *got != "v0.12.0" {
 		t.Errorf("%v", got)
 	}
-	if got := readArgs(t, args); got != "release list --repo srcfl/myllra --limit 1 --exclude-drafts --exclude-pre-releases --json tagName --jq .[0].tagName" {
+	if got := readGHArgs(t, args); got != "release list --repo srcfl/myllra --limit 1 --exclude-drafts --exclude-pre-releases --json tagName --jq .[0].tagName" {
 		t.Error(got)
 	}
 	for _, script := range []string{"printf '\\n'", "echo v0.12.0; exit 1"} {
@@ -106,7 +106,7 @@ func TestInstallPipesTheScriptToShWithItsFolderAndVersion(t *testing.T) {
 	if out.String() != "dir=/opt/myllra/bin version=v0.12.0\n" || errOut.String() != "to-stderr\n" {
 		t.Errorf("%q %q", out.String(), errOut.String())
 	}
-	if got := readArgs(t, args); got != "api repos/srcfl/myllra/contents/install.sh -H Accept: application/vnd.github.raw" {
+	if got := readGHArgs(t, args); got != "api repos/srcfl/myllra/contents/install.sh -H Accept: application/vnd.github.raw" {
 		t.Error(got)
 	}
 

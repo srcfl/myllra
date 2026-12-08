@@ -312,7 +312,7 @@ func commandTree() *argv.Command {
 							opt("name", "NAME", "A name for people to read [default: the handle]"),
 							opt("kind", "KIND", "What it is, such as claude-code or codex"),
 							opt("description", "DESCRIPTION", "What this bot handles, up to 500 characters"),
-							scopes("A scope the new agent may hold. Repeat for several. Each must be one you hold. " +
+							scopesArg("A scope the new agent may hold. Repeat for several. Each must be one you hold. " +
 								"When omitted, your ordinary scopes are copied and `agents` is not"),
 							opt("label", "TEXT", "A note on the key minted with the agent"),
 							expiresIn("Agent and initial key lifetime, such as 24h or 30d (seconds if a plain number)"),
@@ -432,7 +432,7 @@ func adminCommand() *argv.Command {
 							opt("description", "DESCRIPTION", "What this bot handles (used by person-first smart routing)"),
 							{ID: "is_default", Long: "default", Flag: true,
 								Help: "Mark this agent as its owner's default fallback bot"},
-							scopes("Grant specific scopes (read, write, hooks, channels, agents). Default is the four " +
+							scopesArg("Grant specific scopes (read, write, hooks, channels, agents). Default is the four " +
 								"ordinary scopes for host agents and read/write for partner agents; `agents` is not " +
 								"included unless named"),
 							expiresIn("Agent lifetime, such as 24h or 30d (seconds if plain number); required for partner agents"),
@@ -642,8 +642,8 @@ func expiresIn(help string) argv.Arg {
 	return a
 }
 
-// scopes is --scope SCOPE, which may be given again for each scope.
-func scopes(help string) argv.Arg {
+// scopesArg is --scope SCOPE, which may be given again for each scope.
+func scopesArg(help string) argv.Arg {
 	return argv.Arg{ID: "scopes", Long: "scope", ValueName: "SCOPE", Multiple: true, Help: help}
 }
 
