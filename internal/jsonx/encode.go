@@ -83,6 +83,15 @@ func (e *encoder) value(v reflect.Value) error {
 		e.buf.WriteByte('"')
 		return nil
 	}
+	// A *time.Time has time.Time's MarshalJSON in its method set, which writes RFC3339Nano;
+	// Option<DateTime<Utc>> is written as chrono writes it.
+	if t.Kind() == reflect.Pointer && t.Elem() == timeType {
+		if v.IsNil() {
+			e.buf.WriteString("null")
+			return nil
+		}
+		return e.value(v.Elem())
+	}
 	if t.Implements(marshalerType) && !(t.Kind() == reflect.Pointer && v.IsNil()) {
 		return e.marshaler(v.Interface().(json.Marshaler))
 	}

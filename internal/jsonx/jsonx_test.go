@@ -80,6 +80,18 @@ func TestFormatTimeAutoSi(t *testing.T) {
 	}
 }
 
+// An Option<DateTime<Utc>> is written as chrono writes it too, not by time.Time's MarshalJSON.
+func TestTimePointerAutoSi(t *testing.T) {
+	at := time.Date(2026, 3, 4, 5, 6, 7, 120_000_000, time.FixedZone("CET", 3600))
+	got := string(MustMarshal(struct {
+		At   *time.Time `json:"at"`
+		None *time.Time `json:"none"`
+	}{At: &at}))
+	if want := `{"at":"2026-03-04T04:06:07.120Z","none":null}`; got != want {
+		t.Fatalf("got %s want %s", got, want)
+	}
+}
+
 func TestFormatFloatLikeRyu(t *testing.T) {
 	cases := map[float64]string{
 		1:          "1.0",
