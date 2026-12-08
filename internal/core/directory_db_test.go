@@ -30,6 +30,7 @@ type dirEnv struct {
 
 func newDirEnv(t *testing.T) *dirEnv {
 	t.Helper()
+	t.Parallel()
 	d := testkit.NewDB(t)
 	s := core.New(core.Deps{
 		DB:        d,

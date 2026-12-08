@@ -27,6 +27,7 @@ type partnerWorld struct {
 
 func newPartnerWorld(t *testing.T) *partnerWorld {
 	t.Helper()
+	t.Parallel()
 	d := testkit.NewDB(t)
 	return &partnerWorld{t: t, ctx: context.Background(), db: d, s: core.New(core.Deps{DB: d}), admin: core.NewAdmin(nil)}
 }

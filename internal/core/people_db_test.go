@@ -31,6 +31,7 @@ type prWorld struct {
 
 func newPRWorld(t *testing.T) *prWorld {
 	t.Helper()
+	t.Parallel()
 	d := testkit.NewDB(t)
 	return &prWorld{t: t, ctx: context.Background(), db: d, s: core.New(core.Deps{DB: d})}
 }

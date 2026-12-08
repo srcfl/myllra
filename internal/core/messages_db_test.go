@@ -32,6 +32,7 @@ type msgWorld struct {
 
 func newMsgWorld(t *testing.T) *msgWorld {
 	t.Helper()
+	t.Parallel()
 	d := testkit.NewDB(t)
 	return &msgWorld{t: t, ctx: context.Background(), db: d, s: core.New(core.Deps{DB: d})}
 }

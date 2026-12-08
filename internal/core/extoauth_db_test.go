@@ -24,6 +24,7 @@ type oauthEnv struct {
 
 func newOAuthEnv(t *testing.T) *oauthEnv {
 	t.Helper()
+	t.Parallel()
 	d := testkit.NewDB(t)
 	s := core.New(core.Deps{DB: d, Log: slog.New(slog.DiscardHandler), PublicURL: testkit.PublicURL})
 	return &oauthEnv{s: s, db: d, ctx: context.Background()}
