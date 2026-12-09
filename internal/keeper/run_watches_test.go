@@ -1027,6 +1027,43 @@ func TestStartHearsFromNowOn(t *testing.T) {
 	}
 }
 
+// After a rename the config names the keeper's agent by its old handle, an alias for 30 days,
+// while the server shows its messages, mentions and claims by the new one.
+func TestARenamedKeeperGoesOnAsItsNewHandle(t *testing.T) {
+	wt := newWatchTest(t, "[asks]\ntake_after = \"10m\"\nstale_after = \"1h\"\n\n"+workerSection)
+	wt.srv.set(func(f *fakeServer) { f.me.Agent.Handle = "myllra-watch" })
+	if err := wt.k.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, part := range []string{"myllra keeper: myllra-keeper is now myllra-watch, and the keeper goes on as myllra-watch",
+		`set agent = "myllra-watch" in the keeper's config`} {
+		if !strings.Contains(wt.stderr.String(), part) {
+			t.Fatalf("%q lacks %q", wt.stderr.String(), part)
+		}
+	}
+	if wt.k.cfg.Agent != "myllra-watch" || wt.k.place.Handle != "myllra-watch" || wt.k.place.Agent != "myllra-keeper" {
+		t.Fatalf("%+v %+v", wt.k.cfg.Agent, wt.k.place)
+	}
+	now := at(12, 0)
+	wt.clock = now
+	wt.srv.set(func(f *fakeServer) {
+		f.reaching = []api.Message{
+			openAsk(11, now.Add(-time.Minute), func(m *api.Message) { m.Mentions = []string{"myllra-watch"} }),
+			openAsk(12, now.Add(-time.Hour), func(m *api.Message) { m.Author.Handle = "myllra-watch" }),
+		}
+	})
+	wt.look(WatchAsks)
+	if jobs := wt.startedJobs(); len(jobs) != 1 || jobs[0].Ask.ID != 11 {
+		t.Fatalf("%+v", jobs)
+	}
+
+	// Nothing changes when the names agree.
+	same := newWatchTest(t, "")
+	if err := same.k.Start(context.Background()); err != nil || same.k.cfg.Agent != "myllra-keeper" || same.stderr.String() != "" {
+		t.Fatalf("%v %q %q", err, same.k.cfg.Agent, same.stderr.String())
+	}
+}
+
 func TestOnceRunsEveryWatchAndWaitsForTheWorkItStarted(t *testing.T) {
 	ghDir := t.TempDir()
 	wt := newWatchTest(t, ciSection(ghScript(t, ghDir))+"[asks]\n\n[routing]\n\n[gate]\n\n[digest]\n\n"+workerSection)
