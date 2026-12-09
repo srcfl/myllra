@@ -48,14 +48,20 @@ func newOriginPolicy(publicURL string, allowed []string) originPolicy {
 	return p
 }
 
-// check lets a request without Origin through. One that names another origin is 403.
+// maxOriginBytes is the longest Origin header check reads. A real one is a scheme and a host
+// name of at most 253 characters, percent-encoded at worst; a longer one is refused unread, since
+// a host of percent-encoded non-ASCII is punycoded in time that grows with its square.
+const maxOriginBytes = 2048
+
+// check lets a request without Origin through. One that names another origin is 403, and so is
+// one longer than maxOriginBytes.
 func (p originPolicy) check(h http.Header) *apierr.Error {
 	values := h.Values("Origin")
 	if len(values) == 0 {
 		return nil
 	}
 	raw := values[0]
-	if !isHeaderText(raw) {
+	if len(raw) > maxOriginBytes || !isHeaderText(raw) {
 		return apierr.Forbidden("Forbidden Origin header.")
 	}
 	incoming, ok := parseWebURL(raw)

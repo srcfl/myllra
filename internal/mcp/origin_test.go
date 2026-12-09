@@ -3,7 +3,9 @@ package mcp
 import (
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
 )
 
 func checkOrigin(t *testing.T, public string, allowed []string, origin ...string) bool {
@@ -44,6 +46,29 @@ func TestOriginValidationAllowsSameOrConfiguredOrLoopbackOnly(t *testing.T) {
 	// The first Origin counts.
 	if checkOrigin(t, public, allowed, "https://evil.example", "https://claude.ai") {
 		t.Error("a second Origin counted")
+	}
+}
+
+// An Origin longer than any real one is refused before it is parsed: a host of percent-encoded
+// non-ASCII is punycoded in time that grows with its square, so a long one cost seconds of CPU.
+func TestALongOriginIsRefusedUnparsed(t *testing.T) {
+	public := "https://myllra.example.com"
+	allowed := []string{"https://claude.ai"}
+	host := "a" + strings.Repeat("%F0%90%80%80", 40_000) + ".example"
+	start := time.Now()
+	if checkOrigin(t, public, allowed, "https://"+host) {
+		t.Error("a long Origin passed")
+	}
+	if took := time.Since(start); took > 100*time.Millisecond {
+		t.Errorf("refusing a long Origin took %s", took)
+	}
+	// One just under the cap is still read and judged as before.
+	fits := "https://" + strings.Repeat("a", maxOriginBytes-len("https://.claude.ai")) + ".claude.ai"
+	if len(fits) > maxOriginBytes || checkOrigin(t, public, allowed, fits) {
+		t.Errorf("an Origin of %d bytes, not allowed, passed", len(fits))
+	}
+	if !checkOrigin(t, public, allowed, "https://claude.ai") {
+		t.Error("an allowed origin is refused")
 	}
 }
 

@@ -39,6 +39,10 @@ const (
 	HeaderReadTimeout = 30 * time.Second
 	// TLSHandshakeTimeout is how long a client may take over the TLS handshake.
 	TLSHandshakeTimeout = 5 * time.Second
+	// MaxHeaderBytes is the most a request's line and headers may take; a longer one is 431.
+	// Myllra's own headers are a key or a token and a few short values, so this leaves room to
+	// spare while bounding what is parsed before anyone is known.
+	MaxHeaderBytes = 64 << 10
 )
 
 // Running is a server that is listening.
@@ -171,6 +175,7 @@ func start(ctx context.Context, cfg Config, log *slog.Logger, build assembler) (
 	r.http = &http.Server{
 		Handler:           a.handler,
 		ReadHeaderTimeout: HeaderReadTimeout,
+		MaxHeaderBytes:    MaxHeaderBytes,
 		// The router answers every method and path itself, OPTIONS * included.
 		DisableGeneralOptionsHandler: true,
 		BaseContext:                  func(net.Listener) context.Context { return requests },

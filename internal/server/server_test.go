@@ -168,6 +168,33 @@ func TestStartMigratesListensAndServes(t *testing.T) {
 	}
 }
 
+// Headers past MaxHeaderBytes are refused before any handler reads them.
+func TestOversizedHeadersAreRefused(t *testing.T) {
+	w := newWorld(t)
+	w.start()
+	send := func(padding int) int {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, "http://"+w.running.Addr.String()+"/healthz", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Padding", strings.Repeat("a", padding))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if got := send(server.MaxHeaderBytes / 2); got != http.StatusOK {
+		t.Errorf("headers under the cap: %d", got)
+	}
+	// net/http allows 4 KiB over MaxHeaderBytes before it refuses.
+	if got := send(server.MaxHeaderBytes + 8<<10); got != http.StatusRequestHeaderFieldsTooLarge {
+		t.Errorf("headers over the cap: %d, want 431", got)
+	}
+}
+
 func TestShutdownAnswersHeldWaitsStopsTheWorkersAndClosesTheDoor(t *testing.T) {
 	w := newWorld(t)
 	w.start()
