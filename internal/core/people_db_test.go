@@ -485,6 +485,31 @@ func TestARouteIsRecordedAndFeedbackListsTheMisses(t *testing.T) {
 	}
 }
 
+func TestTheNameOfThePersonWhoseAgentAsksDoesNotRoute(t *testing.T) {
+	// Routing miss #44: "Fredrik undrar …" from Fredrik's bot matched the agent whose
+	// description names Fredrik.
+	w := newPRWorld(t)
+	fb := w.agent("fredrik-bot", w.person("fredrik", nil), "")
+	vb := w.agent("viktor-bot", w.person("viktor", nil), "")
+	johan := w.person("johan", nil)
+	jr := w.agent("johan-robot", johan, "Allmänna frågor till Johan")
+	w.makeDefault(jr)
+	w.agent("johan-agent", johan, "Podcasten som Johan gör med Fredrik")
+
+	route := func(c *core.Caller, intent string) api.RouteResponse {
+		t.Helper()
+		return prR(w.s.Route(w.ctx, c, api.RouteQuery{To: "johan", Intent: &intent})).must(t)
+	}
+	if r := route(fb, "Fredrik undrar vilket datum som gäller"); r.Outcome != api.RouteFallbackDefault ||
+		*r.TargetAgent != "johan-robot" {
+		t.Fatalf("asked by fredrik: %+v", r)
+	}
+	if r := route(vb, "Fredrik undrar vilket datum som gäller"); r.Outcome != api.RouteMatched ||
+		*r.TargetAgent != "johan-agent" {
+		t.Fatalf("asked by viktor: %+v", r)
+	}
+}
+
 func TestARouteWeighsLiveAgentsTheirSkillsAndTheLiveDefault(t *testing.T) {
 	w := newPRWorld(t)
 	fb := w.agent("fredrik-bot", w.person("fredrik", nil), "")

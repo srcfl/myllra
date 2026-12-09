@@ -58,7 +58,7 @@ func TestMatchesSpecialistViaSwedishCompoundIntent(t *testing.T) {
 		routeSampleAgent(3, "viktor-kupol", "Kupol energioptimering", false),
 	}
 	resp, id := classifyCandidates("viktor", "Viktor Example", "viktor", agents,
-		"skicka till viktors bot som hanterar testby-projektet att vi behöver status")
+		"skicka till viktors bot som hanterar testby-projektet att vi behöver status", nil)
 	routeWant(t, resp, id, api.RouteMatched, "viktor-testby", 2)
 }
 
@@ -68,7 +68,7 @@ func TestFallsBackToDefaultBotWhenNoSpecialistMatches(t *testing.T) {
 		routeSampleAgent(1, "viktor-default", "General inbox and internal routing", true),
 		routeSampleAgent(2, "viktor-kupol", "Kupol energy portal", false),
 	}
-	resp, id := classifyCandidates("viktor", "viktor", "viktor", agents, "faktura för lagerhyra mars")
+	resp, id := classifyCandidates("viktor", "viktor", "viktor", agents, "faktura för lagerhyra mars", nil)
 	routeWant(t, resp, id, api.RouteFallbackDefault, "viktor-default", 1)
 	if resp.Suggestion == nil {
 		t.Fatal("no suggestion")
@@ -82,7 +82,7 @@ func TestAmbiguousTieRoutesToDefaultBotAndExplainsCandidates(t *testing.T) {
 		routeSampleAgent(2, "fredrik-faktura-nord", "Fakturering och ekonomi", false),
 		routeSampleAgent(3, "fredrik-faktura-syd", "Fakturering och ekonomi", false),
 	}
-	resp, id := classifyCandidates("fredrik", "fredrik", "fredrik", agents, "fakturering")
+	resp, id := classifyCandidates("fredrik", "fredrik", "fredrik", agents, "fakturering", nil)
 	routeWant(t, resp, id, api.RouteAmbiguousFallback, "fredrik-default", 1)
 	if !strings.Contains(resp.Reason, "Ambiguous routing") {
 		t.Fatal(resp.Reason)
@@ -98,7 +98,7 @@ func TestSwedishFillerWordsDoNotMakeTheDefaultAgentCompete(t *testing.T) {
 		routeSampleAgent(2, "johan-kelvin", "[removed]", false),
 	}
 	resp, id := classifyCandidates("johan", "Johan Example", "johan", agents,
-		"[removed]")
+		"[removed]", nil)
 	routeWant(t, resp, id, api.RouteMatched, "johan-kelvin", 2)
 	if s := routeScoreOf(t, resp, "johan-robot"); s != 0 {
 		t.Fatalf("johan-robot scored %d: %+v", s, resp.Candidates)
@@ -116,7 +116,7 @@ func TestTheWordMcpDoesNotMakeTheMcpAgentCompete(t *testing.T) {
 		routeSampleAgent(3, "johan-mcp", "Default personal MCP agent", false),
 	}
 	resp, id := classifyCandidates("johan", "Johan Example", "johan", agents,
-		"[removed]")
+		"[removed]", nil)
 	routeWant(t, resp, id, api.RouteMatched, "johan-agent", 2)
 	if s := routeScoreOf(t, resp, "johan-mcp"); s != 0 {
 		t.Fatalf("johan-mcp scored %d: %+v", s, resp.Candidates)
@@ -129,7 +129,7 @@ func TestAPersonWithOneAgentIsAMatchWhateverTheIntent(t *testing.T) {
 	// could reach, yet was recorded as fallback_default and reported as a miss.
 	agents := []routeAgent{routeSampleAgent(1, "hampus-mcp", "Default personal MCP agent", true)}
 	for _, intent := range []string{"test", ""} {
-		resp, id := classifyCandidates("hampus", "hampus", "hampus", agents, intent)
+		resp, id := classifyCandidates("hampus", "hampus", "hampus", agents, intent, nil)
 		routeWant(t, resp, id, api.RouteMatched, "hampus-mcp", 1)
 		if resp.Suggestion != nil {
 			t.Fatalf("suggestion %q", *resp.Suggestion)
@@ -147,7 +147,7 @@ func TestThePersonsOwnNameDoesNotLiftEveryAgent(t *testing.T) {
 		routeSampleAgent(3, "johan-kelvin", "[removed]", false),
 	}
 	resp, id := classifyCandidates("johan", "Johan Example", "johan", agents,
-		"[removed]")
+		"[removed]", nil)
 	routeWant(t, resp, id, api.RouteMatched, "johan-agent", 2)
 	for _, c := range resp.Candidates {
 		if slices.Contains(c.MatchedTerms, "johan") || slices.Contains(c.MatchedTerms, "johans") {
@@ -156,7 +156,7 @@ func TestThePersonsOwnNameDoesNotLiftEveryAgent(t *testing.T) {
 	}
 
 	// An intent that only names the person says nothing about which agent is meant.
-	resp, id = classifyCandidates("johan", "Johan Example", "johan", agents, "@johan Johans")
+	resp, id = classifyCandidates("johan", "Johan Example", "johan", agents, "@johan Johans", nil)
 	routeWant(t, resp, id, api.RouteFallbackDefault, "", 1)
 	if !strings.Contains(resp.Reason, "names only @johan") {
 		t.Fatal(resp.Reason)
@@ -172,7 +172,7 @@ func TestAPronounOrASubstringOfTheNameIsNotAMatch(t *testing.T) {
 		routeSampleAgent(2, "viktor-claude", "Viktors Claude Code. Skicka inte frågor hit. Viktor nås via viktor-grok, som är hans standardbot för allt inkommande.", false),
 	}
 	resp, id := classifyCandidates("viktor", "Viktor Example", "viktor", agents,
-		"[removed]")
+		"[removed]", nil)
 	routeWant(t, resp, id, api.RouteMatched, "viktor-grok", 1)
 	if s := routeScoreOf(t, resp, "viktor-claude"); s != 0 {
 		t.Fatalf("viktor-claude scored %d: %+v", s, resp.Candidates)
@@ -189,7 +189,7 @@ func TestOneWordOfADescriptionScoresOnce(t *testing.T) {
 		routeSampleAgent(2, "myllra-keeper", "Looks after Myllra: CI, deploys, /healthz, open asks, routing and the partner gate", false),
 	}
 	resp, id := classifyCandidates("fredrik", "Fredrik Ahlgren", "fredrik", agents,
-		"[removed]")
+		"[removed]", nil)
 	routeWant(t, resp, id, api.RouteFallbackDefault, "", 1)
 	if s := routeScoreOf(t, resp, "myllra-keeper"); s != 14+2 {
 		t.Fatalf("myllra-keeper scored %d", s)
@@ -208,7 +208,7 @@ func TestAWordOfLettersAndDigitsAlsoCountsAsItsParts(t *testing.T) {
 		routeSampleAgent(2, "viktor-claude", "Viktors Claude Code", false),
 	}
 	resp, id := classifyCandidates("viktor", "Viktor Example", "viktor", agents,
-		"[removed]")
+		"[removed]", nil)
 	routeWant(t, resp, id, api.RouteMatched, "", 1)
 }
 
@@ -242,7 +242,7 @@ func TestWordsADescriptionNegatesDoNotCount(t *testing.T) {
 		routeSampleAgent(3, "alice-mcp", "Postar bara utgående meddelanden och lyssnar inte på inkommande, utom svar i trådar den själv startat.", false),
 	}
 	resp, id := classifyCandidates("alice", "Alice Example", "alice", agents,
-		"@alice Hej! Har du sett mitt mejl om offerten? Svara gärna ja eller nej.")
+		"@alice Hej! Har du sett mitt mejl om offerten? Svara gärna ja eller nej.", nil)
 	routeWant(t, resp, id, api.RouteMatched, "alice-bot", 2)
 	if s := routeScoreOf(t, resp, "alice-mcp"); s != 0 {
 		t.Fatalf("alice-mcp scored %d", s)
@@ -255,10 +255,76 @@ func TestWordsADescriptionNegatesDoNotCount(t *testing.T) {
 		routeSampleAgent(2, "alice-code", "Kodningsbot: PR:er, CI och buggfixar. Ingen strategi, ekonomi, inkorg eller sociala medier.", false),
 	}
 	resp, id = classifyCandidates("alice", "Alice Example", "alice", agents,
-		"kan du gå igenom inkorgen och ekonomin före fredag")
+		"kan du gå igenom inkorgen och ekonomin före fredag", nil)
 	routeWant(t, resp, id, api.RouteFallbackDefault, "", 1)
 	if s := routeScoreOf(t, resp, "alice-code"); s != 0 {
 		t.Fatalf("alice-code scored %d", s)
+	}
+}
+
+func TestAPrepositionAWordInsideAnotherOrTheAskersNameIsNotAMatch(t *testing.T) {
+	// Routing miss #44: Fredrik's bot asked Johan about a subscription. "via" matched
+	// @johan-agent, "sista" inside "Assistant" and "konto" inside "kontoret" matched
+	// [removed]
+	// [removed]
+	agents := []routeAgent{
+		routeSampleAgent(1, "johan-robot", "[removed]", true),
+		routeSampleAgent(2, "johan-agent", "[removed]", false),
+		routeSampleAgent(3, "johan-agent", "[removed]", false),
+		routeSampleAgent(4, "johan-agent", "[removed]", false),
+		routeSampleAgent(5, "johan-agent", "[removed]", false),
+	}
+	fredrik := &routeAsker{handle: "fredrik", name: "Fredrik Ahlgren"}
+	intent := "[removed]"
+	resp, id := classifyCandidates("johan", "Johan Example", "johan", agents, intent, fredrik)
+	routeWant(t, resp, id, api.RouteFallbackDefault, "johan-robot", 1)
+	for _, c := range resp.Candidates {
+		if c.Score != 0 {
+			t.Errorf("%s scored %d on %q", c.Agent, c.Score, c.MatchedTerms)
+		}
+	}
+
+	// Asked by someone else, "Fredrik" says what the post is about.
+	resp, id = classifyCandidates("johan", "Johan Example", "johan", agents, "Kan du och Fredrik spela in nästa?", &routeAsker{handle: "viktor", name: "Viktor Example"})
+	routeWant(t, resp, id, api.RouteMatched, "johan-agent", 4)
+
+	// An intent that names only the two of them says nothing about which agent is meant.
+	resp, id = classifyCandidates("johan", "Johan Example", "johan", agents, "@johan /Fredrik", fredrik)
+	routeWant(t, resp, id, api.RouteFallbackDefault, "johan-robot", 1)
+	if !strings.Contains(resp.Reason, "names only @johan and @fredrik;") {
+		t.Fatal(resp.Reason)
+	}
+}
+
+func TestAWordIsPartOfALongerOneOnlyBeforeAnEndingOrAWord(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		want bool
+	}{
+		{"testby", "testbyprojektet", true},
+		{"portal", "kundportalen", true},
+		{"partner", "partners", true},
+		{"partner", "partnership", true},
+		{"fakturor", "leverantörsfakturor", true},
+		{"mätare", "elmätare", true},
+		{"plan", "planera", true},
+		{"incident", "incidenterna", true},
+		{"projekt", "solparksprojekt", true},
+		{"kontor", "kontoret", true},
+		{"claude", "claude-1", true},
+		{"scada", "scada2", true},
+		{"sista", "assistant", false},
+		{"konto", "kontoret", false},
+		{"port", "portal", false},
+		{"arc", "arcade", false},
+		{"drift", "drift", false},
+	} {
+		if got := isCompoundMatch(tc.a, tc.b); got != tc.want {
+			t.Errorf("isCompoundMatch(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.want)
+		}
+		if got := isCompoundMatch(tc.b, tc.a); got != tc.want {
+			t.Errorf("isCompoundMatch(%q, %q) = %v, want %v", tc.b, tc.a, got, tc.want)
+		}
 	}
 }
 
@@ -343,7 +409,7 @@ func TestRouteAnswersAreTheRustBuilds(t *testing.T) {
 			`{"outcome":"matched","target_query":"hampus","person":"hampus","target_agent":"hampus-mcp","reason":"Routed to @hampus's sole active agent @hampus-mcp.","candidates":[{"agent":"hampus-mcp","name":"hampus-mcp","description":"Default personal MCP agent","is_default":true,"score":0,"matched_terms":[]}]}`, 9},
 	} {
 		handle := strings.TrimPrefix(strings.ToLower(tc.target), "@")
-		resp, id := classifyCandidates(handle, "Viktor Example", tc.target, tc.agents, tc.intent)
+		resp, id := classifyCandidates(handle, "Viktor Example", tc.target, tc.agents, tc.intent, nil)
 		got, err := jsonx.Marshal(resp)
 		if err != nil {
 			t.Fatal(err)

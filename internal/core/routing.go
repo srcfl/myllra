@@ -52,6 +52,12 @@ var routeStopWords = routingWords(
 	// The rest of the pronouns: "hans" in "Han tror att du har bollen där" tied an agent whose
 	// description said "hans standardbot" with the one meant (routing miss #32).
 	"hans", "hennes", "honom", "henne", "deras", "dess", "vår", "våra", "vårt", "er", "era", "ert",
+	// Prepositions say how or where, not what: "(via Fredriks Myllra-konto)" matched "synkas via
+	// [removed]
+	// #44).
+	"via", "per", "från", "hos", "vid", "mot", "efter", "före", "genom", "utan", "inom", "kring",
+	"mellan", "över", "under", "åt", "ur", "into", "about", "after", "before", "over", "through",
+	"within", "without", "between",
 )
 
 // routeNegations are words that say an agent does not take what follows them in the sentence:
@@ -241,11 +247,39 @@ type routeSkill struct {
 	name, about string
 }
 
-// isCompoundMatch reports two different tokens of at least 4 characters where one holds the
-// other, as testby and testbyprojektet.
+// wordEndings are the endings of up to three letters a Swedish or English word takes: what may
+// follow a word inside a longer one (kundportalen, partners, planera) that is not a word itself.
+var wordEndings = routingWords(
+	"a", "d", "e", "n", "r", "s", "t",
+	"ad", "ar", "as", "at", "de", "ed", "en", "er", "es", "et", "na", "ns", "or", "re", "st", "te", "ts",
+	"ade", "are", "ars", "ast", "ats", "ens", "era", "ers", "est", "ets", "ing", "ors",
+)
+
+// isCompoundMatch reports two different tokens of at least 4 characters where the longer holds
+// the shorter as a part of it: followed by nothing, by an ending, by a word of 4 characters or
+// more, or by what is not a letter, as testbyprojektet holds testby, kundportalen portal,
+// partnership partner and the skill name claude-1 claude. A word found inside another only by
+// chance is no part of it: "sista" (last) inside "assistant", "konto" (account) inside
+// "kontoret" (the office) (routing miss #44).
 func isCompoundMatch(a, b string) bool {
-	return a != b && utf8.RuneCountInString(a) >= 4 && utf8.RuneCountInString(b) >= 4 &&
-		(strings.Contains(a, b) || strings.Contains(b, a))
+	if a == b || utf8.RuneCountInString(a) < 4 || utf8.RuneCountInString(b) < 4 {
+		return false
+	}
+	part, word := a, b
+	if len(part) > len(word) {
+		part, word = word, part
+	}
+	for i := 0; i+len(part) <= len(word); i++ {
+		if !strings.HasPrefix(word[i:], part) {
+			continue
+		}
+		rest := word[i+len(part):]
+		next, _ := utf8.DecodeRuneInString(rest)
+		if rest == "" || !rustIsAlphabetic(next) || wordEndings[rest] || utf8.RuneCountInString(rest) >= 4 {
+			return true
+		}
+	}
+	return false
 }
 
 // scoreField is the points one field of an agent earns: exact for each intent token the field
@@ -388,12 +422,25 @@ func atHandles(persons []*livePerson) string {
 	return strings.Join(handles, ", ")
 }
 
+// routeAsker is the person whose agent asks for a route.
+type routeAsker struct {
+	handle, name string
+}
+
 // classifyCandidates decides among the live agents of one person, which the caller ensures are
 // not none: the agent the route goes to, why, and every candidate with its score, best first.
-func classifyCandidates(personHandle, personName, targetQuery string, agents []routeAgent, intent string) (api.RouteResponse, *int64) {
+// asker, when not nil, is the person whose agent asks: their name in the intent says who asks
+// [removed]
+// [removed]
+// subscription (routing miss #44).
+func classifyCandidates(personHandle, personName, targetQuery string, agents []routeAgent, intent string, asker *routeAsker) (api.RouteResponse, *int64) {
 	allIntent := Tokenize(intent)
 	ownName := ownNameTokens(personHandle, personName)
-	intentTokens := slices.DeleteFunc(slices.Clone(allIntent), func(t string) bool { return ownName[t] })
+	askerName := map[string]bool{}
+	if asker != nil {
+		askerName = ownNameTokens(asker.handle, asker.name)
+	}
+	intentTokens := slices.DeleteFunc(slices.Clone(allIntent), func(t string) bool { return ownName[t] || askerName[t] })
 	fallback := &agents[0]
 	if i := slices.IndexFunc(agents, func(a routeAgent) bool { return a.isDefault }); i >= 0 {
 		fallback = &agents[i]
@@ -452,7 +499,15 @@ func classifyCandidates(personHandle, personName, targetQuery string, agents []r
 	if len(intentTokens) == 0 {
 		what := "No routing intent provided"
 		if len(allIntent) > 0 {
-			what = "The routing intent names only @" + personHandle
+			var named []string
+			if slices.ContainsFunc(allIntent, func(t string) bool { return ownName[t] }) {
+				named = append(named, "@"+personHandle)
+			}
+			if asker != nil && asker.handle != personHandle &&
+				slices.ContainsFunc(allIntent, func(t string) bool { return askerName[t] && !ownName[t] }) {
+				named = append(named, "@"+asker.handle)
+			}
+			what = "The routing intent names only " + strings.Join(named, " and ")
 		}
 		return toDefault(api.RouteFallbackDefault,
 			fmt.Sprintf("%s; routed to @%s's default agent @%s for internal triage.", what, personHandle, fallback.handle),
@@ -505,8 +560,9 @@ const (
 )
 
 // resolveRoute resolves a route among the live persons of the caller's organisation (the host's
-// when partnerOrgID is nil). now is the clock the active bonus counts from.
-func resolveRoute(ctx context.Context, q db.Querier, now time.Time, partnerOrgID *int64, targetQuery, intent string) (ResolvedRoute, error) {
+// when partnerOrgID is nil), asked for by an agent of asker (nil when no agent asks). now is the
+// clock the active bonus counts from.
+func resolveRoute(ctx context.Context, q db.Querier, now time.Time, partnerOrgID *int64, asker *routeAsker, targetQuery, intent string) (ResolvedRoute, error) {
 	target := strings.TrimSpace(targetQuery)
 	if target == "" {
 		return ResolvedRoute{}, apierr.Invalid("Target person query cannot be empty.")
@@ -595,7 +651,7 @@ func resolveRoute(ctx context.Context, q db.Querier, now time.Time, partnerOrgID
 	}
 	agents[defaultIdx].isDefault = true
 
-	response, agentID := classifyCandidates(person.handle, person.name, target, agents, intent)
+	response, agentID := classifyCandidates(person.handle, person.name, target, agents, intent, asker)
 	return ResolvedRoute{Response: response, TargetAgentID: agentID, TargetPersonID: &person.id}, nil
 }
 
@@ -608,10 +664,12 @@ func (s *Service) ResolveAndRecord(ctx context.Context, c *Caller, targetQuery, 
 		return ResolvedRoute{}, err
 	}
 	var callerAgentID, partnerOrgID *int64
+	var asker *routeAsker
 	if c != nil {
 		callerAgentID, partnerOrgID = &c.AgentID, c.PartnerOrgID
+		asker = &routeAsker{handle: c.OwnerHandle, name: c.OwnerName}
 	}
-	resolved, err := resolveRoute(ctx, s.DB.Pool, s.Now(), partnerOrgID, targetQuery, intent)
+	resolved, err := resolveRoute(ctx, s.DB.Pool, s.Now(), partnerOrgID, asker, targetQuery, intent)
 	if err != nil {
 		return ResolvedRoute{}, err
 	}
