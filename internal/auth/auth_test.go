@@ -400,6 +400,41 @@ func TestTheTrustedProxyAddressIsWhatCounts(t *testing.T) {
 	}
 }
 
+func TestAnIPv6AddressCountsWithTheRestOfItsSlash64(t *testing.T) {
+	for _, tc := range []struct{ ip, key string }{
+		{"2001:db8:1:2::1", "2001:db8:1:2::"},
+		{"2001:db8:1:2:ffff:ffff:ffff:ffff", "2001:db8:1:2::"},
+		{"2001:db8:1:3::1", "2001:db8:1:3::"},
+		{"2001:db8:1:2::1%eth0", "2001:db8:1:2::"},
+		// IPv4 counts per address, also written as IPv6.
+		{"192.0.2.7", "192.0.2.7"},
+		{"::ffff:192.0.2.7", "192.0.2.7"},
+		{"64:ff9b::192.0.2.7", "64:ff9b::c000:207"},
+		{"64:ff9b::192.0.2.8", "64:ff9b::c000:208"},
+		{"64:ff9b:1:2:3:4:5:6", "64:ff9b:1:2:3:4:5:6"},
+	} {
+		if got := failureKey(netip.MustParseAddr(tc.ip)); got.String() != tc.key {
+			t.Errorf("failureKey(%s) = %s, want %s", tc.ip, got, tc.key)
+		}
+	}
+
+	a, l, _ := testAuthenticator(Config{}, 1)
+	fail := func(remote string) error {
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
+		r.RemoteAddr = remote
+		return a.counted(r, apierr.Unauthorized("no"))
+	}
+	expectError(t, fail("[2001:db8:1:2::1]:443"), http.StatusUnauthorized, "unauthorized", "")
+	expectError(t, fail("[2001:db8:1:2:aaaa::9]:443"), http.StatusTooManyRequests, "rate_limited", "")
+	expectError(t, fail("[2001:db8:1:3::1]:443"), http.StatusUnauthorized, "unauthorized", "")
+	expectError(t, fail("192.0.2.7:1"), http.StatusUnauthorized, "unauthorized", "")
+	expectError(t, fail("192.0.2.8:1"), http.StatusUnauthorized, "unauthorized", "")
+	expectError(t, fail("[::ffff:192.0.2.7]:1"), http.StatusTooManyRequests, "rate_limited", "")
+	if n := l.hits[netip.MustParseAddr("2001:db8:1:2::")]; n != 2 || len(l.hits) != 4 {
+		t.Errorf("hits %v", l.hits)
+	}
+}
+
 func TestWithoutAKeyTheAnswerIs401AndNothingIsRecorded(t *testing.T) {
 	a, l, _ := testAuthenticator(Config{}, 0)
 	// No token at all: refused before the database is asked, and MCP's path counts nothing.

@@ -90,12 +90,116 @@ func TestAnEarlierTimeKeepsTheHitInTheWindow(t *testing.T) {
 func TestKeysWithNoRecentHitAreDropped(t *testing.T) {
 	limiter := PerMinute[int64](1)
 	t0 := time.Now()
-	for k := range int64(pruneAbove + 1) {
+	for k := range int64(PruneAbove + 1) {
 		limiter.HitAt(k, t0)
 	}
 	limiter.HitAt(-1, t0.Add(61*second))
-	if len(limiter.hits) != 1 {
-		t.Fatalf("%d keys left", len(limiter.hits))
+	if n := limiter.hits.Len(); n != 1 {
+		t.Fatalf("%d keys left", n)
+	}
+}
+
+// The failed sign-ins are a map a caller without a key fills, from addresses that all stay in
+// use. A review measured 2.6 ms a hit once it held 60k of them, as every hit then looked at every
+// key: 200k hits over 100k keys would have taken minutes.
+func TestManyKeysInUseDoNotSlowEachHit(t *testing.T) {
+	limiter := PerMinute[int64](60)
+	t0 := time.Now()
+	const live = 100_000
+	start := time.Now()
+	for k := range int64(live) {
+		limiter.HitAt(k, t0)
+	}
+	for i := range int64(live) {
+		// Over 100 s, so a minute passes and a sweep comes due.
+		at := t0.Add(time.Duration(i) * time.Millisecond)
+		limiter.HitAt(i, at)
+		limiter.HitAt(live+i, at)
+	}
+	if took := time.Since(start); took > 2*time.Second {
+		t.Fatalf("%d hits over %d keys took %s", 3*live, live, took)
+	}
+}
+
+// A sweep looks at every key, and runs only when the keys have doubled since the last one or a
+// minute has passed: its cost is spread over the calls in between.
+func TestASweepRunsWhenTheKeysDoubledOrAMinutePassed(t *testing.T) {
+	looks := 0
+	keys := NewKeys[int](minute, func(time.Time, time.Time) bool { looks++; return false })
+	t0 := time.Now()
+	for i := range 3 * TrackAtMost {
+		at := t0.Add(time.Duration(i) * 100 * time.Microsecond) // 30 s in all
+		if _, held := keys.Get(i, at); !held {
+			keys.Put(i, at)
+		}
+	}
+	// Sweeps over 10k, 20k, 40k and 80k keys: 150k looks for 300k calls, where a look at every key
+	// on every call past PruneAbove was some 25 billion.
+	if looks > 2*TrackAtMost || keys.Len() != TrackAtMost {
+		t.Fatalf("%d looks, %d keys", looks, keys.Len())
+	}
+	before := looks
+	keys.Get(-1, t0.Add(2*minute))
+	keys.Get(-1, t0.Add(2*minute+59*second))
+	if looks-before != TrackAtMost {
+		t.Fatalf("%d looks in a minute, want one sweep of %d", looks-before, TrackAtMost)
+	}
+}
+
+// A key there is no room for is answered as one seen for the first time and is not kept; the
+// keys held keep their counts, and a sweep a minute later makes room again.
+func TestAKeyThereIsNoRoomForPassesUncounted(t *testing.T) {
+	limiter := PerMinute[int64](1)
+	t0 := time.Now()
+	for k := range int64(TrackAtMost) {
+		limiter.HitAt(k, t0)
+	}
+	if _, ok := limiter.HitAt(7, t0.Add(second)); ok {
+		t.Fatal("a key it holds passed its limit")
+	}
+	for range 3 {
+		if r, ok := limiter.HitAt(-1, t0.Add(second)); !ok {
+			t.Fatalf("a key there is no room for was refused, Retry-After %d", r)
+		}
+	}
+	if n := limiter.hits.Len(); n != TrackAtMost {
+		t.Fatalf("%d keys held", n)
+	}
+	if _, ok := limiter.HitAt(-1, t0.Add(61*second)); !ok {
+		t.Fatal("refused after the sweep")
+	}
+	if _, ok := limiter.HitAt(-1, t0.Add(62*second)); ok {
+		t.Fatal("the key is not counted after the sweep made room")
+	}
+	if n := limiter.hits.Len(); n != 1 {
+		t.Fatalf("%d keys held after the sweep", n)
+	}
+}
+
+func TestThrottlesAndSamplersAnswerAKeyThereIsNoRoomForAsNew(t *testing.T) {
+	throttle := NewThrottle(minute)
+	sampler := NewAuditSampler[int64](minute)
+	t0 := time.Now()
+	for id := range int64(TrackAtMost) {
+		throttle.DueAt(id, t0)
+		sampler.AdmitAt(id, t0)
+	}
+	for range 3 {
+		if !throttle.DueAt(-1, t0.Add(second)) {
+			t.Fatal("the throttle holds back an id there is no room for")
+		}
+		if tries, ok := sampler.AdmitAt(-1, t0.Add(second)); !ok || tries != 0 {
+			t.Fatalf("the sampler: (%d, %v) for a key there is no room for", tries, ok)
+		}
+	}
+	if throttle.DueAt(1, t0.Add(second)) {
+		t.Error("an id the throttle holds is due again within its period")
+	}
+	if _, ok := sampler.AdmitAt(1, t0.Add(second)); ok {
+		t.Error("a key the sampler holds is admitted again within its period")
+	}
+	if throttle.last.Len() != TrackAtMost || sampler.seen.Len() != TrackAtMost {
+		t.Fatalf("%d ids, %d keys held", throttle.last.Len(), sampler.seen.Len())
 	}
 }
 

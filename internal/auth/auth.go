@@ -39,7 +39,8 @@ type Config struct {
 	AdminToken string
 	// TrustProxy honours X-Forwarded-For for the failure limit (MYLLRA_TRUST_PROXY).
 	TrustProxy bool
-	// AuthFailLimit is the failed attempts per IP per minute (MYLLRA_AUTH_FAIL_LIMIT).
+	// AuthFailLimit is the failed attempts per address per minute (MYLLRA_AUTH_FAIL_LIMIT); an
+	// IPv6 address counts with the rest of its /64 (failureKey).
 	AuthFailLimit int
 	// OAuth validates external OAuth 2.1 tokens; nil when MYLLRA_OAUTH_ISSUER is unset.
 	OAuth *extoauth.Validator
@@ -242,9 +243,19 @@ func (a *Authenticator) counted(r *http.Request, err error) error {
 }
 
 // RecordFailure counts a failed attempt from ip (a bad key, a bad admin token, an unknown hook
-// token); past the limit it returns 429 rate_limited.
+// token) against failureKey(ip); past the limit it returns 429 rate_limited.
+//
+// The limiter holds at most limits.TrackAtMost (100,000) addresses. While it is full of
+// addresses that failed within the last minute, a failure from one it does not hold passes
+// uncounted, with its usual answer, rather than being refused. That is what fails safe for
+// honest clients: refusing would let whoever fills the limiter (from many addresses, or behind a
+// trusted proxy with made-up X-Forwarded-For entries) turn every other new client's 401 into a
+// 429, and a 401 is how an MCP client finds the OAuth sign-in and how the command line learns
+// its key is wrong. It would guard nothing either: the limit is asked only once a check has
+// failed, so a valid key passes from a limited address too, and a right guess is answered 200
+// whatever the limit says.
 func (a *Authenticator) RecordFailure(ip netip.Addr) *apierr.Error {
-	retryAfter, ok := a.failures.Hit(ip)
+	retryAfter, ok := a.failures.Hit(failureKey(ip))
 	if ok {
 		return nil
 	}
@@ -252,6 +263,32 @@ func (a *Authenticator) RecordFailure(ip netip.Addr) *apierr.Error {
 		m.AuthRateLimited.Add(1)
 	}
 	return apierr.RateLimited(retryAfter)
+}
+
+// translatedIPv4 are the NAT64 prefixes whose addresses carry an IPv4 client in their low bits
+// (RFC 6052's 64:ff9b::/96 and RFC 8215's 64:ff9b:1::/48): a translator in front of the server
+// shows every IPv4 client inside one /64 there.
+var translatedIPv4 = [...]netip.Prefix{
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+}
+
+// failureKey is what failures from ip count against. An IPv6 address counts with the rest of its
+// /64, the block one host or one network is given, so that a host cannot fail from fresh
+// addresses of its own without end. An IPv4 address counts alone, and so does one written as
+// IPv6: ::ffff:192.0.2.7 counts as 192.0.2.7, and a NAT64 address as itself.
+func failureKey(ip netip.Addr) netip.Addr {
+	ip = ip.Unmap().WithZone("")
+	if !ip.Is6() {
+		return ip
+	}
+	for _, nat64 := range translatedIPv4 {
+		if nat64.Contains(ip) {
+			return ip
+		}
+	}
+	block, _ := ip.Prefix(64)
+	return block.Addr()
 }
 
 // ClientIP is the request's client address for the failure limit.

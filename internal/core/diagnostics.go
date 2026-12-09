@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/srcfl/myllra/internal/jsonx"
+	"github.com/srcfl/myllra/internal/limits"
 	"github.com/srcfl/myllra/internal/rustcompat"
 )
 
@@ -28,10 +29,6 @@ const (
 	MaxVersionChars    = 64
 	MaxAdapterChars    = 64
 )
-
-// clientSeenPruneAbove is how many sessions ClientSeen holds before it drops the ones that are
-// due anyway.
-const clientSeenPruneAbove = 10_000
 
 // ClientInfo is what one request says about its client. A field the request does not carry is
 // nil. Every text is cleaned by CleanText.
@@ -222,12 +219,13 @@ func CLIVersion(userAgent, bridgeVersion *string) *string {
 }
 
 // ClientSeen remembers what each session last said, so a session's row is written at most
-// once a minute unless what it says changes. Per process, like the other "seen" throttles.
-// Safe for concurrent use.
+// once a minute unless what it says changes. Per process, like the other "seen" throttles, and
+// kept small the same way (limits.Keys): a session it has no room for is due, as if new. Safe for
+// concurrent use; make one with NewClientSeen.
 type ClientSeen struct {
 	every time.Duration
 	mu    sync.Mutex
-	last  map[clientSession]clientSaid
+	last  limits.Keys[clientSession, clientSaid]
 }
 
 type clientSession struct {
@@ -242,7 +240,8 @@ type clientSaid struct {
 
 // NewClientSeen makes the record, with every as the longest a session goes unwritten.
 func NewClientSeen(every time.Duration) *ClientSeen {
-	return &ClientSeen{every: every, last: map[clientSession]clientSaid{}}
+	stale := func(said clientSaid, now time.Time) bool { return since(now, said.at) >= every }
+	return &ClientSeen{every: every, last: limits.NewKeys[clientSession](every, stale)}
 }
 
 // DueAt reports whether the session's row should be written now: never written by this
@@ -251,27 +250,17 @@ func NewClientSeen(every time.Duration) *ClientSeen {
 func (s *ClientSeen) DueAt(agentID int64, session string, info ClientInfo, now time.Time) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.last == nil {
-		s.last = map[clientSession]clientSaid{}
-	}
-	if len(s.last) > clientSeenPruneAbove {
-		for key, said := range s.last {
-			if since(now, said.at) >= s.every {
-				delete(s.last, key)
-			}
-		}
-	}
 	key := clientSession{agentID: agentID, session: session}
-	old, ok := s.last[key]
+	old, ok := s.last.Get(key, now)
 	if !ok {
-		s.last[key] = clientSaid{at: now, info: info}
+		s.last.Put(key, clientSaid{at: now, info: info})
 		return true
 	}
 	merged := info.Over(old.info)
 	if since(now, old.at) < s.every && merged.same(old.info) {
 		return false
 	}
-	s.last[key] = clientSaid{at: now, info: merged}
+	s.last.Put(key, clientSaid{at: now, info: merged})
 	return true
 }
 

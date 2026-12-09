@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/srcfl/myllra/internal/jsonx"
+	"github.com/srcfl/myllra/internal/limits"
 )
 
 func optText(s string) *string { return &s }
@@ -262,17 +263,46 @@ func TestClientSeenComparesWhatIsSaidNotWhereItIsKept(t *testing.T) {
 func TestClientSeenDropsWhatIsDueAnywayWhenItGrows(t *testing.T) {
 	seen := NewClientSeen(time.Minute)
 	t0 := time.Now()
-	for i := range clientSeenPruneAbove + 1 {
+	at := func(secs int) time.Time { return t0.Add(time.Duration(secs) * time.Second) }
+	for i := range limits.PruneAbove + 1 {
 		seen.DueAt(int64(i), "s", ClientInfo{}, t0)
 	}
-	// One fresh entry among the old ones.
-	seen.DueAt(-1, "fresh", ClientInfo{}, t0.Add(59*time.Second))
-	seen.DueAt(-2, "next", ClientInfo{}, t0.Add(61*time.Second))
-	if n := len(seen.last); n != 2 {
-		t.Fatalf("%d entries kept, want the fresh one and the new one", n)
+	// Past PruneAbove the first call sweeps; every entry is under a minute old, so all stay.
+	seen.DueAt(-1, "fresh", ClientInfo{}, at(30))
+	// The old entries are due anyway from 60 s, but the next sweep waits for a minute after the
+	// last one (or twice the entries), so a call does not look at every entry each time.
+	seen.DueAt(-2, "next", ClientInfo{}, at(61))
+	if n := seen.last.Len(); n != limits.PruneAbove+3 {
+		t.Fatalf("%d entries before the next sweep", n)
 	}
-	if seen.DueAt(-1, "fresh", ClientInfo{}, t0.Add(62*time.Second)) {
-		t.Error("the fresh entry was dropped")
+	seen.DueAt(-3, "third", ClientInfo{}, at(90))
+	if n := seen.last.Len(); n != 2 {
+		t.Fatalf("%d entries kept, want the one written since the last sweep and the new one", n)
+	}
+	if seen.DueAt(-2, "next", ClientInfo{}, at(91)) {
+		t.Error("an entry in use was dropped")
+	}
+	if !seen.DueAt(-1, "fresh", ClientInfo{}, at(92)) {
+		t.Error("an entry a minute old is not due")
+	}
+}
+
+func TestASessionClientSeenHasNoRoomForIsDue(t *testing.T) {
+	seen := NewClientSeen(time.Minute)
+	t0 := time.Now()
+	for i := range limits.TrackAtMost {
+		seen.DueAt(int64(i), "s", ClientInfo{}, t0)
+	}
+	for range 3 {
+		if !seen.DueAt(-1, "one too many", ClientInfo{}, t0.Add(time.Second)) {
+			t.Fatal("a session there is no room for is not due")
+		}
+	}
+	if seen.DueAt(0, "s", ClientInfo{}, t0.Add(time.Second)) {
+		t.Error("a session it holds is due again within the minute")
+	}
+	if n := seen.last.Len(); n != limits.TrackAtMost {
+		t.Fatalf("%d entries", n)
 	}
 }
 

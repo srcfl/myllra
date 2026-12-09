@@ -36,8 +36,77 @@ const (
 
 const minute = 60 * time.Second
 
-// pruneAbove is how many keys a map tracks before the ones with no recent hit are dropped.
-const pruneAbove = 10_000
+// PruneAbove is how many keys a Keys holds before it sweeps out the ones it no longer needs.
+const PruneAbove = 10_000
+
+// TrackAtMost is how many keys a Keys holds at most. A key it has no room for (after the sweep,
+// when one is due) is answered as a key seen for the first time and is not kept: it passes a
+// RateLimiter, is due on a Throttle and is admitted by an AuditSampler, as if the limit were off
+// for it. The keys it holds keep their counts, and a sweep once a period makes room again.
+//
+// Honest traffic does not use that many keys within a period. A caller without a key can, on the
+// failed sign-ins of MYLLRA_AUTH_FAIL_LIMIT; auth.Authenticator.RecordFailure says why letting
+// the keys there is no room for through is the answer that fails safe.
+const TrackAtMost = 100_000
+
+// Keys holds state per key for a limiter, a throttle or a sampler, and keeps itself small without
+// making each call pay for every key it holds.
+//
+// Once it holds more than PruneAbove keys it sweeps out the stale ones, which looks at every key.
+// A sweep runs only when the keys have doubled since the last one or a period has passed since
+// it, so its cost is spread over the keys added since the last sweep, or over the period: many
+// keys that all stay in use do not make every call look at all of them. It holds at most
+// TrackAtMost keys. Not safe for concurrent use: its owner's lock guards it. Make one with
+// NewKeys.
+type Keys[K comparable, V any] struct {
+	held  map[K]V
+	every time.Duration
+	stale func(v V, now time.Time) bool
+	// swept is when the last sweep ran; grown is twice the keys it left, the count that makes the
+	// next one due before every has passed.
+	swept time.Time
+	grown int
+}
+
+// NewKeys makes a Keys whose sweeps drop the keys stale says are of no more use at now. While it
+// holds more than PruneAbove keys, a call sweeps once every has passed since the last sweep or
+// the keys have doubled since.
+func NewKeys[K comparable, V any](every time.Duration, stale func(v V, now time.Time) bool) Keys[K, V] {
+	return Keys[K, V]{held: map[K]V{}, every: every, stale: stale}
+}
+
+// Get is key's state at now, after a sweep when one is due, and whether key is held.
+func (k *Keys[K, V]) Get(key K, now time.Time) (v V, held bool) {
+	k.sweep(now)
+	v, held = k.held[key]
+	return v, held
+}
+
+// Put keeps v as key's state. A key not held yet is not kept while TrackAtMost keys are held: the
+// caller answers it as a key seen for the first time, and it is forgotten.
+func (k *Keys[K, V]) Put(key K, v V) {
+	if _, held := k.held[key]; held || len(k.held) < TrackAtMost {
+		k.held[key] = v
+	}
+}
+
+// Len is how many keys are held.
+func (k *Keys[K, V]) Len() int { return len(k.held) }
+
+// sweep drops the stale keys when it is time to: more than PruneAbove keys are held, and they
+// have doubled since the last sweep or every has passed since it.
+func (k *Keys[K, V]) sweep(now time.Time) {
+	n := len(k.held)
+	if n <= PruneAbove || n <= k.grown && since(now, k.swept) < k.every {
+		return
+	}
+	for key, v := range k.held {
+		if k.stale(v, now) {
+			delete(k.held, key)
+		}
+	}
+	k.swept, k.grown = now, 2*len(k.held)
+}
 
 // RateLimiter is a sliding window: at most max hits per key in any minute. It keeps the time of
 // each hit, so the answer is exact, and a caller that is turned away learns when the oldest hit
@@ -46,12 +115,15 @@ type RateLimiter[K comparable] struct {
 	max    int
 	window time.Duration
 	mu     sync.Mutex
-	hits   map[K][]time.Time
+	hits   Keys[K, []time.Time]
 }
 
 // PerMinute makes a limiter of max hits a minute.
 func PerMinute[K comparable](max int) *RateLimiter[K] {
-	return &RateLimiter[K]{max: max, window: minute, hits: map[K][]time.Time{}}
+	stale := func(hits []time.Time, now time.Time) bool {
+		return len(hits) == 0 || since(now, hits[len(hits)-1]) >= minute
+	}
+	return &RateLimiter[K]{max: max, window: minute, hits: NewKeys[K](minute, stale)}
 }
 
 // Hit counts a hit for key now. When the key is over its limit the hit is not counted, ok is
@@ -62,28 +134,21 @@ func (l *RateLimiter[K]) Hit(key K) (retryAfter uint64, ok bool) { return l.HitA
 func (l *RateLimiter[K]) HitAt(key K, now time.Time) (retryAfter uint64, ok bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if len(l.hits) > pruneAbove {
-		for k, hits := range l.hits {
-			if len(hits) == 0 || since(now, hits[len(hits)-1]) >= l.window {
-				delete(l.hits, k)
-			}
-		}
-	}
-	hits := l.hits[key]
+	hits, _ := l.hits.Get(key, now)
 	gone := 0
 	for gone < len(hits) && since(now, hits[gone]) >= l.window {
 		gone++
 	}
 	hits = append(hits[:0], hits[gone:]...)
-	l.hits[key] = hits
 	if len(hits) >= l.max {
+		l.hits.Put(key, hits)
 		wait := l.window
 		if len(hits) > 0 {
 			wait = since(hits[0].Add(l.window), now)
 		}
 		return wholeSeconds(wait), false
 	}
-	l.hits[key] = append(hits, now)
+	l.hits.Put(key, append(hits, now))
 	return 0, true
 }
 
@@ -92,12 +157,14 @@ func (l *RateLimiter[K]) HitAt(key K, now time.Time) (retryAfter uint64, ok bool
 type Throttle struct {
 	every time.Duration
 	mu    sync.Mutex
-	last  map[int64]time.Time
+	last  Keys[int64, time.Time]
 }
 
 // NewThrottle makes a throttle that lets each id through once per every.
 func NewThrottle(every time.Duration) *Throttle {
-	return &Throttle{every: every, last: map[int64]time.Time{}}
+	return &Throttle{every: every, last: NewKeys[int64](every, func(last, now time.Time) bool {
+		return since(now, last) >= every
+	})}
 }
 
 // Due reports whether id may go now, and if so starts its period.
@@ -107,17 +174,10 @@ func (t *Throttle) Due(id int64) bool { return t.DueAt(id, time.Now()) }
 func (t *Throttle) DueAt(id int64, now time.Time) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if len(t.last) > pruneAbove {
-		for k, last := range t.last {
-			if since(now, last) >= t.every {
-				delete(t.last, k)
-			}
-		}
-	}
-	if last, seen := t.last[id]; seen && since(now, last) < t.every {
+	if last, seen := t.last.Get(id, now); seen && since(now, last) < t.every {
 		return false
 	}
-	t.last[id] = now
+	t.last.Put(id, now)
 	return true
 }
 
@@ -128,7 +188,7 @@ func (t *Throttle) DueAt(id int64, now time.Time) bool {
 type AuditSampler[K comparable] struct {
 	every time.Duration
 	mu    sync.Mutex
-	seen  map[K]*sample
+	seen  Keys[K, *sample]
 }
 
 type sample struct {
@@ -138,7 +198,9 @@ type sample struct {
 
 // NewAuditSampler makes a sampler that admits one entry per key per every.
 func NewAuditSampler[K comparable](every time.Duration) *AuditSampler[K] {
-	return &AuditSampler[K]{every: every, seen: map[K]*sample{}}
+	return &AuditSampler[K]{every: every, seen: NewKeys[K](every, func(entry *sample, now time.Time) bool {
+		return since(now, entry.last) >= every
+	})}
 }
 
 // Admit reports whether an entry for key may be written now (ok), and if so how many tries since
@@ -150,17 +212,10 @@ func (s *AuditSampler[K]) Admit(key K) (tries uint64, ok bool) { return s.AdmitA
 func (s *AuditSampler[K]) AdmitAt(key K, now time.Time) (tries uint64, ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.seen) > pruneAbove {
-		for k, entry := range s.seen {
-			if since(now, entry.last) >= s.every {
-				delete(s.seen, k)
-			}
-		}
-	}
-	entry, seen := s.seen[key]
+	entry, seen := s.seen.Get(key, now)
 	switch {
 	case !seen:
-		s.seen[key] = &sample{last: now}
+		s.seen.Put(key, &sample{last: now})
 		return 0, true
 	case since(now, entry.last) < s.every:
 		entry.held++
@@ -176,10 +231,11 @@ func (s *AuditSampler[K]) AdmitAt(key K, now time.Time) (tries uint64, ok bool) 
 func (s *AuditSampler[K]) GiveBack(key K, tries uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	entry, seen := s.seen[key]
+	now := time.Now()
+	entry, seen := s.seen.Get(key, now)
 	if !seen {
-		entry = &sample{last: time.Now()}
-		s.seen[key] = entry
+		entry = &sample{last: now}
+		s.seen.Put(key, entry)
 	}
 	entry.held += tries
 }
