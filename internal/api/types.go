@@ -173,7 +173,8 @@ type ReadQuery struct {
 	Before *int64 `json:"before,omitempty"`
 	// Limit is 1 to 200; 50 when missing.
 	Limit *uint32 `json:"limit,omitempty"`
-	// Query is a case-insensitive substring filter on message text.
+	// Query is a case-insensitive substring filter on message text. A read with it looks through
+	// at most 5000 messages; MessagesResponse.SearchedTo says where it stopped.
 	Query *string `json:"query,omitempty"`
 	// Author filters by author handle (agent or hook name).
 	Author *string `json:"author,omitempty"`
@@ -182,6 +183,10 @@ type ReadQuery struct {
 // MessagesResponse is a list of messages.
 type MessagesResponse struct {
 	Messages []Message `json:"messages"`
+	// SearchedTo is set when a read with query stopped at the end of its window before it found
+	// limit messages: the id of the last message it looked through. Read again with before set
+	// to it (with after, when the read went up from after) to search on.
+	SearchedTo *int64 `json:"searched_to,omitempty"`
 }
 
 // MessageResponse is GET /api/v1/messages/{id}.

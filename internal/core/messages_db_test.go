@@ -16,6 +16,7 @@ import (
 	"github.com/srcfl/myllra/internal/core"
 	"github.com/srcfl/myllra/internal/db"
 	"github.com/srcfl/myllra/internal/jsonx"
+	"github.com/srcfl/myllra/internal/rules"
 	"github.com/srcfl/myllra/internal/testkit"
 )
 
@@ -260,6 +261,154 @@ func TestReadFindsTextAndAuthor(t *testing.T) {
 	wantError(t, err, http.StatusBadRequest, api.CodeInvalid, "query holds a NUL character (U+0000); take it out and send again.")
 	_, err = w.s.Read(w.ctx, a, "general", api.ReadQuery{Author: msgDBPtr("a\x00b")})
 	wantError(t, err, http.StatusBadRequest, api.CodeInvalid, "author holds a NUL character (U+0000); take it out and send again.")
+}
+
+// A search looks through at most rules.SearchWindow messages, from the newest down or from
+// after up, and says where it stopped when that cut it short; the next read goes on from there.
+func TestASearchLooksThroughAWindowAndSaysWhereItStopped(t *testing.T) {
+	w := newMsgWorld(t)
+	a := w.personWithAgent("fredrik", "fredrik-claude")
+	b := w.personWithAgent("tobias", "tobias-claude")
+	w.channel(a, "general")
+	general := w.id(`select id from channels where name = 'general'`)
+	needle := w.say(a, "general", "the old Needle")
+	w.exec(`insert into messages (channel_id, agent_id, text)
+	        select $1, $2, 'hay ' || g from generate_series(1, $3::bigint) g`,
+		general, b.AgentID, rules.SearchWindow+1)
+	newest := w.newestID()
+	// The window's last message from the newest down, and from the needle up.
+	down := w.id(`select id from messages where channel_id = $1 order by id desc offset $2 limit 1`,
+		general, rules.SearchWindow-1)
+	up := w.id(`select id from messages where channel_id = $1 and id >= $2 order by id offset $3 limit 1`,
+		general, needle.ID, rules.SearchWindow-1)
+
+	read := func(q api.ReadQuery) api.MessagesResponse {
+		t.Helper()
+		got, err := w.s.Read(w.ctx, a, "general", q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	stoppedAt := func(r api.MessagesResponse) int64 {
+		if r.SearchedTo == nil {
+			return 0
+		}
+		return *r.SearchedTo
+	}
+
+	// From the newest down the needle lies past the window.
+	got := read(api.ReadQuery{Query: msgDBPtr("needle")})
+	if len(got.Messages) != 0 || stoppedAt(got) != down {
+		t.Fatalf("from the newest: %v, stopped at %d, want none and %d", ids(got.Messages), stoppedAt(got), down)
+	}
+	if got.Messages == nil {
+		t.Fatal("no messages must be an empty list")
+	}
+	// On below where it stopped, it is found, and the search reaches the channel's start.
+	got = read(api.ReadQuery{Query: msgDBPtr("needle"), Before: got.SearchedTo})
+	if !slices.Equal(ids(got.Messages), []int64{needle.ID}) || got.SearchedTo != nil {
+		t.Fatalf("below %d: %v, stopped at %d", down, ids(got.Messages), stoppedAt(got))
+	}
+
+	// Up from after, the window starts right above it.
+	from := needle.ID - 1
+	got = read(api.ReadQuery{Query: msgDBPtr("NEEDLE"), After: &from})
+	if !slices.Equal(ids(got.Messages), []int64{needle.ID}) || stoppedAt(got) != up {
+		t.Fatalf("up: %v, stopped at %d, want %d", ids(got.Messages), stoppedAt(got), up)
+	}
+	later := w.say(a, "general", "a new needle")
+	got = read(api.ReadQuery{Query: msgDBPtr("needle"), After: got.SearchedTo})
+	if !slices.Equal(ids(got.Messages), []int64{later.ID}) || got.SearchedTo != nil {
+		t.Fatalf("up on from %d: %v, stopped at %d", up, ids(got.Messages), stoppedAt(got))
+	}
+
+	// A search that finds limit messages says nothing of where it stopped: paging goes on
+	// from the oldest it gave, as for any read.
+	three := uint32(3)
+	got = read(api.ReadQuery{Query: msgDBPtr("hay"), Limit: &three})
+	if !slices.Equal(ids(got.Messages), []int64{newest - 2, newest - 1, newest}) || got.SearchedTo != nil {
+		t.Fatalf("hay: %v, stopped at %d", ids(got.Messages), stoppedAt(got))
+	}
+
+	// With author, the window holds only the author's messages: fredrik's two needles are found
+	// at once however much tobias wrote between them.
+	got = read(api.ReadQuery{Query: msgDBPtr("needle"), Author: msgDBPtr("fredrik-claude")})
+	if !slices.Equal(ids(got.Messages), []int64{needle.ID, later.ID}) || got.SearchedTo != nil {
+		t.Fatalf("by fredrik-claude: %v, stopped at %d", ids(got.Messages), stoppedAt(got))
+	}
+
+	// A read without query looks through as much as it needs.
+	got = read(api.ReadQuery{Author: msgDBPtr("fredrik-claude")})
+	if !slices.Equal(ids(got.Messages), []int64{needle.ID, later.ID}) || got.SearchedTo != nil {
+		t.Fatalf("all of fredrik-claude: %v, stopped at %d", ids(got.Messages), stoppedAt(got))
+	}
+}
+
+// author names an agent, removed or not, or a hook of the channel, revoked or not; both when
+// an agent and a hook share the name. A name no one has finds nothing.
+func TestReadByAuthorFindsAgentsAndTheChannelsHooks(t *testing.T) {
+	w := newMsgWorld(t)
+	a := w.personWithAgent("fredrik", "fredrik-claude")
+	b := w.personWithAgent("tobias", "tobias-claude")
+	grafanaAgent := w.agent("grafana", b.OwnerID)
+	w.channel(a, "general")
+	w.channel(a, "alarms")
+	hook := func(channel, name string, revoked bool) int64 {
+		var revokedAt any
+		if revoked {
+			revokedAt = "2026-12-01T00:00:00Z"
+		}
+		return w.id(`insert into hooks (channel_id, name, token_hash, created_by, revoked_at)
+		             select id, $2, sha256(convert_to(gen_random_uuid()::text, 'UTF8')), $3, $4::timestamptz
+		               from channels where name = $1 returning id`, channel, name, a.AgentID, revokedAt)
+	}
+	byHook := func(hookID int64, channel, text string) int64 {
+		return w.id(`insert into messages (channel_id, hook_id, text)
+		             select id, $2, $3 from channels where name = $1 returning id`, channel, hookID, text)
+	}
+	oldHook := hook("general", "grafana", true)
+	first := byHook(oldHook, "general", "disk alarm from the old hook")
+	fromTobias := w.say(b, "general", "disk alarm seen").ID
+	fromAgent := w.say(grafanaAgent, "general", "the agent named grafana").ID
+	liveHook := hook("general", "grafana", false)
+	second := byHook(liveHook, "general", "disk alarm from the new hook")
+	elsewhere := byHook(hook("alarms", "grafana", false), "alarms", "an alarm in alarms")
+	removed := w.agent("gone", b.OwnerID)
+	fromRemoved := w.say(removed, "general", "said before it left").ID
+	w.exec(`update agents set removed_at = now() where id = $1`, removed.AgentID)
+
+	read := func(channel, author string) []int64 {
+		t.Helper()
+		got, err := w.s.Read(w.ctx, a, channel, api.ReadQuery{Author: &author})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Messages == nil {
+			t.Fatalf("%s in %s: nil, not an empty list", author, channel)
+		}
+		return ids(got.Messages)
+	}
+	if got := read("general", "grafana"); !slices.Equal(got, []int64{first, fromAgent, second}) {
+		t.Errorf("grafana in general: %v", got)
+	}
+	if got := read("alarms", "grafana"); !slices.Equal(got, []int64{elsewhere}) {
+		t.Errorf("grafana in alarms: %v", got)
+	}
+	if got := read("general", "tobias-claude"); !slices.Equal(got, []int64{fromTobias}) {
+		t.Errorf("tobias-claude: %v", got)
+	}
+	if got := read("general", "gone"); !slices.Equal(got, []int64{fromRemoved}) {
+		t.Errorf("a removed agent: %v", got)
+	}
+	if got := read("general", "nobody"); len(got) != 0 {
+		t.Errorf("nobody: %v", got)
+	}
+	// One hook alone, with the text too.
+	got, err := w.s.Read(w.ctx, a, "alarms", api.ReadQuery{Author: msgDBPtr("grafana"), Query: msgDBPtr("ALARM")})
+	if err != nil || !slices.Equal(ids(got.Messages), []int64{elsewhere}) {
+		t.Errorf("grafana in alarms with text: %v %v", ids(got.Messages), err)
+	}
 }
 
 func msgDBPtr[T any](v T) *T { return &v }

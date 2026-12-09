@@ -37,6 +37,8 @@ const (
 	MaxSkillAboutChars            = 300
 	// MaxSkillsPerSession is how many skills one session may have.
 	MaxSkillsPerSession int64 = 20
+	// SearchWindow is how many messages a read with query looks through at most.
+	SearchWindow int64 = 5000
 )
 
 // invalid is the 400 every check here answers. It returns error, not *apierr.Error, so that a

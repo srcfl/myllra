@@ -263,6 +263,11 @@ func (s *Service) CheckReplyTarget(ctx context.Context, channelID, replyTo int64
 
 // Read is GET /api/v1/channels/{channel}/messages, oldest first. With after, the answer starts
 // right after it; otherwise it is the newest limit messages, below before if that is given.
+//
+// No index serves a match on the text, so a read with query looks through at most
+// rules.SearchWindow messages of what the other filters leave, and says where it stopped in
+// SearchedTo when that cut it short (SPEC.md, "Routes"). The author is found first, so that a
+// read by author runs on the indexes of messages by agent and by hook.
 func (s *Service) Read(ctx context.Context, c *Caller, channel string, q api.ReadQuery) (api.MessagesResponse, error) {
 	if err := c.RequireScope("read"); err != nil {
 		return api.MessagesResponse{}, err
@@ -287,32 +292,156 @@ func (s *Service) Read(ctx context.Context, c *Caller, channel string, q api.Rea
 			return api.MessagesResponse{}, err
 		}
 	}
-	order := "desc"
-	if q.After != nil {
-		order = "asc"
+	scope := readScope{channelID: ch.ID, after: q.After, before: q.Before, up: q.After != nil}
+	if authorFilter != nil {
+		author, err := s.findAuthor(ctx, ch.ID, *authorFilter)
+		if err != nil {
+			return api.MessagesResponse{}, err
+		}
+		if author == nil {
+			// No agent has that handle and no hook of the channel that name: nothing here is theirs.
+			return api.MessagesResponse{Messages: []api.Message{}}, nil
+		}
+		scope.author = author
 	}
-	messages, err := QueryMessages(ctx, s.DB.Pool, readMessagesSQL(order),
-		ch.ID, q.After, q.Before, textFilter, authorFilter, int64(limit))
+	var edge *int64
+	if textFilter != nil {
+		if edge, err = s.searchEdge(ctx, scope); err != nil {
+			return api.MessagesResponse{}, err
+		}
+		if edge != nil {
+			scope = scope.endingAt(*edge)
+		}
+	}
+	sql, args := scope.readSQL(textFilter, int64(limit))
+	messages, err := QueryMessages(ctx, s.DB.Pool, sql, args...)
 	if err != nil {
 		return api.MessagesResponse{}, err
 	}
-	if q.After == nil {
+	if !scope.up {
 		slices.Reverse(messages)
 	}
-	return api.MessagesResponse{Messages: messages}, nil
+	resp := api.MessagesResponse{Messages: messages}
+	if edge != nil && len(messages) < int(limit) {
+		resp.SearchedTo = edge
+	}
+	return resp, nil
 }
 
-// readMessagesSQL reads a channel's messages ($1) above $2 and below $3, whose text holds $4 and
-// whose author is $5 when those are given, at most $6, in order (asc or desc) of id.
-func readMessagesSQL(order string) string {
-	return MessageSelect + `
-          where m.channel_id = $1
-            and m.id > coalesce($2::bigint, 0)
-            and m.id < coalesce($3::bigint, 9223372036854775807)
-            and ($4::text is null or strpos(lower(m.text), lower($4)) > 0)
-            and ($5::text is null or a.handle = $5 or h.name = $5)
-          order by m.id ` + order + `
-          limit $6`
+// readAuthor is a read's author filter as messages store it: the agent with that handle and
+// the channel's hooks with that name.
+type readAuthor struct {
+	agentID *int64
+	hookIDs []int64
+}
+
+// findAuthor is who author names in the channel: the agent with that handle, removed or not,
+// and the channel's hooks of that name, revoked or not, since a hook writes only in its own
+// channel. nil when there is neither.
+func (s *Service) findAuthor(ctx context.Context, channelID int64, author string) (*readAuthor, error) {
+	var a readAuthor
+	err := s.DB.Pool.QueryRow(ctx, `
+        select (select id from agents where handle = $2),
+               array(select id from hooks where channel_id = $1 and name = $2 order by id)`,
+		channelID, author).Scan(&a.agentID, &a.hookIDs)
+	if err != nil {
+		return nil, fmt.Errorf("find the author to read: %w", err)
+	}
+	if a.agentID == nil && len(a.hookIDs) == 0 {
+		return nil, nil
+	}
+	return &a, nil
+}
+
+// readScope is what a read of one channel looks through: the messages above after and below
+// before, by author when one is given. up reads from after upwards; otherwise the read takes
+// the newest first.
+type readScope struct {
+	channelID     int64
+	after, before *int64
+	author        *readAuthor
+	up            bool
+}
+
+// where is the scope as SQL on messages m, with its values from $1 on in args.
+func (r readScope) where(args *[]any) string {
+	arg := func(v any) string {
+		*args = append(*args, v)
+		return fmt.Sprintf("$%d", len(*args))
+	}
+	where := "m.channel_id = " + arg(r.channelID) +
+		" and m.id > coalesce(" + arg(r.after) + "::bigint, 0)" +
+		" and m.id < coalesce(" + arg(r.before) + "::bigint, 9223372036854775807)"
+	a := r.author
+	if a == nil {
+		return where
+	}
+	// Each test can use an index of its own: messages_agent, messages_hook.
+	var byHook string
+	if len(a.hookIDs) == 1 {
+		byHook = "m.hook_id = " + arg(a.hookIDs[0])
+	} else if len(a.hookIDs) > 1 {
+		byHook = "m.hook_id = any(" + arg(a.hookIDs) + ")"
+	}
+	switch {
+	case a.agentID != nil && byHook != "":
+		return where + " and (m.agent_id = " + arg(*a.agentID) + " or " + byHook + ")"
+	case a.agentID != nil:
+		return where + " and m.agent_id = " + arg(*a.agentID)
+	}
+	return where + " and " + byHook
+}
+
+// order is the scope's order of id in SQL.
+func (r readScope) order() string {
+	if r.up {
+		return "asc"
+	}
+	return "desc"
+}
+
+// searchEdge is the last message a search of the scope may look at: the rules.SearchWindow-th
+// in the scope's order. nil when the scope holds no more than that, so the search reaches its
+// end. It reads no text.
+func (s *Service) searchEdge(ctx context.Context, r readScope) (*int64, error) {
+	var args []any
+	where := r.where(&args)
+	args = append(args, rules.SearchWindow-1)
+	sql := fmt.Sprintf("select m.id from messages m where %s order by m.id %s offset $%d limit 2",
+		where, r.order(), len(args))
+	ids, err := selectAll(ctx, s.DB.Pool, pgx.RowTo[int64], sql, args...)
+	if err != nil {
+		return nil, fmt.Errorf("find how far a search looks: %w", err)
+	}
+	if len(ids) < 2 {
+		return nil, nil
+	}
+	return &ids[0], nil
+}
+
+// endingAt is the scope cut off after message edge, in its order.
+func (r readScope) endingAt(edge int64) readScope {
+	if r.up {
+		before := edge + 1
+		r.before = &before
+	} else {
+		after := edge - 1
+		r.after = &after
+	}
+	return r
+}
+
+// readSQL reads the scope's messages whose text holds text (without regard to case) when it is
+// given, at most limit, in the scope's order.
+func (r readScope) readSQL(text *string, limit int64) (string, []any) {
+	var args []any
+	sql := MessageSelect + " where " + r.where(&args)
+	if text != nil {
+		args = append(args, *text)
+		sql += fmt.Sprintf(" and strpos(lower(m.text), lower($%d)) > 0", len(args))
+	}
+	args = append(args, limit)
+	return sql + fmt.Sprintf(" order by m.id %s limit $%d", r.order(), len(args)), args
 }
 
 // nonBlank is s trimmed, or nil when nothing is left.

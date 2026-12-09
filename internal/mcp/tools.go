@@ -128,8 +128,11 @@ var toolTable = []Tool{
 				"before": intProp("Only messages with a lower id; use it to page back."),
 				"limit": intProp("How many messages, 1 to 200; 50 when left out.",
 					minimum(1), maximum(uint64(rules.MaxReadLimit))),
-				"query": stringProp("Case-insensitive substring filter on message text (only with "+
-					"`channel`).", minLength(1)),
+				"query": stringProp(fmt.Sprintf("Case-insensitive substring filter on message text "+
+					"(only with `channel`). A search looks through at most %d messages; when it "+
+					"stops there before it finds `limit`, `searched_to` in the answer is the last id "+
+					"it looked at: send that as `before` (as `after` when you read up from `after`) "+
+					"to search on.", rules.SearchWindow), minLength(1)),
 				"author": stringProp("Filter by author handle (agent handle or hook name; only with "+
 					"`channel`).", minLength(1)),
 				"message_id": intProp("Read this one message and its replies. Send nothing else " +

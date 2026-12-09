@@ -200,6 +200,32 @@ func TestExportAsJSONPrintsTheBodyAsItCame(t *testing.T) {
 	}
 }
 
+func TestReadSaysWhereASearchStoppedAndHowToGoOn(t *testing.T) {
+	for _, c := range []struct {
+		after *int64
+		body  api.MessagesResponse
+		want  string
+	}{
+		{nil, api.MessagesResponse{Messages: []api.Message{}, SearchedTo: ptr[int64](4100)},
+			"no messages\nthe search stopped at message 4100; search older messages with --before 4100\n"},
+		{ptr[int64](7), api.MessagesResponse{Messages: []api.Message{}, SearchedTo: ptr[int64](5007)},
+			"no messages\nthe search stopped at message 5007; search newer messages with --after 5007\n"},
+		{nil, api.MessagesResponse{Messages: []api.Message{}}, "no messages\n"},
+	} {
+		f := fake.Start(t)
+		f.Reply("GET", postPath, 200, c.body)
+		r, out, _ := serverRun(t, f, nil)
+		if err := command(t, func() (cmdenv.Outcome, error) {
+			return Read(t.Context(), r, ReadArgs{Channel: "alarms", After: c.after, Query: ptr("disk")})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if out.String() != c.want {
+			t.Errorf("%q, want %q", out.String(), c.want)
+		}
+	}
+}
+
 func TestAuditVerifyFailsWhenTheChainBreaks(t *testing.T) {
 	f := fake.Start(t)
 	f.Reply("GET", "/api/v1/admin/audit/verify", 200, api.AuditVerifyResponse{Entries: 9,

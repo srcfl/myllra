@@ -696,7 +696,22 @@ func Read(ctx context.Context, r *cmdenv.Run, a ReadArgs) (cmdenv.Outcome, error
 	}
 	query := &api.ReadQuery{After: a.After, Before: a.Before, Limit: a.Limit, Query: a.Query, Author: a.Author}
 	reply, err := c.Read(ctx, a.Channel, query)
-	return ShowReply(r, reply, err, listText("no messages\n"))
+	list := listText("no messages\n")
+	return ShowReply(r, reply, err, func(v *api.MessagesResponse) string {
+		return list(v) + searchedToText(v, a.After != nil)
+	})
+}
+
+// searchedToText says where a search stopped short, and how to search on; empty when it did not.
+func searchedToText(r *api.MessagesResponse, up bool) string {
+	if r.SearchedTo == nil {
+		return ""
+	}
+	to := *r.SearchedTo
+	if up {
+		return fmt.Sprintf("the search stopped at message %d; search newer messages with --after %d\n", to, to)
+	}
+	return fmt.Sprintf("the search stopped at message %d; search older messages with --before %d\n", to, to)
 }
 
 // Export is myllra export: a channel's messages as archival Markdown or as the server's JSON.
