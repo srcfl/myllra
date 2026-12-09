@@ -52,8 +52,9 @@ type oauthPerson struct {
 // CallerForExternalOAuth is the caller behind an external OAuth 2.1 token that was checked: the
 // live person with the token's e-mail address, and the live agent of theirs the request names
 // (agent: the Myllra-Agent header, else the token's myllra_agent claim) or else their
-// <handle>-oauth agent, made on first use. An agent that was removed or ran out is never taken:
-// with none left, the answer is 403. scopes are the token's myllra scopes as Myllra's own, nil
+// <handle>-oauth agent, made on first use unless they belong to a partner organisation (see
+// oauthAgentOf). An agent that was removed or ran out is never taken: with none left, the
+// answer is 403. scopes are the token's myllra scopes as Myllra's own, nil
 // when it named none; the caller holds those of the agent's scopes the token also names, or all
 // of them when it named none, and only partner scopes for a partner organisation's person.
 //
@@ -88,14 +89,12 @@ func (s *Service) CallerForExternalOAuth(ctx context.Context, email string, scop
 	return s.CallerForAgent(ctx, agentID, session, scopes)
 }
 
-// errOAuthHandleTaken ends the transaction that would have made <handle>-oauth: someone has the
-// handle.
-var errOAuthHandleTaken = errors.New("the oauth handle is taken")
-
 // oauthAgentOf is the live agent of a person who named none: their <handle>-oauth agent, made
 // with the default scopes when the handle is free, else their oldest live agent. A
 // <handle>-oauth of their own that was removed or ran out keeps its handle, so it is not made
-// again, and the oldest live agent is taken instead. With no live agent the answer is 403.
+// again, and the oldest live agent is taken instead. Nothing is made for a person of a partner
+// organisation: their agents must have an end, which only an admin gives one. With no live
+// agent the answer is 403.
 func (s *Service) oauthAgentOf(ctx context.Context, p *oauthPerson) (int64, error) {
 	handle := p.handle + "-oauth"
 	if len(handle) <= mentions.MaxHandleChars {
@@ -103,35 +102,10 @@ func (s *Service) oauthAgentOf(ctx context.Context, p *oauthPerson) (int64, erro
 		if err != nil || id != 0 {
 			return id, err
 		}
-		err = s.DB.InTx(ctx, func(tx pgx.Tx) error {
-			if err := db.XactLock(ctx, tx, db.HandlesLock); err != nil {
-				return fmt.Errorf("take the handles lock: %w", err)
+		if p.partnerOrgID == nil {
+			if id, err = s.makeOAuthAgent(ctx, p.id, handle); err != nil || id != 0 {
+				return id, err
 			}
-			// Another request may have made it since the first look.
-			found, err := oauthAgentID(ctx, tx, oauthLiveAgentSQL, handle, p.id)
-			if err != nil || found != 0 {
-				id = found
-				return err
-			}
-			made, err := CreateAgent(ctx, tx, NewAgent{
-				Handle:  handle,
-				Name:    handle,
-				Kind:    OAuthAgentKind,
-				OwnerID: p.id,
-				Scopes:  slices.Clone(DefaultScopes),
-			}, "The handle "+handle+" is taken.")
-			var refused *apierr.Error
-			if errors.As(err, &refused) && refused.Code == api.CodeConflict {
-				return errOAuthHandleTaken
-			}
-			id = made
-			return err
-		})
-		switch {
-		case err == nil:
-			return id, nil
-		case !errors.Is(err, errOAuthHandleTaken):
-			return 0, err
 		}
 	}
 	first, err := oauthAgentID(ctx, s.DB.Pool, oauthFirstAgentSQL, p.id)
@@ -142,6 +116,48 @@ func (s *Service) oauthAgentOf(ctx context.Context, p *oauthPerson) (int64, erro
 		return 0, apierr.Forbidden(fmt.Sprintf("No live agent exists for %s; ask an admin to make one.", p.handle))
 	}
 	return first, nil
+}
+
+// errOAuthHandleTaken ends the transaction that would have made <handle>-oauth: someone has the
+// handle.
+var errOAuthHandleTaken = errors.New("the oauth handle is taken")
+
+// makeOAuthAgent makes the person's <handle>-oauth agent with the default scopes, under the
+// handles lock, unless another request made it first: its id either way, 0 when the handle is
+// someone else's or an agent's that is not live.
+func (s *Service) makeOAuthAgent(ctx context.Context, owner int64, handle string) (int64, error) {
+	var id int64
+	err := s.DB.InTx(ctx, func(tx pgx.Tx) error {
+		if err := db.XactLock(ctx, tx, db.HandlesLock); err != nil {
+			return fmt.Errorf("take the handles lock: %w", err)
+		}
+		// Another request may have made it since the first look.
+		found, err := oauthAgentID(ctx, tx, oauthLiveAgentSQL, handle, owner)
+		if err != nil || found != 0 {
+			id = found
+			return err
+		}
+		made, err := CreateAgent(ctx, tx, NewAgent{
+			Handle:  handle,
+			Name:    handle,
+			Kind:    OAuthAgentKind,
+			OwnerID: owner,
+			Scopes:  slices.Clone(DefaultScopes),
+		}, "The handle "+handle+" is taken.")
+		var refused *apierr.Error
+		if errors.As(err, &refused) && refused.Code == api.CodeConflict {
+			return errOAuthHandleTaken
+		}
+		id = made
+		return err
+	})
+	if errors.Is(err, errOAuthHandleTaken) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return id, nil
 }
 
 // oauthAgentID runs one of the agent queries above: the id of the agent it finds, 0 for none.

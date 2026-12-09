@@ -275,4 +275,70 @@ func TestExternalOAuthPartnerScopes(t *testing.T) {
 	wantOAuthRefusal(t, "a partner agent with no end", err, 403, `No live agent named "pat-forever" belongs to pat.`)
 }
 
+// partnerPerson makes a person of a new partner organisation.
+func (e *oauthEnv) partnerPerson(t *testing.T, handle, email, org string) int64 {
+	t.Helper()
+	host := e.person(t, "host-"+handle, "host-"+email)
+	var orgID int64
+	if err := e.db.Pool.QueryRow(e.ctx, "insert into partner_orgs (slug, name, owner_id) values ($1, $1, $2) returning id",
+		org, host).Scan(&orgID); err != nil {
+		t.Fatal(err)
+	}
+	id := e.person(t, handle, email)
+	e.exec(t, "update persons set partner_org_id = $1 where id = $2", orgID, id)
+	return id
+}
+
+// partnerAgent makes an agent of a partner person's, which must have an end.
+func (e *oauthEnv) partnerAgent(t *testing.T, handle string, owner int64, expires string) int64 {
+	t.Helper()
+	var id int64
+	if err := e.db.Pool.QueryRow(e.ctx,
+		`insert into agents (handle, name, kind, owner_id, scopes, expires_at)
+         values ($1, $1, 'test', $2, '{read,write}', now() + $3::interval) returning id`,
+		handle, owner, expires).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// A partner person's first token that names no agent makes no <handle>-oauth, since a partner
+// agent needs an end only an admin gives it: it gets their live agent, or 403 with none.
+func TestExternalOAuthMakesNoAgentForAPartner(t *testing.T) {
+	e := newOAuthEnv(t)
+	pat := e.partnerPerson(t, "pat", "pat@acme.example", "acme")
+	count := func() int {
+		var n int
+		_ = e.db.Pool.QueryRow(e.ctx, "select count(*) from agents where owner_id = $1", pat).Scan(&n)
+		return n
+	}
+
+	_, err := e.s.CallerForExternalOAuth(e.ctx, "pat@acme.example", nil, nil, "default")
+	wantOAuthRefusal(t, "no agent", err, 403, "No live agent exists for pat; ask an admin to make one.")
+	if n := count(); n != 0 {
+		t.Fatalf("%d agents made for a partner person", n)
+	}
+
+	ranOut := e.partnerAgent(t, "pat-old", pat, "1 day")
+	e.exec(t, "update agents set expires_at = now() - interval '1 second' where id = $1", ranOut)
+	_, err = e.s.CallerForExternalOAuth(e.ctx, "pat@acme.example", nil, nil, "default")
+	wantOAuthRefusal(t, "only an agent that ran out", err, 403, "No live agent exists for pat; ask an admin to make one.")
+
+	bot := e.partnerAgent(t, "pat-bot", pat, "1 day")
+	c, err := e.s.CallerForExternalOAuth(e.ctx, "pat@acme.example", []string{"write", "hooks"}, nil, "default")
+	if err != nil || c.AgentID != bot || !slices.Equal(c.Scopes, []string{"write"}) || c.PartnerOrg == nil || *c.PartnerOrg != "acme" {
+		t.Fatalf("the live agent: %+v, %v", c, err)
+	}
+	if n := count(); n != 2 {
+		t.Fatalf("%d agents of pat's, want 2: one was made", n)
+	}
+
+	// A <handle>-oauth an admin made is taken first, as for anyone.
+	oauth := e.partnerAgent(t, "pat-oauth", pat, "1 hour")
+	c, err = e.s.CallerForExternalOAuth(e.ctx, "pat@acme.example", nil, nil, "default")
+	if err != nil || c.AgentID != oauth || !slices.Equal(c.Scopes, []string{"read", "write"}) {
+		t.Fatalf("pat-oauth: %+v, %v", c, err)
+	}
+}
+
 func oauthPtr[T any](v T) *T { return &v }
