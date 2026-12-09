@@ -3,9 +3,11 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -330,5 +332,208 @@ func TestLoginDoesNotMixTwoServersInOneFile(t *testing.T) {
 		"to another file for this server, or remove " + path + " to start over"
 	if failText(t, err) != want || len(f.Seen()) != 0 {
 		t.Errorf("%v, want %q", err, want)
+	}
+}
+
+// signedInEntry is an agent's table as myllra login --oauth writes it for the fake f, from a
+// token answer without expires_in, so that a test can compare the file's text whole.
+func signedInEntry(f *fake.Server, handle, key, refresh string) string {
+	return fmt.Sprintf("\n[agents.%s]\nkey = %q\nrefresh_token = %q\nclient_id = \"cli-client\"\ntoken_endpoint = \"%s/oauth/token\"\n",
+		handle, key, refresh, f.URL)
+}
+
+// syncWriter is standard error that a test reads while the command still writes to it.
+type syncWriter struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (w *syncWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.b.Write(p)
+}
+
+func (w *syncWriter) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.b.String()
+}
+
+// waitUntil polls until cond holds, and fails t after ten seconds.
+func waitUntil(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for " + what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// loginEnds is the login's error, and fails t when it does not end in ten seconds.
+func loginEnds(t *testing.T, done <-chan error) error {
+	t.Helper()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(10 * time.Second):
+		t.Fatal("the login did not end")
+		return nil
+	}
+}
+
+// While myllra login --oauth waits for the browser, a bridge renews another agent's token and
+// writes that agent's new refresh token into the file. The login must not write back the spent
+// one it read at the start: the server takes its next use as theft and revokes that sign-in.
+func TestLoginKeepsATokenRenewedWhileItWaitedForTheBrowser(t *testing.T) {
+	f := fake.Start(t)
+	f.ReplyText("GET", "/.well-known/oauth-authorization-server", 200, fmt.Sprintf(`{"authorization_endpoint":"%[1]s/oauth/authorize",`+
+		`"token_endpoint":"%[1]s/oauth/token","registration_endpoint":"%[1]s/oauth/register",`+
+		`"cli_callback_endpoint":"%[1]s/oauth/cli-callback","code_challenge_methods_supported":["S256"]}`, f.URL), "application/json")
+	f.ReplyText("POST", "/oauth/register", 201, `{"client_id":"cli-client"}`, "application/json")
+	// The first token answer goes to the bridge's renewal, the second to the login's code.
+	f.ReplyText("POST", "/oauth/token", 200, `{"access_token":"myllra_oa_agy-new","refresh_token":"myllra_or_agy-two"}`, "application/json")
+	f.ReplyText("POST", "/oauth/token", 200, `{"access_token":"myllra_oa_claude-new","refresh_token":"myllra_or_claude-two"}`, "application/json")
+	f.Reply("GET", "/api/v1/me", 200, meAs("fredrik-claude"))
+
+	r, out, _ := serverRun(t, f, map[string]string{"MYLLRA_URL": "", "MYLLRA_KEY": ""})
+	r.URL, r.ActingAs = &f.URL, ptr("fredrik-claude")
+	stdin, paste, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { paste.Close(); stdin.Close() })
+	notes := &syncWriter{}
+	r.Stdin, r.Stderr = stdin, notes
+	path := configFile(t, r, fmt.Sprintf("url = %q\n", f.URL)+
+		signedInEntry(f, "fredrik-agy", "myllra_oa_agy-old", "myllra_or_agy-one")+
+		signedInEntry(f, "fredrik-claude", "myllra_oa_claude-old", "myllra_or_claude-one"))
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := Login(t.Context(), r, LoginArgs{OAuth: true, NoBrowser: true})
+		done <- err
+	}()
+	waitUntil(t, "the login to ask for the code", func() bool { return strings.Contains(notes.String(), "paste it here") })
+	renewal := &client.RefreshSource{ConfigPath: path, Agent: "fredrik-agy"}
+	if _, _, err := renewal.Renew(t.Context(), "myllra_oa_agy-old"); err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprintln(paste, "the-code")
+	if err := loginEnds(t, done); err != nil {
+		t.Fatal(err)
+	}
+
+	want := fmt.Sprintf("url = %q\n", f.URL) +
+		signedInEntry(f, "fredrik-agy", "myllra_oa_agy-new", "myllra_or_agy-two") +
+		signedInEntry(f, "fredrik-claude", "myllra_oa_claude-new", "myllra_or_claude-two")
+	if got, _ := os.ReadFile(path); string(got) != want {
+		t.Errorf("the file holds\n%s\nwant\n%s", got, want)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("%v %v", info, err)
+	}
+	if !strings.HasPrefix(out.String(), "logged in to "+f.URL+" as fredrik-claude (fredrik)\n") {
+		t.Errorf("%q", out.String())
+	}
+}
+
+// A renewal holds the lock on <config>.lock from reading the file to writing it. A login that
+// comes to write meanwhile waits for the lock, and then changes only its own agent in what the
+// renewal wrote.
+func TestLoginWaitsForTheConfigLockToWrite(t *testing.T) {
+	f := fake.Start(t)
+	f.Reply("GET", "/api/v1/me", 200, meAs("fredrik-claude"))
+	r, _, _ := serverRun(t, f, map[string]string{"MYLLRA_URL": "", "MYLLRA_KEY": ""})
+	r.URL, r.Key = &f.URL, ptr(testKey)
+	path := configFile(t, r, fmt.Sprintf("url = %q\n", f.URL)+
+		signedInEntry(f, "fredrik-agy", "myllra_oa_agy-old", "myllra_or_agy-one")+
+		signedInEntry(f, "fredrik-claude", "myllra_oa_claude-old", "myllra_or_claude-one"))
+	before, _ := os.ReadFile(path)
+
+	unlock, err := client.LockConfig(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := sync.OnceFunc(unlock)
+	t.Cleanup(release)
+	done := make(chan error, 1)
+	go func() {
+		_, err := Login(t.Context(), r, LoginArgs{})
+		done <- err
+	}()
+	waitUntil(t, "the login to check its key", func() bool { return len(f.Seen()) == 1 })
+	time.Sleep(200 * time.Millisecond)
+	select {
+	case err := <-done:
+		t.Fatalf("the login ended while the lock was held: %v", err)
+	default:
+	}
+	if after, _ := os.ReadFile(path); string(after) != string(before) {
+		t.Fatalf("the login wrote while the lock was held:\n%s", after)
+	}
+
+	// The renewal writes fredrik-agy's new tokens, then lets the lock go.
+	renewed, err := client.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renewed.Agents["fredrik-agy"] = client.AgentKey{Key: "myllra_oa_agy-new", RefreshToken: ptr("myllra_or_agy-two"),
+		ClientID: ptr("cli-client"), TokenEndpoint: ptr(f.URL + "/oauth/token")}
+	if err := client.WriteFile(path, &renewed); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if err := loginEnds(t, done); err != nil {
+		t.Fatal(err)
+	}
+
+	// A key given with --key has nothing to renew: it replaces the agent's whole entry.
+	want := fmt.Sprintf("url = %q\n", f.URL) +
+		signedInEntry(f, "fredrik-agy", "myllra_oa_agy-new", "myllra_or_agy-two") +
+		fmt.Sprintf("\n[agents.fredrik-claude]\nkey = %q\n", testKey)
+	if got, _ := os.ReadFile(path); string(got) != want {
+		t.Errorf("the file holds\n%s\nwant\n%s", got, want)
+	}
+}
+
+// Under the lock, login settles the key with no name that the server was asked about, and
+// leaves one that came into the file after it asked.
+func TestLoginSettlesOnlyTheUnnamedKeyItAskedAbout(t *testing.T) {
+	agy := client.AgentKey{Key: "myllra_oa_agy-new"}
+	mine := client.AgentKey{Key: testKey}
+	now := func(unnamed string) client.FileConfig {
+		return client.FileConfig{Key: &unnamed, Agents: map[string]client.AgentKey{"fredrik-agy": agy}}
+	}
+	for _, tc := range []struct {
+		name    string
+		now     client.FileConfig
+		older   *unnamedKey
+		unnamed string
+		agents  map[string]client.AgentKey
+		dropped bool
+	}{
+		{"named", now(olderKey), &unnamedKey{key: olderKey, owner: "fredrik-codex"}, "",
+			map[string]client.AgentKey{"fredrik-agy": agy, "fredrik-codex": {Key: olderKey}, "fredrik-claude": mine}, false},
+		{"named for an agent the file has", now(olderKey), &unnamedKey{key: olderKey, owner: "fredrik-agy"}, "",
+			map[string]client.AgentKey{"fredrik-agy": agy, "fredrik-claude": mine}, false},
+		{"gone", now(olderKey), &unnamedKey{key: olderKey, gone: true}, "",
+			map[string]client.AgentKey{"fredrik-agy": agy, "fredrik-claude": mine}, true},
+		{"not asked", now(olderKey), &unnamedKey{key: olderKey, unasked: true}, olderKey,
+			map[string]client.AgentKey{"fredrik-agy": agy, "fredrik-claude": mine}, false},
+		{"came after the question", now("myllra_sk_another"), &unnamedKey{key: olderKey, gone: true}, "myllra_sk_another",
+			map[string]client.AgentKey{"fredrik-agy": agy, "fredrik-claude": mine}, false},
+		{"came with no question", now("myllra_sk_another"), nil, "myllra_sk_another",
+			map[string]client.AgentKey{"fredrik-agy": agy, "fredrik-claude": mine}, false},
+		{"the key being logged in", now(testKey), nil, "",
+			map[string]client.AgentKey{"fredrik-agy": agy, "fredrik-claude": mine}, false},
+	} {
+		file, dropped := loggedIn(tc.now, "https://m.example", "fredrik-claude", mine, tc.older)
+		unnamed, _ := file.UnnamedKey()
+		if *file.URL != "https://m.example" || unnamed != tc.unnamed || dropped != tc.dropped || !maps.Equal(file.Agents, tc.agents) {
+			t.Errorf("%s: %v %q %v", tc.name, file.Agents, unnamed, dropped)
+		}
 	}
 }

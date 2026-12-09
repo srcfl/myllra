@@ -187,15 +187,14 @@ func Login(ctx context.Context, r *cmdenv.Run, a LoginArgs) (cmdenv.Outcome, err
 	if !ok {
 		return cmdenv.Done, cmdenv.Failf("cannot tell where the config file goes: set MYLLRA_CONFIG or HOME")
 	}
-	// What the file holds now stays, so it is read before anything is asked of the server: a
-	// file that cannot be read, or that belongs to another server, stops the login here.
+	// The file is read before anything is asked of the server: a file that cannot be read, or
+	// that belongs to another server, stops the login here. It is read again before the write.
 	old, err := client.ReadFile(path)
 	if err != nil {
 		return cmdenv.Done, err
 	}
-	if old.URL != nil && *old.URL != "" && old.KeyCount() > 0 && !client.SameServer(*old.URL, url) {
-		return cmdenv.Done, cmdenv.Failf("%[1]s has keys for %[2]s, not for %[3]s; keep them apart: set MYLLRA_CONFIG "+
-			"to another file for this server, or remove %[1]s to start over", path, render.CleanLine(*old.URL), render.CleanLine(url))
+	if err := refuseOtherServer(path, &old, url); err != nil {
+		return cmdenv.Done, err
 	}
 	key, signedIn, err := loginKey(ctx, r, a, url, expected)
 	if err != nil {
@@ -215,26 +214,16 @@ func Login(ctx context.Context, r *cmdenv.Run, a LoginArgs) (cmdenv.Outcome, err
 		return cmdenv.Done, cmdenv.Failf("this key belongs to %s, not %s; nothing was written", render.CleanLine(handle), *expected)
 	}
 
-	// Every other agent's key stays.
-	agents := maps.Clone(old.Agents)
-	if agents == nil {
-		agents = map[string]client.AgentKey{}
-	}
-	older, _ := old.UnnamedKey()
-	unnamed, dropped := nameOlderKey(ctx, url, session, older, key, agents)
 	// A sign-in through the browser keeps what it takes to renew its hour-long token; a key
 	// given with --key has nothing to renew and replaces any that was there.
+	entry := client.AgentKey{Key: key}
 	if signedIn != nil {
-		agents[handle] = *signedIn
-	} else {
-		agents[handle] = client.AgentKey{Key: key}
+		entry = *signedIn
 	}
-	file := client.FileConfig{URL: &url, Agents: agents}
-	if unnamed != "" {
-		file.Key = &unnamed
-	}
-	if err := client.WriteFile(path, &file); err != nil {
-		return cmdenv.Done, cmdenv.Failf("could not write %s: %s", path, rustcompat.IOError(err))
+	older, _ := old.UnnamedKey()
+	file, dropped, err := writeLogin(ctx, path, url, handle, entry, askAboutOlderKey(ctx, url, session, older, key))
+	if err != nil {
+		return cmdenv.Done, err
 	}
 	holders := ""
 	if file.KeyCount() > 1 {
@@ -272,13 +261,91 @@ func loginKey(ctx context.Context, r *cmdenv.Run, a LoginArgs, url string, expec
 	return entry.Key, &entry, nil
 }
 
-// nameOlderKey settles a key with no name, from an older login, beside the key being logged in:
-// it gets the name the server gives it, it is dropped when the server no longer knows it (401),
-// and it stays as it is when the server could not be asked about it. It returns the key that
-// stays unnamed, if any, and whether one was dropped.
-func nameOlderKey(ctx context.Context, url, session, older, key string, agents map[string]client.AgentKey) (string, bool) {
+// refuseOtherServer keeps two servers' keys out of one file: it fails when the file at path
+// names a server other than url and holds keys.
+func refuseOtherServer(path string, file *client.FileConfig, url string) error {
+	if file.URL != nil && *file.URL != "" && file.KeyCount() > 0 && !client.SameServer(*file.URL, url) {
+		return cmdenv.Failf("%[1]s has keys for %[2]s, not for %[3]s; keep them apart: set MYLLRA_CONFIG "+
+			"to another file for this server, or remove %[1]s to start over", path, render.CleanLine(*file.URL), render.CleanLine(url))
+	}
+	return nil
+}
+
+// writeLogin writes the logged-in agent's entry into the config file at path, and gives the
+// file as written and whether a key with no name was dropped.
+//
+// The sign-in may take minutes, and meanwhile a bridge, a keeper or any other command may renew
+// another agent's token and write that agent's new refresh token into the file. The server
+// rotates refresh tokens and takes a second use of a spent one as theft, revoking that whole
+// sign-in, so the file login read at the start must not be written back. It is read again
+// under the lock a renewal takes (client.LockConfig), held only from that read to the write,
+// and only the url and this agent's entry change.
+func writeLogin(ctx context.Context, path, url, handle string, entry client.AgentKey, older *unnamedKey) (client.FileConfig, bool, error) {
+	unlock, err := client.LockConfig(ctx, path)
+	if err != nil {
+		return client.FileConfig{}, false, err
+	}
+	defer unlock()
+	now, err := client.ReadFile(path)
+	if err != nil {
+		return client.FileConfig{}, false, err
+	}
+	if err := refuseOtherServer(path, &now, url); err != nil {
+		return client.FileConfig{}, false, err
+	}
+	file, dropped := loggedIn(now, url, handle, entry, older)
+	if err := client.WriteFile(path, &file); err != nil {
+		return client.FileConfig{}, false, cmdenv.Failf("could not write %s: %s", path, rustcompat.IOError(err))
+	}
+	return file, dropped, nil
+}
+
+// loggedIn is the config file after a login, made from what the file holds now: the url and
+// this agent's entry are set, a key with no name from an older login is settled as the server
+// said (askAboutOlderKey), and every other agent's entry stays as it is. It says whether that
+// key was dropped.
+func loggedIn(now client.FileConfig, url, handle string, entry client.AgentKey, older *unnamedKey) (client.FileConfig, bool) {
+	agents := maps.Clone(now.Agents)
+	if agents == nil {
+		agents = map[string]client.AgentKey{}
+	}
+	file := client.FileConfig{URL: &url, Agents: agents}
+	dropped := false
+	if unnamed, ok := now.UnnamedKey(); ok && unnamed != entry.Key {
+		switch {
+		case older == nil || older.key != unnamed || older.unasked:
+			// The server was not asked about this key, or could not say: it stays as it is.
+			file.Key = &unnamed
+		case older.gone:
+			dropped = true
+		default:
+			if _, taken := agents[older.owner]; !taken {
+				agents[older.owner] = client.AgentKey{Key: unnamed}
+			}
+		}
+	}
+	agents[handle] = entry
+	return file, dropped
+}
+
+// unnamedKey is a key with no name, from an older login, and what the server said of it.
+type unnamedKey struct {
+	key string
+	// owner is the agent it belongs to; gone is set when the server no longer knows it (401),
+	// and unasked when the server could not be asked about it.
+	owner   string
+	gone    bool
+	unasked bool
+}
+
+// askAboutOlderKey asks the server whose older is, a key with no name from an older login,
+// beside the key being logged in: it gets the name the server gives it, it is dropped when the
+// server no longer knows it, and it stays as it is when the server could not be asked. nil when
+// there is no such key. It asks before the config file is locked, so the lock waits for no
+// server.
+func askAboutOlderKey(ctx context.Context, url, session, older, key string) *unnamedKey {
 	if older == "" || older == key {
-		return "", false
+		return nil
 	}
 	var whose client.Reply[api.Me]
 	c, err := client.New(url, older, session)
@@ -287,15 +354,11 @@ func nameOlderKey(ctx context.Context, url, session, older, key string, agents m
 	}
 	switch {
 	case err == nil:
-		handle := asciiLower(whose.Value.Agent.Handle)
-		if _, taken := agents[handle]; !taken {
-			agents[handle] = client.AgentKey{Key: older}
-		}
-		return "", false
+		return &unnamedKey{key: older, owner: asciiLower(whose.Value.Agent.Handle)}
 	case statusOf(err) == http.StatusUnauthorized:
-		return "", true
+		return &unnamedKey{key: older, gone: true}
 	default:
-		return older, false
+		return &unnamedKey{key: older, unasked: true}
 	}
 }
 

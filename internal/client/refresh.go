@@ -46,15 +46,13 @@ func (s *RefreshSource) Expiry() int64 {
 // It holds a lock on <config>.lock from reading the file to writing it. The server rotates
 // refresh tokens and takes a second use of one as theft, revoking the whole sign-in; the lock
 // keeps two commands that run at once (a wait in the background and a post) from both spending
-// the same one. Whoever comes second finds a new key in the file and uses that. The Rust build
-// takes the same lock (flock), so the two builds can share a file.
+// the same one. Whoever comes second finds a new key in the file and uses that. myllra login
+// takes it too while it writes, so neither writes back an entry the other has replaced. The
+// Rust build takes the same lock (flock), so the two builds can share a file.
 func (s *RefreshSource) Renew(ctx context.Context, used string) (string, int64, error) {
-	unlock, err := lockFile(ctx, lockPathFor(s.ConfigPath))
+	unlock, err := LockConfig(ctx, s.ConfigPath)
 	if err != nil {
-		if ctx.Err() != nil {
-			return "", 0, ctx.Err()
-		}
-		return "", 0, failf("could not lock the config file: %s", rustcompat.IOError(err))
+		return "", 0, err
 	}
 	defer unlock()
 
@@ -99,6 +97,21 @@ func deref(p *int64) int64 {
 	return *p
 }
 
+// LockConfig takes the lock on <config>.lock beside the config file at configPath, waiting for
+// it as long as ctx lets; unlock lets it go. Whatever rewrites the config file holds it from
+// reading the file to writing it: a renewal (Renew) and myllra login. Its failure is ctx's
+// error, or a *cmdenv.Fail worded for the user.
+func LockConfig(ctx context.Context, configPath string) (unlock func(), err error) {
+	unlock, err = lockFile(ctx, lockPathFor(configPath))
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, failf("could not lock the config file: %s", rustcompat.IOError(err))
+	}
+	return unlock, nil
+}
+
 // lockPathFor is config.toml.lock beside config.toml.
 func lockPathFor(configPath string) string {
 	dir, name, _ := splitLast(configPath)
@@ -116,10 +129,12 @@ func lockPathFor(configPath string) string {
 }
 
 // lockFile takes an exclusive flock on path (made with mode 0600 if it is not there), waiting
-// for it as long as ctx lets. unlock lets it go.
+// for it as long as ctx lets. unlock lets it go. A folder it has to make gets mode 0700, as
+// WriteFile gives it: the lock sits beside the config file, and the first login takes the lock
+// before it writes the file.
 func lockFile(ctx context.Context, path string) (unlock func(), err error) {
 	if dir, _, _ := splitLast(path); strings.Contains(path, "/") && dir != "" {
-		if err := rustcompat.CreateDirAll(dir, 0o777); err != nil {
+		if err := rustcompat.CreateDirAll(dir, 0o700); err != nil {
 			return nil, err
 		}
 	}
