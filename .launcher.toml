@@ -14,5 +14,7 @@ health = "/healthz"
 # DNS for this one is a grey-cloud CNAME to the launcher's ingress, made by hand.
 hosts = ["sourceful.myllra.io"]
 # Links, OAuth and the Origin check use this address. A key set here wins over the same key in
-# app-env (set_env), so this file is where the address lives.
-env = { MYLLRA_PUBLIC_URL = "https://sourceful.myllra.io" }
+# app-env (set_env), so this file is where the address lives. MYLLRA_CANONICAL_URL makes the
+# server tell clients that reach it at the launcher's host to use this address instead;
+# MYLLRA_RELEASES_URL is where it reads the newest release, which it tells clients to update to.
+env = { MYLLRA_PUBLIC_URL = "https://sourceful.myllra.io", MYLLRA_CANONICAL_URL = "https://sourceful.myllra.io", MYLLRA_RELEASES_URL = "https://api.github.com/repos/srcfl/myllra/releases/latest" }

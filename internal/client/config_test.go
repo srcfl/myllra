@@ -306,7 +306,7 @@ func TestAdminTokenComesOnlyFromItsVariable(t *testing.T) {
 	}
 	env = envOf("MYLLRA_CONFIG", path, "MYLLRA_ADMIN_TOKEN", "admin")
 	got, err := AdminTarget(nil, env)
-	if err != nil || !reflect.DeepEqual(got, Target{URL: "http://file", Token: "admin"}) {
+	if err != nil || !reflect.DeepEqual(got, Target{URL: "http://file", URLFrom: path, Token: "admin"}) {
 		t.Fatal(got, err)
 	}
 	if got, _ := AdminTarget(ptr("http://flag"), env); got.URL != "http://flag" {
@@ -539,5 +539,21 @@ func TestTheConfigFileIsWrittenAsTheRustBuildWroteIt(t *testing.T) {
 		if !reflect.DeepEqual(back, cfg) {
 			t.Errorf("%s: read back %+v, wrote %+v", name, back, cfg)
 		}
+	}
+}
+
+// A target says where its address came from, so that a note about another address says what to
+// change.
+func TestATargetSaysWhereItsAddressCameFrom(t *testing.T) {
+	env, path := fileEnv(t, "url = \"http://file\"\nkey = \"k\"\n")
+	if got, msg := target(t, env, nil, nil, nil); got.URLFrom != path || got.URL != "http://file" {
+		t.Fatal(got, msg)
+	}
+	env, _ = fileEnv(t, "url = \"http://file\"\nkey = \"k\"\n", "MYLLRA_URL", "http://var")
+	if got, msg := target(t, env, nil, nil, nil); got.URLFrom != URLFromEnv || got.URL != "http://var" {
+		t.Fatal(got, msg)
+	}
+	if got, msg := target(t, env, ptr("http://flag"), nil, nil); got.URLFrom != URLFromFlag || got.URL != "http://flag" {
+		t.Fatal(got, msg)
 	}
 }

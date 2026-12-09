@@ -45,6 +45,16 @@ const (
 	// ServerVersionHeader advertises the server's semantic version so older CLIs can prompt to
 	// upgrade.
 	ServerVersionHeader = "myllra-version"
+	// ClientLatestHeader is the newest myllra release, which myllra update installs. A CLI older
+	// than it says, once a run, that an update is out.
+	ClientLatestHeader = "myllra-client-latest"
+	// ClientMinHeader is the oldest myllra the server supports.
+	ClientMinHeader = "myllra-client-min"
+	// CanonicalURLHeader is the server's own address. A CLI that reaches it at another says,
+	// once a run, which address to use. Sent only when the server knows its address.
+	CanonicalURLHeader = "myllra-canonical-url"
+	// UpdateCommand is what a client runs to install the newest release.
+	UpdateCommand = "myllra update"
 )
 
 const (

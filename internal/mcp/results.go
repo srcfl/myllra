@@ -64,6 +64,21 @@ func resultValue(text string, structured jsonx.Value, isError bool) jsonx.Value 
 	})
 }
 
+// withNotice is result with notice after its text, as a second text item of its content, so
+// that a model reads it with the answer. The structured answer stays as it was.
+func withNotice(result jsonx.Value, notice string) jsonx.Value {
+	fields, ok := result.AsObject()
+	if !ok {
+		return result
+	}
+	content, _ := fields["content"].AsArray()
+	fields["content"] = jsonx.Array(append(content, jsonx.Object(map[string]jsonx.Value{
+		"type": jsonx.Str("text"),
+		"text": jsonx.Str(notice),
+	}))...)
+	return jsonx.Object(fields)
+}
+
 // claimTime is how a claim line writes a time: chrono's "%Y-%m-%d %H:%M:%SZ" in UTC.
 const claimTime = "2006-01-02 15:04:05Z"
 

@@ -187,6 +187,7 @@ func NewKeeper(r *cmdenv.Run, cfg Config) (*Keeper, error) {
 	if err != nil {
 		return nil, err
 	}
+	c = c.URLFrom(target.URLFrom)
 	if target.Refresh != nil {
 		c = c.RenewingFrom(client.Refresher(target.Refresh))
 	}

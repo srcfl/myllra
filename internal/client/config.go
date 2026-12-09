@@ -192,8 +192,10 @@ type RefreshSource struct {
 
 // Target is the server, the token and the agent a run uses.
 type Target struct {
-	URL   string
-	Token string
+	URL string
+	// URLFrom is where URL came from: URLFromFlag, URLFromEnv or the config file's path.
+	URLFrom string
+	Token   string
 	// Agent is named with --agent or MYLLRA_AGENT, or the name the key has in the config file.
 	// It goes out as Myllra-Agent, and the server refuses a key that belongs to another agent.
 	Agent *string
@@ -225,6 +227,15 @@ func nonEmpty(flag *string) (string, bool) {
 		return "", false
 	}
 	return *flag, true
+}
+
+// urlSource is where flagOrVar found the address: the flag when it was given, else the
+// variable. Only meaningful when flagOrVar found one.
+func urlSource(flag *string) string {
+	if _, ok := nonEmpty(flag); ok {
+		return URLFromFlag
+	}
+	return URLFromEnv
 }
 
 // flagOrVar is the flag, else the variable (or its name before the rename); empty counts as
@@ -365,6 +376,7 @@ func AgentTarget(g *cmdenv.Global, env cmdenv.Env) (Target, error) {
 		return Target{}, err
 	}
 	url, hasURL := flagOrVar(g.URL, env, "MYLLRA_URL")
+	urlFrom := urlSource(g.URL)
 	key, hasKey := flagOrVar(g.Key, env, "MYLLRA_KEY")
 	var refresh *RefreshSource
 	if !hasURL || !hasKey {
@@ -389,7 +401,7 @@ func AgentTarget(g *cmdenv.Global, env cmdenv.Env) (Target, error) {
 				}
 			}
 			if !hasURL && file.URL != nil && *file.URL != "" {
-				url, hasURL = *file.URL, true
+				url, hasURL, urlFrom = *file.URL, true, path
 			}
 		}
 	}
@@ -399,7 +411,7 @@ func AgentTarget(g *cmdenv.Global, env cmdenv.Env) (Target, error) {
 	case !hasKey:
 		return Target{}, &cmdenv.Fail{Message: NoKey}
 	}
-	return Target{URL: url, Token: key, Agent: agent, Refresh: refresh}, nil
+	return Target{URL: url, URLFrom: urlFrom, Token: key, Agent: agent, Refresh: refresh}, nil
 }
 
 // AdminTarget is the url and token for myllra admin. The url comes from the usual places; the
@@ -410,6 +422,7 @@ func AdminTarget(flagURL *string, env cmdenv.Env) (Target, error) {
 		return Target{}, &cmdenv.Fail{Message: NoAdminToken}
 	}
 	url, ok := flagOrVar(flagURL, env, "MYLLRA_URL")
+	urlFrom := urlSource(flagURL)
 	if !ok {
 		file, err := readDefaultFile(env)
 		if err != nil {
@@ -419,8 +432,11 @@ func AdminTarget(flagURL *string, env cmdenv.Env) (Target, error) {
 			return Target{}, failf("no server address: pass --url, set MYLLRA_URL, or run myllra login")
 		}
 		url = *file.URL
+		if path, ok := ConfigPath(env); ok {
+			urlFrom = path
+		}
 	}
-	return Target{URL: url, Token: token}, nil
+	return Target{URL: url, URLFrom: urlFrom, Token: token}, nil
 }
 
 // LoginURL is the url for myllra login: the flag, then MYLLRA_URL, then the file it is about to

@@ -108,7 +108,24 @@ func newAuthenticator(svc *core.Service, cfg Config, failures failureCounter) *A
 // and past the limit the answer is 429 instead.
 func (a *Authenticator) Caller(r *http.Request) (*core.Caller, error) {
 	c, err := a.caller(r.Context(), r.Header)
+	if c != nil {
+		c.Host = a.Host(r)
+	}
 	return c, a.counted(r, err)
+}
+
+// Host is the address a request reached the server at: X-Forwarded-Host when the server trusts
+// its proxy (MYLLRA_TRUST_PROXY) and the proxy sent one, else the Host header.
+func (a *Authenticator) Host(r *http.Request) string {
+	if a.cfg.TrustProxy {
+		if forwarded, ok := first(r.Header, "X-Forwarded-Host"); ok {
+			host, _, _ := strings.Cut(forwarded, ",")
+			if host = strings.TrimSpace(host); host != "" {
+				return host
+			}
+		}
+	}
+	return r.Host
 }
 
 func (a *Authenticator) caller(ctx context.Context, h http.Header) (*core.Caller, error) {
@@ -127,7 +144,8 @@ func (a *Authenticator) CallerWithSession(ctx context.Context, h http.Header, se
 	if err != nil {
 		return nil, err
 	}
-	a.svc.RecordClient(ctx, c, ClientInfoFromHeaders(h))
+	c.Client = ClientInfoFromHeaders(h)
+	a.svc.RecordClient(ctx, c, c.Client)
 	return c, nil
 }
 

@@ -263,6 +263,7 @@ func listenerClient(r *cmdenv.Run, cfg *Config, l *Listener) (*client.Client, er
 	if err != nil {
 		return nil, asFail(err)
 	}
+	c = c.URLFrom(target.URLFrom)
 	if target.Refresh != nil {
 		c = c.RenewingFrom(client.Refresher(target.Refresh))
 	}

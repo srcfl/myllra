@@ -11,6 +11,7 @@ import (
 
 	"github.com/srcfl/myllra/internal/api"
 	"github.com/srcfl/myllra/internal/apierr"
+	"github.com/srcfl/myllra/internal/core"
 	"github.com/srcfl/myllra/internal/httpx"
 	"github.com/srcfl/myllra/internal/version"
 )
@@ -41,7 +42,7 @@ func (s *surface) serve(w http.ResponseWriter, r *http.Request) {
 	s.svc.Metrics.TotalRequests.Add(1)
 
 	hw := &headerHook{ResponseWriter: w}
-	hw.before = append(hw.before, securityHeaders(pattern == "/healthz"), s.requestLog(r.Method, pattern))
+	hw.before = append(hw.before, securityHeaders(pattern == "/healthz", s.svc.Clients), s.requestLog(r.Method, pattern))
 	if settle := limitBody(w, r, deadline); settle != nil {
 		hw.before = append(hw.before, settle)
 	}
@@ -165,8 +166,9 @@ func (h *headerHook) Unwrap() http.ResponseWriter { return h.ResponseWriter }
 
 // securityHeaders go on every answer and replace any the handler set: nosniff, no referrer, no
 // framing, the server's version under its name and under the name CLIs from before the rename
-// read, and no-store everywhere but /healthz.
-func securityHeaders(healthz bool) func(http.Header, int) {
+// read, what it tells clients about theirs (the newest release, the oldest it supports, its
+// address when it knows it), and no-store everywhere but /healthz.
+func securityHeaders(healthz bool, clients *core.ClientPolicy) func(http.Header, int) {
 	return func(h http.Header, _ int) {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
@@ -174,6 +176,11 @@ func securityHeaders(healthz bool) func(http.Header, int) {
 		h.Set(api.ServerVersionHeader, version.Version)
 		// CLIs from before the rename read this one to say that an update is out.
 		h.Set(api.LegacyServerVersionHeader, version.Version)
+		h.Set(api.ClientLatestHeader, clients.Latest())
+		h.Set(api.ClientMinHeader, clients.MinVersion())
+		if canonical := clients.CanonicalURL(); canonical != nil {
+			h.Set(api.CanonicalURLHeader, *canonical)
+		}
 		if !healthz {
 			h.Set("Cache-Control", "no-store")
 		}

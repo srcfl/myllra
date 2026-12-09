@@ -82,6 +82,7 @@ type authenticator interface {
 	CallerWithSession(ctx context.Context, h http.Header, session string) (*core.Caller, error)
 	RecordFailure(ip netip.Addr) *apierr.Error
 	ClientIP(r *http.Request) netip.Addr
+	Host(r *http.Request) string
 }
 
 type endpoint struct {
@@ -128,6 +129,7 @@ func (e *endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		e.refuse(w, r, err)
 		return
 	}
+	c.Host = e.auth.Host(r)
 	if r.Method == http.MethodGet {
 		e.stream(ctx, w, r, c, q.ack)
 		return

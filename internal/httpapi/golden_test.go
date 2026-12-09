@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/srcfl/myllra/internal/api"
 	"github.com/srcfl/myllra/internal/auth"
 	"github.com/srcfl/myllra/internal/core"
 	"github.com/srcfl/myllra/internal/db"
@@ -226,6 +228,7 @@ func TestAnswersMatchTheRustBuild(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			got = withoutHeadersSinceThePort(got)
 			wantText := atVersion(string(want), versionsInBody(t, tc.method, tc.target, want))
 			// The one difference net/http does not let us remove: it writes its own reason phrase,
 			// and for 413 that is not hyper's. No client reads it.
@@ -235,6 +238,26 @@ func TestAnswersMatchTheRustBuild(t *testing.T) {
 			}
 		})
 	}
+}
+
+// headersSinceThePort are the headers the Go build sends on every answer that the Rust build
+// did not; TestEveryAnswerTellsClientsTheirVersion checks them.
+var headersSinceThePort = []string{api.ClientLatestHeader, api.ClientMinHeader, api.CanonicalURLHeader}
+
+// withoutHeadersSinceThePort is a golden-form answer without the headersSinceThePort.
+func withoutHeadersSinceThePort(answer string) string {
+	head, body, ok := strings.Cut(answer, "\n\n")
+	if !ok {
+		return answer
+	}
+	var kept []string
+	for _, line := range strings.Split(head, "\n") {
+		name, _, _ := strings.Cut(line, ":")
+		if !slices.Contains(headersSinceThePort, name) {
+			kept = append(kept, line)
+		}
+	}
+	return strings.Join(kept, "\n") + "\n\n" + body
 }
 
 // atVersion gives a recorded answer at this build's version (golden.AtVersion), and keeps its

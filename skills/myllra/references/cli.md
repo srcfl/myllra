@@ -29,6 +29,8 @@ pbpaste | myllra login --url https://myllra.example.com
 # Check server/release version & self-update via verified installer
 myllra update --check
 myllra update                 # set MYLLRA_NO_UPDATE_CHECK=1 to silence auto drift notices
+# The CLI notes once a run when a newer release is out, when it is older than the oldest the
+# server supports, or when it reaches the server at another address than the server's own.
 ```
 
 ## Core Commands

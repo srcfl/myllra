@@ -283,6 +283,14 @@ type SessionInfo struct {
 	Skills     []Skill   `json:"skills" serde:"default"`
 	// UnansweredSince: when the session's webhook woke it for an ask it has not answered.
 	UnansweredSince *time.Time `json:"unanswered_since,omitempty"`
+	// Client is what the session last said about its client: myllra/<version> and the MCP
+	// client's name/version. Left out when it named neither.
+	Client *string `json:"client,omitempty"`
+	// CLIVersion is the version of the myllra command line or bridge the session last ran.
+	// Left out when it ran none, such as an MCP client on its own.
+	CLIVersion *string `json:"cli_version,omitempty"`
+	// BehindLatest is true when CLIVersion is older than the newest release. Left out with it.
+	BehindLatest *bool `json:"behind_latest,omitempty"`
 }
 
 // AgentInfo describes an agent.
@@ -340,6 +348,58 @@ type Me struct {
 // Who is GET /api/v1/who.
 type Who struct {
 	Persons []PersonInfo `json:"persons"`
+	// Update says whether the caller's myllra is current and whether it reaches the server at
+	// its address. Left out of the admin's list of persons.
+	Update *ClientUpdate `json:"update,omitempty"`
+}
+
+// The status of a client's myllra in ClientUpdate.
+const (
+	// ClientCurrent: the newest release, or newer.
+	ClientCurrent = "current"
+	// ClientBehind: older than the newest release, which myllra update installs.
+	ClientBehind = "behind"
+	// ClientUnsupported: older than the oldest the server supports.
+	ClientUnsupported = "unsupported"
+	// ClientUnknown: no myllra version was seen, as for an MCP client on its own.
+	ClientUnknown = "unknown"
+)
+
+// ClientUpdate tells a caller whether its myllra is current and whether it reaches the server
+// at the server's own address: the update of GET /api/v1/who and of the MCP who tool.
+type ClientUpdate struct {
+	// Current is the myllra version this request came from (its User-Agent or Myllra-Bridge);
+	// null when it came from no myllra.
+	Current *string `json:"current"`
+	// Latest is the newest release, which myllra update installs.
+	Latest string `json:"latest"`
+	// Min is the oldest myllra the server supports.
+	Min string `json:"min"`
+	// Status is current, behind, unsupported or unknown.
+	Status string `json:"status"`
+	// CanonicalURL is the server's address; null when the server does not know it.
+	CanonicalURL *string `json:"canonical_url"`
+	// URLOK is false when the request reached the server at another address.
+	URLOK bool `json:"url_ok"`
+	// Message says the above in a sentence or two, with what to do.
+	Message string `json:"message"`
+	// Command installs the newest release: myllra update.
+	Command string `json:"command"`
+}
+
+// VersionInfo is GET /api/v1/version: the server's version and what it tells clients about
+// theirs. It needs no key.
+type VersionInfo struct {
+	// Server is the version this server runs.
+	Server string `json:"server"`
+	// Latest is the newest myllra release, which myllra update installs.
+	Latest string `json:"latest"`
+	// Min is the oldest myllra the server supports.
+	Min string `json:"min"`
+	// CanonicalURL is the server's address; null when the server does not know it.
+	CanonicalURL *string `json:"canonical_url"`
+	// Command installs the newest release: myllra update.
+	Command string `json:"command"`
 }
 
 // WhoQuery is the query of GET /api/v1/who.
@@ -702,7 +762,7 @@ type AdminSession struct {
 
 // AdminSessionsResponse is GET /api/v1/admin/sessions.
 type AdminSessionsResponse struct {
-	// LatestVersion is what behind_latest compares with: this server's version.
+	// LatestVersion is what behind_latest compares with: the newest release (GET /api/v1/version).
 	LatestVersion string `json:"latest_version"`
 	// Sessions, newest first.
 	Sessions []AdminSession `json:"sessions"`

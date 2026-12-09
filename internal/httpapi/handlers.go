@@ -289,6 +289,13 @@ func healthz(s *surface, w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// versionInfo is GET /api/v1/version: the server's version and what it tells clients about
+// theirs. It needs no key.
+func versionInfo(s *surface, w http.ResponseWriter, _ *http.Request) error {
+	httpx.WriteJSON(w, http.StatusOK, s.svc.Clients.Info())
+	return nil
+}
+
 // protectedResource is the RFC 9728 metadata, at both its addresses: the Google broker's when
 // it is on, else the external OAuth validator's, else 404.
 func protectedResource(s *surface, w http.ResponseWriter, _ *http.Request) error {

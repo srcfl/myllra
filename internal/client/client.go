@@ -54,8 +54,10 @@ type Client struct {
 	http *http.Client
 	// base is the server's address without a trailing slash, path prefix included; origin is
 	// its scheme, host and port, which is what an error names.
-	base    string
-	origin  string
+	base   string
+	origin string
+	// urlFrom is where base came from (URLFrom); "" when the caller did not say.
+	urlFrom string
 	session string
 	agent   *string
 	bridge  *string
@@ -405,24 +407,91 @@ func (c *Client) callEmpty(ctx context.Context, r *request, err error) error {
 	return err
 }
 
-// updateNoted makes the note about a newer server come once per process.
-var updateNoted atomic.Bool
+// updateNoted and addressNoted make each note about this command line come once per process.
+var updateNoted, addressNoted atomic.Bool
 
-// noteNewerServer says, once, that the server runs a newer version than this command line.
+// noteNewerServer says, once each, that this command line is older than the newest release (or
+// than the oldest the server supports), and that it reaches the server at another address than
+// the server's own. MYLLRA_NO_UPDATE_CHECK silences both.
 func (c *Client) noteNewerServer(h http.Header) {
-	server := h.Get(api.ServerVersionHeader)
-	if server == "" || !visibleASCII(server) || !IsNewerVersion(server, version.Version) {
-		return
-	}
 	for _, name := range []string{"MYLLRA_NO_UPDATE_CHECK", "MYLLER_NO_UPDATE_CHECK"} {
 		if _, set := c.env(name); set {
 			return
 		}
 	}
-	if updateNoted.Swap(true) {
+	c.noteUpdate(h)
+	c.noteAddress(h)
+}
+
+// headerVersion is a version header's value, "" when it is missing or not printable.
+func headerVersion(h http.Header, name string) string {
+	v := h.Get(name)
+	if !visibleASCII(v) {
+		return ""
+	}
+	return v
+}
+
+func (c *Client) noteUpdate(h http.Header) {
+	latest := headerVersion(h, api.ClientLatestHeader)
+	if latest == "" {
+		// A server from before 0.13.0 says only its own version.
+		server := headerVersion(h, api.ServerVersionHeader)
+		if server == "" || !IsNewerVersion(server, version.Version) || updateNoted.Swap(true) {
+			return
+		}
+		fmt.Fprintf(c.notes, "myllra: server runs v%s (this CLI is v%s); run 'myllra update' to upgrade.\n", server, version.Version)
 		return
 	}
-	fmt.Fprintf(c.notes, "myllra: server runs v%s (this CLI is v%s); run 'myllra update' to upgrade.\n", server, version.Version)
+	switch minimum := headerVersion(h, api.ClientMinHeader); {
+	case minimum != "" && IsNewerVersion(minimum, version.Version):
+		if !updateNoted.Swap(true) {
+			fmt.Fprintf(c.notes, "myllra: this CLI is v%s, older than v%s, the oldest the server supports; "+
+				"run 'myllra update' now.\n", version.Version, minimum)
+		}
+	case IsNewerVersion(latest, version.Version):
+		if !updateNoted.Swap(true) {
+			fmt.Fprintf(c.notes, "myllra: v%s is out (this CLI is v%s); run 'myllra update' to upgrade.\n", latest, version.Version)
+		}
+	}
+}
+
+func (c *Client) noteAddress(h http.Header) {
+	canonical := h.Get(api.CanonicalURLHeader)
+	if canonical == "" || !visibleASCII(canonical) {
+		return
+	}
+	u, err := parseHTTPURL(canonical)
+	if err != nil || SameServer(pathBase(u), c.base) || addressNoted.Swap(true) {
+		return
+	}
+	var fix string
+	switch c.urlFrom {
+	case "":
+		fix = "use that address"
+	case URLFromFlag:
+		fix = "pass --url " + canonical
+	case URLFromEnv:
+		fix = "set MYLLRA_URL to " + canonical
+	default:
+		fix = fmt.Sprintf("set url = %s in %s", rustcompat.Debug(canonical), c.urlFrom)
+	}
+	fmt.Fprintf(c.notes, "myllra: this CLI reaches Myllra at %s, but its address is %s; %s.\n",
+		render.CleanLine(c.base), render.CleanLine(canonical), render.CleanLine(fix))
+}
+
+// Where a client's address came from, for URLFrom; any other value is the config file's path.
+const (
+	URLFromFlag = "--url"
+	URLFromEnv  = "MYLLRA_URL"
+)
+
+// URLFrom says where the client's address came from (URLFromFlag, URLFromEnv or the config
+// file's path), so that the note about another address says what to change.
+func (c *Client) URLFrom(where string) *Client {
+	other := *c
+	other.urlFrom = where
+	return &other
 }
 
 // parse reads a success body into v, first taking out what a newer server may add that this

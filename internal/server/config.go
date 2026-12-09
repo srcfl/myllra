@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/srcfl/myllra/internal/api"
 	"github.com/srcfl/myllra/internal/crypto"
 	"github.com/srcfl/myllra/internal/db"
 	"github.com/srcfl/myllra/internal/extoauth"
@@ -39,6 +40,18 @@ type Config struct {
 	AdminToken *string
 	// PublicURL is the address clients reach the server at, without a trailing slash.
 	PublicURL string
+	// CanonicalURL is MYLLRA_CANONICAL_URL, without a trailing slash: the address the server
+	// tells clients to use, and warns those that reach it at another. "" says none.
+	CanonicalURL string
+	// ClientMin is MYLLRA_CLIENT_MIN, the oldest myllra the server supports; "" means
+	// core.DefaultMinClient.
+	ClientMin string
+	// ClientLatest is MYLLRA_CLIENT_LATEST, the newest release when the operator pins it; ""
+	// leaves it to ReleasesURL, else this build's version.
+	ClientLatest string
+	// ReleasesURL is MYLLRA_RELEASES_URL: a GitHub "latest release" address the server reads
+	// every 10 minutes for the newest release. "" reads none.
+	ReleasesURL string
 	// PoolSize is the number of database connections for requests; nil means db.DefaultPoolSize.
 	PoolSize *uint32
 	// WebhooksLocal lets webhooks use http and reach this machine and private networks.
@@ -108,6 +121,16 @@ func (c *Config) Check() error {
 	}
 	if c.GoogleClientSecret != nil && c.GoogleClientID == nil {
 		return errors.New("set MYLLRA_GOOGLE_CLIENT_ID alongside MYLLRA_GOOGLE_CLIENT_SECRET")
+	}
+	for _, v := range []struct{ name, value string }{{"MYLLRA_CLIENT_MIN", c.ClientMin}, {"MYLLRA_CLIENT_LATEST", c.ClientLatest}} {
+		if _, _, _, ok := api.VersionTriple(v.value); v.value != "" && !ok {
+			return fmt.Errorf("%s is %s; set it to a version such as 0.12.1", v.name, rustcompat.Debug(v.value))
+		}
+	}
+	for _, v := range []struct{ name, value string }{{"MYLLRA_CANONICAL_URL", c.CanonicalURL}, {"MYLLRA_RELEASES_URL", c.ReleasesURL}} {
+		if v.value != "" && !webAddress(v.value) {
+			return fmt.Errorf("%s is %s; set it to an http or https address", v.name, rustcompat.Debug(v.value))
+		}
 	}
 	return nil
 }

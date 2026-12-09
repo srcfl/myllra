@@ -495,6 +495,101 @@ func TestTheUpdateNoteComesOncePerProcess(t *testing.T) {
 	}
 }
 
+// What a server from 0.13.0 on says: the newest release, the oldest supported, its address.
+func TestTheNotesFollowTheServersClientHeaders(t *testing.T) {
+	answer := func(headers map[string]string) func(http.ResponseWriter) {
+		return func(w http.ResponseWriter) {
+			for k, v := range headers {
+				w.Header().Set(k, v)
+			}
+			jsonReply(200, meBody)(w)
+		}
+	}
+	loud := func(string) (string, bool) { return "", false }
+	for _, c := range []struct {
+		name    string
+		headers map[string]string
+		from    string
+		want    string
+	}{
+		{"behind", map[string]string{api.ServerVersionHeader: version.Version, api.ClientLatestHeader: "999.0.0",
+			api.ClientMinHeader: "0.4.0"}, "",
+			"myllra: v999.0.0 is out (this CLI is v" + version.Version + "); run 'myllra update' to upgrade.\n"},
+		{"unsupported", map[string]string{api.ClientLatestHeader: "999.1.0", api.ClientMinHeader: "999.0.0"}, "",
+			"myllra: this CLI is v" + version.Version + ", older than v999.0.0, the oldest the server supports; " +
+				"run 'myllra update' now.\n"},
+		// The newest release, not the server's own version, says whether to update.
+		{"current", map[string]string{api.ServerVersionHeader: "999.0.0", api.ClientLatestHeader: version.Version,
+			api.ClientMinHeader: "0.4.0"}, "", ""},
+		{"an address from the config file", map[string]string{api.ClientLatestHeader: version.Version,
+			api.CanonicalURLHeader: "https://myllra.example"}, "/home/a/.config/myllra/config.toml",
+			"myllra: this CLI reaches Myllra at {base}, but its address is https://myllra.example; " +
+				"set url = \"https://myllra.example\" in /home/a/.config/myllra/config.toml.\n"},
+		{"an address from the variable", map[string]string{api.CanonicalURLHeader: "https://myllra.example/"}, URLFromEnv,
+			"myllra: this CLI reaches Myllra at {base}, but its address is https://myllra.example/; " +
+				"set MYLLRA_URL to https://myllra.example/.\n"},
+		{"an address from the flag", map[string]string{api.CanonicalURLHeader: "https://myllra.example"}, URLFromFlag,
+			"myllra: this CLI reaches Myllra at {base}, but its address is https://myllra.example; " +
+				"pass --url https://myllra.example.\n"},
+		{"behind and elsewhere", map[string]string{api.ClientLatestHeader: "999.0.0",
+			api.CanonicalURLHeader: "https://myllra.example"}, "",
+			"myllra: v999.0.0 is out (this CLI is v" + version.Version + "); run 'myllra update' to upgrade.\n" +
+				"myllra: this CLI reaches Myllra at {base}, but its address is https://myllra.example; use that address.\n"},
+		{"neither a version nor an address", map[string]string{api.ClientLatestHeader: "nine",
+			api.CanonicalURLHeader: "not an address"}, "", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFake(t, answer(c.headers), answer(c.headers))
+			var notes bytes.Buffer
+			base, _ := New(f.URL, "k", "s")
+			client := base.URLFrom(c.from).NotesTo(&notes, loud)
+			updateNoted.Store(false)
+			addressNoted.Store(false)
+			defer updateNoted.Store(false)
+			defer addressNoted.Store(false)
+			for range 2 {
+				if _, err := client.Me(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if want := strings.ReplaceAll(c.want, "{base}", f.URL); notes.String() != want {
+				t.Fatalf("got  %q\nwant %q", notes.String(), want)
+			}
+		})
+	}
+}
+
+// The server's own address gives no note, and MYLLRA_NO_UPDATE_CHECK silences every note.
+func TestNoNoteAtTheServersAddressOrWhenSilenced(t *testing.T) {
+	f := newFake(t)
+	elsewhere := func(w http.ResponseWriter) {
+		w.Header().Set(api.ClientLatestHeader, "999.0.0")
+		w.Header().Set(api.CanonicalURLHeader, "https://myllra.example")
+		jsonReply(200, meBody)(w)
+	}
+	here := func(w http.ResponseWriter) {
+		w.Header().Set(api.CanonicalURLHeader, strings.ToUpper(f.URL)+"/")
+		jsonReply(200, meBody)(w)
+	}
+	f.replies = append(f.replies, elsewhere, here)
+	var notes bytes.Buffer
+	base, _ := New(f.URL, "k", "s")
+	quiet := base.NotesTo(&notes, func(name string) (string, bool) { return "", name == "MYLLRA_NO_UPDATE_CHECK" })
+	loud := base.NotesTo(&notes, func(string) (string, bool) { return "", false })
+	updateNoted.Store(false)
+	addressNoted.Store(false)
+	defer updateNoted.Store(false)
+	defer addressNoted.Store(false)
+	for _, client := range []*Client{quiet, loud} {
+		if _, err := client.Me(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if notes.Len() != 0 {
+		t.Fatalf("%q", notes.String())
+	}
+}
+
 // tokens is a TokenSource for the tests: each renewal gives the next token.
 type tokens struct {
 	mu      sync.Mutex

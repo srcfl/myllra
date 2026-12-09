@@ -30,6 +30,17 @@ type Caller struct {
 	// belongs to a partner org.
 	PartnerOrgID *int64
 	PartnerOrg   *string
+	// Client is what this request said about its client (User-Agent, Myllra-Bridge).
+	Client ClientInfo
+	// Host is the address this request reached the server at (its Host header); "" when the
+	// transport does not say.
+	Host string
+}
+
+// CLIVersion is the version of the myllra command line or bridge this request came from; nil
+// when it came from no myllra.
+func (c *Caller) CLIVersion() *string {
+	return CLIVersion(c.Client.UserAgent, c.Client.BridgeVersion)
 }
 
 // RequireScope is 403 forbidden unless the caller holds scope.

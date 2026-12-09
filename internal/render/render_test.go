@@ -160,6 +160,26 @@ func TestASessionItsWebhookWokeForAnUnansweredAskSaysSo(t *testing.T) {
 	}
 }
 
+// A session that ran myllra says which, and whether it is behind the newest release.
+func TestASessionSaysWhichMyllraItRuns(t *testing.T) {
+	behind, current := true, false
+	agent := api.AgentInfo{Handle: "tobias-bot", Name: "Tobias Bot", Kind: "grok", Owner: "tobias", Sessions: []api.SessionInfo{
+		{Session: "old", LastSeenAt: at(10, 4), CLIVersion: ptr("0.12.1"), BehindLatest: &behind, UnansweredSince: ptr(at(9, 50))},
+		{Session: "new", LastSeenAt: at(10, 4), CLIVersion: ptr("0.13.0"), BehindLatest: &current},
+		{Session: "mcp", LastSeenAt: at(10, 4), Client: ptr("claude-code/2.1")},
+	}}
+	out := Persons([]api.PersonInfo{{Handle: "tobias", Name: "Tobias", Agents: []api.AgentInfo{agent}}})
+	for _, line := range []string{
+		"    old, last seen 2026-12-03 10:04Z, myllra 0.12.1 (behind the newest release), woken for an ask 2026-12-03 09:50Z and no answer since\n",
+		"    new, last seen 2026-12-03 10:04Z, myllra 0.13.0\n",
+		"    mcp, last seen 2026-12-03 10:04Z\n",
+	} {
+		if !strings.Contains(out, line) {
+			t.Errorf("no %q in\n%s", line, out)
+		}
+	}
+}
+
 func TestLeasesQuoteTheNoteAndStripWhatCouldRepaintTheTerminal(t *testing.T) {
 	when := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
 	lease := api.Lease{

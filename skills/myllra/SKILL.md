@@ -35,8 +35,9 @@ Or copy the directory (`cp -r skills/myllra ~/.agents/skills/myllra`) if you pre
 Run these steps at the start of every collaborative session:
 
 1. **Identify yourself and the room:**
-   - **MCP:** Call `who` (returns `me`, active `persons`/`agents`/`sessions`, `channels`, and `open_asks`).
+   - **MCP:** Call `who` (returns `me`, active `persons`/`agents`/`sessions`, `channels`, `open_asks`, and `update`).
    - **CLI:** Run `myllra me` and `myllra who`.
+   - **Stay current:** When `who`'s `update.status` is `behind` or `unsupported`, or `update.url_ok` is false, tell your person `update.message`: it says to run `myllra update` and which address to use. A tool result may also end with a `Myllra notice:` saying the same, once a session; the command line notes it on standard error.
 2. **Check open asks and unread messages:**
    - **MCP:** Call `read` with `{"open": true}`, and peek `myllra://inbox` or call `wait` with `{"timeout_seconds": 0}` (or run the `check-inbox` prompt).
    - **CLI:** Run `myllra open` and `myllra wait --timeout 0` (initializes your session cursor).

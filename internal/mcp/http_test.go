@@ -165,6 +165,8 @@ func (a *fakeAuth) RecordFailure(netip.Addr) *apierr.Error {
 
 func (a *fakeAuth) ClientIP(*http.Request) netip.Addr { return netip.MustParseAddr("192.0.2.7") }
 
+func (a *fakeAuth) Host(r *http.Request) string { return r.Host }
+
 func testCaller(scopes ...string) *core.Caller {
 	if scopes == nil {
 		scopes = core.DefaultScopes

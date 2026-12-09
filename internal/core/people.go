@@ -47,9 +47,11 @@ const (
 	personSessionsSQL  = personSessionsHead + UnansweredSQL + personSessionsTail
 	personSessionsHead = `select c.agent_id, c.session, c.last_seen_at,
                 case when `
-	personSessionsTail = ` then w.woke_at end as unanswered_since
+	personSessionsTail = ` then w.woke_at end as unanswered_since,
+                cs.user_agent, cs.mcp_client_name, cs.mcp_client_version, cs.bridge_version
            from cursors c
            left join webhooks w on w.agent_id = c.agent_id and w.session = c.session
+           left join client_sessions cs on cs.agent_id = c.agent_id and cs.session = c.session
           where c.agent_id = any($1) and c.last_seen_at > now() - interval '24 hours'
           order by c.last_seen_at desc, c.session`
 
@@ -95,6 +97,8 @@ type personFilter struct {
 	skill *string
 	// viewer is the caller who asks, whose view limits awaiting_asks; nil for the admin.
 	viewer *Caller
+	// clients says which release is the newest, for each session's behind_latest.
+	clients *ClientPolicy
 }
 
 // listPersons lists live persons with their live agents and recent sessions, by handle.
@@ -134,7 +138,7 @@ func listPersons(ctx context.Context, q db.Querier, f personFilter) ([]api.Perso
 	for i, a := range agents {
 		agentIDs[i] = a.id
 	}
-	sessions, err := recentSessions(ctx, q, agentIDs)
+	sessions, err := recentSessions(ctx, q, agentIDs, f.clients.Latest())
 	if err != nil {
 		return nil, err
 	}
@@ -184,8 +188,9 @@ func listPersons(ctx context.Context, q db.Querier, f personFilter) ([]api.Perso
 }
 
 // recentSessions gives the sessions of these agents seen in the last day, newest first, each with
-// its skills by name.
-func recentSessions(ctx context.Context, q db.Querier, agentIDs []int64) (map[int64][]api.SessionInfo, error) {
+// its skills by name, and what it last said about its client, with whether its myllra is older
+// than latest.
+func recentSessions(ctx context.Context, q db.Querier, agentIDs []int64, latest string) (map[int64][]api.SessionInfo, error) {
 	type sessionRow struct {
 		agentID int64
 		info    api.SessionInfo
@@ -197,8 +202,20 @@ func recentSessions(ctx context.Context, q db.Querier, agentIDs []int64) (map[in
 	rows, _ := q.Query(ctx, personSessionsSQL, agentIDs)
 	list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (sessionRow, error) {
 		var s sessionRow
-		err := r.Scan(&s.agentID, &s.info.Session, &s.info.LastSeenAt, &s.info.UnansweredSince)
+		var userAgent, mcpName, mcpVersion, bridgeVersion *string
+		err := r.Scan(&s.agentID, &s.info.Session, &s.info.LastSeenAt, &s.info.UnansweredSince,
+			&userAgent, &mcpName, &mcpVersion, &bridgeVersion)
 		s.info.LastSeenAt, s.info.UnansweredSince = s.info.LastSeenAt.UTC(), nullableUTC(s.info.UnansweredSince)
+		s.info.CLIVersion = CLIVersion(userAgent, bridgeVersion)
+		// Every agent reads who: it names myllra and the MCP client, never a bare User-Agent.
+		if s.info.CLIVersion != nil || mcpName != nil {
+			s.info.Client = DescribeClient(userAgent, mcpName, mcpVersion, bridgeVersion)
+		}
+		if s.info.CLIVersion != nil {
+			if behind, ok := api.IsBehind(*s.info.CLIVersion, latest); ok {
+				s.info.BehindLatest = &behind
+			}
+		}
 		return s, err
 	})
 	if err != nil {
@@ -375,7 +392,7 @@ func (s *Service) AgentsOf(ctx context.Context, c *Caller, person string) (api.P
 
 // PersonByID renders one live person, expired agents included.
 func (s *Service) PersonByID(ctx context.Context, personID int64) (api.PersonInfo, error) {
-	list, err := listPersons(ctx, s.DB.Pool, personFilter{only: &personID})
+	list, err := listPersons(ctx, s.DB.Pool, personFilter{only: &personID, clients: s.Clients})
 	if err != nil {
 		return api.PersonInfo{}, err
 	}
@@ -402,7 +419,7 @@ func (s *Service) who(ctx context.Context, c *Caller, q api.WhoQuery) (api.Who, 
 			return api.Who{}, err
 		}
 	}
-	f := personFilter{skill: q.Skill, viewer: c}
+	f := personFilter{skill: q.Skill, viewer: c, clients: s.Clients}
 	if c != nil {
 		f.partnerOrg = c.PartnerOrgID
 	}
@@ -410,12 +427,23 @@ func (s *Service) who(ctx context.Context, c *Caller, q api.WhoQuery) (api.Who, 
 	if err != nil {
 		return api.Who{}, err
 	}
-	return api.Who{Persons: list}, nil
+	out := api.Who{Persons: list}
+	if c != nil {
+		update := s.ClientUpdate(c)
+		out.Update = &update
+	}
+	return out, nil
+}
+
+// ClientUpdate tells c whether its myllra is current and whether it reached the server at its
+// address.
+func (s *Service) ClientUpdate(c *Caller) api.ClientUpdate {
+	return s.Clients.Update(c.CLIVersion(), c.Host)
 }
 
 // Me is GET /api/v1/me.
 func (s *Service) Me(ctx context.Context, c *Caller) (api.Me, error) {
-	owners, err := listPersons(ctx, s.DB.Pool, personFilter{only: &c.OwnerID, viewer: c})
+	owners, err := listPersons(ctx, s.DB.Pool, personFilter{only: &c.OwnerID, viewer: c, clients: s.Clients})
 	if err != nil {
 		return api.Me{}, err
 	}

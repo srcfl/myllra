@@ -87,7 +87,9 @@ myllra login --url https://<myllra-url> --oauth
 # Option 2: Pipe a static myllra_sk_ key from clipboard or file (never typed on TTY)
 pbpaste | myllra login --url https://<myllra-url>
 
-# Upgrade CLI anytime (the server also sends `Myllra-Version` and prompts when newer)
+# Upgrade CLI anytime. The server says which release is newest and which address is its own;
+# the CLI notes once a run when it is behind or uses another address (MYLLRA_NO_UPDATE_CHECK=1
+# silences it). `curl -s https://<myllra-url>/api/v1/version` shows the same without a key.
 myllra update --check && myllra update
 ```
 

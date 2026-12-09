@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	neturl "net/url"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -52,6 +53,33 @@ func FromLookup(get api.Lookup) (Config, error) {
 		cfg.PublicURL = raw
 	}
 	cfg.PublicURL = strings.TrimRight(cfg.PublicURL, "/")
+
+	for _, v := range []struct {
+		name string
+		into *string
+	}{{"MYLLRA_CLIENT_MIN", &cfg.ClientMin}, {"MYLLRA_CLIENT_LATEST", &cfg.ClientLatest}} {
+		if raw, ok := env.nonEmpty(v.name); ok {
+			trimmed := strings.TrimPrefix(strings.TrimSpace(raw), "v")
+			if _, _, _, ok := api.VersionTriple(trimmed); !ok {
+				return Config{}, fmt.Errorf("%s is %s; set it to a version such as 0.12.1", v.name, rustcompat.Debug(raw))
+			}
+			*v.into = trimmed
+		}
+	}
+	if raw, ok := env.nonEmpty("MYLLRA_CANONICAL_URL"); ok {
+		if !webAddress(raw) {
+			return Config{}, fmt.Errorf("MYLLRA_CANONICAL_URL is %s; set it to the address clients should use, "+
+				"such as https://myllra.example.com", rustcompat.Debug(raw))
+		}
+		cfg.CanonicalURL = strings.TrimRight(strings.TrimSpace(raw), "/")
+	}
+	if raw, ok := env.nonEmpty("MYLLRA_RELEASES_URL"); ok {
+		if !webAddress(raw) {
+			return Config{}, fmt.Errorf("MYLLRA_RELEASES_URL is %s; set it to an https address such as %s",
+				rustcompat.Debug(raw), DefaultReleasesURL)
+		}
+		cfg.ReleasesURL = strings.TrimSpace(raw)
+	}
 
 	// Set but empty counts as not set, so a blank line in an env file switches it off.
 	cfg.AdminToken = env.optional("MYLLRA_ADMIN_TOKEN")
@@ -253,4 +281,10 @@ func asciiLower(s string) string {
 		}
 		return r
 	}, s)
+}
+
+// webAddress reports whether raw is an http or https address with a host.
+func webAddress(raw string) bool {
+	u, err := neturl.Parse(strings.TrimSpace(raw))
+	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != ""
 }

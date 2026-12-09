@@ -220,7 +220,26 @@ func callTool(ctx context.Context, x exchange, params jsonx.Value) (any, *RPCErr
 	if err != nil {
 		return nil, err
 	}
-	return call.Run(ctx, x.svc, x.caller), nil
+	result := call.Run(ctx, x.svc, x.caller)
+	return withUpdateNotice(x, call, result), nil
+}
+
+// withUpdateNotice adds, once per session and release, a notice to a tool result when the
+// caller's myllra is behind or unsupported or it reaches the server at another address, so that
+// a model that never calls who still reads it. who carries the update in its answer, so it only
+// counts as told.
+func withUpdateNotice(x exchange, call Call, result jsonx.Value) jsonx.Value {
+	if x.svc == nil || x.caller == nil {
+		return result
+	}
+	update := x.svc.ClientUpdate(x.caller)
+	if !x.svc.Clients.NoticeOnce(x.caller.AgentID, x.caller.Session, update) {
+		return result
+	}
+	if _, isWho := call.(whoCall); isWho {
+		return result
+	}
+	return withNotice(result, "Myllra notice: "+update.Message)
 }
 
 // ---- params ---------------------------------------------------------------------------------

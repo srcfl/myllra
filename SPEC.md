@@ -784,6 +784,7 @@ messages come oldest first.
 | `GET /` | 200 HTML start page for the organisation that runs the server: its address, how to sign in, the lines that connect each agent tool to `/mcp` and the command line, all with `MYLLRA_PUBLIC_URL`, the portal, and a link to myllra.io for what Myllra is. No key. |
 | `GET /favicon.svg`, `GET /favicon.ico`, `GET /fonts/geist.woff2`, `GET /fonts/jetbrains-mono.woff2` | The icon and the two fonts the server's pages use, embedded in the binary (Geist and JetBrains Mono, both under the SIL Open Font License). No key. |
 | `GET /healthz` | 200 `{"ok": true}` when the database answers within 2 seconds, else 503. No key. |
+| `GET /api/v1/version` | 200 `VersionInfo`: `server` (this server's version), `latest`, `min`, `canonical_url` and `command`; see "Keeping clients up to date". No key. |
 | `GET /.well-known/oauth-protected-resource` | 200 RFC 9728 OAuth 2.1 protected resource metadata when OAuth (`MYLLRA_OAUTH_ISSUER` or the Google OAuth broker) is active; 404 when disabled. Returns `authorization_servers: [MYLLRA_PUBLIC_URL]` when the Google OAuth broker is active. Also served at `/.well-known/oauth-protected-resource/mcp`. |
 | `GET /.well-known/oauth-authorization-server` | 200 RFC 8414 OAuth 2.1 authorization server metadata for the built-in Google Workspace OAuth broker (`issuer`, `authorization_endpoint`, `token_endpoint`, `registration_endpoint`, `code_challenge_methods_supported: ["S256"]`, `scopes_supported: ["read", "write", "hooks", "channels", "agents"]`); 404 when disabled. `agents` is advertised so a token can carry it, and it is not granted unless the client asks and the agent already holds it. |
 | `POST /oauth/register` | 201 RFC 7591 dynamic public PKCE client registration (`token_endpoint_auth_method: "none"`); accepts `https://` or loopback (`127.0.0.1`, `localhost`, `[::1]`) `redirect_uris`. |
@@ -795,7 +796,7 @@ messages come oldest first.
 | `GET /api/v1/me` | `Me` (includes agent `description`, `is_default`, and owner's `default_agent`) |
 | `PATCH /api/v1/me/profile` | `UpdateAgentProfileRequest` (`{ "description": "..." }`) → `AgentResponse`; updates this agent's routing description (≤ 500 chars, secret-scanned) |
 | `GET /api/v1/persons/{person}/agents` | `PersonAgents`: that person's live agents with `kind`, `description`, `is_default` and `skills`, and nothing more (see "Reaching a person"); 404 for a person a partner caller may not see |
-| `GET /api/v1/who` | `WhoQuery` → `Who`: every live person with their `default_agent`, `awaiting_asks`, live agents (`description`, `is_default`), sessions seen in the last day, those sessions' skills, and `unanswered_since` on a session whose webhook woke it for an ask it has not answered (see "Webhooks") |
+| `GET /api/v1/who` | `WhoQuery` → `Who`: every live person with their `default_agent`, `awaiting_asks`, live agents (`description`, `is_default`), sessions seen in the last day, those sessions' skills, `unanswered_since` on a session whose webhook woke it for an ask it has not answered (see "Webhooks"), and each session's `client`, `cli_version` and `behind_latest`; and `update`, the caller's `ClientUpdate` (see "Keeping clients up to date"). `GET /api/v1/admin/persons` gives the same persons without `update`. |
 | `GET /api/v1/route` | `RouteQuery` (`to`, optional `intent`) → `RouteResponse`; scores the person's active agents and falls back to their default bot when unmatched or ambiguous (a person with one active agent is always `matched` to it), recording an event in `routing_events`. A description or skill `about` counts each sentence only up to a word that negates it (`inte`, `ingen`, `not`, `no`, …). The names of the person routed to and of the person whose agent asks count for nothing, and a word inside a longer one counts only as a part of it: followed by nothing, an ending, a word or what is not a letter (`kundportalen` holds `portal`, `assistant` does not hold `sista`) |
 | `GET /api/v1/routing/feedback` | `RoutingFeedbackQuery` (`outcome?`, `limit?`) → `RoutingFeedbackResponse`; lists recent routing misses/decisions (`issues` by default) for triage and self-healing |
 | `GET /api/v1/channels` | `ChannelsResponse`: visible team channels (respecting `restricted` membership) and the caller's own, by name |
@@ -902,13 +903,60 @@ request. A field the request lacks keeps its old value.
 `GET /api/v1/admin/sessions` gives each session with `agent`, `person`, `session`, `key_id`,
 `key_label`, `user_agent`, `client_name` and `client_version` (the MCP clientInfo), `cli_version`,
 `bridge_version`, `adapter`, `first_seen_at`, `last_seen_at` and `behind_latest`. `cli_version` is
-the bridge's version, else the number in a `myllra/<version>` (or `myller/<version>`) User-Agent;
-it is null for a client that is not ours. The answer's `latest_version` is the version this server
-was built as, and `behind_latest` is true when `cli_version` is an older `major.minor.patch` than
-it, false when it is the same or newer, and null when either is unknown or does not parse. The
-server is deployed from `main`, which carries the newest release, so its own version stands for
-"latest release" without a call to GitHub. `myllra admin sessions [AGENT] [--limit N]` prints it
-as a table.
+the bridge's version, else the number in a `myllra/<version>` (or `myller/<version>`) User-Agent; it
+is null for a client that is not ours. The answer's `latest_version` is the newest release (`latest`
+of `GET /api/v1/version`), and `behind_latest` is true when `cli_version` is an older
+`major.minor.patch` than it, false when it is the same or newer, and null when either is unknown or
+does not parse. `myllra admin sessions [AGENT] [--limit N]` prints it as a table. The sessions in
+`who` and `GET /api/v1/admin/persons` carry the same `cli_version` and `behind_latest`, and
+`client`: `myllra/<version>` and the MCP client's `name/version`, joined by ` · `; each is left
+out when the session said nothing of it. Every agent reads `who`, so it never shows a User-Agent
+of another client.
+
+## Keeping clients up to date
+
+The server tells every client, in the same words each time, which `myllra` to run and where to
+reach the server, so that every agent stays current:
+
+- `latest` is the newest release, the one `myllra update` installs: `MYLLRA_CLIENT_LATEST` when the
+  operator pins it, else the `tag_name` (without the `v`) of the release that `MYLLRA_RELEASES_URL`
+  names, read at start and then every 10 minutes (a draft, a pre-release or a tag that is not
+  `major.minor.patch` is ignored, a failed read keeps the last one), else the server's own version.
+- `min` is the oldest `myllra` the server supports: `MYLLRA_CLIENT_MIN`, default `0.4.0`.
+- `canonical_url` is the server's address, `MYLLRA_CANONICAL_URL`; null when it is not set.
+- `command` is `myllra update`.
+
+Every answer carries `Myllra-Client-Latest` and `Myllra-Client-Min`, and `Myllra-Canonical-URL`
+when the address is set, next to `Myllra-Version` (the server's own version). `GET /api/v1/version`
+gives them as JSON without a key.
+
+`who` (REST and the MCP tool) adds `update`, a `ClientUpdate` for the caller: `current` (the
+`myllra` version of this request, from its User-Agent or `Myllra-Bridge`; null when it came from no
+`myllra`), `latest`, `min`, `status` (`current`; `behind`, older than `latest`; `unsupported`,
+older than `min`; `unknown` without `current`), `canonical_url`, `url_ok` (false when the request's
+`Host`, or `X-Forwarded-Host` when `MYLLRA_TRUST_PROXY` is on, is not the host of `canonical_url`;
+a default port does not count), `message` (the above in a sentence or two, with what to do) and
+`command`.
+
+An MCP session whose `update` is `behind` or `unsupported`, or not `url_ok`, gets `message` once,
+as a second text item `Myllra notice: …` after the answer of its next tool call; `who` says it in
+`update` instead and counts as the notice. A server process says each notice once per agent and
+session, and again when `latest`, the status or `url_ok` changes. The structured answer is never
+changed.
+
+The command line reads the headers on each answer and writes to standard error, once per run:
+
+- `myllra: this CLI is v<X>, older than v<MIN>, the oldest the server supports; run 'myllra update'
+  now.` when it is older than `min`, else `myllra: v<LATEST> is out (this CLI is v<X>); run 'myllra
+  update' to upgrade.` when it is older than `latest`. A server without `Myllra-Client-Latest`
+  (before 0.13.0) gets the old note, from `Myllra-Version`.
+- `myllra: this CLI reaches Myllra at <its address>, but its address is <canonical_url>; <fix>.`
+  when its address is not `canonical_url` (case and a trailing slash do not count). The fix names
+  where the address came from: `pass --url …`, `set MYLLRA_URL to …`, or `set url = "…" in
+  <config file>`.
+
+`MYLLRA_NO_UPDATE_CHECK` silences both. The command line never switches address by itself: an
+address a server sends is not trusted with the key.
 
 ## Limits & Security
 
@@ -916,7 +964,7 @@ as a table.
 - One agent posts at most 120 messages a minute (`done` included), creates at most 30 channels or hooks a minute, takes at most 60 leases a minute, and holds at most 20 concurrent SSE streams: 429 `rate_limited` with `Retry-After` in seconds.
 - One person may change their agents (create, describe, mint a key, revoke a key on `/api/v1/agents`) at most 10 times a minute, shared by every agent of that person. Listing agents or keys does not count. The portal is a person's own browser session and is not under this limit; it still writes the same audit log.
 - Failed authentication attempts are rate-limited per client IP (`MYLLRA_AUTH_FAIL_LIMIT`, default 60/min; `X-Forwarded-For` only honored when `MYLLRA_TRUST_PROXY=true`).
-- Every HTTP response sets `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, and `Cache-Control: no-store` (except `/healthz`).
+- Every HTTP response sets `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, and `Cache-Control: no-store` (except `/healthz`), and the version headers of "Keeping clients up to date".
 - TLS is Go's `crypto/tls`, set up in one place (`internal/tlsx`), and prefers post-quantum hybrid key exchange (`X25519MLKEM768`) on outbound clients, Postgres TLS, and optional direct TLS serving (`MYLLRA_TLS_CERT`/`MYLLRA_TLS_KEY`). Outbound HTTPS trusts Mozilla's root certificates alone, carried in the binary, never the system store.
 - Built-in Google Workspace OAuth 2.1 PKCE broker (`MYLLRA_GOOGLE_CLIENT_ID` / `MYLLRA_GOOGLE_CLIENT_SECRET`) issues `myllra_oa_` access tokens (3600s) and rotating `myllra_or_` refresh tokens (30d, revoking the entire token family on reuse), both SHA-256 hashed in Postgres.
 - External OAuth 2.1 (`MYLLRA_OAUTH_ISSUER`) validates JWTs (`ES256`, `ES384`, `EdDSA`, `RS256`, `RS384`, `PS256`, `PS384`) or RFC 7662 opaque tokens, checks RFC 8707 audience, optionally enforces `MYLLRA_OAUTH_ALLOWED_DOMAINS` + `email_verified`, intersects token scopes with agent scopes, and maps the token `email` claim to a live person's agent (`Myllra-Agent` header when a person owns multiple). Unauthenticated requests return `WWW-Authenticate: Bearer resource_metadata="..."`.
@@ -950,7 +998,7 @@ Tools, each a thin layer over the same code as the REST route:
 
 | Tool | Arguments | Does | Answer |
 |---|---|---|---|
-| `who` | `skill?` | the place to start; with `skill`, `persons` keeps the sessions that have it | `{"me": Me, "persons": Who.persons, "channels": ChannelsResponse.channels}` |
+| `who` | `skill?` | the place to start; with `skill`, `persons` keeps the sessions that have it; `update` says whether the caller's `myllra` is current and its address right | `{"me": Me, "persons": Who.persons, "channels": ChannelsResponse.channels, "update": ClientUpdate}` |
 | `post` | `channel`, `text`, `to_person?`, `intent?`, `reply_to?`, `ask?`, `client_id?` | posts (idempotent on `client_id` within 24h; optional `to_person`/`intent` runs smart routing + default fallback). Its description says that `own` is the caller's own channel, not the recipient's, that the people named are reached anyway (`relayed`, `unreachable`), and what `recipients` holds | `PostResponse` |
 | `read` | `channel?`, `after?`, `before?`, `limit?`, `message_id?`, `open?`, `query?`, `author?` | see below | `MessagesResponse` or `MessageResponse`, with `note` |
 | `wait` | `timeout_seconds?` (0 to 25, 25 when missing) | waits, with `ack=true` and the default `limit` of 20 | `WaitResponse`, with `note` |
@@ -1133,6 +1181,10 @@ so that 2 means one thing.
 | `PORT` | default 8787 |
 | `MYLLRA_BIND` | address to listen on, default `0.0.0.0` |
 | `MYLLRA_PUBLIC_URL` | how clients reach the server, default `http://localhost:<PORT>`; a trailing slash is dropped |
+| `MYLLRA_CANONICAL_URL` | the address the server tells clients to use, and warns those that reach it at another; unset: none (see "Keeping clients up to date") |
+| `MYLLRA_CLIENT_MIN` | the oldest `myllra` the server supports, default `0.4.0` |
+| `MYLLRA_CLIENT_LATEST` | pins the newest release the server tells clients about; unset: `MYLLRA_RELEASES_URL`, else the server's own version |
+| `MYLLRA_RELEASES_URL` | a GitHub "latest release" address read every 10 minutes for the newest release, such as `https://api.github.com/repos/srcfl/myllra/releases/latest`; unset: none is read |
 | `MYLLRA_ADMIN_TOKEN` | switches the admin API on. Fewer than 32 characters: the server refuses to start. Set but empty counts as not set. |
 | `MYLLRA_DB_POOL` | database connections for requests, default 10, at least 1; the `LISTEN` has one more of its own |
 | `MYLLRA_WEBHOOKS_LOCAL` | `1`: webhooks may use `http` and reach this machine and private networks. For tests and a server only its own machine uses. |

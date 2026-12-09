@@ -33,13 +33,22 @@ func rustRoutes(t *testing.T) [][2]string {
 	return out
 }
 
-// The table has every route of the Rust router, in its order, and nothing else.
+// addedSinceThePort are the routes the Go build has that the Rust router did not.
+var addedSinceThePort = map[[2]string]bool{
+	{http.MethodGet, "/api/v1/version"}: true,
+}
+
+// The table has every route of the Rust router, in its order, and besides them only the routes
+// added since the port.
 func TestTableIsTheRustRouter(t *testing.T) {
 	want := rustRoutes(t)
 	var got [][2]string
 	for _, r := range table {
 		// GET /mcp is in the table twice so that its stream is not buffered; it is one any() route.
 		if r.pattern == "/mcp" && r.method != "" {
+			continue
+		}
+		if addedSinceThePort[[2]string{r.method, r.pattern}] {
 			continue
 		}
 		got = append(got, [2]string{r.method, r.pattern})

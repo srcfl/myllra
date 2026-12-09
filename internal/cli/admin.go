@@ -23,7 +23,11 @@ func adminClient(r *cmdenv.Run) (*client.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return client.New(target.URL, target.Token, client.Session(r.Session, r.Env))
+	c, err := client.New(target.URL, target.Token, client.Session(r.Session, r.Env))
+	if err != nil {
+		return nil, err
+	}
+	return c.URLFrom(target.URLFrom), nil
 }
 
 // expiresAt is when something that lasts secs from now runs out; nil for no end.

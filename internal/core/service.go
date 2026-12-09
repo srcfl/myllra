@@ -35,6 +35,9 @@ type Deps struct {
 	Egress *http.Client
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
+	// Clients is what the server tells clients about their version and its address; nil means
+	// a policy with its defaults (ClientPolicy).
+	Clients *ClientPolicy
 }
 
 // Limits are the in-process limits the operations apply.
@@ -98,6 +101,9 @@ func New(d Deps) *Service {
 	}
 	if d.Metrics == nil {
 		d.Metrics = &limits.Metrics{}
+	}
+	if d.Clients == nil {
+		d.Clients = &ClientPolicy{}
 	}
 	return &Service{Deps: d}
 }

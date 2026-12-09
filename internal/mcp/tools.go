@@ -1175,6 +1175,9 @@ type whoAnswer struct {
 	Me       api.Me            `json:"me"`
 	Persons  []api.PersonInfo  `json:"persons"`
 	Channels []api.ChannelInfo `json:"channels"`
+	// Update says whether the caller's myllra is current and whether it reaches the server at
+	// its address.
+	Update api.ClientUpdate `json:"update"`
 }
 
 // releasedAnswer is the answer of release. REST answers 204 with no body; a tool result needs
@@ -1236,7 +1239,11 @@ func (k whoCall) Run(ctx context.Context, svc *core.Service, c *core.Caller) jso
 	if err != nil {
 		return toolFailure(svc, err)
 	}
-	return success(whoAnswer{Me: me, Persons: who.Persons, Channels: listed.Channels})
+	update := svc.ClientUpdate(c)
+	if who.Update != nil {
+		update = *who.Update
+	}
+	return success(whoAnswer{Me: me, Persons: who.Persons, Channels: listed.Channels, Update: update})
 }
 
 type postCall struct {

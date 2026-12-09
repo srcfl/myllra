@@ -547,7 +547,8 @@ func TestTheToolsOwnAnswersKeepTheirFieldOrder(t *testing.T) {
 		}
 	}
 	got, err := jsonx.Marshal(whoAnswer{})
-	if err != nil || !strings.HasPrefix(string(got), `{"me":{`) || !strings.HasSuffix(string(got), `,"persons":[],"channels":[]}`) {
+	if err != nil || !strings.HasPrefix(string(got), `{"me":{`) || !strings.HasSuffix(string(got), `,"persons":[],"channels":[],"update":{"current":null,"latest":"","min":"",`+
+		`"status":"","canonical_url":null,"url_ok":false,"message":"","command":""}}`) {
 		t.Errorf("who: %s %v", got, err)
 	}
 }

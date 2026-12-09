@@ -217,6 +217,16 @@ func toEnv(cfg server.Config) [][2]string {
 		{"MYLLRA_GOOGLE_TOKEN_URL", cfg.GoogleTokenURL},
 		{"MYLLRA_GOOGLE_JWKS_URL", cfg.GoogleJWKSURL},
 	}
+	for _, opt := range []struct{ name, value string }{
+		{"MYLLRA_CANONICAL_URL", cfg.CanonicalURL},
+		{"MYLLRA_CLIENT_MIN", cfg.ClientMin},
+		{"MYLLRA_CLIENT_LATEST", cfg.ClientLatest},
+		{"MYLLRA_RELEASES_URL", cfg.ReleasesURL},
+	} {
+		if opt.value != "" {
+			env = append(env, [2]string{opt.name, opt.value})
+		}
+	}
 	var pool *string
 	if cfg.PoolSize != nil {
 		n := strconv.FormatUint(uint64(*cfg.PoolSize), 10)

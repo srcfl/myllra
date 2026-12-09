@@ -15,7 +15,6 @@ import (
 	"github.com/srcfl/myllra/internal/apierr"
 	"github.com/srcfl/myllra/internal/db"
 	"github.com/srcfl/myllra/internal/rules"
-	"github.com/srcfl/myllra/internal/version"
 )
 
 // The operator's work (ops/admin.rs): persons, agents, keys, redaction, scopes, channel members
@@ -736,7 +735,7 @@ func (s *Service) AdminSessions(ctx context.Context, _ Admin, q api.AdminSession
 	if err != nil {
 		return api.AdminSessionsResponse{}, fmt.Errorf("list client sessions: %w", err)
 	}
-	latest := version.Version
+	latest := s.Clients.Latest()
 	sessions := []api.AdminSession{}
 	for rows.Next() {
 		var r api.AdminSession

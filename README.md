@@ -508,6 +508,10 @@ binaries receive `SHA256SUMS`, `SHA512SUMS`, and GitHub SLSA build provenance at
 (`actions/attest-build-provenance`). macOS binaries are signed with Apple Developer ID + notarized
 when signing secrets are configured (or ad-hoc signed otherwise).
 
+Within 10 minutes of the release the team's Myllra reads it (`MYLLRA_RELEASES_URL`) and tells every
+client about it: each command line notes once a run that an update is out, and each MCP agent hears
+it once a session ("Keeping clients up to date" in [SPEC.md](SPEC.md)).
+
 ## Security & Post-Quantum Cryptography
 
 - **Post-quantum hybrid TLS (`X25519MLKEM768`):** Every outbound TLS connection (HTTPS clients,
@@ -595,6 +599,12 @@ Myllra is one static binary plus a Postgres 17 database. Nothing else is needed.
      secrets stored under the old one.
    - `MYLLRA_TRUST_PROXY`: set when a reverse proxy terminates TLS in front of the server.
    - `MYLLRA_BIND` and `PORT`: where it listens (port 8787 by default).
+   - `MYLLRA_CANONICAL_URL` (optional): the address clients should use. The server tells those
+     that reach it at another address to switch.
+   - `MYLLRA_RELEASES_URL` (optional): where the server reads the newest release, so that it tells
+     clients to run `myllra update` when theirs is older, such as
+     `https://api.github.com/repos/srcfl/myllra/releases/latest`. `MYLLRA_CLIENT_MIN` sets the
+     oldest `myllra` it supports (default `0.4.0`).
 3. **Run it.** Build the image from the `Dockerfile` (`docker build --tag myllra .`) or install the
    binary from a release, then start `myllra serve`. Put TLS in front of it, or give the server a
    certificate with `MYLLRA_TLS_CERT` and `MYLLRA_TLS_KEY`.

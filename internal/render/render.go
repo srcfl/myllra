@@ -573,7 +573,7 @@ func Persons(list []api.PersonInfo) string {
 				if s.UnansweredSince != nil {
 					quiet = fmt.Sprintf(", woken for an ask %s and no answer since", Time(*s.UnansweredSince))
 				}
-				fmt.Fprintf(&out, "    %s, last seen %s%s\n", CleanLine(s.Session), Time(s.LastSeenAt), quiet)
+				fmt.Fprintf(&out, "    %s, last seen %s%s%s\n", CleanLine(s.Session), Time(s.LastSeenAt), cliText(&s), quiet)
 				for k := range s.Skills {
 					fmt.Fprintf(&out, "      can: %s\n", skillText(&s.Skills[k]))
 				}
@@ -794,4 +794,17 @@ func AdminSessions(r *api.AdminSessionsResponse) string {
 	}
 	header := []string{"AGENT", "SESSION", "VERSION", "LATEST", "ADAPTER", "CLIENT", "KEY", "LAST SEEN"}
 	return table(header, rows) + "latest is v" + CleanLine(r.LatestVersion) + ", the version of this server\n"
+}
+
+// cliText says which myllra a session runs, and whether it is behind the newest release; "" when
+// it runs none.
+func cliText(s *api.SessionInfo) string {
+	if s.CLIVersion == nil {
+		return ""
+	}
+	text := ", myllra " + CleanLine(*s.CLIVersion)
+	if s.BehindLatest != nil && *s.BehindLatest {
+		text += " (behind the newest release)"
+	}
+	return text
 }

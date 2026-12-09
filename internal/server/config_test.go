@@ -360,3 +360,46 @@ func TestCheckRefusesWhatFromLookupRefuses(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// What the server tells clients: none of it is set by default; versions lose a leading v,
+// addresses a trailing slash.
+func TestClientSettings(t *testing.T) {
+	c := mustConfig(t, "DATABASE_URL", "x")
+	if c.CanonicalURL != "" || c.ClientMin != "" || c.ClientLatest != "" || c.ReleasesURL != "" {
+		t.Fatalf("%+v", c)
+	}
+	c = mustConfig(t, "DATABASE_URL", "x",
+		"MYLLRA_CANONICAL_URL", " https://sourceful.myllra.io/ ",
+		"MYLLRA_CLIENT_MIN", "v0.5.0",
+		"MYLLRA_CLIENT_LATEST", "0.13.1",
+		"MYLLRA_RELEASES_URL", DefaultReleasesURL)
+	if c.CanonicalURL != "https://sourceful.myllra.io" || c.ClientMin != "0.5.0" || c.ClientLatest != "0.13.1" ||
+		c.ReleasesURL != DefaultReleasesURL {
+		t.Fatalf("%+v", c)
+	}
+	if err := c.Check(); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range [][2]string{
+		{"MYLLRA_CLIENT_MIN", "soon"},
+		{"MYLLRA_CLIENT_LATEST", "1.2"},
+		{"MYLLRA_CANONICAL_URL", "sourceful.myllra.io"},
+		{"MYLLRA_RELEASES_URL", "ftp://example.com/x"},
+	} {
+		if msg := failure(t, "DATABASE_URL", "x", bad[0], bad[1]); !strings.HasPrefix(msg, bad[0]+" is ") {
+			t.Errorf("%s=%s: %s", bad[0], bad[1], msg)
+		}
+	}
+	for _, change := range []func(*Config){
+		func(c *Config) { c.ClientMin = "soon" },
+		func(c *Config) { c.ClientLatest = "x" },
+		func(c *Config) { c.CanonicalURL = "nowhere" },
+		func(c *Config) { c.ReleasesURL = "file:///etc/passwd" },
+	} {
+		c := DefaultConfig()
+		change(&c)
+		if c.Check() == nil {
+			t.Errorf("Check took %+v", c)
+		}
+	}
+}

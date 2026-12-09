@@ -71,6 +71,8 @@ func Start(ctx context.Context, cfg Config, log *slog.Logger) (*Running, error) 
 type app struct {
 	handler http.Handler
 	workers []func(context.Context)
+	// clients is the Service's ClientPolicy, which the releases watch keeps up to date.
+	clients *core.ClientPolicy
 }
 
 // assembler builds the app from the configuration and the platform's part of core.Deps (the
@@ -147,6 +149,7 @@ func start(ctx context.Context, cfg Config, log *slog.Logger, build assembler) (
 		PublicURL:     cfg.PublicURL,
 		WebhooksLocal: cfg.WebhooksLocal,
 		Cipher:        cipher,
+		Clients:       &core.ClientPolicy{Min: cfg.ClientMin, Pinned: cfg.ClientLatest, Canonical: cfg.CanonicalURL},
 	})
 	if err != nil {
 		return nil, err
@@ -156,6 +159,10 @@ func start(ctx context.Context, cfg Config, log *slog.Logger, build assembler) (
 	workers, stopWorkers := context.WithCancel(context.Background())
 	r.stopWorkers = stopWorkers
 	r.workers.Go(func() { listener.Run(workers, hub) })
+	if cfg.ReleasesURL != "" && cfg.ClientLatest == "" {
+		watch := watchReleases(cfg.ReleasesURL, a.clients, log)
+		r.workers.Go(func() { watch(workers) })
+	}
 	for _, run := range a.workers {
 		r.workers.Go(func() { run(workers) })
 	}
@@ -327,7 +334,7 @@ func assemble(cfg Config, deps core.Deps) (app, error) {
 		}),
 		PublicURL: cfg.PublicURL,
 	})
-	a := app{handler: handler}
+	a := app{handler: handler, clients: svc.Clients}
 	if client != nil {
 		a.workers = append(a.workers, outbound.NewWorker(svc, client).Run)
 	}

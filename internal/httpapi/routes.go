@@ -83,6 +83,7 @@ var table = []route{
 	{method: http.MethodGet, pattern: "/fonts/geist.woff2", handle: page(web.FontGeist)},
 	{method: http.MethodGet, pattern: "/fonts/jetbrains-mono.woff2", handle: page(web.FontMono)},
 	{method: http.MethodGet, pattern: "/healthz", handle: healthz},
+	{method: http.MethodGet, pattern: v1 + "/version", handle: versionInfo},
 	{method: http.MethodGet, pattern: "/.well-known/oauth-protected-resource", handle: protectedResource},
 	{method: http.MethodGet, pattern: "/.well-known/oauth-protected-resource/mcp", handle: protectedResource},
 	{method: http.MethodGet, pattern: "/.well-known/oauth-authorization-server", handle: authorizationServer},
