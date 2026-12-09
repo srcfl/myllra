@@ -56,9 +56,10 @@ type Look struct {
 	Top int64
 }
 
-// scanSQL finds the messages above $1 and at most $5 that one session should get, with the
-// reasons. $2 agent, $3 person, $4 session, $6 how many to fetch, $7 whether to include messages
-// marked untrusted_external.
+// A look runs scanSQL or seekSQL, which find the same rows: the messages above $1 and at most
+// $5 that one session should get, with the reasons, oldest first, at most $6. $2 agent, $3
+// person, $4 session, $7 whether to include messages marked untrusted_external. Both judge each
+// message by hitSQL and hitRulesSQL, so they cannot disagree.
 //
 // Rules (SPEC.md, "Delivery"):
 //   - A @person mention reaches only that person's default_agent_id (or all their agents when
@@ -66,8 +67,9 @@ type Look struct {
 //   - Directed messages (mentioning any agent, person or skill, or a reply_to that is no ask)
 //     reach only the targeted recipients (mention, skill, reply) and follows_all watchers, not
 //     unmentioned channel followers or unmentioned sibling sessions in own.
-const scanSQL = `
-select m.id,
+
+// hitSQL is one message m with the reasons it reaches the reader.
+const hitSQL = `select m.id,
        (ch.kind = 'own' and (not d.is_directed or d.direct_mention or d.direct_skill or d.direct_reply)) as own,
        d.direct_mention as mention,
        d.direct_skill as skill,
@@ -89,23 +91,88 @@ select m.id,
               or cardinality(m.mention_skills) > 0
               or (m.reply_to is not null and not m.ask)) as is_directed,
              exists (select 1 from agents wa where wa.id = $2 and wa.follows_all) as is_watcher
-  ) d
- where m.id > $1 and m.id <= $5
-   and ($7 or not m.untrusted_external)
+  ) d`
+
+// hitRulesSQL holds for a message of hitSQL that reaches the reader.
+const hitRulesSQL = `($7 or not m.untrusted_external)
    and agent_can_see_channel($2, $3, ch.id, ch.kind, ch.owner_id, ch.restricted)
    and (m.agent_id is distinct from $2 or m.session <> $4)
    and ((ch.kind = 'own' and not d.is_directed)
         or d.direct_mention
         or d.direct_skill
         or (agent_follows($2, m.channel_id, ch.kind) and (d.is_watcher or not d.is_directed))
-        or d.direct_reply)
+        or d.direct_reply)`
+
+// scanSQL judges every message above the cursor in turn: the cheapest way over a short range.
+const scanSQL = `
+` + hitSQL + `
+ where m.id > $1 and m.id <= $5
+   and ` + hitRulesSQL + `
  order by m.id
  limit $6
 `
 
+// seekSQL finds the same rows as scanSQL through indexes, for a range too long to judge message
+// by message, such as a session's first wait after a weekend away. A message reaches the reader
+// for one of five reasons, and each has a short list of messages it can hold for:
+//
+//   - own and follow: the messages in the person's own channel and in each channel the agent
+//     follows (every team channel for follows_all), which messages_channel holds in id order;
+//   - mention, skill and reply: the messages that mention the agent, the person or a skill of
+//     the session, from the GIN indexes, and the replies to the session's own messages, from
+//     messages_agent and messages_reply_to. These are few, so directed holds them all.
+//
+// Each list is judged by hitSQL and hitRulesSQL in id order up to $6 hits. The first $6 hits
+// overall are each among the first $6 hits of a list they are on, so the union of the lists'
+// hits, in id order and cut to $6, is what scanSQL finds. The range on messages_channel is
+// written as a row comparison so that the planner keeps to that index: with
+// m.channel_id = c.id it would walk the primary key instead, through every message above the
+// cursor.
+const seekSQL = `
+with directed as materialized (
+    select id from messages
+     where mention_agents @> array[$2::bigint] and id > $1 and id <= $5
+    union
+    select id from messages
+     where mention_persons @> array[$3::bigint] and id > $1 and id <= $5
+       and exists (select 1 from persons po
+                    where po.id = $3 and (po.default_agent_id = $2 or po.default_agent_id is null))
+    union
+    select id from messages
+     where mention_skills && array(select k.name from skills k where k.agent_id = $2 and k.session = $4)
+       and id > $1 and id <= $5
+    union
+    select r.id from messages p join messages r on r.reply_to = p.id
+     where p.agent_id = $2 and p.session = $4 and r.id > $1 and r.id <= $5
+)
+select id, own, mention, skill, follow, reply from (
+    (` + hitSQL + `
+      where m.id = any(array(select id from directed)) and m.id > $1 and m.id <= $5
+        and ` + hitRulesSQL + `
+      order by m.id
+      limit $6)
+    union
+    (select hit.* from channels c cross join lateral (
+            ` + hitSQL + `
+             where (m.channel_id, m.id) > (c.id, $1) and (m.channel_id, m.id) <= (c.id, $5)
+               and ` + hitRulesSQL + `
+             order by m.channel_id, m.id
+             limit $6) hit
+      where ((c.kind = 'own' and c.owner_id = $3) or agent_follows($2, c.id, c.kind))
+        and agent_can_see_channel($2, $3, c.id, c.kind, c.owner_id, c.restricted))
+) hits
+ order by id
+ limit $6
+`
+
+// seekAbove is the length of range above which a look seeks rather than scans. Judging one
+// message takes some 15 µs; a seek takes some 5 to 50 ms whatever the range, more for an agent
+// that wrote a lot, since replies to it are found through what it wrote.
+const seekAbove = 2000
+
 const newestIDSQL = "select coalesce(max(id), 0) from messages"
 
-// hit is one row of scanSQL.
+// hit is one row of scanSQL or seekSQL.
 type hit struct {
 	id                                 int64
 	own, mention, skill, follow, reply bool
@@ -129,6 +196,11 @@ func (h hit) why() []api.Why {
 // SPEC.md, "Delivery". wait, stream, the webhooks and MCP's inbox all look through here, so
 // they never disagree.
 func LookAbove(ctx context.Context, q db.Querier, r Reader, cursor int64, limit uint32) (Look, error) {
+	return lookAbove(ctx, q, r, cursor, limit, seekAbove)
+}
+
+// lookAbove is LookAbove that seeks when the range is longer than seekOver.
+func lookAbove(ctx context.Context, q db.Querier, r Reader, cursor int64, limit uint32, seekOver int64) (Look, error) {
 	var top int64
 	if err := q.QueryRow(ctx, newestIDSQL).Scan(&top); err != nil {
 		return Look{}, fmt.Errorf("find the newest message id: %w", err)
@@ -136,7 +208,15 @@ func LookAbove(ctx context.Context, q db.Querier, r Reader, cursor int64, limit 
 	if top <= cursor {
 		return Look{Top: top}, nil
 	}
-	rows, err := q.Query(ctx, scanSQL, cursor, r.AgentID, r.OwnerID, r.Session, top, int64(limit)+1, r.AllowUntrustedExternal)
+	args := []any{cursor, r.AgentID, r.OwnerID, r.Session, top, int64(limit) + 1, r.AllowUntrustedExternal}
+	look := scanSQL
+	if top-cursor > seekOver {
+		// A seek is planned for its own range each time, not cached: a plan made for any range
+		// reads the primary key over all of it to narrow each index lookup.
+		look = seekSQL
+		args = append([]any{pgx.QueryExecModeExec}, args...)
+	}
+	rows, err := q.Query(ctx, look, args...)
 	if err != nil {
 		return Look{}, fmt.Errorf("look for messages above %d: %w", cursor, err)
 	}
