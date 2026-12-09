@@ -1,6 +1,7 @@
 package limits
 
 import (
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -24,6 +25,14 @@ const (
 	// DefaultAuthFailPerMinute is how many failed authentications one IP may have a minute
 	// unless MYLLRA_AUTH_FAIL_LIMIT says otherwise.
 	DefaultAuthFailPerMinute = 60
+	// DefaultRegistrationsPerHour is how many OAuth clients one client address may register an
+	// hour (POST /oauth/register) unless MYLLRA_REGISTER_LIMIT says otherwise. claude.ai
+	// registers its connectors from its own servers, so a whole team's may share one address.
+	DefaultRegistrationsPerHour = 60
+	// DefaultSignInsPerMinute is how many sign-ins one client address may start a minute
+	// (GET /oauth/authorize and GET /portal/login together) unless MYLLRA_SIGNIN_LIMIT says
+	// otherwise.
+	DefaultSignInsPerMinute = 60
 	// MaxSSEStreamsPerAgent is how many streams (GET /api/v1/stream or GET /mcp) one agent holds
 	// open at most.
 	MaxSSEStreamsPerAgent = 20
@@ -108,9 +117,10 @@ func (k *Keys[K, V]) sweep(now time.Time) {
 	k.swept, k.grown = now, 2*len(k.held)
 }
 
-// RateLimiter is a sliding window: at most max hits per key in any minute. It keeps the time of
-// each hit, so the answer is exact, and a caller that is turned away learns when the oldest hit
-// leaves. Safe for concurrent use; make one with PerMinute.
+// RateLimiter is a sliding window: at most max hits per key in any window, a minute unless it
+// was made with another. It keeps the time of each hit, so the answer is exact, and a caller
+// that is turned away learns when the oldest hit leaves. Safe for concurrent use; make one with
+// PerMinute or PerWindow.
 type RateLimiter[K comparable] struct {
 	max    int
 	window time.Duration
@@ -119,11 +129,28 @@ type RateLimiter[K comparable] struct {
 }
 
 // PerMinute makes a limiter of max hits a minute.
-func PerMinute[K comparable](max int) *RateLimiter[K] {
+func PerMinute[K comparable](max int) *RateLimiter[K] { return PerWindow[K](max, minute) }
+
+// PerWindow makes a limiter of max hits in any window.
+func PerWindow[K comparable](max int, window time.Duration) *RateLimiter[K] {
 	stale := func(hits []time.Time, now time.Time) bool {
-		return len(hits) == 0 || since(now, hits[len(hits)-1]) >= minute
+		return len(hits) == 0 || since(now, hits[len(hits)-1]) >= window
 	}
-	return &RateLimiter[K]{max: max, window: minute, hits: NewKeys[K](minute, stale)}
+	return &RateLimiter[K]{max: max, window: window, hits: NewKeys[K](window, stale)}
+}
+
+// AddressKey is what a limit per client address counts ip under: an IPv4 address as it is, also
+// one mapped into IPv6, and an IPv6 address by its /64, which is what one host or one home gets.
+// Counted by the whole address, an IPv6 client would get a fresh limit with every address it
+// takes from its /64.
+func AddressKey(ip netip.Addr) netip.Addr {
+	ip = ip.Unmap().WithZone("")
+	if ip.Is6() {
+		if prefix, err := ip.Prefix(64); err == nil {
+			return prefix.Addr()
+		}
+	}
+	return ip
 }
 
 // Hit counts a hit for key now. When the key is over its limit the hit is not counted, ok is

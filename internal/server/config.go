@@ -65,6 +65,10 @@ type Config struct {
 	// AllowedOrigins are further browser origins for /mcp.
 	AllowedOrigins []string
 	AuthFailLimit  int
+	// RegisterLimit is MYLLRA_REGISTER_LIMIT, the OAuth clients one client address may register
+	// an hour; SignInLimit is MYLLRA_SIGNIN_LIMIT, the sign-ins it may start a minute.
+	RegisterLimit int
+	SignInLimit   int
 
 	OAuthIssuer           *string
 	OAuthJWKSURL          *string
@@ -91,6 +95,8 @@ func DefaultConfig() Config {
 		Bind:                 netip.AddrPortFrom(netip.IPv4Unspecified(), DefaultPort),
 		PublicURL:            "http://localhost:8787",
 		AuthFailLimit:        limits.DefaultAuthFailPerMinute,
+		RegisterLimit:        limits.DefaultRegistrationsPerHour,
+		SignInLimit:          limits.DefaultSignInsPerMinute,
 		OAuthMaxTokenAgeSecs: uint64(extoauth.DefaultMaxTokenAge / time.Second),
 		GoogleAutoProvision:  true,
 		GoogleIssuerURL:      oauthbroker.DefaultIssuerURL,
@@ -105,8 +111,13 @@ func (c *Config) Check() error {
 	if c.PoolSize != nil && *c.PoolSize == 0 {
 		return errors.New("MYLLRA_DB_POOL is 0; the server needs at least 1 database connection")
 	}
-	if c.AuthFailLimit < 1 {
-		return fmt.Errorf("MYLLRA_AUTH_FAIL_LIMIT is %d; set it to at least 1", c.AuthFailLimit)
+	for _, limit := range []struct {
+		name  string
+		value int
+	}{{"MYLLRA_AUTH_FAIL_LIMIT", c.AuthFailLimit}, {"MYLLRA_REGISTER_LIMIT", c.RegisterLimit}, {"MYLLRA_SIGNIN_LIMIT", c.SignInLimit}} {
+		if limit.value < 1 {
+			return fmt.Errorf("%s is %d; set it to at least 1", limit.name, limit.value)
+		}
 	}
 	if c.AdminToken != nil && utf8.RuneCountInString(*c.AdminToken) < MinAdminTokenChars {
 		return fmt.Errorf("MYLLRA_ADMIN_TOKEN has fewer than %d characters; "+

@@ -147,6 +147,13 @@ func RateLimited(retryAfter uint64) *Error {
 	return err
 }
 
+// TooMany is 429 rate_limited with Retry-After, in the words of a limit that is not on posts.
+func TooMany(message string, retryAfter uint64) *Error {
+	err := newError(http.StatusTooManyRequests, api.CodeRateLimited, message)
+	err.RetryAfter = &retryAfter
+	return err
+}
+
 func Internal() *Error {
 	return newError(http.StatusInternalServerError, api.CodeInternal,
 		"The server failed; try again, and tell the operator if it keeps failing.")

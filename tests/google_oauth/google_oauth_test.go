@@ -15,11 +15,13 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -269,11 +271,11 @@ type site struct {
 
 // startSite starts a server whose broker lets Workspace accounts of domain in, making a person
 // and an agent for one it does not know yet. It signs in at Google as googleClient, with secret
-// as its client secret unless that is "".
-func startSite(t *testing.T, googleClient, secret string) *site {
+// as its client secret unless that is "". more changes the config further.
+func startSite(t *testing.T, googleClient, secret string, more ...func(*server.Config)) *site {
 	t.Helper()
 	g := startGoogle(t)
-	srv := testkit.Start(t, func(c *server.Config) {
+	srv := testkit.Start(t, append([]func(*server.Config){func(c *server.Config) {
 		c.GoogleClientID = &googleClient
 		if secret != "" {
 			c.GoogleClientSecret = &secret
@@ -284,7 +286,7 @@ func startSite(t *testing.T, googleClient, secret string) *site {
 		c.GoogleAuthURL = g.authURL
 		c.GoogleTokenURL = g.tokenURL
 		c.GoogleJWKSURL = g.jwksURL
-	})
+	}}, more...)...)
 	return &site{Server: srv, google: g, googleClient: googleClient, browser: browser{api: srv.Anon().NoRedirects()}}
 }
 
@@ -1247,6 +1249,47 @@ func TestAClientThatIsNotTheCLIAlwaysGetsThePage(t *testing.T) {
 	if !slices.Equal(vias, []string{"default", "picker"}) {
 		t.Errorf("the choices were made via %q, want [default picker]", vias)
 	}
+}
+
+// TestRegistrationsAndSignInsHaveALimitPerAddress: anyone may register a client or start a
+// sign-in without signing in, and each leaves a row, so each has a limit per client address
+// (MYLLRA_REGISTER_LIMIT an hour, MYLLRA_SIGNIN_LIMIT a minute). Past it the answer is 429 with
+// Retry-After, in the shape of the route, and nothing is kept.
+func TestRegistrationsAndSignInsHaveALimitPerAddress(t *testing.T) {
+	t.Parallel()
+	s := startSite(t, "google-limits", "", func(c *server.Config) {
+		c.RegisterLimit = 2
+		c.SignInLimit = 3
+	})
+	c := s.register(t, "Claude", choiceRedirect)
+	s.register(t, "Claude again", choiceRedirect)
+	limited := s.Anon().Post(t, "/oauth/register", map[string]any{"redirect_uris": []string{choiceRedirect}}).
+		Expect(t, http.StatusTooManyRequests)
+	retryAfter, err := strconv.Atoi(limited.Header.Get("Retry-After"))
+	if err != nil || retryAfter < 3500 || retryAfter > 3600 {
+		t.Errorf("a registration past the limit: Retry-After %q", limited.Header.Get("Retry-After"))
+	}
+	sameJSON(t, "a registration past the limit", limited.Value(t), map[string]any{
+		"error":             "temporarily_unavailable",
+		"error_description": fmt.Sprintf("Too many client registrations from this address; try again in %d seconds.", retryAfter),
+	})
+
+	// /oauth/authorize and /portal/login share the limit on sign-ins.
+	c.verifier = strings.Repeat("v", 48)
+	c.authorize(t, nil).Expect(t, http.StatusFound)
+	c.authorize(t, nil).Expect(t, http.StatusFound)
+	s.browser.get(t, "/portal/login", nil).Expect(t, http.StatusFound)
+	limited = c.authorize(t, nil).Expect(t, http.StatusTooManyRequests)
+	if got, _ := limited.Value(t).Get("error").AsString(); got != "temporarily_unavailable" || limited.Header.Get("Retry-After") == "" {
+		t.Errorf("a sign-in at /oauth/authorize past the limit: %s, Retry-After %q", limited, limited.Header.Get("Retry-After"))
+	}
+	limited = s.browser.get(t, "/portal/login", nil).ExpectError(t, http.StatusTooManyRequests, "rate_limited")
+	if limited.Header.Get("Retry-After") == "" {
+		t.Errorf("a sign-in at /portal/login past the limit has no Retry-After: %s", limited)
+	}
+
+	expectEqual(t, "clients kept", s.rows(t, "oauth_clients"), 2)
+	expectEqual(t, "flows kept", s.rows(t, "oauth_flows"), 3)
 }
 
 // TestAPersonWithSeveralAgentsPicksOneAndThePickIsChecked is

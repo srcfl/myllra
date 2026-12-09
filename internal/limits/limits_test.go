@@ -1,6 +1,7 @@
 package limits
 
 import (
+	"net/netip"
 	"sync"
 	"testing"
 	"time"
@@ -200,6 +201,37 @@ func TestThrottlesAndSamplersAnswerAKeyThereIsNoRoomForAsNew(t *testing.T) {
 	}
 	if throttle.last.Len() != TrackAtMost || sampler.seen.Len() != TrackAtMost {
 		t.Fatalf("%d ids, %d keys held", throttle.last.Len(), sampler.seen.Len())
+	}
+}
+
+// A limiter of an hour counts its hits for an hour, and says how long until the oldest leaves.
+func TestALimiterMayHaveAWindowOfItsOwn(t *testing.T) {
+	l := limiter{t: t, l: PerWindow[int64](2, time.Hour), t0: time.Now()}
+	l.pass(1, 0)
+	l.pass(1, 10*time.Minute)
+	l.refuse(1, 59*time.Minute, 60)
+	l.pass(1, time.Hour)
+	l.refuse(1, time.Hour, 600)
+	l.pass(1, 70*time.Minute)
+}
+
+// IPv4 addresses count apart, also mapped into IPv6; IPv6 addresses count by their /64.
+func TestAddressesAreCountedByWhatOneClientHolds(t *testing.T) {
+	for _, tc := range []struct{ ip, key string }{
+		{"203.0.113.7", "203.0.113.7"},
+		{"::ffff:203.0.113.7", "203.0.113.7"},
+		{"127.0.0.1", "127.0.0.1"},
+		{"2001:db8:1:2:aaaa:bbbb:cccc:dddd", "2001:db8:1:2::"},
+		{"2001:db8:1:2::1", "2001:db8:1:2::"},
+		{"fe80::1%eth0", "fe80::"},
+		{"::1", "::"},
+	} {
+		if got := AddressKey(netip.MustParseAddr(tc.ip)); got != netip.MustParseAddr(tc.key) {
+			t.Errorf("%s counts as %s, want %s", tc.ip, got, tc.key)
+		}
+	}
+	if AddressKey(netip.MustParseAddr("2001:db8:1:3::1")) == AddressKey(netip.MustParseAddr("2001:db8:1:2::1")) {
+		t.Error("two /64s count as one")
 	}
 }
 

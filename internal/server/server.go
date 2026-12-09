@@ -339,7 +339,9 @@ func assemble(cfg Config, deps core.Deps) (app, error) {
 			AllowedOrigins:      cfg.AllowedOrigins,
 			ResourceMetadataURL: metadataURL,
 		}),
-		PublicURL: cfg.PublicURL,
+		PublicURL:     cfg.PublicURL,
+		RegisterLimit: cfg.RegisterLimit,
+		SignInLimit:   cfg.SignInLimit,
 	})
 	a := app{handler: handler, clients: svc.Clients, workers: []func(context.Context){oauthbroker.Purger(svc)}}
 	if client != nil {

@@ -107,12 +107,21 @@ func FromLookup(get api.Lookup) (Config, error) {
 	if raw, ok := env.nonEmpty("MYLLRA_ALLOWED_ORIGINS"); ok {
 		cfg.AllowedOrigins = splitList(raw, func(s string) string { return strings.TrimRight(s, "/") })
 	}
-	if raw, ok := env.nonEmpty("MYLLRA_AUTH_FAIL_LIMIT"); ok {
-		n, err := parseUint(raw, strconv.IntSize)
-		if err != nil {
-			return Config{}, fmt.Errorf("MYLLRA_AUTH_FAIL_LIMIT is %s; set it to a whole number: %w", rustcompat.Debug(raw), err)
+	for _, limit := range []struct {
+		name string
+		into *int
+	}{
+		{"MYLLRA_AUTH_FAIL_LIMIT", &cfg.AuthFailLimit},
+		{"MYLLRA_REGISTER_LIMIT", &cfg.RegisterLimit},
+		{"MYLLRA_SIGNIN_LIMIT", &cfg.SignInLimit},
+	} {
+		if raw, ok := env.nonEmpty(limit.name); ok {
+			n, err := parseUint(raw, strconv.IntSize)
+			if err != nil {
+				return Config{}, fmt.Errorf("%s is %s; set it to a whole number: %w", limit.name, rustcompat.Debug(raw), err)
+			}
+			*limit.into = int(min(n, uint64(maxInt)))
 		}
-		cfg.AuthFailLimit = int(min(n, uint64(maxInt)))
 	}
 
 	if issuer := env.optional("MYLLRA_OAUTH_ISSUER"); issuer != nil {

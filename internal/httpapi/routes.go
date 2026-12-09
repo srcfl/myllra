@@ -1,14 +1,17 @@
 package httpapi
 
 import (
+	"cmp"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"time"
 
 	"github.com/srcfl/myllra/internal/api"
 	"github.com/srcfl/myllra/internal/auth"
 	"github.com/srcfl/myllra/internal/core"
 	"github.com/srcfl/myllra/internal/extoauth"
+	"github.com/srcfl/myllra/internal/limits"
 	"github.com/srcfl/myllra/internal/mcp"
 	"github.com/srcfl/myllra/internal/oauthbroker"
 	"github.com/srcfl/myllra/internal/portal"
@@ -27,6 +30,11 @@ type Deps struct {
 	Portal    *portal.Portal
 	MCP       http.Handler
 	PublicURL string
+	// RegisterLimit is how many OAuth clients one client address may register an hour, and
+	// SignInLimit how many sign-ins it may start a minute (/oauth/authorize and /portal/login
+	// together); 0 takes limits' default.
+	RegisterLimit int
+	SignInLimit   int
 }
 
 // NewHandler is the whole HTTP surface: router, routes and middleware.
@@ -47,6 +55,9 @@ func NewHandler(d Deps) http.Handler {
 		log:     d.Svc.Log,
 		router:  newRouter(table),
 		timeout: RequestTimeout,
+		registrations: limits.PerWindow[netip.Addr](
+			cmp.Or(d.RegisterLimit, limits.DefaultRegistrationsPerHour), time.Hour),
+		signIns: limits.PerMinute[netip.Addr](cmp.Or(d.SignInLimit, limits.DefaultSignInsPerMinute)),
 	}
 	return http.HandlerFunc(s.serve)
 }
@@ -64,6 +75,10 @@ type surface struct {
 	router  *router
 	// timeout is RequestTimeout; tests shorten it.
 	timeout time.Duration
+	// registrations and signIns are the limits per client address on what anyone may start
+	// without signing in; nil counts nothing.
+	registrations *limits.RateLimiter[netip.Addr]
+	signIns       *limits.RateLimiter[netip.Addr]
 }
 
 // endpoint answers one route. It returns a failure for the middleware to write (classified
@@ -89,14 +104,14 @@ var table = []route{
 	{method: http.MethodGet, pattern: "/.well-known/oauth-authorization-server", handle: authorizationServer},
 
 	// The Google OAuth broker and the portal.
-	{method: http.MethodPost, pattern: "/oauth/register", handle: brokerRoute((*oauthbroker.Broker).Register, true)},
-	{method: http.MethodGet, pattern: "/oauth/authorize", handle: brokerRoute((*oauthbroker.Broker).Authorize, false)},
+	{method: http.MethodPost, pattern: "/oauth/register", handle: limitedBrokerRoute(registrations, (*oauthbroker.Broker).Register, true)},
+	{method: http.MethodGet, pattern: "/oauth/authorize", handle: limitedBrokerRoute(signIns, (*oauthbroker.Broker).Authorize, false)},
 	{method: http.MethodGet, pattern: "/oauth/callback", handle: brokerRoute((*oauthbroker.Broker).Callback, false)},
 	{method: http.MethodPost, pattern: "/oauth/choose", handle: brokerRoute((*oauthbroker.Broker).Choose, true)},
 	{method: http.MethodGet, pattern: "/oauth/cli-callback", handle: cliCallback},
 	{method: http.MethodPost, pattern: "/oauth/token", handle: brokerRoute((*oauthbroker.Broker).Token, true)},
 	{method: http.MethodGet, pattern: "/portal", handle: portalRoute((*portal.Portal).Page)},
-	{method: http.MethodGet, pattern: "/portal/login", handle: portalRoute((*portal.Portal).Login)},
+	{method: http.MethodGet, pattern: "/portal/login", handle: limitedPortalRoute(signIns, (*portal.Portal).Login)},
 	{method: http.MethodPost, pattern: "/portal/logout", handle: portalRoute((*portal.Portal).Logout)},
 	{method: http.MethodPost, pattern: "/portal/agents", handle: portalRoute((*portal.Portal).CreateAgent)},
 	{method: http.MethodPost, pattern: "/portal/agents/{handle}/description", handle: portalRoute((*portal.Portal).UpdateDescription)},

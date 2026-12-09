@@ -47,7 +47,7 @@ func TestDefaults(t *testing.T) {
 		c.AdminToken != nil || c.PoolSize != nil || c.WebhooksLocal {
 		t.Fatalf("%v", c)
 	}
-	if c.AuthFailLimit != 60 || c.OAuthMaxTokenAgeSecs != 3600 || !c.GoogleAutoProvision ||
+	if c.AuthFailLimit != 60 || c.RegisterLimit != 60 || c.SignInLimit != 60 || c.OAuthMaxTokenAgeSecs != 3600 || !c.GoogleAutoProvision ||
 		c.GoogleIssuerURL != oauthbroker.DefaultIssuerURL || c.GoogleJWKSURL != oauthbroker.DefaultJWKSURL {
 		t.Fatalf("%v", c)
 	}
@@ -132,6 +132,10 @@ func TestNumbersAreReadAsRustReadsThem(t *testing.T) {
 		{"MYLLRA_DB_POOL", "4294967296", `MYLLRA_DB_POOL is "4294967296"; set it to a whole number of connections: number too large to fit in target type`},
 		{"MYLLRA_AUTH_FAIL_LIMIT", "lots", `MYLLRA_AUTH_FAIL_LIMIT is "lots"; set it to a whole number: invalid digit found in string`},
 		{"MYLLRA_AUTH_FAIL_LIMIT", "0", "MYLLRA_AUTH_FAIL_LIMIT is 0; set it to at least 1"},
+		{"MYLLRA_REGISTER_LIMIT", "20/h", `MYLLRA_REGISTER_LIMIT is "20/h"; set it to a whole number: invalid digit found in string`},
+		{"MYLLRA_REGISTER_LIMIT", "0", "MYLLRA_REGISTER_LIMIT is 0; set it to at least 1"},
+		{"MYLLRA_SIGNIN_LIMIT", "-1", `MYLLRA_SIGNIN_LIMIT is "-1"; set it to a whole number: invalid digit found in string`},
+		{"MYLLRA_SIGNIN_LIMIT", "0", "MYLLRA_SIGNIN_LIMIT is 0; set it to at least 1"},
 		{"MYLLRA_OAUTH_MAX_TOKEN_AGE_SECS", "1h", `MYLLRA_OAUTH_MAX_TOKEN_AGE_SECS is "1h"; set it to a whole number: invalid digit found in string`},
 		{"MYLLRA_BIND", "fe80::1%eth0", `MYLLRA_BIND is "fe80::1%eth0"; set it to an IP address: invalid IP address syntax`},
 		{"MYLLRA_BIND", "127.0.0.01", `MYLLRA_BIND is "127.0.0.01"; set it to an IP address: invalid IP address syntax`},
@@ -356,8 +360,26 @@ func TestCheckRefusesWhatFromLookupRefuses(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 	c = DefaultConfig()
+	c.RegisterLimit = 0
+	if err := c.Check(); err == nil || err.Error() != "MYLLRA_REGISTER_LIMIT is 0; set it to at least 1" {
+		t.Fatalf("%v", err)
+	}
+	c = DefaultConfig()
+	c.SignInLimit = -1
+	if err := c.Check(); err == nil || err.Error() != "MYLLRA_SIGNIN_LIMIT is -1; set it to at least 1" {
+		t.Fatalf("%v", err)
+	}
+	c = DefaultConfig()
 	if err := c.Check(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The limits per client address on registrations and sign-ins are read like the failure limit.
+func TestTheLimitsPerAddressAreSettings(t *testing.T) {
+	c := mustConfig(t, "DATABASE_URL", "x", "MYLLRA_REGISTER_LIMIT", "+5", "MYLLER_SIGNIN_LIMIT", "300")
+	if c.RegisterLimit != 5 || c.SignInLimit != 300 {
+		t.Fatalf("%v", c)
 	}
 }
 

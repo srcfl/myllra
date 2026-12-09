@@ -3,8 +3,10 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -14,6 +16,7 @@ import (
 	"github.com/srcfl/myllra/internal/core"
 	"github.com/srcfl/myllra/internal/httpx"
 	"github.com/srcfl/myllra/internal/jsonx"
+	"github.com/srcfl/myllra/internal/limits"
 	"github.com/srcfl/myllra/internal/oauthbroker"
 	"github.com/srcfl/myllra/internal/portal"
 )
@@ -356,6 +359,66 @@ func cliCallback(_ *surface, w http.ResponseWriter, r *http.Request) error {
 // portalRoute runs one of the portal's endpoints.
 func portalRoute(run func(*portal.Portal, http.ResponseWriter, *http.Request) error) endpoint {
 	return func(s *surface, w http.ResponseWriter, r *http.Request) error { return run(s.portal, w, r) }
+}
+
+// ---- limits per client address ---------------------------------------------------------------
+
+// What anyone may do without signing in, and what it leaves in the database, has a limit per
+// client address (SPEC.md, "Limits & Security"). A limit counts only with Google sign-in on;
+// with it off these routes create nothing.
+
+// perAddress is one of the surface's limits per client address.
+type perAddress struct {
+	// of is the limiter on the surface.
+	of func(s *surface) *limits.RateLimiter[netip.Addr]
+	// what is what it counts, as a 429 names it.
+	what string
+}
+
+var (
+	registrations = perAddress{func(s *surface) *limits.RateLimiter[netip.Addr] { return s.registrations }, "client registrations"}
+	signIns       = perAddress{func(s *surface) *limits.RateLimiter[netip.Addr] { return s.signIns }, "sign-ins"}
+)
+
+// over counts a request against the limit for its client's address (auth's ClientIP, counted
+// by limits.AddressKey), and once it is past the limit gives the 429 that says so, with
+// Retry-After; nil while the request may pass. A surface without the limiter counts nothing.
+func (l perAddress) over(s *surface, r *http.Request) *apierr.Error {
+	limiter := l.of(s)
+	if limiter == nil || s.broker == nil {
+		return nil
+	}
+	retryAfter, ok := limiter.Hit(limits.AddressKey(s.auth.ClientIP(r)))
+	if ok {
+		return nil
+	}
+	return apierr.TooMany(fmt.Sprintf("Too many %s from this address; try again in %d seconds.", l.what, retryAfter), retryAfter)
+}
+
+// limitedBrokerRoute is brokerRoute behind a limit per client address. Past it the answer is
+// 429 in OAuth's shape, temporarily_unavailable with Retry-After, before the request is read.
+func limitedBrokerRoute(l perAddress, run func(*oauthbroker.Broker, http.ResponseWriter, *http.Request) error, readsBody bool) endpoint {
+	next := brokerRoute(run, readsBody)
+	return func(s *surface, w http.ResponseWriter, r *http.Request) error {
+		if limited := l.over(s, r); limited != nil {
+			w.Header().Set("Retry-After", strconv.FormatUint(*limited.RetryAfter, 10))
+			httpx.WriteJSON(w, limited.Status, oauthError{Error: "temporarily_unavailable", Description: limited.Message})
+			return nil
+		}
+		return next(s, w, r)
+	}
+}
+
+// limitedPortalRoute is portalRoute behind a limit per client address. Past it the answer is the
+// portal's error: 429 rate_limited with Retry-After.
+func limitedPortalRoute(l perAddress, run func(*portal.Portal, http.ResponseWriter, *http.Request) error) endpoint {
+	next := portalRoute(run)
+	return func(s *surface, w http.ResponseWriter, r *http.Request) error {
+		if limited := l.over(s, r); limited != nil {
+			return limited
+		}
+		return next(s, w, r)
+	}
 }
 
 // mcpEndpoint is /mcp, for every method.
