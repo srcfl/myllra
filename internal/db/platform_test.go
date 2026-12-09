@@ -10,6 +10,8 @@ import (
 	"math"
 	"net"
 	"os"
+	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"testing/fstest"
@@ -34,7 +36,7 @@ func TestTheEmbeddedMigrationsResolveAsSqlxDid(t *testing.T) {
 		"google oauth", "routing and descriptions", "webhook auth and custom secret",
 		"partner channels", "client diagnostics", "ask chains", "audit hash chain", "leases",
 		"webhook wake", "audit actor", "person asks", "oauth agent choice", "messages by hook",
-		"gate author owner now", "oauth retention",
+		"gate author owner now", "oauth retention", "agent clients",
 	}
 	if len(list) != len(want) {
 		t.Fatalf("%d migrations, want %d", len(list), len(want))
@@ -44,7 +46,11 @@ func TestTheEmbeddedMigrationsResolveAsSqlxDid(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, m := range list {
-		if m.Version != int64(i+1) || m.Description != want[i] || m.NoTx || m.Down {
+		// The version is the number the file's name starts with; changes made side by side may
+		// leave a number out for a while.
+		number, _, _ := strings.Cut(names[i], "_")
+		version, err := strconv.ParseInt(number, 10, 64)
+		if err != nil || m.Version != version || m.Description != want[i] || m.NoTx || m.Down {
 			t.Errorf("migration %d: %d %q notx=%v down=%v", i+1, m.Version, m.Description, m.NoTx, m.Down)
 		}
 		body, err := fs.ReadFile(migrations.FS, names[i])
@@ -62,6 +68,7 @@ func TestTheEmbeddedMigrationsResolveAsSqlxDid(t *testing.T) {
 		19: "dd12495bdf3543401e18c3e9bffab76309661da5e194413add2b9f01397d58cc267d8dc024b693fc02d8f77964a99346",
 		20: "5e81e40ee19517990688b365677fd066b4486bb07722a08dc21a09ecd90b8ace9ab18ab8241cdda14006a33456f74214",
 		21: "a9aa38f6ca5bd6f0c534271eed4d157c19f6a7e827c5b67521c5355a2b496f1206390dd00f2895c73c3129e69c749816",
+		23: "e0b762cf9cd8073cf59c1fccd7c0b629878d1e3673fbceddd069e5d79f421fcc608255fc68dbac71b99cf71365f64a21",
 	}
 	for _, m := range list {
 		if sum, ok := golden[m.Version]; ok && hex.EncodeToString(m.Checksum) != sum {

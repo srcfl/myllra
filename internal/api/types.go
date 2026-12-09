@@ -317,6 +317,10 @@ type AgentInfo struct {
 	Scopes []string `json:"scopes" serde:"default"`
 	// ExpiresAt is required for partner organisation agents.
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	// SharedByClients names the clients that used this agent in the last day when there is more
+	// than one, such as ["Claude", "Grok"]: each tool should have an agent of its own. Left out
+	// otherwise. SPEC.md, "Shared agents".
+	SharedByClients []string `json:"shared_by_clients,omitempty" serde:"default"`
 }
 
 // PersonInfo describes a person.

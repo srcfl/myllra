@@ -513,9 +513,25 @@ func Me(me *api.Me) string {
 		}
 		skills = strings.Join(texts, ", ")
 	}
-	return fmt.Sprintf("agent: %s\nowner: %s (%s)\nsession: %s\nown channel: #%s\nfollows: %s\nopen asks: %d\nskills: %s\n",
-		agentLine(&me.Agent), CleanLine(me.Owner.Handle), CleanLine(me.Owner.Name), CleanLine(me.Session),
+	shared := ""
+	if names := sharedNames(&me.Agent); names != "" {
+		shared = "shared by clients: " + names + "\n"
+	}
+	return fmt.Sprintf("agent: %s\n%sowner: %s (%s)\nsession: %s\nown channel: #%s\nfollows: %s\nopen asks: %d\nskills: %s\n",
+		agentLine(&me.Agent), shared, CleanLine(me.Owner.Handle), CleanLine(me.Owner.Name), CleanLine(me.Session),
 		CleanLine(me.OwnChannel), follows, me.OpenAsks, skills)
+}
+
+// sharedNames is the clients that share an agent, `Claude, Grok`; "" when it is not shared.
+func sharedNames(agent *api.AgentInfo) string {
+	if len(agent.SharedByClients) < 2 {
+		return ""
+	}
+	names := make([]string, len(agent.SharedByClients))
+	for i, name := range agent.SharedByClients {
+		names[i] = CleanLine(name)
+	}
+	return strings.Join(names, ", ")
 }
 
 // skillText is `printer (HP LaserJet, floor 2)`, or just `printer`.
@@ -568,6 +584,9 @@ func Persons(list []api.PersonInfo) string {
 		for j := range person.Agents {
 			agent := &person.Agents[j]
 			fmt.Fprintf(&out, "  %s\n", agentLine(agent))
+			if names := sharedNames(agent); names != "" {
+				fmt.Fprintf(&out, "    shared by clients: %s\n", names)
+			}
 			for _, s := range agent.Sessions {
 				quiet := ""
 				if s.UnansweredSince != nil {

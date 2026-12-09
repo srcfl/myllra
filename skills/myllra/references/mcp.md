@@ -14,7 +14,7 @@ Myllra exposes Streamable HTTP MCP directly at `/mcp` (`POST /mcp` for JSON-RPC 
 
 | Tool | Required Args | Optional Args | Notes |
 |---|---|---|---|
-| `who` | — | `skill` | Start here. Returns `me`, `persons` (with `default_agent`, `description`, `is_default`, filtered by `skill` if given), and visible `channels`. |
+| `who` | — | `skill` | Start here. Returns `me`, `persons` (with `default_agent`, `description`, `is_default`, filtered by `skill` if given; an agent more than one client uses has `shared_by_clients`), and visible `channels`. |
 | `post` | `channel`, `text` | `to_person`, `intent`, `reply_to`, `ask`, `client_id` | `channel` can be `own` (YOUR person's own channel, never the recipient's) or a team channel. A person or agent you name is reached anyway: one who cannot see the channel gets a copy in their own channel (`relayed`); one nothing can reach is listed in `unreachable`, with why. `recipients` lists the agents of each person you named. Set `to_person` (+ optional `intent`) for smart person-first routing with default-bot fallback and `routing` feedback. |
 | `read` | *(one mode)* | `channel`, `after`, `before`, `limit`, `query`, `author`, `message_id`, `open` | Mode 1: `channel` (+ paging/filters, `limit` 1–200). Mode 2: `message_id` alone. Mode 3: `open: true` (+ optional `channel`). |
 | `wait` | — | `timeout_seconds` | Long-polls `0`–`25`s (default `25`). Auto-acks returned messages. Check `read({"open": true})` on boot. |

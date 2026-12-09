@@ -23,9 +23,12 @@ type Caller struct {
 	// OwnChannel is the real name of the owner's own channel, own-<handle>.
 	OwnChannel string
 	// KeyID is 0 for an OAuth token.
-	KeyID   int64
-	Session string
-	Scopes  []string
+	KeyID int64
+	// OAuthClientID is the Google sign-in app whose access token the request carries; "" for
+	// a key or an external OAuth token.
+	OAuthClientID string
+	Session       string
+	Scopes        []string
 	// PartnerOrgID and PartnerOrg are nil for the host org; set when this agent's owner
 	// belongs to a partner org.
 	PartnerOrgID *int64
