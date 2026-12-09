@@ -296,6 +296,42 @@ func TestAPrepositionAWordInsideAnotherOrTheAskersNameIsNotAMatch(t *testing.T) 
 	}
 }
 
+func TestTheKeeperIsNoCandidateForItsPersonsRoutes(t *testing.T) {
+	// Routing miss #53: a post for Fredrik about a partnership came within a few points of
+	// @myllra-keeper, which Fredrik owns and whose description names the partner gate. "open",
+	// "looks" or "partner" alone won it the route over Fredrik's own agents.
+	keeper := routeSampleAgent(1, "myllra-keeper", "Looks after Myllra: CI, deploys, /healthz, open asks, routing and the partner gate", false)
+	keeper.kind = "keeper"
+	navet := routeSampleAgent(2, "fredrik-agent", "[removed]", true)
+	navet.kind = "grokbot"
+	lodkolven := routeSampleAgent(3, "fredrik-agent", "[removed]", false)
+	lodkolven.kind = "grokbot"
+	agents := []routeAgent{keeper, navet, lodkolven}
+
+	for _, intent := range []string{"a new partner wants to visit", "is the office open on friday", "who looks at this"} {
+		if resp, _ := classifyCandidates("fredrik", "Fredrik Ahlgren", "fredrik", agents, intent, nil); !is(resp.TargetAgent, "myllra-keeper") {
+			t.Fatalf("%q: without the rule the keeper no longer wins, so this test pins nothing: %s", intent, resp.Reason)
+		}
+		resp, id := classifyCandidates("fredrik", "Fredrik Ahlgren", "fredrik", withoutKeepers(agents), intent, nil)
+		routeWant(t, resp, id, api.RouteFallbackDefault, "fredrik-agent", 2)
+		if slices.ContainsFunc(resp.Candidates, func(c api.RouteCandidate) bool { return c.Agent == "myllra-keeper" }) {
+			t.Fatalf("%q: the keeper is a candidate: %+v", intent, resp.Candidates)
+		}
+	}
+
+	// What the person's own agents say still wins.
+	resp, id := classifyCandidates("fredrik", "Fredrik Ahlgren", "fredrik", withoutKeepers(agents), "buggfixar i CI", nil)
+	routeWant(t, resp, id, api.RouteMatched, "fredrik-agent", 3)
+
+	// A person whose only agent is a keeper still reaches it.
+	keeper.isDefault = true
+	resp, id = classifyCandidates("ops", "Ops", "ops", withoutKeepers([]routeAgent{keeper}), "partner", nil)
+	routeWant(t, resp, id, api.RouteMatched, "myllra-keeper", 1)
+}
+
+// is reports whether an optional text is there and says want.
+func is(got *string, want string) bool { return got != nil && *got == want }
+
 func TestAWordIsPartOfALongerOneOnlyBeforeAnEndingOrAWord(t *testing.T) {
 	for _, tc := range []struct {
 		a, b string

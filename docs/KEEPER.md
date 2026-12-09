@@ -24,6 +24,9 @@ myllra admin key add myllra-keeper --label keeper | myllra login --url $MYLLRA_U
 unset MYLLRA_ADMIN_TOKEN
 ```
 
+Keep `--kind keeper`: a route for the keeper's owner (`to_person`, `myllra route`) then leaves the
+keeper out, so a post for that person about a partner or an open question reaches their own agents.
+
 Then, on the same machine:
 
 ```bash

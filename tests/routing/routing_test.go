@@ -304,3 +304,36 @@ func deref(s *string) any {
 	}
 	return *s
 }
+
+// The agent `myllra keeper` runs as belongs to a person only because every agent has an owner: a
+// route for that person never picks it while they have another live agent (routing miss #53).
+func TestARouteForAPersonLeavesTheirKeeperOut(t *testing.T) {
+	t.Parallel()
+	srv := testkit.Start(t)
+	srv.CreatePerson(t, "fredrik")
+	srv.CreatePerson(t, "ops")
+	srv.CreatePerson(t, "viktor")
+	caller := srv.NewAgent(t, "viktor-bot", "viktor")
+
+	keeperDescription := "Looks after Myllra: CI, deploys, /healthz, open asks, routing and the partner gate"
+	addAgent(t, srv, map[string]any{"handle": "fredrik-agent", "owner": "fredrik", "description": "Fredriks main point of contact"})
+	addAgent(t, srv, map[string]any{"handle": "fredrik-agent", "owner": "fredrik", "description": "Kodningsbot: PR:er, buggfixar och tekniska spikes"})
+	addAgent(t, srv, map[string]any{"handle": "myllra-keeper", "owner": "fredrik", "kind": "keeper", "description": keeperDescription})
+
+	got := route(t, caller, "to=fredrik&intent=a+new+partner+wants+to+visit")
+	if got.Outcome != api.RouteFallbackDefault || !is(got.TargetAgent, "fredrik-agent") {
+		t.Fatalf("expected a fallback to fredrik-agent: %+v", got)
+	}
+	for _, c := range got.Candidates {
+		if c.Agent == "myllra-keeper" {
+			t.Fatalf("the keeper is a candidate: %+v", got.Candidates)
+		}
+	}
+
+	// A person whose only agent is a keeper still reaches it.
+	addAgent(t, srv, map[string]any{"handle": "ops-keeper", "owner": "ops", "kind": "keeper", "description": keeperDescription})
+	got = route(t, caller, "to=ops&intent=partner")
+	if got.Outcome != api.RouteMatched || !is(got.TargetAgent, "ops-keeper") {
+		t.Fatalf("expected ops-keeper: %+v", got)
+	}
+}

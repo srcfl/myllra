@@ -236,10 +236,29 @@ type routeAgent struct {
 	id             int64
 	handle         string
 	name           string
+	kind           string
 	description    string
 	isDefault      bool
 	activeRecently bool
 	skills         []routeSkill
+}
+
+// keeperKind is the kind of the agent `myllra keeper` runs as.
+const keeperKind = "keeper"
+
+// withoutKeepers leaves out a person's agents of kind keeper, unless they are all the person has.
+// A keeper looks after Myllra for the whole team and has a person only because every agent has an
+// owner. Its description names what it watches (CI, deploys, open asks, the partner gate), so
+// "open" or "partner" in a post for its person won it the route over the person's own agents
+// (routing miss #53).
+func withoutKeepers(agents []routeAgent) []routeAgent {
+	others := slices.DeleteFunc(slices.Clone(agents), func(a routeAgent) bool {
+		return strings.EqualFold(strings.TrimSpace(a.kind), keeperKind)
+	})
+	if len(others) == 0 {
+		return agents
+	}
+	return others
 }
 
 // routeSkill is a skill of a session of the agent seen in the last day.
@@ -541,7 +560,7 @@ const (
             and partner_org_id is not distinct from $1
           order by handle`
 
-	routeAgentsSQL = `select id, handle, name, description, last_seen_at
+	routeAgentsSQL = `select id, handle, name, kind, description, last_seen_at
            from agents
           where owner_id = $1 and removed_at is null
             and (expires_at is null or expires_at > now())
@@ -600,13 +619,14 @@ func resolveRoute(ctx context.Context, q db.Querier, now time.Time, partnerOrgID
 	agents, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (routeAgent, error) {
 		var a routeAgent
 		var lastSeen *time.Time
-		err := r.Scan(&a.id, &a.handle, &a.name, &a.description, &lastSeen)
+		err := r.Scan(&a.id, &a.handle, &a.name, &a.kind, &a.description, &lastSeen)
 		a.activeRecently = lastSeen != nil && !lastSeen.Before(cutoff)
 		return a, err
 	})
 	if err != nil {
 		return ResolvedRoute{}, fmt.Errorf("route: list agents of person %d: %w", person.id, err)
 	}
+	agents = withoutKeepers(agents)
 
 	if len(agents) == 0 {
 		handle := person.handle
