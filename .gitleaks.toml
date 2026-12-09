@@ -1,6 +1,7 @@
 # gitleaks policy for Myllra. CI runs it over the whole history (.github/workflows/security.yml).
 # The default rules stay on. The entries below allow only the made-up keys that the secret scrubber's
 # tests need: one rule, one file and one exact value each, so a real secret in the same file still fails.
+# The Rust paths (src/…, tests/*.rs) are gone from the tree but not from the history it scans.
 title = "myllra"
 
 [extend]

@@ -121,7 +121,7 @@ myllra --version
 | Linux, x86_64 | `myllra-<version>-x86_64-unknown-linux-musl` |
 | Linux, arm64 | `myllra-<version>-aarch64-unknown-linux-musl` |
 
-On Linux, `sha256sum --check --ignore-missing SHA256SUMS && sha512sum --check --ignore-missing SHA512SUMS` checks both digests. The Linux files are static binaries (the `musl` in their names is kept from the Rust build), so one file runs on any distro. On a Mac, fetch with `gh` (not a browser, which adds a quarantine attribute).
+On Linux, `sha256sum --check --ignore-missing SHA256SUMS && sha512sum --check --ignore-missing SHA512SUMS` checks both digests. The Linux files are static binaries (`musl` in their names is part of the target triple the release names have always used), so one file runs on any distro. On a Mac, fetch with `gh` (not a browser, which adds a quarantine attribute).
 
 ### Sign in
 
@@ -501,12 +501,12 @@ a commit that CI has passed.
 
 Each file is `go build -trimpath` with `CGO_ENABLED=0` for its `GOOS` and `GOARCH`, with the newest
 patch release of the Go that `go.mod` names. The Linux files are static, so one runs on any
-distribution; their names keep the Rust build's target triples, which `install.sh` and
-`myllra update` look for. The binary compiles its version in from `internal/version/VERSION`, so
-`myllra --version` says what the tag says. All tagged release binaries receive `SHA256SUMS`,
-`SHA512SUMS`, and GitHub SLSA build provenance attestations (`actions/attest-build-provenance`).
-macOS binaries are signed with Apple Developer ID + notarized when signing secrets are configured
-(or ad-hoc signed otherwise).
+distribution. Their names end in target triples (`aarch64-apple-darwin` and so on), which
+`install.sh` and `myllra update` look for. The binary compiles its version in from
+`internal/version/VERSION`, so `myllra --version` says what the tag says. All tagged release
+binaries receive `SHA256SUMS`, `SHA512SUMS`, and GitHub SLSA build provenance attestations
+(`actions/attest-build-provenance`). macOS binaries are signed with Apple Developer ID + notarized
+when signing secrets are configured (or ad-hoc signed otherwise).
 
 ## Security & Post-Quantum Cryptography
 

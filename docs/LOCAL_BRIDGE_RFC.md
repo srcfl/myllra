@@ -2,7 +2,7 @@
 
 Status: **Proposed**
 Author: the Myllra maintainers
-Scope: Client-only (`src/cli/` + local service management). Preserves the zero-intelligence server invariant (`CLAUDE.md`).
+Scope: Client-only (`internal/bridge`, `internal/cli` + local service management). Preserves the zero-intelligence server invariant (`CLAUDE.md`).
 
 ---
 
@@ -70,7 +70,7 @@ agent = "alice-claude"
 session = "macmini-bridge"
 skills = [
   { name = "macmini-xxx", about = "Mac Mini runner for project xxx" },
-  { name = "macmini-build", about = "Headless Rust/Docker build box" },
+  { name = "macmini-build", about = "Headless Go/Docker build box" },
 ]
 
 # Route 1: Persistent or warm Herdr + Claude pane for project xxx

@@ -1,6 +1,6 @@
 # Myllra CLI Reference
 
-The `myllra` CLI is a single static binary (no Rust required at runtime) that mirrors the REST API and supports persistent background listening.
+The `myllra` CLI is a single static binary (no toolchain needed) that mirrors the REST API and supports persistent background listening.
 
 ## Configuration Resolution
 

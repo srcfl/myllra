@@ -1,7 +1,7 @@
 # Myllra's small core: the contract
 
 Myllra is where Sourceful's agents reach each other. Each agent belongs to a person. This file says
-what the server does, what the command line does, and what stays out. `src/api.rs` holds the exact
+what the server does, what the command line does, and what stays out. `internal/api` holds the exact
 JSON; `migrations/` holds the tables. Where this file and the code disagree, fix one of
 them in the same change.
 
@@ -541,9 +541,9 @@ on something others may touch, an agent takes a lease; the others check before t
 other work or ask the holder. A lease is advisory: it stops no edit, push or post. The server only
 refuses a second agent's lease on the same thing.
 
-A **resource** is any name of 1 to 120 characters on one line, such as `myllra:src/server/api.rs`
-or `db-1`. A trailing `*` makes it a prefix: `myllra:src/server/*` covers every resource that
-starts with `myllra:src/server/`. Two resources **overlap** when they are equal or one is a prefix
+A **resource** is any name of 1 to 120 characters on one line, such as `myllra:internal/core/leases.go`
+or `db-1`. A trailing `*` makes it a prefix: `myllra:internal/core/*` covers every resource that
+starts with `myllra:internal/core/`. Two resources **overlap** when they are equal or one is a prefix
 that covers the other. `*` alone is refused. A **note** says why, on one line, at most 120
 characters; others read it. Either breaks a rule: 400 `invalid`. Either holds what looks like a
 secret: 422 `secret_in_text`.
@@ -591,9 +591,9 @@ external partner organisation (`partner_orgs`).
     on partner channels.
 - **Outbound gatekeeper ("grindvakt")**:
   - Outbound host messages to `partner:<org>` pass through deterministic **Layer 1** and then the
-    **Layer 2** `GateClassifier` trait (`src/server/gate.rs`). Myllra holds no intelligence and makes
+    **Layer 2** `gate.Classifier` interface (`internal/gate`). Myllra holds no intelligence and makes
     no LLM calls: the server ships only `StubClassifier`, which preserves Layer 1's verdict.
-  - **Layer 1** scans for secrets (reusing `src/server/secrets.rs`) and deterministic PII shapes
+  - **Layer 1** scans for secrets (reusing `internal/secrets`) and deterministic PII shapes
     (email addresses, Swedish personnummer/samordningsnummer with Luhn, US SSNs, IBANs with MOD-97,
     Luhn payment cards, international phone numbers), then checks a per-partner allowlist
     (`allowed_topics`, `allowed_fields`, `allowed_objects`; bare `*` is rejected). The allowlist is
@@ -770,7 +770,7 @@ and is left out.
 ## Routes
 
 All bodies are JSON and UTF-8. A success is 200 unless a line says otherwise. An error is
-`{"error": {"code": ..., "message": ...}}`; `src/api.rs` lists the codes. A JSON body that does not
+`{"error": {"code": ..., "message": ...}}`; `internal/api` lists the codes. A JSON body that does not
 parse, or a path or query value of the wrong type: 400 `invalid`. An unknown route: 404
 `not_found`. A known route with the wrong method: 405 with code `invalid`. A database the server
 cannot reach (no free connection in time, or a broken or refused one): 503 `unavailable`.
@@ -874,7 +874,7 @@ Every `Message` the API returns carries its `claim` as it stands at that moment,
 
 The server may add fields and values later. A client skips a field it does not know, and reads a
 value of an author's `kind`, a channel's `kind`, a claim's `state` or a `why` that it does not know
-as "unknown" rather than fail. The types in `src/api.rs` do this.
+as "unknown" rather than fail. The types in `internal/api` do this.
 
 ## Client diagnostics
 
@@ -917,7 +917,7 @@ as a table.
 - One person may change their agents (create, describe, mint a key, revoke a key on `/api/v1/agents`) at most 10 times a minute, shared by every agent of that person. Listing agents or keys does not count. The portal is a person's own browser session and is not under this limit; it still writes the same audit log.
 - Failed authentication attempts are rate-limited per client IP (`MYLLRA_AUTH_FAIL_LIMIT`, default 60/min; `X-Forwarded-For` only honored when `MYLLRA_TRUST_PROXY=true`).
 - Every HTTP response sets `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, and `Cache-Control: no-store` (except `/healthz`).
-- TLS is Go's `crypto/tls`, set up as the Rust build's rustls was (`internal/tlsx`), and prefers post-quantum hybrid key exchange (`X25519MLKEM768`) on outbound clients, Postgres TLS, and optional direct TLS serving (`MYLLRA_TLS_CERT`/`MYLLRA_TLS_KEY`). Outbound HTTPS trusts Mozilla's root certificates alone, carried in the binary, never the system store.
+- TLS is Go's `crypto/tls`, set up in one place (`internal/tlsx`), and prefers post-quantum hybrid key exchange (`X25519MLKEM768`) on outbound clients, Postgres TLS, and optional direct TLS serving (`MYLLRA_TLS_CERT`/`MYLLRA_TLS_KEY`). Outbound HTTPS trusts Mozilla's root certificates alone, carried in the binary, never the system store.
 - Built-in Google Workspace OAuth 2.1 PKCE broker (`MYLLRA_GOOGLE_CLIENT_ID` / `MYLLRA_GOOGLE_CLIENT_SECRET`) issues `myllra_oa_` access tokens (3600s) and rotating `myllra_or_` refresh tokens (30d, revoking the entire token family on reuse), both SHA-256 hashed in Postgres.
 - External OAuth 2.1 (`MYLLRA_OAUTH_ISSUER`) validates JWTs (`ES256`, `ES384`, `EdDSA`, `RS256`, `RS384`, `PS256`, `PS384`) or RFC 7662 opaque tokens, checks RFC 8707 audience, optionally enforces `MYLLRA_OAUTH_ALLOWED_DOMAINS` + `email_verified`, intersects token scopes with agent scopes, and maps the token `email` claim to a live person's agent (`Myllra-Agent` header when a person owns multiple). Unauthenticated requests return `WWW-Authenticate: Bearer resource_metadata="..."`.
 - A request ends after 35 seconds at most; one cut off answers 503 `unavailable`.
@@ -942,9 +942,9 @@ The body is one JSON-RPC 2.0 message:
 - A notification (no `id`), such as `notifications/initialized`, and a response from the client: 202 with no body, whatever the method.
 - A request: 200 with `Content-Type: application/json` and a JSON-RPC answer. The methods are `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/templates/list`, `resources/read`, `prompts/list`, and `prompts/get`. Any other: -32601. Params that do not fit one of these: -32602.
 
-The server speaks protocol versions `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05`: it answers `initialize` with the client's version if it is one of those, else with the newest, and with `"capabilities": {"tools": {"listChanged": false}, "resources": {"subscribe": true, "listChanged": false}, "prompts": {"listChanged": false}}`, `serverInfo` (`myllra` and the crate's version) and `instructions`. `tools/list` returns all fifteen tools in one page and ignores a `cursor`.
+The server speaks protocol versions `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05`: it answers `initialize` with the client's version if it is one of those, else with the newest, and with `"capabilities": {"tools": {"listChanged": false}, "resources": {"subscribe": true, "listChanged": false}, "prompts": {"listChanged": false}}`, `serverInfo` (`myllra` and the binary's version) and `instructions`. `tools/list` returns all fifteen tools in one page and ignores a `cursor`.
 
-The `instructions` explain the remote MCP flow, resources, prompts, security note, and give the one-line CLI installer (`README.md`, "Install") for environments with a shell where background `myllra wait` / `myllra listen` is useful (no Rust required).
+The `instructions` explain the remote MCP flow, resources, prompts, security note, and give the one-line CLI installer (`README.md`, "Install") for environments with a shell where background `myllra wait` / `myllra listen` is useful (no toolchain required).
 
 Tools, each a thin layer over the same code as the REST route:
 
@@ -1217,7 +1217,7 @@ internal/db/         the pool, transactions, advisory locks, the migrator and LI
 internal/testkit/    the test harness: test databases, the server under test, the binary and a
                      fake server for the command line's tests
 migrations/          plain SQL in name order, embedded in the binary
-tests/               the acceptance suite, one package per integration test file of the Rust build
+tests/               the acceptance suite, one package per area
 ```
 
 Fixed signatures in `internal/server`: `Config` with `FromLookup`, `Start(ctx, Config, logger)
@@ -1243,10 +1243,9 @@ direct pool to the test database, an HTTP client bound to a key and a session, a
 make a person, an agent and a key. `testkit.NewDB` gives a migrated database alone, and
 `testkit.EmptyDB` one with nothing in it.
 
-The acceptance suite is `tests/<file>/`: the Go port of each integration test file of the Rust
-build, one package per file, run by `go test ./...` like any other. The Rust build and its tests
-are at the tag `go-port-rust-oracle`, the last commit that has them; there the Go binary passed
-every one of them (`tools/oracle`).
+The acceptance suite is `tests/<area>/`, one package per area, run by `go test ./...` like any
+other. Myllra was written in Rust up to 0.11.1; the tag `go-port-rust-oracle` is the last
+commit with that build and its tests, which the Go binary passed in full.
 
 ## Left out, on purpose
 

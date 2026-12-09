@@ -177,7 +177,7 @@ Posts asked for a person but did not reach the agent meant.
    post to its person, naming them, the description that would have matched. Their default agent
    sets it with `myllra agent describe`.
 2. For a miss the router should have caught (a word, a synonym, a compound): fix
-   `src/server/ops/routing.rs` with a test, push, follow it out, release.
+   `internal/core/routing.go` with a test, push, follow it out, release.
 3. Close the ask with what was done for each miss, or why none needed work.
 
 ## Playbook: gate

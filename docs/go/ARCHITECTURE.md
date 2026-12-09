@@ -1,41 +1,31 @@
 # Myllra in Go: architecture
 
-This document governs the Go build of Myllra: one Go module, `github.com/srcfl/myllra`, that
-builds the single binary, `myllra`. It replaced the Rust crate on the branch `go-port`. The Rust
-build, its integration tests and the oracle that ran them against the Go binary are gone from the
-tree; the tag `go-port-rust-oracle` is the last commit that has them, where all 415 of those tests
-passed against the Go binary. The Rust paths named below (`src/…`, `tests/<file>.rs`) are there.
+This document describes the Go code of Myllra: one Go module, `github.com/srcfl/myllra`, that
+builds the single binary, `myllra`. Myllra was written in Rust up to 0.11.1; 0.12.0 is this Go
+build, a drop-in replacement for it. The tag `go-port-rust-oracle` is the last commit with the Rust
+code, its integration tests and the oracle that ran them against the Go binary, where all 415
+passed.
 
-**The binary must be a drop-in replacement.** Everything in "Frozen contract" below must stay as
-it is, byte for byte. Inside that boundary, the port also fixes the structure where the Rust
-build had grown awkward. The refactors are listed under "Refactorings". Each one changes how
-the code is laid out. None of them changes what goes over the wire.
+**The binary stays a drop-in replacement.** Agents still run older command lines against the
+server, and the server's database must keep working under 0.11.1 too, so everything in "Contract
+checklist" below stays as it is, byte for byte, unless SPEC.md changes first. Inside that
+boundary the port also fixed the structure where the Rust build had grown awkward; "Refactorings"
+lists what changed and why. None of it changes what goes over the wire.
 
-## Rules for every unit
-
-- Work goes on a branch named `goport/<unit-id>`, cut from `go-port`. Work locally only: no push,
-  no deploy, no release, and never touch the branches `main` or `launch`.
-- Never run anything against a production Myllra or the launcher. Tests use only
-  `TEST_DATABASE_URL=postgres://myllra:myllra@127.0.0.1:55500/myllra_test`.
-- The build runs with `CGO_ENABLED=0` and Go 1.26. Before each commit, all of these must pass:
-  `gofmt -l .` (empty output), `go build ./...`, `go vet ./...`, `go test ./...`.
-- Each commit is one change. Its message says what the change does and why, and ends with the
-  `Co-Authored-By` line.
-- Never print, log or commit a key (`myllra_sk_…`), a hook address (`myllra_in_…`), the admin
-  token, a deployment token or the text of a message.
+CLAUDE.md says how to check, push, deploy and release a change.
 
 ## Package map
 
 ```
 cmd/myllra                 main: cli.Main(os.Args[1:]) and os.Exit; catches no signal itself
-migrations                 the SQL files, embedded (migrations.FS); unchanged from Rust
+migrations                 the SQL files, embedded (migrations.FS)
 
 ── base: no Myllra logic, imported by everything ─────────────────────────────────────────
 internal/version           Version, embedded from internal/version/VERSION, the one place the
                            version is written
 internal/jsonx             serde-compatible JSON writer/reader, Value (serde_json::Value), and
                            form_urlencoded both ways (ParseForm, EncodeForm) for forms and queries
-internal/api               src/api.rs: every wire type, header, prefix, code, limit
+internal/api               every wire type, header, prefix, code, limit
 internal/htmlx             the one HTML escaper (& < > " ')
 internal/rustcompat        Rust's text forms that reach users: {:?} of a string (Rust 1.95's
                            Unicode tables), from_utf8_lossy, io::Error (musl's texts),
@@ -52,52 +42,51 @@ internal/db                pool, Querier, InTx, advisory-lock registry, sqlx-com
 internal/apierr            the error type (status, code, text, claim, Retry-After) + Classify
 
 ── server leaves: plain logic, no SQL, no HTTP ──────────────────────────────────────────
-internal/rules             names, sizes, sessions, limits (rules.rs)
-internal/mentions          @name parsing (mentions.rs)
-internal/secrets           secret shapes, masking (secrets.rs)
-internal/tokens            key/token minting and hashes (tokens.rs)
-internal/crypto            enc:v1: AES-256-GCM secrets, the server's TLS files (src/crypto.rs)
-internal/limits            rate limiters, throttles, samplers, stream tracker, metrics (limits.rs)
-internal/incoming          a hook body into text + dedup key (incoming.rs)
-internal/gate              partner gate Layer 1, PII masking, classifier seam (gate.rs)
-internal/egress            outbound URL checks, the SSRF-safe HTTP client (outgoing.rs, half)
-internal/jose              JWT/JWKS: verify, the one JWKS cache (oauth.rs, google_oauth.rs)
+internal/rules             names, sizes, sessions, limits
+internal/mentions          @name parsing
+internal/secrets           secret shapes, masking
+internal/tokens            key/token minting and hashes
+internal/crypto            enc:v1: AES-256-GCM secrets, the server's TLS files
+internal/limits            rate limiters, throttles, samplers, stream tracker, metrics
+internal/incoming          a hook body into text + dedup key
+internal/gate              partner gate Layer 1, PII masking, classifier seam
+internal/egress            outbound URL checks, the SSRF-safe HTTP client
+internal/jose              JWT/JWKS: verify, the one JWKS cache
 
 ── server core ─────────────────────────────────────────────────────────────────────────
-internal/core              every operation as a method on *core.Service (ops/*.rs, actor.rs,
-                           diagnostics.rs, the SQL half of auth.rs); Caller, Admin, Actor
+internal/core              every operation as a method on *core.Service; Caller, Admin, Actor
 
 ── server edges: transports, never SQL of their own ─────────────────────────────────────
-internal/httpx             read bodies/queries/paths, write JSON and errors (http/extract.rs)
-internal/web               landing page, assets, shared page shell (landing.rs, assets/)
+internal/httpx             read bodies/queries/paths, write JSON and errors
+internal/web               landing page, assets, shared page shell
 internal/auth              who is calling: key, broker token, external OAuth, admin token
-internal/extoauth          external OAuth 2.1 validation (oauth.rs)
-internal/oauthbroker       built-in Google OAuth broker (google_oauth.rs, broker half)
-internal/portal            /portal (google_oauth.rs, portal half)
-internal/mcp               POST /mcp (mcp/*.rs)
-internal/outbound          the webhook delivery worker (outgoing.rs, task half)
-internal/httpapi           router, middleware, route table, REST handlers (http/mod.rs, handlers.rs)
+internal/extoauth          external OAuth 2.1 validation
+internal/oauthbroker       built-in Google OAuth broker
+internal/portal            /portal, the person's own pages
+internal/mcp               /mcp
+internal/outbound          the webhook delivery worker
+internal/httpapi           router, middleware, route table, REST handlers
 internal/server            composition root: Config, Start, Running, Serve, Migrate
-internal/testkit           the Go test harness (tests/common, tests/cli_support): test databases,
+internal/testkit           the test harness: test databases,
                            the server under test and its client, the myllra binary and its runs
-internal/testkit/fake      the fake server the command line's tests run against (tests/cli_support)
-internal/testkit/golden    the leaves' golden cases: testdata/rust_golden.jsonl, the Rust build's
-                           answers, read and compared in one place
+internal/testkit/fake      the fake server the command line's tests run against
+internal/testkit/golden    the recorded answers of the Rust build, read and compared in one place,
+                           and AtVersion, which reads their version as this build's
 
 ── command line ────────────────────────────────────────────────────────────────────────
 internal/cli/cmdenv        Global flags, Env, Run (stdio), Outcome, Fail, Emit/EmitJSON/Note
 internal/cli/argv          a generic clap-compatible parser; the tree is data
-internal/render            answers as text (cli/render.rs)
-internal/envfile           KEY=value files for workers (cli/env_file.rs)
+internal/render            answers as text
+internal/envfile           KEY=value files for workers
 internal/client            REST client, config file, OAuth login/refresh, SSE Follow
-internal/svcunit           launchd / systemd user services (cli/service.rs)
-internal/bridge            myllra bridge (cli/bridge/*)
-internal/keeper            myllra keeper (cli/keeper/*)
+internal/svcunit           launchd / systemd user services
+internal/bridge            myllra bridge
+internal/keeper            myllra keeper
 internal/cli               the command tree, Main, every command
 internal/archtest          a test that enforces the import rules below
 
 ── the acceptance suite: test files only ────────────────────────────────────────────────
-tests/<file>               the Go port of tests/<file>.rs, on testkit, one package per file
+tests/<area>               the acceptance suite, on testkit, one test-only package per area
 ```
 
 ### Import direction
@@ -120,7 +109,8 @@ httpx, web → auth, extoauth, oauthbroker, portal, mcp, outbound → httpapi �
 
 testkit/fake                                 ← base only, so the tests of any package may use it;
                                                testkit imports it to point the binary at a fake
-testkit/golden                               ← apierr only, for the leaves' tests
+testkit/golden                               ← apierr and version only, for the tests that
+                                               compare with recorded answers
 
 cli/cmdenv, cli/argv, render, envfile        ← base only
   ↑
@@ -165,9 +155,9 @@ Two rules matter most:
 | chi, cobra, a JWT library, a Prometheus client | Each would change the bytes on the wire: path cleaning and 404/405, clap's help and errors, JWKS caching, the metrics text. The standard library plus our own small code keeps every byte under our control. |
 | Merging the two duration parsers (`parse_ttl` / `parse_expiry` / `parse_duration` in the CLI vs `bridge::parse_duration_secs`) | Their error texts differ, and the texts are part of the contract. Both stay. |
 | Changing whether admin agent removal revokes OAuth tokens | It is a behaviour change with no test. It is recorded as `core.Removal` so that someone can decide it later. |
-| Rewording any message, or "fixing" SPEC.md drift in the code | The wire contract is frozen. Where SPEC.md and the code disagree, the code wins and SPEC.md gets fixed. Example: the wait recheck interval is 30 s in the code and 5 s in SPEC.md, so the delivery unit corrects SPEC.md. |
+| Rewording any message during the port, or "fixing" SPEC.md drift in the code | The port changed no bytes on the wire. Where SPEC.md and the code disagreed, the code won and SPEC.md was fixed. Example: the wait recheck interval was 30 s in the code and 5 s in SPEC.md, so SPEC.md was corrected. A message changes now as any contract change does: SPEC.md and the golden files with it. |
 | One package per ops domain | Import cycles (see refactor 2). |
-| `sqlc`, an ORM or a query builder | SQL stays text, the same as the Rust build. That makes it easy to compare by eye, and the schema is frozen. |
+| `sqlc`, an ORM or a query builder | SQL stays text, the same as the Rust build. That makes it easy to compare by eye, and the schema changes only by new migrations. |
 | Catching SIGINT in `main` | It would change the exit status of an interrupted `wait`. Only `server.Serve` handles signals. |
 
 ## Conventions
@@ -222,9 +212,8 @@ one of these must implement `String`/`LogValue` to hide it.
   checksums it with SHA-384 the way sqlx does.
 
 **Tests.**
-- Port the Rust `#[cfg(test)]` tests of each file into `_test.go` next to the code, keeping the
-  Rust test names as Go names (`legacy_tests::old_prefixes_still_match` →
-  `TestOldPrefixesStillMatch`) or in a comment.
+- Unit tests go in `_test.go` next to the code. Many keep, in a comment, the name of the Rust
+  test they were ported from.
 - Golden bytes beat structural comparisons for anything on the wire.
 - Tests that need Postgres use `testkit.NewDB`/`testkit.Start`, which fail (not skip) when
   `TEST_DATABASE_URL` is unset, as the Rust harness did. They refuse a database whose name does
@@ -241,92 +230,38 @@ one of these must implement `String`/`LogValue` to hide it.
 - A check of something that happens after an answer (a cursor the stream moves after it sends, a
   lease the webhook worker lets go after it moves the cursor) waits for it with a deadline rather
   than reading it once.
-- The Go ports in `tests/` are the acceptance suite. To run the Rust integration tests
-  (`tests/*.rs`) against a Go binary again, check out the tag `go-port-rust-oracle` and use its
-  `tools/oracle` (`build.sh`, then `MYLLRA_TEST_BIN=<binary> run.sh`); all 415 passed there.
-- A Rust integration test file `tests/<file>.rs` is ported into a test-only package of its own,
-  `tests/<file>/<file>_test.go` (its package name without the underscores), as cargo built each
-  file as a crate of its own: its helpers and its `TestMain` stay its own, and `go test` runs the
-  files in parallel. One Go test per Rust test, named after it. What several files need goes in
-  `testkit`, such as `API.CallTool` for an MCP tool call and `API.Begin`, `AtOnce` and `API.Try`
+- `tests/` is the acceptance suite. To run the Rust build's integration tests against a binary
+  again, check out the tag `go-port-rust-oracle` and use its `tools/oracle` (`build.sh`, then
+  `MYLLRA_TEST_BIN=<binary> run.sh`).
+- Each area of the acceptance suite is a test-only package of its own, `tests/<area>/`: its
+  helpers and its `TestMain` stay its own, and `go test` runs the packages in parallel. What
+  several need goes in `testkit`, such as `API.CallTool` for an MCP tool call and `API.Begin`, `AtOnce` and `API.Try`
   for requests under way at once. With no non-test file, such a package is outside the archtest.
 - `MYLLRA_TEST_BIN=<a myllra binary>` turns the tables: the Go tests that use `testkit` then run
   that binary as `myllra serve` (a child process set up through the environment) and as the
-  command line. With a Rust build of the tag `go-port-rust-oracle`, a ported test is checked
-  against the Rust build it was ported from; `go test ./tests/...` passed that way too.
-- Golden files from the Rust build (`testdata/rust_*`, `serde_golden.json`, `clap.golden`, the
-  route list) stay as they are: they are the contract as the Rust build answered it. The
-  generators that wrote them needed the Rust source and are at the tag. A golden file changes only
-  with a deliberate change of the contract, and the commit says so.
+  command line. With a build of the tag `go-port-rust-oracle`, the tests run against the Rust
+  build; `go test ./tests/...` passed that way too.
+- The golden files (`testdata/rust_*`, `serde_golden.json`, `clap.golden`, the route list) are
+  the contract as the Rust build answered it, recorded by generators that are at the tag. The
+  recorded version 0.11.1 is read as this build's (`golden.AtVersion`). Any other change to a
+  golden file is a deliberate change of the contract, and the commit says so.
 
 **Style.** Use `gofmt`, keep doc comments on everything exported, and write comments in the plain
-style of the Rust source. Dependencies: the standard library, `github.com/jackc/pgx/v5`, and
+style of the code around them. Dependencies: the standard library, `github.com/jackc/pgx/v5`, and
 `github.com/BurntSushi/toml` (for the config files of client, bridge and keeper). Anything else
 needs a line in this document first.
 
-## How the port was done
+## The port
 
-The two sections below are the history of the port, kept for whoever reads its commits.
+The port was done in units on the branch `go-port`, each against stubs of the others, and merged
+into `main` as 0.12.0 (commit 1d421fe). Its commits, and the tag `go-port-rust-oracle`, hold the
+unit list and the Rust files each unit replaced.
 
-### Stub convention
+## Contract checklist
 
-The skeleton compiles because every function or type that one unit provides and another unit
-calls already exists. Each one sits in the package it will finally live in, in a file named
-`zz_stub_<unit-id>.go`.
-
-- Functions and methods have the final signature and the body `panic("not ported: <unit-id>")`.
-- Types are complete: every field the callers need, with the final names and tags. A unit may add
-  unexported fields to its own types.
-- Constants and variables hold their real values where the skeleton knew them. Where it did not,
-  they hold the zero value (for example `web.BaseCSS`, `mcp.Instructions`, `core.MessageSelect`),
-  and the owning unit fills them in.
-- **A unit owns its stub files.** It ports the code into properly named files and deletes its
-  `zz_stub_<unit-id>.go` files in the same branch. It must keep every exported signature that the
-  stub declared. If a signature has to change, change every caller in the same commit and say so
-  in the commit message.
-- `grep -rn 'not ported:' internal/` lists the work that is left. When the port is done it lists
-  nothing.
-
-The port is done: no stub file is left, and the tests' ways of skipping while a unit was a stub
-(helpers that turned a `not ported` panic into a skip, and probes that called another unit
-first) went with them. A test that reaches a missing piece now fails.
-
-### Units
-
-| id | Rust files | Go files written (stub files removed) |
-|----|-----------|--------------------------------------|
-| wire | src/api.rs (ported in the skeleton), src/server/http/extract.rs | jsonx/decode.go, httpx/read.go (jsonx/zz_stub_wire.go, httpx/zz_stub_wire.go) |
-| leaves | rules.rs, mentions.rs, secrets.rs, tokens.rs, incoming.rs, src/crypto.rs, limits.rs | one file per package (each zz_stub_leaves.go) |
-| platform | server/mod.rs, state.rs, notify.rs, error.rs, ops/mod.rs, src/lib.rs, src/main.rs | server/server.go, server/env.go, db/open.go, db/migrate.go, db/listen.go, testkit/testkit.go |
-| http | http/mod.rs, http/handlers.rs, landing.rs | httpapi/router.go, middleware.go, routes.go, handlers.go; web/landing.go |
-| auth | auth.rs, actor.rs, diagnostics.rs | auth/auth.go; core/actor.go, core/diagnostics.go, core/callers.go |
-| extoauth | oauth.rs | extoauth/extoauth.go, jose/jose.go |
-| messages | ops/access, render, write, chain, reach, messages, channels, skills | core/*.go of the same names, core/publish.go, core/sql.go |
-| delivery | ops/delivery, ops/webhooks, outgoing.rs | core/delivery.go, core/webhooks.go, outbound/outbound.go, egress/egress.go |
-| claims | ops/claims, person_asks, hooks, leases | core/claims.go, person_asks.go, hooks.go, leases.go |
-| people-routing | ops/people, ops/routing | core/people.go, core/routing.go |
-| agents-admin | ops/agents, ops/admin | core/directory.go, agents.go, admin.go, auditchain.go, metrics.go |
-| partners | ops/partners, gate.rs | core/partners.go, gate/gate.go |
-| google | google_oauth.rs | oauthbroker/*.go, portal/*.go (+ portal/templates) |
-| mcp | mcp/http, jsonrpc, methods, mod, resources, results, version | mcp/*.go |
-| mcp-tools | mcp/tools.rs | mcp/tools.go |
-| argv | cli/mod.rs | cli/argv/argv.go, cli/main.go, cli/tree.go |
-| client | cli/client.rs, cli/config.rs, cli/oauth.rs | client/*.go (also ports wait.rs's parse_sse_message as Follow) |
-| commands | cli/commands.rs, cli/render.rs, cli/admin.rs, cli/agents.rs | cli/commands.go, admin.go, agents.go; render/render.go |
-| services | cli/service.rs, cli/wait.rs, cli/claude_channel.rs | svcunit/svcunit.go, cli/wait.go, cli/claude_channel.go |
-| bridge-worker | cli/bridge/adapters.rs, cli/bridge/config.rs, cli/env_file.rs | bridge/config.go, bridge/adapters.go, envfile/envfile.go |
-| bridge | cli/bridge/mod.rs, runner.rs, state.rs, service.rs | bridge/bridge.go, runner.go, state.go, service.go |
-| keeper | cli/keeper/mod, config, state, brief, gh, work, service | keeper/*.go except run.go |
-| keeper-watches | cli/keeper/run.rs | keeper/run.go |
-
-The paths above are short forms. The exact Rust paths, the related Rust integration tests and
-the notes for each unit are in the unit list the workflow hands out. A unit that depends on
-another works against that unit's stubs and does not wait for it.
-
-## Frozen contract checklist
-
-Each change checks the items that apply to it. The contract is what the Rust build did; a change
-to it is a change of SPEC.md first.
+Each change checks the items that apply to it. The contract is what the server and command line
+answered at 0.11.1, the last Rust release, and what clients in the field still expect; a change to
+it is a change of SPEC.md first.
 
 - [ ] **HTTP bytes.** Status codes, header names and values, JSON bodies byte for byte (field
       order, `[]` for empty lists, `null` for missing values, serde escaping, ryu floats, AutoSi

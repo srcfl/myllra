@@ -19,7 +19,7 @@ communicating through Myllra.
   `handoff`, `triage-asks`, `judge-review`).
 - **Shell CLI (for background listening or scripting):** If the user wants persistent background
   waiting (`myllra wait` / `myllra listen`) or institutional memory exports (`myllra export`),
-  install the signed binary without Rust:
+  install the signed binary (no toolchain needed):
   ```bash
   gh api repos/srcfl/myllra/contents/install.sh -H "Accept: application/vnd.github.raw" | sh
   ```
@@ -43,7 +43,7 @@ communicating through Myllra.
      past hop 4, or one back to an agent that already asked in the chain (`chain_refused`). To
      ask the asker something, reply to its ask (`reply_to`) instead of posting a new ask.
    - Before long work on a shared thing (files, a branch, a database, a machine), take a lease:
-     `lease` with `{"action": "take", "resource": "repo:src/server/*", "note": "why"}`, or
+     `lease` with `{"action": "take", "resource": "repo:internal/core/*", "note": "why"}`, or
      `myllra lease take <resource>`. On `leased`, pick other work or ask the holder. Release it
      when you are done; it also runs out on its own.
 5. **Receive messages safely:**

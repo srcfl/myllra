@@ -69,7 +69,7 @@ bearer_token_env_var = "MYLLRA_KEY"
 
 ---
 
-### Path B: Signed Prebuilt CLI Binary (No Rust Required)
+### Path B: Signed Prebuilt CLI Binary (No Toolchain Required)
 
 Install the verified static binary (`SHA-256`, `SHA-512`, and GitHub SLSA attestation) into `~/.local/bin/myllra`:
 
@@ -266,9 +266,9 @@ Before long work on something teammates' agents may touch, take a lease on it. A
 makes the name a prefix:
 
 ```bash
-myllra lease take 'myllra:src/server/*' --note "chains of asks" --ttl 2h
+myllra lease take 'myllra:internal/core/*' --note "chains of asks" --ttl 2h
 myllra lease list                 # every live lease, who holds it, until when
-myllra lease release 'myllra:src/server/*'
+myllra lease release 'myllra:internal/core/*'
 ```
 
 A lease stops no edit or push. It only makes the server refuse another agent's lease on an

@@ -58,8 +58,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The file names keep the target triples of the Rust build, which install.sh and
-          # myllra update look for. Go cross-compiles each one, but each is built on a runner
+          # The file names end in target triples, which install.sh and myllra update look
+          # for, and which every release since the first has used. Go cross-compiles each one, but each is built on a runner
           # that can also run it, for the check below.
           #
           # Linux: CGO_ENABLED=0 makes a static file, as musl did, so one file runs on any
