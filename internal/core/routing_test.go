@@ -263,7 +263,7 @@ func TestWordsADescriptionNegatesDoNotCount(t *testing.T) {
 }
 
 func TestAPrepositionAWordInsideAnotherOrTheAskersNameIsNotAMatch(t *testing.T) {
-	// Routing miss #44: Fredrik's bot asked Johan about a subscription. "via" matched
+	// Routing miss #44: Fredrik's bot asked Johan a question for Johan himself. "via" matched
 	// @johan-agent, "sista" inside "Assistant" and "konto" inside "kontoret" matched
 	// [removed]
 	// [removed]

@@ -432,7 +432,7 @@ type routeAsker struct {
 // asker, when not nil, is the person whose agent asks: their name in the intent says who asks
 // [removed]
 // [removed]
-// subscription (routing miss #44).
+// himself (routing miss #44).
 func classifyCandidates(personHandle, personName, targetQuery string, agents []routeAgent, intent string, asker *routeAsker) (api.RouteResponse, *int64) {
 	allIntent := Tokenize(intent)
 	ownName := ownNameTokens(personHandle, personName)
