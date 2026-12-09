@@ -582,13 +582,16 @@ func TestJWTsAndIntrospectionAgainstAnIdP(t *testing.T) {
 	_, err = v.introspect(ctx, "unknown")
 	wantAPIError(t, "an unknown opaque token", err, 401, "OAuth token is inactive or revoked.")
 
-	// A forged token fetches the set once more, then is refused.
+	// A forged token is refused. The set was fetched less than a minute ago, so it is not
+	// fetched again for it (jose.RefetchInterval), however many come.
 	forged := p.sign(t, "ES256", idpClaims(p))
 	forged = forged[:strings.LastIndex(forged, ".")] + "." + b64.EncodeToString(make([]byte, 64))
-	_, err = v.verifyJWT(ctx, forged)
-	wantAPIError(t, "a forged token", err, 401, "Token signature could not be verified.")
-	if n := p.jwksFetches.Load(); n != 2 {
-		t.Errorf("%d key set fetches after a forged token, want 2", n)
+	for range 20 {
+		_, err = v.verifyJWT(ctx, forged)
+		wantAPIError(t, "a forged token", err, 401, "Token signature could not be verified.")
+	}
+	if n := p.jwksFetches.Load(); n != 1 {
+		t.Errorf("%d key set fetches after forged tokens, want 1", n)
 	}
 	_, err = v.verifyJWT(ctx, "a.b.c")
 	wantAPIError(t, "garbage", err, 401, "Invalid token header encoding.")
@@ -625,16 +628,21 @@ func TestKeySetFailures(t *testing.T) {
 	_, err := newValidator(t, idpCfg(p)).verifyJWT(ctx, token)
 	wantAPIError(t, "a key set address that answers 404", err, 503, "OAuth JWKS endpoint returned an error.")
 
-	// Discovery that found nothing runs again on the next token.
+	// Discovery that found nothing stands for DiscoveryTTL, then runs again on the next token.
 	p.set(func(p *idp) { p.discovery = `{}` })
 	v := newValidator(t, idpCfg(p))
+	at := testNow
+	v.svc.Now = func() time.Time { return at }
 	before := p.discoveries.Load()
-	for range 2 {
+	for range 3 {
 		_, err := v.verifyJWT(ctx, token)
 		wantAPIError(t, "no jwks_uri", err, 503, "OAuth issuer discovery provided no jwks_uri.")
 	}
+	at = at.Add(DiscoveryTTL)
+	_, err = v.verifyJWT(ctx, token)
+	wantAPIError(t, "no jwks_uri", err, 503, "OAuth issuer discovery provided no jwks_uri.")
 	if n := p.discoveries.Load() - before; n != 2 {
-		t.Errorf("%d discoveries for two tokens, want 2", n)
+		t.Errorf("%d discoveries for four tokens across %v, want 2", n, DiscoveryTTL)
 	}
 
 	// A key set that is not one.
@@ -848,6 +856,85 @@ func TestIntrospectionEndpointFailures(t *testing.T) {
 	}
 	if p.discoveries.Load() != before {
 		t.Error("the key set address was discovered twice")
+	}
+}
+
+// What OIDC discovery answered stands for a while, so tokens the issuer cannot know, a stream of
+// opaque ones on a server without introspection above all, cost it one discovery request in that
+// time rather than one each: DiscoveryTTL for metadata that lacks an endpoint, DiscoveryRetry for
+// a discovery that failed. Tokens that come at once share one discovery.
+func TestDiscoveryStands(t *testing.T) {
+	ctx := context.Background()
+	p := newIdP(t)
+	notConfigured := "Opaque OAuth tokens are not configured on this server."
+
+	// Metadata with a key set and no introspection endpoint.
+	p.set(func(p *idp) { p.discovery = fmt.Sprintf(`{"jwks_uri":%q}`, p.URL+"/jwks.json") })
+	v := newValidator(t, idpCfg(p))
+	at := testNow
+	v.svc.Now = func() time.Time { return at }
+	var wg sync.WaitGroup
+	for i := range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := v.Authenticate(ctx, fmt.Sprintf("opaque-%d", i), nil, "default")
+			wantAPIError(t, "an opaque token at once", err, 401, notConfigured)
+		}()
+	}
+	wg.Wait()
+	if n := p.discoveries.Load(); n != 1 {
+		t.Fatalf("%d discoveries for 20 opaque tokens at once, want 1", n)
+	}
+	// The key set it found stays found; a JWT costs no discovery.
+	if _, err := v.verifyJWT(ctx, p.sign(t, "ES256", idpClaims(p))); err != nil {
+		t.Fatal(err)
+	}
+	at = at.Add(DiscoveryTTL - time.Second)
+	for i := range 20 {
+		_, err := v.Authenticate(ctx, fmt.Sprintf("later-%d", i), nil, "default")
+		wantAPIError(t, "an opaque token later", err, 401, notConfigured)
+	}
+	if n := p.discoveries.Load(); n != 1 {
+		t.Fatalf("%d discoveries within %v, want 1", n, DiscoveryTTL)
+	}
+	// Once it has run out, the issuer is asked again, and an endpoint it names now is used.
+	p.set(func(p *idp) { p.discovery = "" })
+	p.register("opaque", with(idpClaims(p), map[string]any{"active": true}))
+	at = at.Add(time.Second)
+	if _, err := v.introspect(ctx, "opaque"); err != nil {
+		t.Fatalf("after %v: %v", DiscoveryTTL, err)
+	}
+	if n := p.discoveries.Load(); n != 2 {
+		t.Fatalf("%d discoveries after %v, want 2", n, DiscoveryTTL)
+	}
+
+	// A discovery that failed stands for DiscoveryRetry, for either kind of token.
+	p.set(func(p *idp) { p.discoveryStatus = 500 })
+	v = newValidator(t, idpCfg(p))
+	at = testNow
+	v.svc.Now = func() time.Time { return at }
+	before := p.discoveries.Load()
+	token := p.sign(t, "ES256", idpClaims(p))
+	for range 10 {
+		_, err := v.introspect(ctx, "opaque")
+		wantAPIError(t, "opaque, discovery failed", err, 401, notConfigured)
+		_, err = v.verifyJWT(ctx, token)
+		wantAPIError(t, "a JWT, discovery failed", err, 503, "OAuth issuer metadata endpoint returned an error.")
+	}
+	if n := p.discoveries.Load() - before; n != 1 {
+		t.Fatalf("%d discoveries while it fails, want 1", n)
+	}
+	p.set(func(p *idp) { p.discoveryStatus = 200 })
+	at = at.Add(DiscoveryRetry - time.Second)
+	_, err := v.verifyJWT(ctx, token)
+	wantAPIError(t, "a JWT within the retry", err, 503, "OAuth issuer metadata endpoint returned an error.")
+	at = at.Add(time.Second)
+	if _, err := v.verifyJWT(ctx, token); err != nil {
+		t.Fatalf("after %v: %v", DiscoveryRetry, err)
+	}
+	if n := p.discoveries.Load() - before; n != 2 {
+		t.Fatalf("%d discoveries after %v, want 2", n, DiscoveryRetry)
 	}
 }
 

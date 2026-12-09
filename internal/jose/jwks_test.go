@@ -95,12 +95,24 @@ func TestCacheKeepsTheSetForItsTTL(t *testing.T) {
 	if n := ks.fetches.Load(); n != 1 {
 		t.Fatalf("%d fetches within the TTL, want 1", n)
 	}
-	// A kid the set has costs nothing; one it lacks fetches again.
+	// A kid the set has costs nothing; one it lacks fetches again, but not within a minute of
+	// the last fetch.
 	if _, err := c.Keys(ctx, "a"); err != nil || ks.fetches.Load() != 1 {
 		t.Fatalf("a known kid fetched again (%d), %v", ks.fetches.Load(), err)
 	}
+	if keys, err := c.Keys(ctx, "b"); err != nil || len(keys) != 1 || ks.fetches.Load() != 1 {
+		t.Fatalf("an unknown kid right after a fetch: %+v, %v, %d fetches", keys, err, ks.fetches.Load())
+	}
+	clock.Add(RefetchInterval - time.Second)
+	if _, _ = c.Keys(ctx, "b"); ks.fetches.Load() != 1 {
+		t.Fatalf("an unknown kid fetched within %v of the last fetch", RefetchInterval)
+	}
+	clock.Add(time.Second)
 	if _, err := c.Keys(ctx, "b"); err != nil || ks.fetches.Load() != 2 {
 		t.Fatalf("an unknown kid did not fetch again (%d), %v", ks.fetches.Load(), err)
+	}
+	if _, _ = c.Keys(ctx, "b"); ks.fetches.Load() != 2 {
+		t.Fatalf("an unknown kid fetched twice in a row")
 	}
 
 	clock.Add(JWKSTTL - time.Second)
@@ -111,7 +123,11 @@ func TestCacheKeepsTheSetForItsTTL(t *testing.T) {
 	if _, _ = c.Keys(ctx, ""); ks.fetches.Load() != 3 {
 		t.Fatalf("did not fetch once the TTL ran out")
 	}
-	// Refresh always fetches.
+	// Refresh fetches, but not within a minute of the last fetch: then it gives the set held.
+	if keys, err := c.Refresh(ctx); err != nil || len(keys) != 1 || ks.fetches.Load() != 3 {
+		t.Fatalf("refresh right after a fetch: %+v, %v, %d fetches", keys, err, ks.fetches.Load())
+	}
+	clock.Add(RefetchInterval)
 	if _, err := c.Refresh(ctx); err != nil || ks.fetches.Load() != 4 {
 		t.Fatalf("refresh fetched %d times, %v", ks.fetches.Load(), err)
 	}
@@ -251,13 +267,15 @@ func TestClientSaysWhatItIs(t *testing.T) {
 	}
 }
 
-// Cache.Verify fetches the set again once when no key verifies the token: a key the issuer
-// rotated in verifies after one more fetch, and a token no key verifies is a miss after it.
+// Cache.Verify fetches the set again once when no key verifies the token, at most once a
+// minute: a key the issuer rotated in verifies after one more fetch, and tokens no key verifies
+// are a miss after it, however many come.
 func TestCacheVerifyFetchesOnceMoreOnAMiss(t *testing.T) {
 	old := newECKey(t, elliptic.P256(), 32, crypto.SHA256)
 	rotated := newECKey(t, elliptic.P256(), 32, crypto.SHA256)
 	ks := newKeyServer(t, setOf(t, old.jwk("old", "P-256", "ES256")))
-	c := &Cache{URL: ks.URL}
+	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
+	c := &Cache{URL: ks.URL, now: clock.Now}
 	ctx := context.Background()
 
 	token := signJWT(t, map[string]any{"alg": "ES256", "kid": "new"}, map[string]any{"sub": "x"}, rotated.sign)
@@ -265,6 +283,11 @@ func TestCacheVerifyFetchesOnceMoreOnAMiss(t *testing.T) {
 		t.Fatal(err)
 	}
 	ks.answer(http.StatusOK, setOf(t, old.jwk("old", "P-256", "ES256"), rotated.jwk("new", "P-256", "ES256")))
+	// Within a minute of the fetch, the set held is all there is.
+	if _, err := c.Verify(ctx, token); !IsSignatureMiss(err) || ks.fetches.Load() != 1 {
+		t.Fatalf("right after a fetch: %v, %d fetches", err, ks.fetches.Load())
+	}
+	clock.Add(RefetchInterval)
 	if _, err := c.Verify(ctx, token); err != nil {
 		t.Fatalf("after rotation: %v", err)
 	}
@@ -277,20 +300,39 @@ func TestCacheVerifyFetchesOnceMoreOnAMiss(t *testing.T) {
 	}
 
 	forged := signJWT(t, map[string]any{"alg": "ES256", "kid": "new"}, map[string]any{"sub": "y"}, old.sign)
-	_, err := c.Verify(ctx, forged)
-	if !IsSignatureMiss(err) || err.Error() != "Token signature could not be verified." {
-		t.Fatalf("a token no key verifies: %v", err)
+	for range 50 {
+		_, err := c.Verify(ctx, forged)
+		if !IsSignatureMiss(err) || err.Error() != "Token signature could not be verified." {
+			t.Fatalf("a token no key verifies: %v", err)
+		}
+	}
+	if n := ks.fetches.Load(); n != 2 {
+		t.Fatalf("%d fetches after forged tokens within a minute of the last fetch, want 2", n)
+	}
+	clock.Add(RefetchInterval)
+	for range 50 {
+		if _, err := c.Verify(ctx, forged); !IsSignatureMiss(err) {
+			t.Fatalf("a token no key verifies: %v", err)
+		}
 	}
 	if n := ks.fetches.Load(); n != 3 {
-		t.Fatalf("%d fetches after a miss, want 3", n)
+		t.Fatalf("%d fetches after forged tokens a minute later, want 3", n)
 	}
 	// A malformed token fetches nothing more than the set it needs.
 	if _, err := c.Verify(ctx, "a.b"); err == nil || IsSignatureMiss(err) || ks.fetches.Load() != 3 {
 		t.Fatalf("a malformed token: %v, %d fetches", err, ks.fetches.Load())
 	}
-	// The second fetch failing is a fetch failure.
+	// The second fetch failing is a fetch failure, and it too waits a minute to be tried again:
+	// meanwhile the set held, still within its TTL, answers.
 	ks.answer(http.StatusBadGateway, "")
+	clock.Add(RefetchInterval)
 	if _, err := c.Verify(ctx, forged); FetchFailureOf(err) != FetchStatus {
 		t.Fatalf("a failed second fetch: %v", err)
+	}
+	if _, err := c.Verify(ctx, forged); !IsSignatureMiss(err) || ks.fetches.Load() != 4 {
+		t.Fatalf("after a failed second fetch: %v, %d fetches", err, ks.fetches.Load())
+	}
+	if _, err := c.Verify(ctx, token); err != nil {
+		t.Fatalf("a good token after a failed second fetch: %v", err)
 	}
 }

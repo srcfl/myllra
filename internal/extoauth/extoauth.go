@@ -78,12 +78,19 @@ type Validator struct {
 	maxAge int64
 	http   *http.Client
 
-	// mu guards the endpoints, as configured or as discovery found them, and keys, which is made
-	// once the key set's address is known. Discovery fills only what is still nil.
+	// mu guards the endpoints, as configured or as discovery found them, keys, which is made
+	// once the key set's address is known, and the last discovery's outcome. Discovery fills
+	// only what is still nil.
 	mu               sync.Mutex
 	jwksURL          *string
 	introspectionURL *string
 	keys             *jose.Cache
+	// discovered is when the last discovery ended, zero before the first; discoverErr is what
+	// it answered, nil when it read the issuer's metadata.
+	discovered  time.Time
+	discoverErr error
+	// discovering is held by the one request that runs discovery; the others wait for it.
+	discovering chan struct{}
 }
 
 // New makes a Validator. svc finds the person and agent a token stands for.
@@ -105,6 +112,7 @@ func New(cfg Config, svc *core.Service) (*Validator, error) {
 		http:             jose.NewClient(),
 		jwksURL:          cfg.JWKSURL,
 		introspectionURL: cfg.IntrospectionURL,
+		discovering:      make(chan struct{}, 1),
 	}, nil
 }
 
@@ -176,7 +184,7 @@ func requestedAgent(header, claim *string) *string {
 }
 
 // verifyJWT checks a JWT's signature against the issuer's key set (fetched once more when no
-// key verifies it) and then its claims.
+// key verifies it, at most once per jose.RefetchInterval) and then its claims.
 func (v *Validator) verifyJWT(ctx context.Context, token string) (*claims, error) {
 	keys, err := v.keySet(ctx)
 	if err != nil {

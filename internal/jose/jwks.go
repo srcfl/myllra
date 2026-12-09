@@ -103,18 +103,27 @@ func Fetch(client *http.Client, req *http.Request) ([]byte, error) {
 	return body, nil
 }
 
-// Cache fetches a key set over HTTP and keeps it for JWKSTTL, fetching again early when a token
-// names a kid it does not hold. A set with no keys is never kept. Callers that need the set at
-// once share one fetch, so a set that runs out under load costs the identity provider one
-// request, not one per request in flight.
+// RefetchInterval is the least time between two fetches of a key set that a token the set
+// cannot verify asks for (a kid it lacks, a signature no key of it verifies). The issuer may
+// have rotated its keys, so such a token fetches the set again, but tokens signed with keys
+// the issuer never had would otherwise cost it one request each.
+const RefetchInterval = time.Minute
+
+// Cache fetches a key set over HTTP and keeps it for JWKSTTL, fetching again early, at most
+// once per RefetchInterval, when a token names a kid it does not hold or no key verifies it. A
+// set with no keys is never kept. Callers that need the set at once share one fetch, so a set
+// that runs out under load costs the identity provider one request, not one per request in
+// flight.
 type Cache struct {
 	URL string
 	// Client is NewClient() when nil.
 	Client *http.Client
 
-	mu       sync.Mutex
-	keys     []JWK
-	fetched  time.Time
+	mu      sync.Mutex
+	keys    []JWK
+	fetched time.Time
+	// began is when the last fetch began, whether it worked or not.
+	began    time.Time
 	inflight *fetchCall
 	// now is the clock; nil means time.Now. Tests set it.
 	now func() time.Time
@@ -127,12 +136,13 @@ type fetchCall struct {
 	err  error
 }
 
-// Keys returns the key set, fetching it when it is stale, empty, or lacks kid (when kid is not
-// empty).
+// Keys returns the key set, fetching it when it is stale or empty, or when it lacks kid (when
+// kid is not empty) and no fetch began in the last RefetchInterval.
 func (c *Cache) Keys(ctx context.Context, kid string) ([]JWK, error) {
 	c.mu.Lock()
 	fresh := len(c.keys) > 0 && c.clock().Sub(c.fetched) < JWKSTTL &&
-		(kid == "" || slices.ContainsFunc(c.keys, func(k JWK) bool { return k.Kid != nil && *k.Kid == kid }))
+		(kid == "" || c.recentLocked() ||
+			slices.ContainsFunc(c.keys, func(k JWK) bool { return k.Kid != nil && *k.Kid == kid }))
 	keys := c.keys
 	c.mu.Unlock()
 	if fresh {
@@ -141,13 +151,30 @@ func (c *Cache) Keys(ctx context.Context, kid string) ([]JWK, error) {
 	return c.fetch(ctx)
 }
 
-// Refresh fetches the key set now, whatever the cache holds, keeps it, and returns it. A fetch
-// already under way when it is called counts as that fetch.
-func (c *Cache) Refresh(ctx context.Context) ([]JWK, error) { return c.fetch(ctx) }
+// Refresh fetches the key set again, as when no key of it verified a token, keeps it, and
+// returns it. A fetch already under way when it is called counts as that fetch. When a fetch
+// began less than RefetchInterval ago and the cache holds a set, that set is returned as it is
+// and nothing is fetched.
+func (c *Cache) Refresh(ctx context.Context) ([]JWK, error) {
+	c.mu.Lock()
+	held := c.inflight == nil && len(c.keys) > 0 && c.recentLocked()
+	keys := c.keys
+	c.mu.Unlock()
+	if held {
+		return slices.Clone(keys), nil
+	}
+	return c.fetch(ctx)
+}
+
+// recentLocked reports whether a fetch began less than RefetchInterval ago. c.mu is held.
+func (c *Cache) recentLocked() bool {
+	return !c.began.IsZero() && c.clock().Sub(c.began) < RefetchInterval
+}
 
 // Verify checks token against the key set, and when no key verifies it (IsSignatureMiss),
-// fetches the set once more, since the identity provider may have rotated its keys, and tries
-// again. An error is a *VerifyError, or a failed fetch (FetchFailureOf).
+// fetches the set once more (Refresh, so at most once per RefetchInterval), since the identity
+// provider may have rotated its keys, and tries again. An error is a *VerifyError, or a failed
+// fetch (FetchFailureOf).
 func (c *Cache) Verify(ctx context.Context, token string) (jsonx.Value, error) {
 	keys, err := c.Keys(ctx, "")
 	if err != nil {
@@ -171,6 +198,7 @@ func (c *Cache) fetch(ctx context.Context) ([]JWK, error) {
 	if call == nil {
 		call = &fetchCall{done: make(chan struct{})}
 		c.inflight = call
+		c.began = c.clock()
 		go c.run(context.WithoutCancel(ctx), call)
 	}
 	c.mu.Unlock()

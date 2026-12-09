@@ -15,10 +15,54 @@ import (
 
 // ---- OIDC discovery ----
 
+// DiscoveryTTL is how long what OIDC discovery found stands, what it lacked included, before an
+// endpoint that is still missing sends discovery to the issuer again. DiscoveryRetry is how long
+// a discovery that failed stands. Either way a token, bogus or not, costs the issuer at most one
+// discovery request in that time, not one each.
+const (
+	DiscoveryTTL   = 5 * time.Minute
+	DiscoveryRetry = 30 * time.Second
+)
+
 // discover reads the issuer's /.well-known/openid-configuration and keeps its jwks_uri and
-// introspection_endpoint where the configuration named none. It runs each time one of them is
-// wanted and still missing.
+// introspection_endpoint where the configuration named none. It runs when one of them is wanted
+// and still missing, at most once per DiscoveryTTL (DiscoveryRetry after one that failed):
+// until then it answers as the last one did. Requests that want it at once share one run.
 func (v *Validator) discover(ctx context.Context) error {
+	select {
+	case v.discovering <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-v.discovering }()
+
+	v.mu.Lock()
+	if !v.discovered.IsZero() {
+		stands := DiscoveryTTL
+		if v.discoverErr != nil {
+			stands = DiscoveryRetry
+		}
+		if age := v.now().Sub(v.discovered); age >= 0 && age < stands {
+			err := v.discoverErr
+			v.mu.Unlock()
+			return err
+		}
+	}
+	v.mu.Unlock()
+
+	err := v.fetchDiscovery(ctx)
+	if ctx.Err() != nil {
+		// A request that went away says nothing about the issuer.
+		return err
+	}
+	v.mu.Lock()
+	v.discovered, v.discoverErr = v.now(), err
+	v.mu.Unlock()
+	return err
+}
+
+// fetchDiscovery asks the issuer for its metadata and keeps the endpoints still missing.
+func (v *Validator) fetchDiscovery(ctx context.Context) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, v.cfg.Issuer+"/.well-known/openid-configuration", nil)
 	if err != nil {
 		v.log().Warn("failed OIDC discovery", "error", err.Error())

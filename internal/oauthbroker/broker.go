@@ -250,7 +250,7 @@ type googleIdentity struct {
 }
 
 // verifyIDToken checks the id_token's signature against Google's keys, fetched again once when
-// none verifies it, and then its claims.
+// none verifies it (at most once per jose.RefetchInterval), and then its claims.
 func (b *Broker) verifyIDToken(ctx context.Context, idToken, nonce string) (*googleIdentity, error) {
 	keys, err := b.keys.Keys(ctx, "")
 	if err != nil {
