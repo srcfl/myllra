@@ -8,7 +8,10 @@
 #   gh api repos/srcfl/myllra/contents/install.sh -H "Accept: application/vnd.github.raw" | sh
 #
 # MYLLRA_VERSION picks a release, such as 0.1.0; without it, the newest. MYLLRA_INSTALL_DIR picks
-# another folder. Each MYLLRA_ variable is also read under its old name, MYLLER_, which is what
+# another folder. The file must also carry the release's GitHub build attestation, which every
+# release since v0.9.0 has: the checksums come from the same release as the file, so they catch a
+# broken download but not a swapped release. MYLLRA_SKIP_ATTESTATION=1 installs on the checksums
+# alone, for an older release or a gh without "gh attestation verify". Each MYLLRA_ variable is also read under its old name, MYLLER_, which is what
 # `myller update` from before the rename sets. README.md, "Install", gives the same steps by hand, and tests/installscript
 # tests this file.
 set -eu
@@ -34,7 +37,6 @@ main() {
     dir=${MYLLRA_INSTALL_DIR:-${MYLLER_INSTALL_DIR:-$HOME/.local/bin}}
     want_version=${MYLLRA_VERSION:-${MYLLER_VERSION:-}}
     skip_attestation=${MYLLRA_SKIP_ATTESTATION:-${MYLLER_SKIP_ATTESTATION:-0}}
-    require_attestation=${MYLLRA_REQUIRE_ATTESTATION:-${MYLLER_REQUIRE_ATTESTATION:-0}}
 
     command -v gh >/dev/null 2>&1 ||
         fail "this needs gh, GitHub's command line (https://cli.github.com), signed in with \"gh auth login\" as someone who may read $repo"
@@ -102,19 +104,13 @@ main() {
             fail "$file does not have the SHA-512 sum that SHA512SUMS gives it; nothing was installed"
     fi
 
-    if [ "$skip_attestation" != "1" ]; then
-        if gh attestation verify --help >/dev/null 2>&1; then
-            if ! attest_err=$(gh attestation verify "$tmp/$file" --repo "$repo" 2>&1); then
-                if [ "$require_attestation" != "1" ] &&
-                    printf '%s' "$attest_err" | grep -qiE 'no attestations|feature not available|http 403|http 404|not found'; then
-                    echo "warning: no GitHub build attestation available for $repo; relying on SHA-256 + SHA-512 checksums" >&2
-                else
-                    fail "build provenance attestation failed for $file ($attest_err; set MYLLRA_SKIP_ATTESTATION=1 to override); nothing was installed"
-                fi
-            fi
-        else
-            echo "warning: gh does not support 'attestation verify'; skipping build provenance check" >&2
-        fi
+    if [ "$skip_attestation" = "1" ]; then
+        echo "warning: MYLLRA_SKIP_ATTESTATION=1, so $file is installed on its checksums alone, without the build provenance check" >&2
+    else
+        gh attestation verify --help >/dev/null 2>&1 ||
+            fail "this gh cannot check build attestations (\"gh attestation verify\" came in gh 2.49); upgrade gh, or set MYLLRA_SKIP_ATTESTATION=1 to install on the checksums alone; nothing was installed"
+        attest_err=$(gh attestation verify "$tmp/$file" --repo "$repo" 2>&1) ||
+            fail "build provenance attestation failed for $file ($attest_err; releases before v0.9.0 have none: set MYLLRA_SKIP_ATTESTATION=1 to install one on its checksums alone); nothing was installed"
     fi
 
     if [ "$(uname -s)" = "Darwin" ] && command -v codesign >/dev/null 2>&1; then

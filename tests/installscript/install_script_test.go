@@ -55,6 +55,10 @@ case "$1 $2" in
     ;;
 "attestation verify")
     if [ "$3" = "--help" ]; then
+        if [ "${ATTESTATION_UNSUPPORTED:-0}" = "1" ]; then
+            echo "unknown command \"attestation\" for \"gh\"" >&2
+            exit 1
+        fi
         echo "Verify attestation"
         exit 0
     fi
@@ -508,24 +512,30 @@ func TestReleasesWithoutSHA512SumsStillInstallViaSHA256AndAttestation(t *testing
 	}
 }
 
-// install_script.rs missing_attestation_warns_by_default_and_fails_when_required
-func TestMissingAttestationWarnsByDefaultAndFailsWhenRequired(t *testing.T) {
+// A file without a build attestation, or a gh that cannot check one, is not installed: the
+// checksums come from the same release as the file, so only the attestation tells a release
+// GitHub built from one swapped by hand. MYLLRA_SKIP_ATTESTATION=1 installs it anyway, and says so.
+func TestMissingAttestationFailsUnlessSkipped(t *testing.T) {
 	t.Parallel()
-	m := newMachine(t, "Linux", "x86_64", "v0.3.0")
-	r := m.install("ATTESTATION_UNAVAILABLE=1").ok(t)
-	if !strings.Contains(r.stderr, "warning: no GitHub build attestation available") {
-		t.Fatal(r.stderr)
-	}
-	if !isFile(m.installed()) {
-		t.Fatal("nothing installed")
-	}
+	for _, c := range []struct{ env, says string }{
+		{"ATTESTATION_UNAVAILABLE=1", "build provenance attestation failed"},
+		{"ATTESTATION_UNSUPPORTED=1", "this gh cannot check build attestations"},
+	} {
+		m := newMachine(t, "Linux", "x86_64", "v0.3.0")
+		r := m.install(c.env)
+		if !strings.Contains(r.failure(t), c.says) || !strings.Contains(r.stderr, "MYLLRA_SKIP_ATTESTATION=1") {
+			t.Fatalf("%s: %s", c.env, r.stderr)
+		}
+		if exists(m.installed()) {
+			t.Fatalf("%s: it was installed", c.env)
+		}
 
-	strict := newMachine(t, "Linux", "x86_64", "v0.3.0")
-	r = strict.install("ATTESTATION_UNAVAILABLE=1", "MYLLRA_REQUIRE_ATTESTATION=1")
-	if !strings.Contains(r.failure(t), "build provenance attestation failed") {
-		t.Fatal(r.stderr)
-	}
-	if exists(strict.installed()) {
-		t.Fatal("it was installed")
+		r = m.install(c.env, "MYLLRA_SKIP_ATTESTATION=1").ok(t)
+		if !strings.Contains(r.stderr, "without the build provenance check") {
+			t.Fatalf("%s skipped: %s", c.env, r.stderr)
+		}
+		if !isFile(m.installed()) {
+			t.Fatalf("%s skipped: nothing installed", c.env)
+		}
 	}
 }

@@ -92,9 +92,10 @@ gh api repos/srcfl/myllra/contents/install.sh -H "Accept: application/vnd.github
 ```
 
 That runs [install.sh](install.sh), which is short enough to read first. It changes nothing but
-that one file. Put `MYLLRA_VERSION=0.2.0` before `sh` to pin a release, `MYLLRA_INSTALL_DIR=...`
-to change the folder, `MYLLRA_REQUIRE_ATTESTATION=1` to require GitHub SLSA attestation even when
-absent on private org plans, or `MYLLRA_SKIP_ATTESTATION=1` to skip attestation checks offline.
+that one file. Put `MYLLRA_VERSION=0.2.0` before `sh` to pin a release, or `MYLLRA_INSTALL_DIR=...`
+to change the folder. The file must carry the release's GitHub SLSA build attestation, which every
+release since v0.9.0 has; `MYLLRA_SKIP_ATTESTATION=1` installs on the checksums alone, for an older
+release or a gh older than 2.49.
 Run the line again to upgrade. If `~/.local/bin` is not on your `PATH`, the script prints the line
 to add.
 
