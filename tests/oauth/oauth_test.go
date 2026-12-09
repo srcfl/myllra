@@ -210,6 +210,22 @@ func TestOAuthMetadataJWTsScopesAndOpaqueIntrospection(t *testing.T) {
 	srv.Agent(readOnly).Post(t, "channels/own/messages", map[string]any{"text": "nope"}).
 		ExpectError(t, http.StatusForbidden, "forbidden")
 
+	// 4b. Entra ID's scp, one space-separated string, narrows the agent the same way (#23).
+	entra := idp.claims(now, mcpURL, "")
+	entra["scp"] = "access myllra:read"
+	entraRead := idp.signES256(t, entra)
+	srv.Agent(entraRead).Get(t, "channels/own/messages").Expect(t, http.StatusOK)
+	srv.Agent(entraRead).Post(t, "channels/own/messages", map[string]any{"text": "nope"}).
+		ExpectError(t, http.StatusForbidden, "forbidden")
+
+	// 4c. An scp that cannot be read holds no scope at all: not even read.
+	garbled := idp.claims(now, mcpURL, "")
+	garbled["scp"] = 7
+	garbledToken := idp.signES256(t, garbled)
+	srv.Agent(garbledToken).Get(t, "channels/own/messages").ExpectError(t, http.StatusForbidden, "forbidden")
+	srv.Agent(garbledToken).Post(t, "channels/own/messages", map[string]any{"text": "nope"}).
+		ExpectError(t, http.StatusForbidden, "forbidden")
+
 	// 5. The wrong audience is refused (401).
 	badAud := idp.signES256(t, idp.claims(now, "https://other.example/mcp", ""))
 	srv.Agent(badAud).Get(t, "me").ExpectError(t, http.StatusUnauthorized, "unauthorized")
