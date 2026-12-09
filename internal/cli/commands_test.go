@@ -376,6 +376,14 @@ func TestPostSaysWhereItWent(t *testing.T) {
 	if got := postText(&r); got != "posted 502 in #alarms as tobias-claude\nunroutable -> @-: No live person.\n" {
 		t.Errorf("%q", got)
 	}
+
+	// An agent more than one client shares: the server's warning, last.
+	r = api.PostResponse{Message: message(503, "x"), SharedByClients: []string{"Claude", "Grok"},
+		Warning: ptr("Agent tobias-claude is used by more than one client (Claude, Grok\x1b[2J).")}
+	if got := postText(&r); got != "posted 503 in #alarms as tobias-claude\n"+
+		"warning: Agent tobias-claude is used by more than one client (Claude, Grok).\n" {
+		t.Errorf("%q", got)
+	}
 }
 
 func TestAClientIDIs128RandomBitsInHex(t *testing.T) {

@@ -124,6 +124,12 @@ type PostResponse struct {
 	Relayed []Relayed `json:"relayed,omitempty" serde:"default"`
 	// Recipients are, for each person the post is addressed to, their agents.
 	Recipients []PersonAgents `json:"recipients,omitempty" serde:"default"`
+	// SharedByClients is the posting agent's shared_by_clients (AgentInfo): the clients that
+	// used it in the last day, when there is more than one. Left out otherwise.
+	SharedByClients []string `json:"shared_by_clients,omitempty" serde:"default"`
+	// Warning says in a sentence that the agent is shared and what to do; left out with
+	// SharedByClients.
+	Warning *string `json:"warning,omitempty"`
 }
 
 // Unreachable is one name a post could not reach.

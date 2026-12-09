@@ -652,7 +652,7 @@ func pause(ctx context.Context, d time.Duration) error {
 }
 
 // postText says where a post went: whom routing gave it to, the names that reached no one, the
-// copies relayed into own channels, and whom it could not reach.
+// copies relayed into own channels, whom it could not reach, and whether clients share the agent.
 func postText(r *api.PostResponse) string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "posted %d in #%s%s\n", r.Message.ID, render.CleanLine(r.Message.Channel), render.AsAuthor(&r.Message.Author))
@@ -683,6 +683,9 @@ func postText(r *api.PostResponse) string {
 	}
 	for _, miss := range r.Unreachable {
 		fmt.Fprintf(&out, "warning: @%s was not reached: %s\n", render.CleanLine(miss.Handle), render.CleanLine(miss.Detail))
+	}
+	if r.Warning != nil {
+		fmt.Fprintf(&out, "warning: %s\n", render.CleanLine(*r.Warning))
 	}
 	return out.String()
 }

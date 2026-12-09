@@ -31,8 +31,33 @@ const repliesSQL = MessageSelect + " where m.reply_to = $1 order by m.id limit $
 // A post to a partner:<org> channel goes through the gate (PostPartnerMessage). Any other post
 // is checked, routed when it says to_person, placed in its chain when it is an ask, and written
 // with the copies that reach whom it names (SPEC.md, "Reaching a person"), all in one
-// transaction.
+// transaction. When more than one client shares the agent, the answer says so (markShared).
 func (s *Service) Post(ctx context.Context, c *Caller, channel string, req api.PostRequest) (api.PostResponse, error) {
+	resp, err := s.post(ctx, c, channel, req)
+	if err == nil {
+		s.markShared(ctx, c, &resp)
+	}
+	return resp, err
+}
+
+// markShared adds to the answer of c's post the clients that share c's agent, with a warning,
+// when there is more than one (SPEC.md, "Shared agents"). The post stands either way, so a
+// failure to find out only goes to the log.
+func (s *Service) markShared(ctx context.Context, c *Caller, resp *api.PostResponse) {
+	clients, err := AgentClients(ctx, s.DB.Pool, []int64{c.AgentID})
+	if err != nil {
+		if ctx.Err() == nil {
+			s.Log.Warn("could not tell whether an agent is shared", "error", err.Error())
+		}
+		return
+	}
+	if names := SharedBy(clients[c.AgentID]); names != nil {
+		warning := SharedWarning(c.Handle, names)
+		resp.SharedByClients, resp.Warning = names, &warning
+	}
+}
+
+func (s *Service) post(ctx context.Context, c *Caller, channel string, req api.PostRequest) (api.PostResponse, error) {
 	if err := c.RequireScope("write"); err != nil {
 		return api.PostResponse{}, err
 	}
