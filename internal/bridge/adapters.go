@@ -606,7 +606,9 @@ func dispatchAntigravityHTTP(ctx context.Context, req *DispatchRequest, rawEndpo
 
 // childRun is what a worker process left behind.
 type childRun struct {
-	end            WorkerEnd
+	end WorkerEnd
+	// stdout and stderr are what the bridge kept of them: at most their first keepHead and last
+	// keepTail bytes.
 	stdout, stderr []byte
 }
 
@@ -729,15 +731,67 @@ func exitOf(state *os.ProcessState) WorkerEnd {
 	return exitedWith(&c)
 }
 
-// drain reads a pipe to its end on a goroutine of its own, closes it, and sends what it read.
+// drain reads a pipe to its end on a goroutine of its own, closes it, and sends what it kept of
+// it (keptOutput).
 func drain(r *os.File) <-chan []byte {
 	ch := make(chan []byte, 1)
 	go func() {
-		b, _ := io.ReadAll(r)
+		var out keptOutput
+		_, _ = io.Copy(&out, r)
 		_ = r.Close()
-		ch <- b
+		ch <- out.bytes()
 	}()
 	return ch
+}
+
+// keepHead and keepTail bound what the bridge keeps of each of a worker's output streams: the
+// first keepHead bytes, where the summary line is, and the last keepTail, where an error or a
+// JSON result is.
+const (
+	keepHead = 64 << 10
+	keepTail = 64 << 10
+)
+
+// keptOutput is what the bridge keeps of one output stream of a worker: its head and its tail.
+// What lies between is read and dropped, so a noisy worker neither fills the bridge's memory nor
+// blocks on a full pipe, and a line in its place says how much was cut.
+type keptOutput struct {
+	head, tail []byte
+	// cut is how many bytes were dropped from the front of tail.
+	cut int64
+}
+
+func (k *keptOutput) Write(p []byte) (int, error) {
+	n := len(p)
+	if room := keepHead - len(k.head); room > 0 {
+		take := min(room, len(p))
+		k.head = append(k.head, p[:take]...)
+		p = p[take:]
+	}
+	k.tail = append(k.tail, p...)
+	// Drop what is past keepTail now and then, not on every write.
+	if over := len(k.tail) - keepTail; over > keepTail {
+		k.cut += int64(over)
+		k.tail = append(k.tail[:0], k.tail[over:]...)
+	}
+	return n, nil
+}
+
+// bytes is the head and the tail, with a line between them that says how much was cut, if
+// anything was.
+func (k *keptOutput) bytes() []byte {
+	if over := len(k.tail) - keepTail; over > 0 {
+		k.cut += int64(over)
+		k.tail = k.tail[over:]
+	}
+	if k.cut == 0 {
+		return append(k.head, k.tail...)
+	}
+	marker := fmt.Sprintf("\n[myllra bridge: cut %d bytes of output here]\n", k.cut)
+	out := make([]byte, 0, len(k.head)+len(marker)+len(k.tail))
+	out = append(out, k.head...)
+	out = append(out, marker...)
+	return append(out, k.tail...)
 }
 
 // collect waits up to pipeGrace for what drain read. A pipe that something outside the process

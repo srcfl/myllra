@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -160,6 +161,57 @@ func TestRouteNamesBecomeOneFolderName(t *testing.T) {
 	} {
 		if got := pathSafe(name); got != want {
 			t.Errorf("%q: got %q, want %q", name, got, want)
+		}
+	}
+}
+
+// The bridge keeps all of a worker's output up to keepHead+keepTail bytes, and past that its
+// head and its tail with a line between them that says how much was cut.
+func TestWorkerOutputKeepsItsHeadAndTail(t *testing.T) {
+	// One byte per position, so that where each kept part starts shows.
+	text := func(from, n int) []byte {
+		b := make([]byte, n)
+		for i := range b {
+			b[i] = byte('a' + (from+i)%26)
+		}
+		return b
+	}
+	for _, c := range []struct {
+		name   string
+		total  int
+		writes []int // the sizes of the writes, in turn, until total
+	}{
+		{"nothing", 0, nil},
+		{"small", 10, []int{3}},
+		{"just all", keepHead + keepTail, []int{4096}},
+		{"one byte over", keepHead + keepTail + 1, []int{4096}},
+		{"several MB in pipe-sized writes", 5 << 20, []int{32 << 10}},
+		{"several MB in one write", 5 << 20, []int{5 << 20}},
+		{"odd sizes", 3*keepTail + 777, []int{1, keepHead - 1, 100, keepTail * 3}},
+	} {
+		var k keptOutput
+		for written, i := 0, 0; written < c.total; i++ {
+			n := min(c.writes[i%len(c.writes)], c.total-written)
+			if got, err := k.Write(text(written, n)); got != n || err != nil {
+				t.Fatalf("%s: wrote %d of %d: %v", c.name, got, n, err)
+			}
+			written += n
+			if len(k.head)+len(k.tail) > keepHead+2*keepTail {
+				t.Fatalf("%s: keeps %d bytes", c.name, len(k.head)+len(k.tail))
+			}
+		}
+		got := k.bytes()
+		if c.total <= keepHead+keepTail {
+			if string(got) != string(text(0, c.total)) {
+				t.Errorf("%s: not all of it, verbatim: %d bytes", c.name, len(got))
+			}
+			continue
+		}
+		cut := c.total - keepHead - keepTail
+		want := string(text(0, keepHead)) + fmt.Sprintf("\n[myllra bridge: cut %d bytes of output here]\n", cut) +
+			string(text(keepHead+cut, keepTail))
+		if string(got) != want {
+			t.Errorf("%s: %d bytes, want %d", c.name, len(got), len(want))
 		}
 	}
 }

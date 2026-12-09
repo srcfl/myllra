@@ -4,7 +4,9 @@ package bridge
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -96,6 +98,54 @@ func TestAWorkerThatFailsSaysWhy(t *testing.T) {
 	_, fail = Dispatch(context.Background(), testRequest(t, Route{Adapter: AdapterExec}))
 	if fail == nil || fail.Message != `route "r" has empty exec command` || fail.End.Kind != EndNotRun {
 		t.Fatalf("%+v", fail)
+	}
+}
+
+// A worker that writes megabytes runs to its end, and the bridge keeps only the head and the
+// tail of what it wrote: the summary still comes from the first line, the failure from the end
+// of standard error, and both say that output was cut.
+func TestANoisyWorkerIsReadToItsEndAndKeptShort(t *testing.T) {
+	const noise = 5_000_000
+	noisy := fmt.Sprintf(`echo first; yes 0123456789abcdef | head -c %[1]d; echo; echo last
+yes fedcba9876543210 | head -c %[1]d >&2; echo >&2; echo the real error >&2`, noise)
+	cutOf := func(kept int) string {
+		return fmt.Sprintf("[myllra bridge: cut %d bytes of output here]", kept-keepHead-keepTail)
+	}
+
+	req := testRequest(t, Route{Adapter: AdapterExec, Command: []string{"/bin/sh", "-c", noisy + "\nexit 3"}})
+	started := time.Now()
+	_, fail := Dispatch(context.Background(), req)
+	if fail == nil || fail.End.Kind != EndExited || fail.End.Code == nil || *fail.End.Code != 3 {
+		t.Fatalf("%+v", fail)
+	}
+	if time.Since(started) > 20*time.Second {
+		t.Fatal("too slow")
+	}
+	// standard error: noise, a newline, and "the real error\n", trimmed.
+	if !strings.HasPrefix(fail.Message, `route "r" (/bin/sh) exit code 3: fedcba9876543210`) ||
+		!strings.HasSuffix(fail.Message, "\nthe real error") ||
+		!strings.Contains(fail.Message, cutOf(noise+1+len("the real error\n"))) {
+		t.Fatalf("%d bytes: %.200q ... %.200q", len(fail.Message), fail.Message, fail.Message[max(0, len(fail.Message)-200):])
+	}
+	if len(fail.Message) > keepHead+keepTail+200 {
+		t.Fatalf("the failure keeps %d bytes", len(fail.Message))
+	}
+
+	req = testRequest(t, Route{Adapter: AdapterExec, Command: []string{"/bin/sh", "-c", noisy}})
+	out, fail := Dispatch(context.Background(), req)
+	if fail != nil || out.StdoutSummary != "first" {
+		t.Fatalf("%+v %v", out, fail)
+	}
+
+	// What runChild keeps of standard output, the cut in its place.
+	run, err := runChild(exec.Command("/bin/sh", "-c", noisy), nil, time.Minute, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout := string(run.stdout)
+	if !strings.HasPrefix(stdout, "first\n0123456789abcdef\n") || !strings.HasSuffix(stdout, "\nlast\n") ||
+		!strings.Contains(stdout, "\n"+cutOf(len("first\n")+noise+len("\nlast\n"))+"\n") || len(stdout) > keepHead+keepTail+100 {
+		t.Fatalf("%d bytes", len(stdout))
 	}
 }
 
