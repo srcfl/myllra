@@ -27,3 +27,14 @@ func TestAgentUpdateSendsOnlyWhatItIsGiven(t *testing.T) {
 	expectIn(t, ran.Stderr, "--name, --kind or --description")
 	expectNothingSent(t, f)
 }
+
+func TestAgentRmRemovesOneOfThePersonsAgents(t *testing.T) {
+	t.Parallel()
+	home := testkit.Home(t)
+	f := servingEmpty(t, "DELETE", "/api/v1/agents/johan-codex", 204)
+	ran := run(t, home, f, "agent", "rm", "johan-codex").OK(t)
+	if ran.Stdout != "removed johan-codex; its keys and OAuth tokens no longer work\n" {
+		t.Fatalf("got %q", ran.Stdout)
+	}
+	single(t, f, "DELETE", "/api/v1/agents/johan-codex")
+}

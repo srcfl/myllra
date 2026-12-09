@@ -2,6 +2,7 @@ package agents
 
 import (
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/srcfl/myllra/internal/api"
@@ -40,5 +41,47 @@ func TestAnAgentsNameKindAndDescriptionChangeOverRESTAndMCP(t *testing.T) {
 
 	if n := len(logged(t, srv, "agent.delegate_update")); n != 2 {
 		t.Fatalf("%d agent.delegate_update entries", n)
+	}
+}
+
+func TestAnAgentIsRemovedOverRESTAndMCPAndItsKeyStops(t *testing.T) {
+	t.Parallel()
+	srv := testkit.Start(t)
+	def := johan(t, srv)
+	codex := srv.Agent(create(t, def, map[string]any{"handle": "johan-codex"}).Secret)
+	lab := srv.Agent(create(t, def, map[string]any{"handle": "johan-lab"}).Secret)
+	create(t, def, map[string]any{"handle": "johan-spare"})
+	codex.Get(t, "me").Expect(t, http.StatusOK)
+
+	// Another agent without the agents scope may not.
+	lab.Delete(t, "agents/johan-codex").ExpectError(t, http.StatusForbidden, "forbidden")
+	if n := deniedMetric(t, srv, "remove", "forbidden"); n != 1 {
+		t.Fatalf("remove/forbidden is %d", n)
+	}
+
+	def.Delete(t, "agents/johan-codex").Expect(t, http.StatusNoContent)
+	codex.Get(t, "me").ExpectError(t, http.StatusUnauthorized, "unauthorized")
+	def.Delete(t, "agents/johan-codex").ExpectError(t, http.StatusNotFound, "not_found")
+
+	result := mcpCall(t, def, "agent", map[string]any{"action": "remove", "handle": "johan-lab"})
+	expectToolError(t, result, false)
+	if got := result.Get("structuredContent").String(); got != `{"handle":"johan-lab","removed":true}` {
+		t.Fatalf("got %s", got)
+	}
+	lab.Get(t, "me").ExpectError(t, http.StatusUnauthorized, "unauthorized")
+	if got := handles(t, def.Get(t, "agents").Expect(t, http.StatusOK).Value(t)); !slices.Equal(got, []string{"johan-robot", "johan-spare"}) {
+		t.Fatalf("got %v", got)
+	}
+
+	// The default may remove itself; its own key stops, and the oldest live agent takes over.
+	def.Delete(t, "agents/johan-robot").Expect(t, http.StatusNoContent)
+	def.Get(t, "me").ExpectError(t, http.StatusUnauthorized, "unauthorized")
+	var person api.Who
+	srv.Admin().Get(t, "admin/persons").Expect(t, http.StatusOK).JSON(t, &person)
+	if len(person.Persons) != 1 || person.Persons[0].DefaultAgent == nil || *person.Persons[0].DefaultAgent != "johan-spare" {
+		t.Fatalf("got %+v", person.Persons)
+	}
+	if n := len(logged(t, srv, "agent.delegate_remove")); n != 3 {
+		t.Fatalf("%d agent.delegate_remove entries", n)
 	}
 }

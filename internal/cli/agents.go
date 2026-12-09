@@ -44,6 +44,9 @@ func OwnedAgents(ctx context.Context, r *cmdenv.Run, a OwnedAgentArgs) (cmdenv.O
 		request := &api.UpdateOwnedAgentRequest{Name: a.Name, Kind: a.Kind, Description: a.Description}
 		reply, err := c.UpdateOwnedAgent(ctx, a.Handle, request)
 		return ShowReply(r, reply, err, func(v *api.AgentResponse) string { return "updated " + ownedAgents([]api.AgentInfo{v.Agent}) })
+	case "rm":
+		return showDone(r, c.RemoveOwnedAgent(ctx, a.Handle),
+			fmt.Sprintf("removed %s; its keys and OAuth tokens no longer work\n", render.CleanLine(a.Handle)))
 	case "key add":
 		request := &api.CreateKeyRequest{Label: nonEmpty(a.Label), ExpiresAt: expiresAt(a.ExpiresIn)}
 		reply, err := c.CreateOwnedKey(ctx, a.Agent, request)

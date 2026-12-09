@@ -80,3 +80,56 @@ func TestTheDefaultAgentChangesAnAgentsNameKindAndDescription(t *testing.T) {
 		t.Fatalf("got %+v", denied)
 	}
 }
+
+func TestTheDefaultAgentRemovesAnAgentAsThePortalDoes(t *testing.T) {
+	e := newDirEnv(t)
+	e.person(t, "johan")
+	e.agent(t, "johan-robot", "johan")
+	e.agent(t, "johan-codex", "johan")
+	e.agent(t, "johan-lab", "johan")
+	def := e.caller(t, "johan-robot")
+	key, err := e.s.CreateOwnedKey(e.ctx, def, "johan-codex", api.CreateKeyRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.exec(t, `insert into oauth_clients (client_id, redirect_uris) values ('cli', '[]')`)
+	e.exec(t, `insert into oauth_tokens (family_id, access_hash, refresh_hash, client_id, person_id, agent_id,
+	                                     access_expires_at, refresh_expires_at)
+	           select 'codex', sha256(convert_to('a', 'UTF8')), sha256(convert_to('r', 'UTF8')),
+	                  'cli', a.owner_id, a.id, now() + interval '1 hour', now() + interval '30 days'
+	             from agents a where a.handle = 'johan-codex'`)
+
+	if err := e.s.RemoveOwnedAgent(e.ctx, def, "johan-codex"); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.count(t, "select count(*) from agent_keys where id = $1 and revoked_at is null", key.Key.ID); n != 0 {
+		t.Fatal("the removed agent's key still works")
+	}
+	if n := e.count(t, "select count(*) from oauth_tokens where family_id = 'codex' and revoked_at is null"); n != 0 {
+		t.Fatal("the removed agent's OAuth token still works")
+	}
+	removed := e.logged(t, "agent.delegate_remove")
+	if len(removed) != 1 || removed[0].Target != "johan-codex" || *removed[0].ActorID != "johan-robot" ||
+		removed[0].Detail.String() != `{"actor":"johan-robot","owner":"johan"}` {
+		t.Fatalf("got %+v", removed)
+	}
+	// Gone is gone: the same 404 as another person's agent.
+	wantRefusal(t, e.s.RemoveOwnedAgent(e.ctx, def, "johan-codex"), 404, "not_found")
+	e.person(t, "fredrik")
+	e.agent(t, "fredrik-bot", "fredrik")
+	wantRefusal(t, e.s.RemoveOwnedAgent(e.ctx, def, "fredrik-bot"), 404, "not_found")
+
+	// Another agent without the agents scope may not, and is counted.
+	wantRefusal(t, e.s.RemoveOwnedAgent(e.ctx, e.caller(t, "johan-lab"), "johan-robot"), 403, "forbidden")
+	if e.s.Metrics.Denied(limits.ChangeRemove, limits.DenialForbidden) != 1 || len(e.logged(t, "agent.remove_denied")) != 1 {
+		t.Fatal("the refused removal is not counted")
+	}
+
+	// The default may remove itself, as the portal may remove it; the oldest live agent takes over.
+	if err := e.s.RemoveOwnedAgent(e.ctx, def, "johan-robot"); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.count(t, "select count(*) from persons p join agents a on a.id = p.default_agent_id where a.handle = 'johan-lab'"); n != 1 {
+		t.Fatal("the default did not move to johan-lab")
+	}
+}

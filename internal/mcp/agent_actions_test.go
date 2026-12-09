@@ -14,6 +14,7 @@ func TestTheAgentToolsNewerActionsTakeTheirArguments(t *testing.T) {
 			`{"handle":"h","op":"UpdateOwnedAgent","req":{"kind":"","name":"N"}}`},
 		{`{"action": "update", "handle": "h", "description": "d"}`,
 			`{"handle":"h","op":"UpdateOwnedAgent","req":{"description":"d"}}`},
+		{`{"action": "remove", "handle": "h"}`, `{"handle":"h","op":"RemoveOwnedAgent"}`},
 	} {
 		call, err := builders["agent"](t, []byte(c.args))
 		if err != nil {
@@ -30,6 +31,8 @@ func TestTheAgentToolsNewerActionsTakeTheirArguments(t *testing.T) {
 		{`{"action": "update"}`, "update needs a handle."},
 		{`{"action": "update", "handle": "h"}`, "update needs a name, a kind or a description."},
 		{`{"action": "update", "handle": "h", "name": "N", "scopes": [], "key_id": 1}`, "`update` does not take scopes, key_id."},
+		{`{"action": "remove"}`, "remove needs a handle."},
+		{`{"action": "remove", "handle": "h", "name": "N"}`, "`remove` does not take name."},
 	} {
 		if _, err := builders["agent"](t, []byte(c.args)); err == nil || err.Error() != c.want {
 			t.Errorf("%s: got %v, want %q", c.args, err, c.want)

@@ -95,7 +95,7 @@ func TestEveryRefusedChangeHasASeries(t *testing.T) {
 	}
 	want := "create/forbidden create/rate_limited describe/forbidden describe/rate_limited " +
 		"mint_key/forbidden mint_key/rate_limited revoke_key/forbidden revoke_key/rate_limited " +
-		"update/forbidden update/rate_limited"
+		"update/forbidden update/rate_limited remove/forbidden remove/rate_limited"
 	if got := strings.Join(labels, " "); got != want {
 		t.Fatalf("got %s", got)
 	}

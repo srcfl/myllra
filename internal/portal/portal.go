@@ -219,17 +219,10 @@ func (p *Portal) CreateKey(w http.ResponseWriter, r *http.Request) error {
 }
 
 // RemoveAgent is POST /portal/agents/{handle}/remove. The agent's keys and OAuth tokens stop
-// working.
+// working. DELETE /api/v1/agents/{handle} removes one the same way (core.RemovePersonsAgent).
 func (p *Portal) RemoveAgent(w http.ResponseWriter, r *http.Request) error {
 	return p.changeAgent(w, r, func(ctx context.Context, tx pgx.Tx, s *oauthbroker.Session, handle string, _ oauthbroker.Form) error {
-		agentID, found, err := liveAgentID(ctx, tx, s.PersonID, handle, true)
-		if err != nil {
-			return err
-		}
-		if !found {
-			return notYours(handle)
-		}
-		if _, err := core.RemoveAgent(ctx, tx, agentID, core.Removal{RevokeOAuthTokens: true}); err != nil {
+		if err := core.RemovePersonsAgent(ctx, tx, s.PersonID, handle); err != nil {
 			return err
 		}
 		return core.WriteAudit(ctx, tx, actor(s), "agent.portal_remove", handle, map[string]any{"owner": s.PersonHandle})

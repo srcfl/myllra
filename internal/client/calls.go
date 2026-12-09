@@ -56,6 +56,11 @@ func (c *Client) UpdateOwnedAgent(ctx context.Context, handle string, req *api.U
 	return call[api.AgentResponse](ctx, c, r, err)
 }
 
+// RemoveOwnedAgent is DELETE agents/{handle}.
+func (c *Client) RemoveOwnedAgent(ctx context.Context, handle string) error {
+	return c.callEmpty(ctx, del("agents", handle), nil)
+}
+
 // OwnedKeys is GET agents/{handle}/keys.
 func (c *Client) OwnedKeys(ctx context.Context, handle string) (Reply[api.KeysResponse], error) {
 	return call[api.KeysResponse](ctx, c, get("agents", handle, "keys"), nil)

@@ -165,6 +165,7 @@ var table = []route{
 	{method: http.MethodGet, pattern: v1 + "/agents", handle: op0(asAgent, ok, (*core.Service).Agents)},
 	{method: http.MethodPost, pattern: v1 + "/agents", handle: op1(asAgent, body[api.CreateOwnedAgentRequest], created, (*core.Service).CreateOwnedAgent)},
 	{method: http.MethodPatch, pattern: v1 + "/agents/{handle}", handle: op2(asAgent, pathText("handle"), body[api.UpdateOwnedAgentRequest], ok, (*core.Service).UpdateOwnedAgent)},
+	{method: http.MethodDelete, pattern: v1 + "/agents/{handle}", handle: exec1(asAgent, pathText("handle"), (*core.Service).RemoveOwnedAgent)},
 	{method: http.MethodGet, pattern: v1 + "/agents/{handle}/keys", handle: op1(asAgent, pathText("handle"), ok, (*core.Service).OwnedKeys)},
 	{method: http.MethodPost, pattern: v1 + "/agents/{handle}/keys", handle: op2(asAgent, pathText("handle"), optionalBody[api.CreateKeyRequest], created, (*core.Service).CreateOwnedKey)},
 	{method: http.MethodDelete, pattern: v1 + "/agents/{handle}/keys/{id}", handle: exec2(asAgent, pathText("handle"), pathID("id"), (*core.Service).RevokeOwnedKey)},

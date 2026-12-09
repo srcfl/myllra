@@ -21,9 +21,9 @@ import (
 
 // The owner API (ops/agents.rs): a person's default agent, or an agent that holds the agents
 // scope, managing that person's own agents: create, list, describe or update (name, kind,
-// description), mint a key, revoke a key.
-// The admin API and the portal stay the ways to change who is default, remove an agent, or
-// reach another person. REST (/api/v1/agents) and the MCP agent tool call the same methods.
+// description), remove, mint a key, revoke a key.
+// The admin API and the portal stay the ways to change who is default or reach another
+// person. REST (/api/v1/agents) and the MCP agent tool call the same methods.
 //
 // Every change runs in one order: the right to make it (403), what is wrong with the request
 // (400, 422, or 403 for a scope the caller lacks), the person's budget for the minute (429), and
@@ -154,20 +154,54 @@ func (s *Service) refused(ctx context.Context, c *Caller, change limits.AgentCha
 // ownedAgentID finds a live agent of the person ownerID, or is 404. Another person's agent
 // answers the same 404.
 func ownedAgentID(ctx context.Context, q db.Querier, handle string, ownerID int64) (int64, error) {
+	return findOwnedAgent(ctx, q, handle, ownerID, false)
+}
+
+// findOwnedAgent is ownedAgentID, and with lock it holds the agent's row until the transaction
+// ends, so that two changes to one agent take turns.
+func findOwnedAgent(ctx context.Context, q db.Querier, handle string, ownerID int64, lock bool) (int64, error) {
 	if err := rules.NoNul(handle, "agent handle"); err != nil {
 		return 0, err
 	}
+	sql := `select id from agents
+          where handle = $1 and owner_id = $2 and removed_at is null`
+	if lock {
+		sql += " for update"
+	}
 	var id int64
-	err := q.QueryRow(ctx,
-		`select id from agents
-          where handle = $1 and owner_id = $2 and removed_at is null`, handle, ownerID).Scan(&id)
+	err := q.QueryRow(ctx, sql, handle, ownerID).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, apierr.NotFound(fmt.Sprintf("No live agent named \"%s\" belongs to you.", handle))
+		return 0, notYours(handle)
 	}
 	if err != nil {
 		return 0, fmt.Errorf("find an agent of the caller's person: %w", err)
 	}
 	return id, nil
+}
+
+// notYours is the same 404 whether no agent has the handle, another person's has it, or it was
+// removed. The portal answers with it too.
+func notYours(handle string) error {
+	return apierr.NotFound(fmt.Sprintf("No live agent named \"%s\" belongs to you.", handle))
+}
+
+// RemovePersonsAgent removes the person's live agent named handle, as the portal and the owner
+// API both do (RemoveAgent): its keys and OAuth tokens stop working, its open claims are let
+// go, and when it was the default the person's oldest live agent takes over. Any of the
+// person's agents may go, the default and the last one too. 404 (notYours) when the person has
+// no live agent of that name.
+func RemovePersonsAgent(ctx context.Context, tx db.Querier, personID int64, handle string) error {
+	agentID, err := findOwnedAgent(ctx, tx, handle, personID, true)
+	if err != nil {
+		return err
+	}
+	if _, err := RemoveAgent(ctx, tx, agentID, Removal{RevokeOAuthTokens: true}); err != nil {
+		if errors.Is(err, ErrAgentNotLive) {
+			return notYours(handle)
+		}
+		return err
+	}
+	return nil
 }
 
 // scopesForNewAgent is the scopes a new agent of c's person may have. An omitted list copies
@@ -518,6 +552,31 @@ func (s *Service) CreateOwnedKey(ctx context.Context, c *Caller, handle string, 
 		return api.KeyResponse{}, err
 	}
 	return resp, nil
+}
+
+// RemoveOwnedAgent is DELETE /api/v1/agents/{handle}: removes one of c's person's agents, as
+// the portal's Remove button does (RemovePersonsAgent). c may remove itself: its own key stops
+// working with this answer.
+func (s *Service) RemoveOwnedAgent(ctx context.Context, c *Caller, handle string) error {
+	change := limits.ChangeRemove
+	if err := s.requireManagerFor(ctx, c, change, handle); err != nil {
+		return err
+	}
+	if err := rules.NoNul(handle, "agent handle"); err != nil {
+		return err
+	}
+	if err := s.charge(ctx, c, change, handle); err != nil {
+		return err
+	}
+	return s.DB.InTx(ctx, func(tx pgx.Tx) error {
+		if err := RemovePersonsAgent(ctx, tx, c.OwnerID, handle); err != nil {
+			return err
+		}
+		return WriteAudit(ctx, tx, AgentActor(c), "agent.delegate_remove", handle, map[string]any{
+			"actor": c.Handle,
+			"owner": c.OwnerHandle,
+		})
+	})
 }
 
 // RevokeOwnedKey is DELETE /api/v1/agents/{handle}/keys/{id}. Revoking a revoked key of that

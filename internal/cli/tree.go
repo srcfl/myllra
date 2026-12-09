@@ -349,6 +349,8 @@ func commandTree() *argv.Command {
 							opt("description", "TEXT", "What the agent handles, up to 500 characters. Empty clears it"),
 						},
 					},
+					{Name: "rm", About: "Remove one of your person's agents; its keys and OAuth tokens stop working",
+						Args: []argv.Arg{pos("handle", "")}},
 					{
 						Name:        "key",
 						SubRequired: true,
