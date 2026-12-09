@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -27,6 +28,9 @@ const (
 	streamBatch = 100
 	// streamSeenEvery is how often an open stream stamps its session as seen.
 	streamSeenEvery = 60 * time.Second
+	// streamWriteEvery is how often at most an open stream writes how far its quiet looks
+	// skipped the cursor.
+	streamWriteEvery = 60 * time.Second
 )
 
 // Reader is whose messages a look finds: one session of one agent. wait and stream read for
@@ -205,6 +209,11 @@ func lookAbove(ctx context.Context, q db.Querier, r Reader, cursor int64, limit 
 	if err := q.QueryRow(ctx, newestIDSQL).Scan(&top); err != nil {
 		return Look{}, fmt.Errorf("find the newest message id: %w", err)
 	}
+	return lookUpTo(ctx, q, r, cursor, top, limit, seekOver)
+}
+
+// lookUpTo is lookAbove up to top, the newest id when the look began, which the caller read.
+func lookUpTo(ctx context.Context, q db.Querier, r Reader, cursor, top int64, limit uint32, seekOver int64) (Look, error) {
 	if top <= cursor {
 		return Look{Top: top}, nil
 	}
@@ -265,10 +274,13 @@ func (s *Service) Wait(ctx context.Context, c *Caller, q api.WaitQuery) (api.Wai
 	}
 	ack := q.Ack != nil && *q.Ack
 	deadline := time.Now().Add(time.Duration(timeout) * time.Second)
-	cursor, err := touchCursor(ctx, s.DB.Pool, c)
+	stored, err := touchCursor(ctx, s.DB.Pool, c)
 	if err != nil {
 		return api.WaitResponse{}, err
 	}
+	session := sessionOf(c)
+	defer s.held.hold(session)()
+	cursor := max(stored, s.held.at(session))
 	reader := ReaderOf(c)
 	s.Metrics.ActiveWaiters.Add(1)
 	defer s.Metrics.ActiveWaiters.Add(-1)
@@ -281,22 +293,34 @@ func (s *Service) Wait(ctx context.Context, c *Caller, q api.WaitQuery) (api.Wai
 			return api.WaitResponse{}, err
 		}
 		if n := len(found.Messages); n > 0 {
+			// The skips of earlier looks are written now; with ack, the cursor moves past
+			// what this returns, and so past them too.
+			to := cursor
 			if ack {
-				if cursor, err = moveCursor(ctx, s.DB.Pool, c, found.Messages[n-1].ID); err != nil {
+				to = found.Messages[n-1].ID
+			}
+			if to > stored {
+				if cursor, err = moveCursor(ctx, s.DB.Pool, c, to); err != nil {
 					return api.WaitResponse{}, err
 				}
+				s.held.raise(session, cursor)
 			}
 			return api.WaitResponse{Messages: found.Messages, Cursor: cursor, More: found.More}, nil
 		}
 		// Nothing up to top is for this caller, and ids become visible in order, so the cursor
 		// can skip to top. Later looks stay short, and a channel followed from now on counts
-		// from now on.
+		// from now on. The skip is written once, when the wait ends, not at every wake-up;
+		// until then the session's other requests in this process see it through s.held.
 		if found.Top > cursor {
-			if cursor, err = moveCursor(ctx, s.DB.Pool, c, found.Top); err != nil {
-				return api.WaitResponse{}, err
-			}
+			cursor = s.held.raise(session, found.Top)
 		}
 		if w.hold(ctx, cursor, deadline) != holdLookAgain {
+			if cursor > stored {
+				// Written even when the client has gone, as each skip was before.
+				if cursor, err = moveCursor(context.WithoutCancel(ctx), s.DB.Pool, c, cursor); err != nil {
+					return api.WaitResponse{}, err
+				}
+			}
 			return api.WaitResponse{Messages: []api.Message{}, Cursor: cursor}, nil
 		}
 	}
@@ -317,11 +341,25 @@ func (s *Service) Ack(ctx context.Context, c *Caller, req api.AckRequest) (api.A
 	case !errors.Is(err, pgx.ErrNoRows):
 		return api.AckResponse{}, fmt.Errorf("look for the webhook of a session: %w", err)
 	}
+	// A skip that a held wait or stream has not written yet counts, as if it had been.
+	session := sessionOf(c)
 	var cursor int64
-	if err := s.DB.Pool.QueryRow(ctx, ackSQL, c.AgentID, c.Session, req.UpTo).Scan(&cursor); err != nil {
+	if err := s.DB.Pool.QueryRow(ctx, ackSQL, c.AgentID, c.Session, req.UpTo, s.held.at(session)).Scan(&cursor); err != nil {
 		return api.AckResponse{}, fmt.Errorf("ack: %w", err)
 	}
+	s.held.raise(session, cursor)
 	return api.AckResponse{Cursor: cursor}, nil
+}
+
+// Cursor is the session's cursor, made at the newest id if it has none yet, or further when a
+// wait or stream this process holds has looked past it and not written that yet. It stamps
+// nothing.
+func (s *Service) Cursor(ctx context.Context, agentID int64, session string) (int64, error) {
+	cursor, err := CursorOf(ctx, s.DB.Pool, agentID, session)
+	if err != nil {
+		return 0, err
+	}
+	return max(cursor, s.held.at(sessionKey{agentID, session})), nil
 }
 
 // OpenStream is GET /api/v1/stream before the first event: it refuses a session that has a
@@ -335,6 +373,7 @@ func (s *Service) OpenStream(ctx context.Context, c *Caller, lastEventID *int64)
 	if err != nil {
 		return 0, err
 	}
+	cursor = max(cursor, s.held.at(sessionOf(c)))
 	if lastEventID != nil && *lastEventID > cursor {
 		acked, err := s.Ack(ctx, c, api.AckRequest{UpTo: *lastEventID})
 		return acked.Cursor, err
@@ -356,29 +395,52 @@ func (s *Service) RunStream(ctx context.Context, c *Caller, start int64, ack boo
 	}
 }
 
-func (s *Service) stream(ctx context.Context, c *Caller, start int64, ack bool, out chan<- api.Message) error {
+func (s *Service) stream(ctx context.Context, c *Caller, start int64, ack bool, out chan<- api.Message) (err error) {
 	reader := ReaderOf(c)
 	// The cursor moves even when the client goes away meanwhile: a client that reads an event
 	// and leaves at once comes back past it, as in the Rust build, whose stream task finished
 	// its ack. ctx ends with the request, and would call the move off.
 	keep := context.WithoutCancel(ctx)
+	session := sessionOf(c)
+	defer s.held.hold(session)()
 	from, sent := start, start
 	stamped := time.Now()
+	// owed is a skip after a quiet look that the stream has not written yet, and wrote is when
+	// the stream last wrote the cursor. A skip is written at once when that was streamWriteEvery
+	// ago or more, else by the first look after that, or when the stream ends.
+	var owed int64
+	var wrote time.Time
+	write := func(to int64) error {
+		cursor, err := moveCursor(keep, s.DB.Pool, c, to)
+		if err != nil {
+			return err
+		}
+		s.held.raise(session, cursor)
+		owed, wrote = 0, time.Now()
+		return nil
+	}
+	defer func() {
+		if owed > 0 {
+			if werr := write(owed); err == nil {
+				err = werr
+			}
+		}
+	}()
 	for {
 		// Subscribe before looking: a message that lands after the look still wakes us.
 		w := s.subscribe()
-		read := readCursorSQL
-		if time.Since(stamped) >= streamSeenEvery {
+		stamp := time.Since(stamped) >= streamSeenEvery
+		if stamp {
 			stamped = time.Now()
-			read = stampCursorSQL
 		}
-		var cursor int64
-		if err := s.DB.Pool.QueryRow(ctx, read, c.AgentID, c.Session).Scan(&cursor); err != nil {
-			return fmt.Errorf("read the cursor of a stream: %w", err)
+		top, cursor, err := streamCursor(ctx, s.DB.Pool, c, stamp)
+		if err != nil {
+			return err
 		}
 		// A client may ack past what this stream sent, from elsewhere; go on from there.
+		cursor = max(cursor, s.held.at(session))
 		from = max(from, cursor)
-		found, err := LookAbove(ctx, s.DB.Pool, reader, from, streamBatch)
+		found, err := lookUpTo(ctx, s.DB.Pool, reader, from, top, streamBatch, seekAbove)
 		if err != nil {
 			return err
 		}
@@ -395,7 +457,7 @@ func (s *Service) stream(ctx context.Context, c *Caller, start int64, ack bool, 
 			from = found.Messages[n-1].ID
 			sent = from
 			if ack {
-				if _, err := moveCursor(keep, s.DB.Pool, c, from); err != nil {
+				if err := write(from); err != nil {
 					return err
 				}
 			}
@@ -404,9 +466,12 @@ func (s *Service) stream(ctx context.Context, c *Caller, start int64, ack bool, 
 		if found.Top > from {
 			from = found.Top
 			if ack || cursor >= sent {
-				if _, err := moveCursor(keep, s.DB.Pool, c, found.Top); err != nil {
-					return err
-				}
+				owed = s.held.raise(session, found.Top)
+			}
+		}
+		if owed > 0 && time.Since(wrote) >= streamWriteEvery {
+			if err := write(owed); err != nil {
+				return err
 			}
 		}
 		if w.hold(ctx, from, time.Time{}) != holdLookAgain {
@@ -432,18 +497,24 @@ const (
          on conflict (agent_id, session) do update set last_seen_at = now()
          returning acked_id,
                    (select w.id from webhooks w where w.agent_id = $1 and w.session = $2)`
-	// ackSQL moves the cursor up to $3, never back and never past the newest id; a new
-	// session's cursor starts at the newest id.
+	// ackSQL moves the cursor up to $3, never back and never past the newest id, and up to $4,
+	// a skip a held wait or stream has not written yet; a new session's cursor starts at the
+	// newest id.
 	ackSQL = `insert into cursors (agent_id, session, acked_id)
          values ($1, $2, (select coalesce(max(id), 0) from messages))
          on conflict (agent_id, session) do update
             set acked_id = greatest(cursors.acked_id,
-                                    least($3, (select coalesce(max(id), 0) from messages)))
+                                    least($3, (select coalesce(max(id), 0) from messages)),
+                                    $4)
          returning acked_id`
 	readCursorSQL = "select acked_id from cursors where agent_id = $1 and session = $2"
-	// stampCursorSQL reads the cursor of an open stream and stamps it seen.
-	stampCursorSQL = `update cursors set last_seen_at = now() where agent_id = $1 and session = $2
-                 returning acked_id`
+	// streamCursorSQL is the newest id and the cursor of an open stream, read together, so that
+	// a look of a stream takes one statement more than one of wait, not two.
+	streamCursorSQL = `select (select coalesce(max(id), 0) from messages), acked_id
+           from cursors where agent_id = $1 and session = $2`
+	// streamStampSQL is streamCursorSQL that also stamps the session seen.
+	streamStampSQL = `update cursors set last_seen_at = now() where agent_id = $1 and session = $2
+         returning (select coalesce(max(id), 0) from messages), acked_id`
 	makeCursorSQL = `insert into cursors (agent_id, session, acked_id)
          values ($1, $2, (select coalesce(max(id), 0) from messages))
          on conflict (agent_id, session) do update set acked_id = cursors.acked_id
@@ -482,6 +553,19 @@ func CursorOf(ctx context.Context, q db.Querier, agentID int64, session string) 
 	return cursor, nil
 }
 
+// streamCursor is the newest id and the cursor of an open stream, which it stamps seen when
+// stamp is set.
+func streamCursor(ctx context.Context, q db.Querier, c *Caller, stamp bool) (top, cursor int64, err error) {
+	read := streamCursorSQL
+	if stamp {
+		read = streamStampSQL
+	}
+	if err := q.QueryRow(ctx, read, c.AgentID, c.Session).Scan(&top, &cursor); err != nil {
+		return 0, 0, fmt.Errorf("read the cursor of a stream: %w", err)
+	}
+	return top, cursor, nil
+}
+
 // moveCursor moves the cursor up to to, never back, and gives where it is.
 func moveCursor(ctx context.Context, q db.Querier, c *Caller, to int64) (int64, error) {
 	var cursor int64
@@ -489,6 +573,96 @@ func moveCursor(ctx context.Context, q db.Querier, c *Caller, to int64) (int64, 
 		return 0, fmt.Errorf("move the cursor of a session: %w", err)
 	}
 	return cursor, nil
+}
+
+// ---- held cursors ---------------------------------------------------------------------------
+
+// sessionKey is one session of one agent: the pair a cursor belongs to.
+type sessionKey struct {
+	agent   int64
+	session string
+}
+
+func sessionOf(c *Caller) sessionKey { return sessionKey{c.AgentID, c.Session} }
+
+// heldCursors are the cursors of the sessions whose waits and streams this process holds.
+//
+// A look that finds nothing moves the cursor up to the newest id it covered (SPEC.md,
+// "Delivery"). A held wait or stream keeps that skip in memory and writes it once, when it
+// ends (a stream also every streamWriteEvery), instead of an UPDATE at every wake-up: every new
+// message wakes every holder, and most messages are for none of them. Meanwhile the session's
+// other requests in this process count the skip as if it were written: a wait or stream that
+// starts, an ack, which writes it, and Service.Cursor. A skip that is lost when the process
+// dies costs the session's next look only time: nothing up to it was for the session.
+//
+// Each entry lives while a wait or stream of its session is held. A nil *heldCursors keeps
+// nothing: every skip is then written when its wait or stream ends, and no other request sees
+// it before.
+type heldCursors struct {
+	mu   sync.Mutex
+	held map[sessionKey]*heldCursor
+}
+
+type heldCursor struct {
+	// holders is how many waits and streams of the session this process holds.
+	holders int
+	// at is as far as the session's cursor is known to be: written, acked or skipped to.
+	at int64
+}
+
+// hold counts a wait or stream of the session as held until release is called.
+func (h *heldCursors) hold(k sessionKey) (release func()) {
+	if h == nil {
+		return func() {}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.held == nil {
+		h.held = map[sessionKey]*heldCursor{}
+	}
+	e := h.held[k]
+	if e == nil {
+		e = &heldCursor{}
+		h.held[k] = e
+	}
+	e.holders++
+	return func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if e.holders--; e.holders == 0 {
+			delete(h.held, k)
+		}
+	}
+}
+
+// raise records that the session's cursor is at to or further, if the session is held, and
+// gives as far as it is known to be.
+func (h *heldCursors) raise(k sessionKey, to int64) int64 {
+	if h == nil {
+		return to
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	e := h.held[k]
+	if e == nil {
+		return to
+	}
+	e.at = max(e.at, to)
+	return e.at
+}
+
+// at is as far as the session's cursor is known to be in this process, written or not yet,
+// or 0 when no wait or stream of it is held.
+func (h *heldCursors) at(k sessionKey) int64 {
+	if h == nil {
+		return 0
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if e := h.held[k]; e != nil {
+		return e.at
+	}
+	return 0
 }
 
 // ---- holding --------------------------------------------------------------------------------

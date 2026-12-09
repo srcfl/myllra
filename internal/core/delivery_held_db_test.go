@@ -1,0 +1,245 @@
+package core_test
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/srcfl/myllra/internal/api"
+	"github.com/srcfl/myllra/internal/core"
+	"github.com/srcfl/myllra/internal/db"
+)
+
+// What held waits and streams cost the database when messages that are not for them land: one
+// look per wake-up and no write, and the cursor written once when the wait ends.
+
+// dlvCounter counts the statements a pool runs, and the updates among them.
+type dlvCounter struct{ all, updates atomic.Int64 }
+
+func (c *dlvCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	c.all.Add(1)
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(data.SQL)), "update") {
+		c.updates.Add(1)
+	}
+	return ctx
+}
+
+func (c *dlvCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// settle waits until the pool has run nothing for 300 ms, and gives the counts then.
+func (c *dlvCounter) settle(t *testing.T) (all, updates int64) {
+	t.Helper()
+	last, still := c.all.Load(), time.Now()
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
+		time.Sleep(20 * time.Millisecond)
+		if now := c.all.Load(); now != last {
+			last, still = now, time.Now()
+		} else if time.Since(still) >= 300*time.Millisecond {
+			return last, c.updates.Load()
+		}
+	}
+	t.Fatal("the pool never went quiet")
+	return 0, 0
+}
+
+// counted is a Service like w.s whose pool counts what it runs.
+func (w *dlvWorld) counted() (*core.Service, *dlvCounter) {
+	w.t.Helper()
+	cfg := w.db.Pool.Config()
+	counter := &dlvCounter{}
+	cfg.ConnConfig.Tracer = counter
+	pool, err := pgxpool.NewWithConfig(w.ctx, cfg)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	w.t.Cleanup(pool.Close)
+	return core.New(core.Deps{DB: &db.DB{Pool: pool}, Hub: w.hub}), counter
+}
+
+const (
+	dlvHeld  = 10 // waits or streams held at once
+	dlvPosts = 3  // messages for none of them
+)
+
+func TestDlvHeldWaitsLookOncePerWakeUpAndWriteTheirCursorWhenTheyEnd(t *testing.T) {
+	w := newDlvWorld(t)
+	p, _ := w.person("pia")
+	pia := w.agent("pia-a", p)
+	reader := w.agent("pia-b", p)
+	ops := w.team("ops") // nobody follows it
+	s, counter := w.counted()
+
+	ctx, cancel := context.WithCancel(w.ctx)
+	defer cancel()
+	type result struct {
+		resp api.WaitResponse
+		err  error
+	}
+	results := make(chan result, dlvHeld)
+	sessions := make([]*core.Caller, dlvHeld)
+	timeout := uint64(api.MaxWaitSeconds)
+	for i := range sessions {
+		sessions[i] = dlvSession(reader, fmt.Sprintf("s%d", i))
+		go func() {
+			resp, err := s.Wait(ctx, sessions[i], api.WaitQuery{Timeout: &timeout})
+			results <- result{resp, err}
+		}()
+	}
+	dlvEventually(t, "every wait holds", func() bool { return s.Metrics.ActiveWaiters.Load() == dlvHeld })
+	allBefore, updatesBefore := counter.settle(t)
+	start := w.cursor(sessions[0])
+
+	for range dlvPosts {
+		w.hub.Bump(w.say(pia, ops, "for nobody", dlvMsg{}))
+		counter.settle(t)
+	}
+	all, updates := counter.settle(t)
+	all, updates = all-allBefore, updates-updatesBefore
+	t.Logf("%d held waits, %d posts for none of them: %d statements, %d updates (%.1f statements per wait per post)",
+		dlvHeld, dlvPosts, all, updates, float64(all)/dlvHeld/dlvPosts)
+	if updates != 0 || all > 2*dlvHeld*dlvPosts {
+		t.Errorf("%d statements and %d updates; want at most %d and none", all, updates, 2*dlvHeld*dlvPosts)
+	}
+	for _, c := range sessions {
+		if got := w.cursor(c); got != start {
+			t.Errorf("%s: the cursor moved to %d while the wait held", c.Session, got)
+		}
+	}
+
+	// The client goes; each wait writes how far it looked.
+	cancel()
+	newest := w.newest()
+	for range sessions {
+		r := <-results
+		if r.err != nil || len(r.resp.Messages) != 0 || r.resp.Cursor != newest {
+			t.Errorf("a wait answered %+v %v, want no messages and the cursor at %d", r.resp, r.err, newest)
+		}
+	}
+	for _, c := range sessions {
+		if got := w.cursor(c); got != newest {
+			t.Errorf("%s: the cursor is %d after the wait, want %d", c.Session, got, newest)
+		}
+	}
+}
+
+func TestDlvHeldStreamsWriteTheirCursorAtMostOnceAMinute(t *testing.T) {
+	w := newDlvWorld(t)
+	p, _ := w.person("pia")
+	pia := w.agent("pia-a", p)
+	reader := w.agent("pia-b", p)
+	ops := w.team("ops") // nobody follows it
+	s, counter := w.counted()
+
+	ctx, cancel := context.WithCancel(w.ctx)
+	defer cancel()
+	outs := make([]chan api.Message, dlvHeld)
+	sessions := make([]*core.Caller, dlvHeld)
+	for i := range sessions {
+		sessions[i] = dlvSession(reader, fmt.Sprintf("s%d", i))
+		start, err := s.OpenStream(w.ctx, sessions[i], nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		outs[i] = make(chan api.Message, 1)
+		go s.RunStream(ctx, sessions[i], start, false, outs[i])
+	}
+	allBefore, updatesBefore := counter.settle(t)
+
+	var firstAll, firstUpdates int64
+	for i := range dlvPosts {
+		w.hub.Bump(w.say(pia, ops, "for nobody", dlvMsg{}))
+		all, updates := counter.settle(t)
+		if i == 0 {
+			firstAll, firstUpdates = all, updates
+		}
+	}
+	all, updates := counter.settle(t)
+	t.Logf("%d held streams, %d posts for none of them: %d statements, %d updates; the first post %d and %d",
+		dlvHeld, dlvPosts, all-allBefore, updates-updatesBefore, firstAll-allBefore, firstUpdates-updatesBefore)
+	// The first quiet look writes at once; the next ones wait for the minute.
+	if firstUpdates-updatesBefore != dlvHeld || updates != firstUpdates {
+		t.Errorf("%d updates for the first post and %d after; want %d and none",
+			firstUpdates-updatesBefore, updates-firstUpdates, dlvHeld)
+	}
+	if got, most := all-firstAll, int64(2*dlvHeld*(dlvPosts-1)); got > most {
+		t.Errorf("%d statements for the later posts; want at most %d", got, most)
+	}
+
+	// The client goes; each stream writes how far it looked.
+	cancel()
+	for _, out := range outs {
+		for range out {
+		}
+	}
+	newest := w.newest()
+	for _, c := range sessions {
+		if got := w.cursor(c); got != newest {
+			t.Errorf("%s: the cursor is %d after the stream, want %d", c.Session, got, newest)
+		}
+	}
+}
+
+// What a held wait skipped over counts at once for the session's other requests in this process,
+// as when it was written at every wake-up: an ack, a second wait and the cursor MCP's inbox shows.
+func TestDlvAHeldWaitsSkipCountsForTheSessionsOtherRequests(t *testing.T) {
+	w := newDlvWorld(t)
+	p, own := w.person("pia")
+	pia := w.agent("pia-a", p)
+	reader := w.agent("pia-b", p)
+	ops := w.team("ops")
+	start := w.wait(reader, api.WaitQuery{Timeout: dlvNow}).Cursor
+
+	ctx, cancel := context.WithCancel(w.ctx)
+	defer cancel()
+	done := make(chan api.WaitResponse, 1)
+	go func() {
+		timeout := uint64(api.MaxWaitSeconds)
+		resp, err := w.s.Wait(ctx, reader, api.WaitQuery{Timeout: &timeout})
+		if err != nil {
+			t.Error(err)
+		}
+		done <- resp
+	}()
+	dlvEventually(t, "the wait holds", func() bool { return w.s.Metrics.ActiveWaiters.Load() == 1 })
+	noise := w.say(pia, ops, "for nobody", dlvMsg{})
+	w.hub.Bump(noise)
+	dlvEventually(t, "the wait looks past the noise", func() bool {
+		cursor, err := w.s.Cursor(w.ctx, reader.AgentID, reader.Session)
+		return err == nil && cursor == noise
+	})
+
+	// A second wait of the session starts past the noise.
+	if got := w.wait(reader, api.WaitQuery{Timeout: dlvNow}); got.Cursor != noise || len(got.Messages) != 0 {
+		t.Errorf("a second wait: %+v, want the cursor at %d", got, noise)
+	}
+	// So does a stream.
+	if got, err := w.s.OpenStream(w.ctx, reader, nil); err != nil || got != noise {
+		t.Errorf("a stream starts at %d %v, want %d", got, err, noise)
+	}
+	// An ack below it answers where the cursor is.
+	acked, err := w.s.Ack(w.ctx, reader, api.AckRequest{UpTo: start})
+	if err != nil || acked.Cursor != noise {
+		t.Errorf("ack: %+v %v, want the cursor at %d", acked, err, noise)
+	}
+
+	// A message for the session still comes to the held wait, and only that one.
+	note := w.say(pia, own, "for pia-b", dlvMsg{})
+	w.hub.Bump(note)
+	select {
+	case resp := <-done:
+		if len(resp.Messages) != 1 || resp.Messages[0].ID != note || resp.Cursor != noise {
+			t.Errorf("the held wait answered %v cursor %d, want %d with the cursor at %d", dlvIDs(resp.Messages), resp.Cursor, note, noise)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the held wait did not answer")
+	}
+	if got := w.cursor(reader); got != noise {
+		t.Errorf("the cursor is %d, want %d", got, noise)
+	}
+}

@@ -333,7 +333,7 @@ func (s *Service) LeaseWebhook(ctx context.Context, id int64) (*LeasedWebhook, e
 // WebhookLook is what the webhook's session should get next, at most limit, through the same
 // look and cursor as wait.
 func (s *Service) WebhookLook(ctx context.Context, h *LeasedWebhook, limit uint32) (Look, error) {
-	cursor, err := CursorOf(ctx, s.DB.Pool, h.AgentID, h.Session)
+	cursor, err := s.Cursor(ctx, h.AgentID, h.Session)
 	if err != nil {
 		return Look{}, err
 	}

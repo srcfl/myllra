@@ -65,7 +65,7 @@ func peekInbox(ctx context.Context, x exchange) (any, error) {
 	if err := x.caller.RequireScope("read"); err != nil {
 		return nil, err
 	}
-	cursor, err := core.CursorOf(ctx, x.svc.DB.Pool, x.caller.AgentID, x.caller.Session)
+	cursor, err := x.svc.Cursor(ctx, x.caller.AgentID, x.caller.Session)
 	if err != nil {
 		return nil, err
 	}

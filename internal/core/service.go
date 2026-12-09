@@ -86,6 +86,9 @@ func DefaultLimits() *Limits {
 // Service runs the operations. Safe for concurrent use.
 type Service struct {
 	Deps
+	// held are the cursors of the sessions whose waits and streams this process holds; a copy
+	// of the Service shares them. nil keeps none, as in a Service made without New.
+	held *heldCursors
 }
 
 // New makes a Service.
@@ -105,7 +108,7 @@ func New(d Deps) *Service {
 	if d.Clients == nil {
 		d.Clients = &ClientPolicy{}
 	}
-	return &Service{Deps: d}
+	return &Service{Deps: d, held: &heldCursors{}}
 }
 
 // HealthTimeout is how long /healthz waits for the database.
