@@ -244,6 +244,12 @@ func follow(on bool) func(*core.Service, context.Context, *core.Caller, string) 
 	}
 }
 
+// removeChannel answers 204: REST has no body for what was removed, MCP shows it.
+func removeChannel(s *core.Service, ctx context.Context, c *core.Caller, channel string) error {
+	_, err := s.RemoveChannel(ctx, c, channel)
+	return err
+}
+
 func channelMember(add bool) func(*core.Service, context.Context, core.Admin, string, string) error {
 	return func(s *core.Service, ctx context.Context, a core.Admin, channel, agent string) error {
 		return s.AdminSetChannelMember(ctx, a, channel, agent, add)

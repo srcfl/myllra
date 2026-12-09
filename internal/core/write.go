@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/srcfl/myllra/internal/apierr"
 	"github.com/srcfl/myllra/internal/db"
 	"github.com/srcfl/myllra/internal/mentions"
 )
@@ -180,6 +181,11 @@ func InsertMessage(ctx context.Context, q db.Querier, msg *NewMessage) (*int64, 
 	).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
+	}
+	if db.IsForeignKeyViolation(err) {
+		// Only an empty channel is removed, with its hooks, and nothing else a message refers to
+		// is ever deleted: the channel went while this was on its way.
+		return nil, apierr.NotFound("The channel was removed while this was being written; nothing was posted.")
 	}
 	if err != nil {
 		return nil, fmt.Errorf("insert message: %w", err)

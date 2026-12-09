@@ -35,7 +35,9 @@ func rustRoutes(t *testing.T) [][2]string {
 
 // addedSinceThePort are the routes the Go build has that the Rust router did not.
 var addedSinceThePort = map[[2]string]bool{
-	{http.MethodGet, "/api/v1/version"}: true,
+	{http.MethodGet, "/api/v1/version"}:                     true,
+	{http.MethodDelete, "/api/v1/channels/{channel}"}:       true,
+	{http.MethodDelete, "/api/v1/admin/channels/{channel}"}: true,
 }
 
 // The table has every route of the Rust router, in its order, and besides them only the routes
@@ -91,6 +93,8 @@ func TestAllowListsTheMethodsInTableOrder(t *testing.T) {
 		"/api/v1/channels":                   "GET,HEAD,POST",
 		"/api/v1/me/follow-all":              "PUT,DELETE",
 		"/api/v1/channels/x/messages":        "GET,HEAD,POST",
+		"/api/v1/channels/x":                 "PATCH,DELETE",
+		"/api/v1/admin/channels/c":           "DELETE",
 		"/api/v1/agents/x/keys/1":            "DELETE",
 		"/api/v1/admin/channels/c/members/a": "PUT,DELETE",
 		"/api/v1/me/skills/x":                "PUT,DELETE",

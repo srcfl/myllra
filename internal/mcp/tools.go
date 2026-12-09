@@ -1334,9 +1334,8 @@ func (k followCall) Run(ctx context.Context, svc *core.Service, c *core.Caller) 
 	}
 	found, ok := findChannel(listed.Channels, k.channel)
 	if !ok {
-		// Follow just found it, and channels are never deleted.
-		svc.Log.Error("a channel that was just followed is not in the list")
-		return failure(apierr.Internal())
+		// Follow just found it: it was removed since (an empty team channel may be).
+		return failure(apierr.NotFound(fmt.Sprintf("#%s was removed just now.", k.channel)))
 	}
 	return success(api.ChannelResponse{Channel: found})
 }

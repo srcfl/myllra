@@ -690,6 +690,9 @@ func (s *Service) AdminSetChannelMember(ctx context.Context, a Admin, channel, a
 			action = "channel.member.add"
 		}
 		if _, err := tx.Exec(ctx, sql, channelID, agentID); err != nil {
+			if db.IsForeignKeyViolation(err) {
+				return apierr.NotFound(fmt.Sprintf("#%s was removed just now.", channel))
+			}
 			return fmt.Errorf("change a channel's members: %w", err)
 		}
 		return WriteAudit(ctx, tx, a.Actor(), action, channel, map[string]any{"agent": agent})

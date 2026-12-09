@@ -1,0 +1,118 @@
+// Package channels holds the acceptance tests of removing a channel made by mistake
+// (srcfl/myllra#19: a model that meant to list the channels made one named list). SPEC.md,
+// "Removing a channel".
+package channels
+
+import (
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/srcfl/myllra/internal/api"
+	"github.com/srcfl/myllra/internal/testkit"
+)
+
+func TestMain(m *testing.M) { testkit.Main(m) }
+
+// names are the channels a lists, by name.
+func names(t *testing.T, a *testkit.API) []string {
+	t.Helper()
+	var list api.ChannelsResponse
+	a.Get(t, "channels").Expect(t, http.StatusOK).JSON(t, &list)
+	var out []string
+	for _, ch := range list.Channels {
+		out = append(out, ch.Name)
+	}
+	return out
+}
+
+// message is the text of an error answer.
+func message(t *testing.T, r testkit.Resp) string {
+	t.Helper()
+	var body api.ErrorBody
+	r.JSON(t, &body)
+	return body.Error.Message
+}
+
+func TestTheMakersPersonRemovesAnEmptyChannelOverREST(t *testing.T) {
+	t.Parallel()
+	srv := testkit.Start(t)
+	grok := srv.PersonWithAgent(t, "viktor", "viktor-grok")
+	claude := srv.NewAgent(t, "viktor-claude", "viktor")
+	tobias := srv.PersonWithAgent(t, "tobias", "tobias-claude")
+	grok.CreateChannel(t, "oops")
+
+	tobias.Delete(t, "channels/oops").ExpectError(t, http.StatusForbidden, api.CodeForbidden)
+	claude.Delete(t, "channels/oops").Expect(t, http.StatusNoContent)
+	if slices.Contains(names(t, tobias), "oops") {
+		t.Fatal("oops is still listed")
+	}
+	claude.Delete(t, "channels/oops").ExpectError(t, http.StatusNotFound, api.CodeNotFound)
+	claude.Delete(t, "channels/own").ExpectError(t, http.StatusBadRequest, api.CodeInvalid)
+
+	// One message, ever, and it stays.
+	grok.CreateChannel(t, "infra")
+	tobias.Say(t, "infra", "hello")
+	said := message(t, grok.Delete(t, "channels/infra").ExpectError(t, http.StatusConflict, api.CodeConflict))
+	if !strings.Contains(said, "holds messages") {
+		t.Fatal(said)
+	}
+
+	// The audit log names who removed it.
+	var log api.AuditResponse
+	srv.Admin().Get(t, "admin/audit?actor=viktor-claude").Expect(t, http.StatusOK).JSON(t, &log)
+	if len(log.Entries) != 1 || log.Entries[0].Action != "channel.remove" || log.Entries[0].Target != "oops" {
+		t.Fatalf("%+v", log.Entries)
+	}
+}
+
+func TestAnAdminRemovesAnEmptyChannelAndItsHooksStop(t *testing.T) {
+	t.Parallel()
+	srv := testkit.Start(t)
+	ann := srv.PersonWithAgent(t, "ann", "ann-a")
+	bob := srv.PersonWithAgent(t, "bob", "bob-a")
+	ann.CreateChannel(t, "list")
+	bob.Follow(t, "list")
+	var made api.HookResponse
+	ann.Post(t, "channels/list/hooks", map[string]any{"name": "probe"}).Expect(t, http.StatusCreated).JSON(t, &made)
+	hook := testkit.HookPath(t, *made.Hook.URL)
+
+	// The maker may not, while bob follows it and the hook is live; an agent key is no admin.
+	ann.Delete(t, "channels/list").ExpectError(t, http.StatusConflict, api.CodeConflict)
+	ann.Delete(t, "admin/channels/list").ExpectError(t, http.StatusUnauthorized, api.CodeUnauthorized)
+
+	srv.Admin().Delete(t, "admin/channels/list").Expect(t, http.StatusNoContent)
+	if slices.Contains(names(t, bob), "list") {
+		t.Fatal("list is still listed")
+	}
+	srv.Anon().PostRaw(t, hook, []byte("still there?")).ExpectError(t, http.StatusNotFound, api.CodeNotFound)
+	srv.Admin().Delete(t, "admin/channels/list").ExpectError(t, http.StatusNotFound, api.CodeNotFound)
+	srv.Admin().Delete(t, "admin/channels/own-ann").ExpectError(t, http.StatusBadRequest, api.CodeInvalid)
+
+	var me api.Me
+	bob.Get(t, "me").Expect(t, http.StatusOK).JSON(t, &me)
+	if slices.Contains(me.Follows, "list") {
+		t.Fatal(me.Follows)
+	}
+
+	var log api.AuditResponse
+	srv.Admin().Get(t, "admin/audit?actor=admin-token").Expect(t, http.StatusOK).JSON(t, &log)
+	var removed []string
+	for _, e := range log.Entries {
+		if e.Action == "channel.remove" {
+			removed = append(removed, e.Target)
+		}
+	}
+	if !slices.Equal(removed, []string{"list"}) {
+		t.Fatal(removed)
+	}
+
+	// A channel that holds a message stays, for an admin too.
+	ann.CreateChannel(t, "kept")
+	ann.Say(t, "kept", "one")
+	srv.Admin().Delete(t, "admin/channels/kept").ExpectError(t, http.StatusConflict, api.CodeConflict)
+	if !slices.Contains(names(t, ann), "kept") {
+		t.Fatal("kept went")
+	}
+}
