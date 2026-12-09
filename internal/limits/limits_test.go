@@ -322,6 +322,7 @@ func TestLabelsAndActions(t *testing.T) {
 		ChangeDescribe:  {"describe", "agent.describe_denied"},
 		ChangeMintKey:   {"mint_key", "key.create_denied"},
 		ChangeRevokeKey: {"revoke_key", "key.revoke_denied"},
+		ChangeUpdate:    {"update", "agent.update_denied"},
 	}
 	for _, c := range AgentChanges {
 		if got := [2]string{c.Label(), c.DeniedAction()}; got != labels[c] {

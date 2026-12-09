@@ -340,6 +340,16 @@ func commandTree() *argv.Command {
 						},
 					},
 					{
+						Name:  "update",
+						About: "Change one of your person's agents' name, kind or routing description",
+						Args: []argv.Arg{
+							pos("handle", ""),
+							opt("name", "NAME", "A name for people to read"),
+							opt("kind", "KIND", "What it is, such as claude-code or codex. Empty clears it"),
+							opt("description", "TEXT", "What the agent handles, up to 500 characters. Empty clears it"),
+						},
+					},
+					{
 						Name:        "key",
 						SubRequired: true,
 						About:       "Mint, list and revoke keys of your person's agents",
@@ -805,7 +815,8 @@ type WebhookArgs struct {
 	ID                     int64
 }
 
-// OwnedAgentArgs: Path is [list], [add], [describe], [key add], [key list] or [key revoke].
+// OwnedAgentArgs: Path is [list], [add], [describe], [update], [key add], [key list] or
+// [key revoke].
 type OwnedAgentArgs struct {
 	Path        []string
 	Handle      string

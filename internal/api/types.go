@@ -849,6 +849,18 @@ type UpdateAgentProfileRequest struct {
 	Description string `json:"description"`
 }
 
+// UpdateOwnedAgentRequest is the body of PATCH /api/v1/agents/{handle}: what to change about one
+// of the caller's person's agents. A field left out stays as it is; at least one must be there.
+// {"description": ...} alone is the body the route took before, and still sets only that.
+type UpdateOwnedAgentRequest struct {
+	// Name is the name people read: trimmed, 1 to 100 characters.
+	Name *string `json:"name,omitempty"`
+	// Kind is free text such as "claude-code": trimmed, at most 40 characters; empty clears it.
+	Kind *string `json:"kind,omitempty"`
+	// Description says what the agent handles: trimmed, at most 500 characters; empty clears it.
+	Description *string `json:"description,omitempty"`
+}
+
 // SetDefaultAgentRequest is the body of PUT /api/v1/admin/persons/{handle}/default-agent.
 type SetDefaultAgentRequest struct {
 	Agent string `json:"agent"`

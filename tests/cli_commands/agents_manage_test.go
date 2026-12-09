@@ -1,0 +1,29 @@
+package clicommands
+
+import (
+	"testing"
+
+	"github.com/srcfl/myllra/internal/api"
+	"github.com/srcfl/myllra/internal/testkit"
+)
+
+// myllra agent beyond add, describe and keys: update, rm, default and rename.
+
+func TestAgentUpdateSendsOnlyWhatItIsGiven(t *testing.T) {
+	t.Parallel()
+	home := testkit.Home(t)
+	made := agent("johan-codex", "johan")
+	made.Name = "Johan Codex"
+	made.Kind = ""
+	made.Description = "Billing"
+
+	f := serving(t, "PATCH", "/api/v1/agents/johan-codex", 200, api.AgentResponse{Agent: made})
+	ran := run(t, home, f, "agent", "update", "johan-codex", "--name", "Johan Codex", "--kind", "").OK(t)
+	expectIn(t, ran.Stdout, "updated johan-codex (Johan Codex)", "Billing")
+	expectJSON(t, single(t, f, "PATCH", "/api/v1/agents/johan-codex").JSON(t), `{"name":"Johan Codex","kind":""}`)
+
+	f = serving(t, "PATCH", "/api/v1/agents/johan-codex", 200, api.AgentResponse{Agent: made})
+	ran = run(t, home, f, "agent", "update", "johan-codex").Failed(t)
+	expectIn(t, ran.Stderr, "--name, --kind or --description")
+	expectNothingSent(t, f)
+}

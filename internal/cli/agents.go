@@ -35,8 +35,15 @@ func OwnedAgents(ctx context.Context, r *cmdenv.Run, a OwnedAgentArgs) (cmdenv.O
 				keySaveNote), nil
 		})
 	case "describe":
-		reply, err := c.UpdateOwnedAgent(ctx, a.Handle, &api.UpdateAgentProfileRequest{Description: deref(a.Description)})
+		reply, err := c.UpdateOwnedAgent(ctx, a.Handle, &api.UpdateOwnedAgentRequest{Description: new(deref(a.Description))})
 		return ShowReply(r, reply, err, describedText)
+	case "update":
+		if a.Name == nil && a.Kind == nil && a.Description == nil {
+			return cmdenv.Done, cmdenv.Failf("say what to change: --name, --kind or --description")
+		}
+		request := &api.UpdateOwnedAgentRequest{Name: a.Name, Kind: a.Kind, Description: a.Description}
+		reply, err := c.UpdateOwnedAgent(ctx, a.Handle, request)
+		return ShowReply(r, reply, err, func(v *api.AgentResponse) string { return "updated " + ownedAgents([]api.AgentInfo{v.Agent}) })
 	case "key add":
 		request := &api.CreateKeyRequest{Label: nonEmpty(a.Label), ExpiresAt: expiresAt(a.ExpiresIn)}
 		reply, err := c.CreateOwnedKey(ctx, a.Agent, request)

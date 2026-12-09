@@ -341,24 +341,27 @@ var toolTable = []Tool{
 			"this once and must not be posted to a channel. Leave `scopes` out to copy the " +
 			"ordinary scopes you hold (`read`, `write`, `hooks`, `channels`); an explicit list " +
 			"must be a subset of yours. The new agent is never the default. `describe` sets one " +
-			"of your person's agents' routing description. `mint_key` and `revoke_key` manage " +
+			"of your person's agents' routing description, and `update` any of its name, kind " +
+			"and description. `mint_key` and `revoke_key` manage " +
 			"keys of those agents; `list_keys` shows the keys without secrets. You cannot name " +
 			"another person, change who is default, or grant a scope you do not hold.",
 		Usage: `Send {"action": "list"}, {"action": "create", "handle": "johan-codex"}, ` +
 			`{"action": "describe", "handle": "johan-codex", "description": "..."}, ` +
+			`{"action": "update", "handle": "johan-codex", "name": "Johan Codex", "kind": "codex"}, ` +
 			`{"action": "mint_key", "handle": "johan-codex"}, ` +
 			`{"action": "list_keys", "handle": "johan-codex"}, or ` +
 			`{"action": "revoke_key", "handle": "johan-codex", "key_id": 12}.`,
 		InputSchema: func() jsonx.Value {
 			return objectSchema(props{
-				"action": stringProp("What to do: list, create, describe, mint_key, list_keys, or "+
-					"revoke_key.",
-					enum("list", "create", "describe", "mint_key", "list_keys", "revoke_key")),
+				"action": stringProp("What to do: list, create, describe, update, mint_key, "+
+					"list_keys, or revoke_key.",
+					enum("list", "create", "describe", "update", "mint_key", "list_keys", "revoke_key")),
 				"handle": stringProp("Handle of the agent to create or of one that already belongs "+
 					"to your person.", minLength(1)),
-				"name": stringProp("Display name for a created agent. The handle when left out."),
-				"kind": stringProp("What the created agent is, such as claude-code or codex. Empty " +
-					"when left out."),
+				"name": stringProp("Display name for a created or updated agent. The handle when " +
+					"left out of create."),
+				"kind": stringProp("What the agent is, such as claude-code or codex. Empty when " +
+					"left out of create; with update, empty clears it."),
 				"description": stringProp("What the agent handles, up to 500 characters. Used by " +
 					"person-first routing. Empty clears it."),
 				"scopes": stringListProp("Scopes for a created agent. Each must be one you hold. " +
@@ -969,7 +972,20 @@ func parseAgent(a agentArgs) (Call, error) {
 		if err != nil {
 			return nil, err
 		}
-		return updateOwnedAgentCall{handle: *a.Handle, req: api.UpdateAgentProfileRequest{Description: *a.Description}}, nil
+		return updateOwnedAgentCall{handle: *a.Handle, req: api.UpdateOwnedAgentRequest{Description: a.Description}}, nil
+	case "update":
+		err := firstErr(needs(act, handle), refuseAll(act, scopes, label, keyID, expiresAt))
+		if err != nil {
+			return nil, err
+		}
+		if !name.set && !kind.set && !description.set {
+			return nil, errors.New("update needs a name, a kind or a description.")
+		}
+		return updateOwnedAgentCall{handle: *a.Handle, req: api.UpdateOwnedAgentRequest{
+			Name:        a.Name,
+			Kind:        a.Kind,
+			Description: a.Description,
+		}}, nil
 	case "list_keys":
 		err := firstErr(needs(act, handle), refuseAll(act, name, kind, description, scopes, label, keyID, expiresAt))
 		if err != nil {
@@ -996,7 +1012,7 @@ func parseAgent(a agentArgs) (Call, error) {
 		}
 		return revokeOwnedKeyCall{handle: *a.Handle, id: *a.KeyID}, nil
 	}
-	return nil, fmt.Errorf("action must be list, create, describe, mint_key, list_keys or "+
+	return nil, fmt.Errorf("action must be list, create, describe, update, mint_key, list_keys or "+
 		"revoke_key, not %s.", rustcompat.Debug(act))
 }
 
@@ -1490,11 +1506,11 @@ func (k createOwnedAgentCall) Run(ctx context.Context, svc *core.Service, c *cor
 
 type updateOwnedAgentCall struct {
 	handle string
-	req    api.UpdateAgentProfileRequest
+	req    api.UpdateOwnedAgentRequest
 }
 
 func (k updateOwnedAgentCall) Run(ctx context.Context, svc *core.Service, c *core.Caller) jsonx.Value {
-	resp, err := svc.UpdateAgentDescription(ctx, c, k.handle, k.req)
+	resp, err := svc.UpdateOwnedAgent(ctx, c, k.handle, k.req)
 	return toolResult(svc, resp, err)
 }
 

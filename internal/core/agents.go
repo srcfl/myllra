@@ -20,7 +20,8 @@ import (
 )
 
 // The owner API (ops/agents.rs): a person's default agent, or an agent that holds the agents
-// scope, managing that person's own agents: create, list, describe, mint a key, revoke a key.
+// scope, managing that person's own agents: create, list, describe or update (name, kind,
+// description), mint a key, revoke a key.
 // The admin API and the portal stay the ways to change who is default, remove an agent, or
 // reach another person. REST (/api/v1/agents) and the MCP agent tool call the same methods.
 //
@@ -363,18 +364,46 @@ func (s *Service) CreateOwnedAgent(ctx context.Context, c *Caller, req api.Creat
 	return resp, nil
 }
 
-// UpdateAgentDescription is PATCH /api/v1/agents/{handle}: the routing description of one of
-// c's person's agents.
-func (s *Service) UpdateAgentDescription(ctx context.Context, c *Caller, handle string, req api.UpdateAgentProfileRequest) (api.AgentResponse, error) {
-	change := limits.ChangeDescribe
+// UpdateOwnedAgent is PATCH /api/v1/agents/{handle}: the name, kind or routing description of
+// one of c's person's agents, as free as when it was made: the same bounds, and no text that
+// looks like a secret. A field left out stays as it is. A request that sets the description
+// alone is the change describe (agent.delegate_description), as the route was before it took a
+// name or a kind; any other is the change update (agent.delegate_update).
+func (s *Service) UpdateOwnedAgent(ctx context.Context, c *Caller, handle string, req api.UpdateOwnedAgentRequest) (api.AgentResponse, error) {
+	change, action := limits.ChangeDescribe, "agent.delegate_description"
+	if req.Name != nil || req.Kind != nil {
+		change, action = limits.ChangeUpdate, "agent.delegate_update"
+	}
 	if err := s.requireManagerFor(ctx, c, change, handle); err != nil {
 		return api.AgentResponse{}, err
 	}
-	description := strings.TrimSpace(req.Description)
-	if err := rules.BoundedText(description, rules.MaxDescriptionChars, "description", false); err != nil {
-		return api.AgentResponse{}, err
+	if req.Name == nil && req.Kind == nil && req.Description == nil {
+		return api.AgentResponse{}, apierr.Invalid("Say what to change: name, kind or description.")
 	}
-	if err := RefuseSecrets(description); err != nil {
+	var set []string
+	var args []any
+	detail := map[string]any{"actor": c.Handle, "owner": c.OwnerHandle}
+	field := func(column string, value *string, max int, required bool) error {
+		if value == nil {
+			return nil
+		}
+		text := strings.TrimSpace(*value)
+		if err := rules.BoundedText(text, max, column, required); err != nil {
+			return err
+		}
+		if err := RefuseSecrets(text); err != nil {
+			return err
+		}
+		args = append(args, text)
+		set = append(set, fmt.Sprintf("%s = $%d", column, len(args)))
+		detail[column] = text
+		return nil
+	}
+	if err := firstError(
+		field("name", req.Name, rules.MaxNameChars, true),
+		field("kind", req.Kind, rules.MaxKindChars, false),
+		field("description", req.Description, rules.MaxDescriptionChars, false),
+	); err != nil {
 		return api.AgentResponse{}, err
 	}
 	if err := s.charge(ctx, c, change, handle); err != nil {
@@ -387,14 +416,11 @@ func (s *Service) UpdateAgentDescription(ctx context.Context, c *Caller, handle 
 		if agentID, err = ownedAgentID(ctx, tx, handle, c.OwnerID); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, "update agents set description = $1 where id = $2", description, agentID); err != nil {
-			return fmt.Errorf("set an agent's description: %w", err)
+		sql := fmt.Sprintf("update agents set %s where id = $%d", strings.Join(set, ", "), len(args)+1)
+		if _, err := tx.Exec(ctx, sql, append(args, agentID)...); err != nil {
+			return fmt.Errorf("update an agent: %w", err)
 		}
-		return WriteAudit(ctx, tx, AgentActor(c), "agent.delegate_description", handle, map[string]any{
-			"actor":       c.Handle,
-			"owner":       c.OwnerHandle,
-			"description": description,
-		})
+		return WriteAudit(ctx, tx, AgentActor(c), action, handle, detail)
 	})
 	if err != nil {
 		return api.AgentResponse{}, err
@@ -404,6 +430,16 @@ func (s *Service) UpdateAgentDescription(ctx context.Context, c *Caller, handle 
 		return api.AgentResponse{}, err
 	}
 	return api.AgentResponse{Agent: agent}, nil
+}
+
+// firstError is the first of errs that is not nil.
+func firstError(errs ...error) error {
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // OwnedKeys is GET /api/v1/agents/{handle}/keys. Revoked keys stay in the list. No secret.

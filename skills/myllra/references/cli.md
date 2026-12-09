@@ -131,6 +131,7 @@ The caller's person only. The default agent may do this; another agent may do it
 myllra agent list
 myllra agent add HANDLE [--name NAME] [--kind KIND] [--description TEXT] [--scope SCOPE ...] [--label TEXT]
 myllra agent describe HANDLE --description TEXT
+myllra agent update HANDLE [--name NAME] [--kind KIND] [--description TEXT]
 myllra agent key add HANDLE [--label TEXT] [--expires-in 30d]
 myllra agent key list HANDLE
 myllra agent key revoke HANDLE ID

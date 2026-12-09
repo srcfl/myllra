@@ -51,7 +51,7 @@ func (c *Client) CreateOwnedAgent(ctx context.Context, req *api.CreateOwnedAgent
 }
 
 // UpdateOwnedAgent is PATCH agents/{handle}.
-func (c *Client) UpdateOwnedAgent(ctx context.Context, handle string, req *api.UpdateAgentProfileRequest) (Reply[api.AgentResponse], error) {
+func (c *Client) UpdateOwnedAgent(ctx context.Context, handle string, req *api.UpdateOwnedAgentRequest) (Reply[api.AgentResponse], error) {
 	r, err := withBody(http.MethodPatch, req, "agents", handle)
 	return call[api.AgentResponse](ctx, c, r, err)
 }

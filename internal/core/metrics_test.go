@@ -83,7 +83,7 @@ func TestEveryRefusedChangeHasASeries(t *testing.T) {
 	s.Metrics.CountDenied(limits.ChangeMintKey, limits.DenialRateLimited)
 	s.Metrics.TotalRequests.Add(2)
 	snap := s.metricsSnapshot()
-	if len(snap.denied) != 8 {
+	if len(snap.denied) != 2*len(limits.AgentChanges) {
 		t.Fatalf("got %d series", len(snap.denied))
 	}
 	var labels []string
@@ -94,7 +94,8 @@ func TestEveryRefusedChangeHasASeries(t *testing.T) {
 		}
 	}
 	want := "create/forbidden create/rate_limited describe/forbidden describe/rate_limited " +
-		"mint_key/forbidden mint_key/rate_limited revoke_key/forbidden revoke_key/rate_limited"
+		"mint_key/forbidden mint_key/rate_limited revoke_key/forbidden revoke_key/rate_limited " +
+		"update/forbidden update/rate_limited"
 	if got := strings.Join(labels, " "); got != want {
 		t.Fatalf("got %s", got)
 	}
