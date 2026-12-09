@@ -16,6 +16,15 @@ func inGroupOfItsOwn(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }
 
+// stopGroup asks the child's process group, the child included, to end: SIGTERM. A group that
+// is already gone is fine.
+func stopGroup(cmd *exec.Cmd) {
+	if cmd.Process == nil {
+		return
+	}
+	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+}
+
 // killGroup kills the child's process group, the child included. A group that is already gone
 // is fine.
 func killGroup(cmd *exec.Cmd) {

@@ -7,6 +7,9 @@ import "os/exec"
 // inGroupOfItsOwn does nothing where there are no process groups.
 func inGroupOfItsOwn(*exec.Cmd) {}
 
+// stopGroup kills the child alone where there is no SIGTERM to ask it with.
+func stopGroup(cmd *exec.Cmd) { killGroup(cmd) }
+
 // killGroup kills the child alone where there are no process groups.
 func killGroup(cmd *exec.Cmd) {
 	if cmd.Process != nil {

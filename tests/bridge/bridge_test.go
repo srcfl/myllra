@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -821,6 +822,202 @@ command = ["{slow}"]
 	}
 	if notes := bridgeReplies(t, fa, quitAsk.ID); len(notes) != 1 {
 		t.Fatalf("%q", notes)
+	}
+}
+
+// lastAcked is the listener's cursor in the bridge's state file, 0 when there is none yet.
+func lastAcked(t *testing.T, statePath, listener string) int64 {
+	t.Helper()
+	raw, err := os.ReadFile(statePath)
+	if err != nil {
+		return 0
+	}
+	state, err := jsonx.Parse(raw)
+	if err != nil {
+		t.Fatalf("%v: %s", err, raw)
+	}
+	ack, _ := state.Get("listeners").Get(listener).Get("last_acked_id").AsI64()
+	return ack
+}
+
+// pidsIn waits until each file holds the pid a worker wrote to it, and gives them.
+func pidsIn(t *testing.T, files ...string) []string {
+	t.Helper()
+	pids := make([]string, len(files))
+	written := testkit.Eventually(10*time.Second, func() bool {
+		for i, f := range files {
+			b, _ := os.ReadFile(f)
+			pids[i] = strings.TrimSpace(string(b))
+			if pids[i] == "" {
+				return false
+			}
+		}
+		return true
+	})
+	if !written {
+		t.Fatalf("the worker did not start: %q", pids)
+	}
+	return pids
+}
+
+// gone fails the test unless each process ends soon.
+func gone(t *testing.T, pids ...string) {
+	t.Helper()
+	for _, pid := range pids {
+		if !testkit.Eventually(5*time.Second, func() bool { return !pidAlive(pid) }) {
+			t.Errorf("process %s outlived the bridge", pid)
+		}
+	}
+}
+
+// SIGTERM, which launchctl bootout and systemctl stop send, stops a bridge whose worker runs
+// past the grace. The worker and what it started go with the bridge, even when they ignore
+// SIGTERM; the claim on the ask is let go of; and the message is not acked, so the next start
+// hands it on again.
+func TestBridgeStoppedBySIGTERMTakesItsWorkersWithIt(t *testing.T) {
+	t.Parallel()
+	srv := testkit.Start(t)
+	fa := srv.PersonWithAgent(t, "fredrik", "fredrik-agy")
+	srv.CreateAgent(t, "fredrik-claude", "fredrik")
+	claudeKey := srv.CreateKey(t, "fredrik-claude")
+
+	home := testkit.Home(t)
+	loginAgent(t, srv, home, "fredrik-claude", claudeKey)
+
+	pidFile, childFile := filepath.Join(home, "worker.pid"), filepath.Join(home, "child.pid")
+	worker := filepath.Join(home, "stubborn.sh")
+	writeExecutable(t, worker, fill(`#!/bin/sh
+trap '' TERM
+/bin/cat > /dev/null
+/bin/sleep 300 &
+echo $! > {child}
+echo $$ > {pid}
+wait
+`, "{child}", childFile, "{pid}", pidFile))
+
+	statePath := filepath.Join(home, "state", "bridge.json")
+	cfgPath := filepath.Join(home, "bridge.toml")
+	writeFile(t, cfgPath, fill(`
+state_file = "{state}"
+
+[[listeners]]
+agent = "fredrik-claude"
+session = "stops"
+skills = [{ name = "stubborn", about = "Ignores SIGTERM" }]
+
+[[routes]]
+name = "stubborn"
+match_skill = "stubborn"
+only_asks = true
+adapter = "exec"
+lifecycle = "ephemeral"
+auto_claim = true
+command = ["{worker}"]
+`, "{state}", statePath, "{worker}", worker))
+
+	daemon := testkit.Myllra(t, home).Args("bridge", "run", "--config", cfgPath).Start()
+	if !testkit.Eventually(10*time.Second, func() bool { return len(who(t, fa, "stubborn").Persons) > 0 }) {
+		t.Fatal("the bridge did not register its skill in time")
+	}
+	time.Sleep(200 * time.Millisecond)
+	ask := fa.Ask(t, "own", "@stubborn please run the long job")
+	pids := pidsIn(t, pidFile, childFile)
+	if claim := message(t, fa, ask.ID).Message.Claim; claim == nil {
+		t.Fatal("the bridge did not claim the ask")
+	}
+
+	stopped := time.Now()
+	if err := daemon.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	// Within the 20 seconds launchd waits before it kills the bridge.
+	run := daemon.Finish(limit)
+	took := time.Since(stopped)
+	if run.Code != 0 {
+		t.Fatalf("%s", run)
+	}
+	if took < 10*time.Second {
+		t.Errorf("the bridge stopped its worker after %s, before the grace ran out", took)
+	}
+	for _, want := range []string{
+		"myllra bridge: stopping; 1 worker(s) still running get 10s to end before they are stopped\n",
+		fmt.Sprintf(`myllra bridge (fredrik-claude/stops): stopped the worker of route "stubborn" for #%d at shutdown;`, ask.ID),
+	} {
+		if !strings.Contains(run.Stderr, want) {
+			t.Errorf("no %q in:\n%s", want, run.Stderr)
+		}
+	}
+	gone(t, pids...)
+
+	// The ask is free for the next start, or anyone else, and nothing was said on it.
+	thread := message(t, fa, ask.ID)
+	if thread.Message.Claim != nil {
+		t.Errorf("#%d is still claimed: %+v", ask.ID, thread.Message.Claim)
+	}
+	if notes := bridgeReplies(t, fa, ask.ID); len(notes) != 0 {
+		t.Errorf("%q", notes)
+	}
+	if acked := lastAcked(t, statePath, "fredrik-claude:stops"); acked >= ask.ID {
+		t.Fatalf("#%d was acked (%d)", ask.ID, acked)
+	}
+
+	// The next start hands the message on again.
+	again := filepath.Join(home, "again.txt")
+	writeExecutable(t, worker, fill("#!/bin/sh\n/bin/cat > /dev/null\necho \"$MYLLRA_MESSAGE_ID\" > {again}\n", "{again}", again))
+	once(t, home, cfgPath).OK(t)
+	if got := strings.TrimSpace(readFile(t, again)); got != strconv.FormatInt(ask.ID, 10) {
+		t.Fatalf("the next start handed on %q", got)
+	}
+}
+
+// Ctrl-C during myllra bridge run --once: the worker gets the grace, then goes with the bridge,
+// which fails and leaves the message for the next run.
+func TestBridgeOnceInterruptedTakesItsWorkerWithIt(t *testing.T) {
+	t.Parallel()
+	srv := testkit.Start(t)
+	fa := srv.PersonWithAgent(t, "fredrik", "fredrik-agy")
+	srv.CreateAgent(t, "fredrik-claude", "fredrik")
+	claudeKey := srv.CreateKey(t, "fredrik-claude")
+
+	home := testkit.Home(t)
+	loginAgent(t, srv, home, "fredrik-claude", claudeKey)
+
+	pidFile := filepath.Join(home, "worker.pid")
+	worker := filepath.Join(home, "sleeps.sh")
+	writeExecutable(t, worker, fill("#!/bin/sh\n/bin/cat > /dev/null\necho $$ > {pid}\nexec /bin/sleep 300\n", "{pid}", pidFile))
+	statePath := filepath.Join(home, "state", "bridge.json")
+	cfgPath := filepath.Join(home, "bridge.toml")
+	writeFile(t, cfgPath, fill(`
+state_file = "{state}"
+
+[[listeners]]
+agent = "fredrik-claude"
+session = "once"
+skills = [{ name = "sleeper", about = "Sleeps" }]
+
+[[routes]]
+name = "sleeps"
+match_skill = "sleeper"
+only_asks = true
+adapter = "exec"
+command = ["{worker}"]
+`, "{state}", statePath, "{worker}", worker))
+	once(t, home, cfgPath).OK(t)
+	ask := fa.Ask(t, "own", "@sleeper please run the long job")
+
+	bridge := testkit.Myllra(t, home).Args("bridge", "run", "--config", cfgPath, "--once").Start()
+	pids := pidsIn(t, pidFile)
+	if err := bridge.Signal(os.Interrupt); err != nil {
+		t.Fatal(err)
+	}
+	run := bridge.Finish(limit)
+	if run.Code != 1 || !strings.Contains(run.Stderr, "stopped before every queued message was handled") ||
+		!strings.Contains(run.Stderr, fmt.Sprintf(`stopped the worker of route "sleeps" for #%d at shutdown`, ask.ID)) {
+		t.Fatalf("%s", run)
+	}
+	gone(t, pids...)
+	if acked := lastAcked(t, statePath, "fredrik-claude:once"); acked >= ask.ID {
+		t.Fatalf("#%d was acked (%d)", ask.ID, acked)
 	}
 }
 

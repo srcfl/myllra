@@ -237,6 +237,9 @@ type Started struct {
 // Running reports whether the binary has not exited yet.
 func (s *Started) Running() bool { return s.sp.Running() }
 
+// Signal sends sig to the binary, as a service manager or Ctrl-C would.
+func (s *Started) Signal(sig os.Signal) error { return s.sp.cmd.Process.Signal(sig) }
+
 // Finish waits for the binary to exit, and gives what it left behind. Past limit it kills the
 // binary and fails the test with what it printed so far.
 func (s *Started) Finish(limit time.Duration) Result {

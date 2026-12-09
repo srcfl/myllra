@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/srcfl/myllra/internal/api"
@@ -33,6 +35,11 @@ const (
 	skillRefreshEvery = 6 * time.Hour
 	// maxOnceBatches bounds --once: at most this many waits of 100 messages per listener.
 	maxOnceBatches = 50
+	// shutdownGrace is how long a worker that runs when the bridge is told to stop (Ctrl-C,
+	// SIGTERM) has to end by itself; it is acked when it does. Then the bridge stops it, which
+	// takes up to stopGrace more. Both together stay within the 20 seconds launchd gives a job
+	// between SIGTERM and SIGKILL.
+	shutdownGrace = 10 * time.Second
 )
 
 // ClaimRenewEvery is how often the bridge renews a claim it holds while a worker runs. A claim
@@ -158,8 +165,10 @@ type runner struct {
 	dispatch  dispatchFunc
 	now       func() time.Time
 	note      func(string)
-	// pauses and refresh, shorter in the tests
-	firstPause, lastPause, skillEvery time.Duration
+	// pauses, refresh and the grace at shutdown, shorter in the tests
+	firstPause, lastPause, skillEvery, shutdownGrace time.Duration
+	// running counts the workers that run now, for the note at shutdown.
+	running atomic.Int32
 }
 
 // newRunner works out the routes and loads the state, failing as the Rust build did, in its
@@ -179,19 +188,20 @@ func newRunner(r *cmdenv.Run, cfg *Config) (*runner, error) {
 	}
 	home := optVar(r.Env, "HOME")
 	rn := &runner{
-		cfg:        cfg,
-		routeTTLs:  map[string]uint64{},
-		stateDir:   rustParent(statePath),
-		home:       home,
-		agyLS:      optVar(r.Env, "ANTIGRAVITY_LS_ADDRESS"),
-		agyProj:    optVar(r.Env, "ANTIGRAVITY_PROJECT_ID"),
-		store:      &stateStore{path: statePath, state: initial, save: SaveState},
-		dispatch:   Dispatch,
-		now:        time.Now,
-		note:       lockedNote(r),
-		firstPause: firstPause,
-		lastPause:  lastPause,
-		skillEvery: skillRefreshEvery,
+		cfg:           cfg,
+		routeTTLs:     map[string]uint64{},
+		stateDir:      rustParent(statePath),
+		home:          home,
+		agyLS:         optVar(r.Env, "ANTIGRAVITY_LS_ADDRESS"),
+		agyProj:       optVar(r.Env, "ANTIGRAVITY_PROJECT_ID"),
+		store:         &stateStore{path: statePath, state: initial, save: SaveState},
+		dispatch:      Dispatch,
+		now:           time.Now,
+		note:          lockedNote(r),
+		firstPause:    firstPause,
+		lastPause:     lastPause,
+		skillEvery:    skillRefreshEvery,
+		shutdownGrace: shutdownGrace,
 	}
 	for i := range cfg.Routes {
 		route := cfg.Routes[i]
@@ -226,7 +236,7 @@ func newRunner(r *cmdenv.Run, cfg *Config) (*runner, error) {
 }
 
 // runBridge is myllra bridge run: with once, it hands on what is queued for each listener and ends;
-// else it follows every listener's stream until Ctrl-C.
+// else it follows every listener's stream until Ctrl-C or SIGTERM.
 func runBridge(ctx context.Context, r *cmdenv.Run, cfg *Config, once bool) (cmdenv.Outcome, error) {
 	rn, err := newRunner(r, cfg)
 	if err != nil {
@@ -245,7 +255,15 @@ func runBridge(ctx context.Context, r *cmdenv.Run, cfg *Config, once bool) (cmde
 			return cmdenv.Done, asFail(err)
 		}
 	}
+	// Ctrl-C, and SIGTERM, which launchd and systemd stop the service with, end the streams and
+	// start no worker after that. A worker that runs gets shutdownGrace to end and is acked when
+	// it does; the bridge stops the rest, so none outlives it, and their messages run again when
+	// it starts. The Rust bridge caught Ctrl-C alone, and left its workers running when it died
+	// of SIGTERM, each in its own process group.
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	if once {
+		defer rn.noteStopping(ctx)()
 		for _, l := range listeners {
 			if err := rn.drainOnce(ctx, l); err != nil {
 				return cmdenv.Done, err
@@ -253,13 +271,65 @@ func runBridge(ctx context.Context, r *cmdenv.Run, cfg *Config, once bool) (cmde
 		}
 		return cmdenv.Done, nil
 	}
-	// Ctrl-C ends the streams; a worker that has started runs to its end and is acked. The
-	// Rust bridge caught Ctrl-C the same way and exited 0; any other signal ends the process.
-	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
-	defer stop()
 	rn.serve(ctx, listeners)
 	return cmdenv.Done, nil
 }
+
+// noteStopping says, once ctx ends, that the bridge stops, and how long the workers that still
+// run get. The function it returns waits for that note when ctx has ended, else makes sure it
+// does not come.
+func (rn *runner) noteStopping(ctx context.Context) func() {
+	noted := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(noted)
+		text := "myllra bridge: stopping"
+		if n := rn.running.Load(); n > 0 {
+			text += fmt.Sprintf("; %d worker(s) still running get %s to end before they are stopped", n, rn.shutdownGrace)
+		}
+		rn.note(text)
+	})
+	return func() {
+		if !stop() {
+			<-noted
+		}
+	}
+}
+
+// workersContext is what the workers started under ctx run in: it ends shutdownGrace after ctx
+// ends, which stops the workers that still run then. cancel ends it at once.
+func (rn *runner) workersContext(ctx context.Context) (workers context.Context, cancel context.CancelFunc) {
+	workers, cancel = context.WithCancel(context.WithoutCancel(ctx))
+	go func() {
+		select {
+		case <-workers.Done():
+			return
+		case <-ctx.Done():
+		}
+		grace := time.NewTimer(rn.shutdownGrace)
+		defer grace.Stop()
+		select {
+		case <-workers.Done():
+		case <-grace.C:
+			cancel()
+		}
+	}()
+	return workers, cancel
+}
+
+// stoppedError is a message whose worker the bridge stopped, or did not start, because it shuts
+// down. The message is not acked, so it is handled again when the bridge next starts.
+type stoppedError struct {
+	route string
+	id    int64
+}
+
+func (e *stoppedError) Error() string {
+	return fmt.Sprintf("stopped the worker of route %s for #%d at shutdown; the message is handled again when the bridge next starts",
+		rustcompat.Debug(e.route), e.id)
+}
+
+// errOnceStopped ends --once when Ctrl-C or SIGTERM came before the queue was drained.
+var errOnceStopped = cmdenv.Failf("stopped before every queued message was handled; the rest are handled on the next run")
 
 // listenerClient connects as the listener's agent and session. The url in bridge.toml wins
 // over --url; the key comes from --key, MYLLRA_KEY or the agent's login.
@@ -316,12 +386,22 @@ func registerSkills(ctx context.Context, l *listenerRun) error {
 }
 
 // drainOnce hands on what waits for l now, acking as it goes. When a message fails it acks
-// those before it and fails.
+// those before it and fails. When ctx ends it starts no message after that, gives a worker that
+// runs shutdownGrace to end, acks what was handled, and fails.
 func (rn *runner) drainOnce(ctx context.Context, l *listenerRun) error {
+	workers, cancel := rn.workersContext(ctx)
+	defer cancel()
+	work := context.WithoutCancel(ctx)
 	timeout, limit, ack := uint64(0), uint32(100), false
 	for range maxOnceBatches {
+		if ctx.Err() != nil {
+			return errOnceStopped
+		}
 		reply, err := l.srv.Wait(ctx, &api.WaitQuery{Timeout: &timeout, Limit: &limit, Ack: &ack})
 		if err != nil {
+			if ctx.Err() != nil {
+				return errOnceStopped
+			}
 			return asFail(err)
 		}
 		messages := reply.Value.Messages
@@ -329,22 +409,32 @@ func (rn *runner) drainOnce(ctx context.Context, l *listenerRun) error {
 			break
 		}
 		var handled *int64
+		var failure error
 		for i := range messages {
-			if err := rn.handle(ctx, l, &messages[i]); err != nil {
-				rn.recordError(l)
-				if handled != nil {
-					if err := rn.ack(ctx, l, *handled); err != nil {
-						return err
-					}
+			if ctx.Err() != nil {
+				failure = errOnceStopped
+				break
+			}
+			if err := rn.handle(workers, l, &messages[i]); err != nil {
+				var stopped *stoppedError
+				if errors.As(err, &stopped) {
+					rn.note(fmt.Sprintf("myllra bridge (%s/%s): %s", l.Agent, l.Session, err))
+					failure = errOnceStopped
+				} else {
+					rn.recordError(l)
+					failure = asFail(err)
 				}
-				return asFail(err)
+				break
 			}
 			handled = &messages[i].ID
 		}
 		if handled != nil {
-			if err := rn.ack(ctx, l, *handled); err != nil {
+			if err := rn.ack(work, l, *handled); err != nil {
 				return err
 			}
+		}
+		if failure != nil {
+			return failure
 		}
 		if !reply.Value.More {
 			break
@@ -361,9 +451,10 @@ func (rn *runner) ack(ctx context.Context, l *listenerRun, id int64) error {
 	return asFail(rn.recordAck(l, id))
 }
 
-// serve follows every listener until ctx ends.
+// serve follows every listener until ctx ends, then waits for its workers (follow).
 func (rn *runner) serve(ctx context.Context, listeners []*listenerRun) {
 	rn.note(fmt.Sprintf("myllra bridge: started %d listener(s) and %d route(s)", len(listeners), len(rn.cfg.Routes)))
+	defer rn.noteStopping(ctx)()
 	var tasks sync.WaitGroup
 	for _, l := range listeners {
 		tasks.Go(func() {
@@ -415,10 +506,15 @@ var errStop = errors.New("stream stopped")
 // follow holds l's stream open until ctx ends: each message is handled and acked in turn, and a
 // stream that fails is opened again after a pause that doubles up to lastPause. A message that
 // could not be handled is tried again after a pause that doubles with each try, up to lastPause;
-// after maxFailedDispatches failed dispatches in a row it is acked and skipped. A worker that
-// has started when ctx ends runs to its end and is acked.
+// after maxFailedDispatches failed dispatches in a row it is acked and skipped.
+//
+// When ctx ends no message is handled after that. A worker that runs then has shutdownGrace to
+// end and is acked when it does; one that runs longer is stopped, and its message is left for
+// the bridge's next start.
 func (rn *runner) follow(ctx context.Context, l *listenerRun) {
 	work := context.WithoutCancel(ctx)
+	workers, cancel := rn.workersContext(ctx)
+	defer cancel()
 	var last *int64
 	rn.store.with(func(s *State) {
 		if st, ok := s.Listeners[l.key]; ok && st.LastAckedID > 0 {
@@ -435,7 +531,16 @@ func (rn *runner) follow(ctx context.Context, l *listenerRun) {
 	pause := rn.firstPause
 	for ctx.Err() == nil {
 		err := l.srv.Follow(ctx, last, func(ev client.Event) error {
-			if err := rn.handle(work, l, &ev.Message); err != nil {
+			if ctx.Err() != nil {
+				// The bridge stops: a message read now is left for its next start.
+				return errStop
+			}
+			if err := rn.handle(workers, l, &ev.Message); err != nil {
+				var stopped *stoppedError
+				if errors.As(err, &stopped) {
+					rn.note(fmt.Sprintf("myllra bridge (%s/%s): %s", l.Agent, l.Session, err))
+					return errStop
+				}
 				rn.note(fmt.Sprintf("myllra bridge (%s/%s): dispatch failed for #%d: %s", l.Agent, l.Session, ev.Message.ID, render.CleanLine(err.Error())))
 				rn.recordError(l)
 				if retry.id != ev.ID {
@@ -561,6 +666,9 @@ type workerResult struct {
 
 // runRoute hands msg to p's worker: within the route's limits, claiming an ask first when the
 // route says so, on the thread the state resolves, and records how it went.
+//
+// The worker runs in ctx: when ctx ends the worker is stopped, and none starts after that (a
+// stoppedError). What the bridge asks of the server for the worker goes on regardless.
 func (rn *runner) runRoute(ctx context.Context, l *listenerRun, p *routePlan, msg *api.Message) error {
 	route := &p.route
 	if err := p.guard.reserve(route.Name); err != nil {
@@ -568,13 +676,17 @@ func (rn *runner) runRoute(ctx context.Context, l *listenerRun, p *routePlan, ms
 	}
 	p.guard.acquire()
 	defer p.guard.release()
+	if ctx.Err() != nil {
+		return &stoppedError{route: route.Name, id: msg.ID}
+	}
+	work := context.WithoutCancel(ctx)
 
 	claimed := false
 	if route.AutoClaim && msg.Ask {
 		if msg.Claim != nil {
 			return nil
 		}
-		if _, err := l.srv.Claim(ctx, msg.ID, &api.ClaimRequest{}); err != nil {
+		if _, err := l.srv.Claim(work, msg.ID, &api.ClaimRequest{}); err != nil {
 			if claimTaken(err) {
 				return nil
 			}
@@ -610,15 +722,17 @@ func (rn *runner) runRoute(ctx context.Context, l *listenerRun, p *routePlan, ms
 		EnvAntigravityCSRF:    p.csrf,
 		EnvAntigravityProject: rn.agyProj,
 	}
-	work := func() workerResult {
+	run := func() workerResult {
+		rn.running.Add(1)
+		defer rn.running.Add(-1)
 		out, fail := rn.dispatch(ctx, req)
 		return workerResult{out, fail}
 	}
 	var res workerResult
 	if claimed {
-		res = renewingClaim(ctx, l.srv, msg.ID, ClaimRenewEvery, rn.note, work)
+		res = renewingClaim(work, l.srv, msg.ID, ClaimRenewEvery, rn.note, run)
 	} else {
-		res = work()
+		res = run()
 	}
 
 	end, kept := res.out.End, res.out.KeptWorktree
@@ -628,12 +742,21 @@ func (rn *runner) runRoute(ctx context.Context, l *listenerRun, p *routePlan, ms
 	if kept != nil {
 		rn.note(fmt.Sprintf("myllra bridge: route %s kept the worktree for #%d at %s: it has changes or commits", route.Name, msg.ID, *kept))
 	}
+	// The bridge stopped the worker as it shut down. The message is not acked and runs again
+	// when the bridge next starts; let go of an ask the bridge claimed for it, so that it does
+	// not sit claimed by no one meanwhile, and so that the next start does not skip it as taken.
+	stopped := res.fail != nil && ctx.Err() != nil
+	if stopped && claimed {
+		if err := l.srv.Release(work, msg.ID); err != nil {
+			rn.note(fmt.Sprintf("myllra bridge: could not release #%d: %s", msg.ID, render.CleanLine(err.Error())))
+		}
+	}
 	// The process was the whole worker and it is gone. If it left the ask open, let go of it,
 	// so it does not sit claimed by no one, and treat the message as handled: sending it again
 	// would start the same worker on the same ask.
-	settles := claimed && p.oneProcess
+	settles := claimed && p.oneProcess && !stopped
 	if settles {
-		rn.settleEndedWorker(ctx, l, route.Name, msg, end, kept)
+		rn.settleEndedWorker(work, l, route.Name, msg, end, kept)
 	}
 
 	if err := rn.store.update(func(s *State) {
@@ -661,6 +784,8 @@ func (rn *runner) runRoute(ctx context.Context, l *listenerRun, p *routePlan, ms
 			}
 			rn.note(fmt.Sprintf("myllra bridge: route %s handled #%d (%s): %s", route.Name, msg.ID, how, render.CleanLine(res.out.StdoutSummary)))
 		}
+	case stopped:
+		return &stoppedError{route: route.Name, id: msg.ID}
 	case settles:
 		rn.note(fmt.Sprintf("myllra bridge: route %s worker for #%d failed: %s", route.Name, msg.ID, render.CleanLine(res.fail.Message)))
 	default:

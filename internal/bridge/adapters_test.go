@@ -140,6 +140,7 @@ func TestWorkerEndsReadAsShortPhrases(t *testing.T) {
 		{Kind: EndExited, Code: ptr(int32(3))}: "exit code 3",
 		{Kind: EndExited}:                      "killed by a signal",
 		{Kind: EndTimedOut, Secs: 300}:         "timed out after 300 s",
+		{Kind: EndStopped}:                     "stopped at shutdown",
 		{Kind: EndNotRun}:                      "did not run",
 	} {
 		if got := end.Describe(); got != want {

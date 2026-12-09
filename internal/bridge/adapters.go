@@ -33,12 +33,19 @@ const pipeGrace = 2 * time.Second
 // its timeout; this only guards against a hang in git or in a pipe.
 const guardAfter = time.Minute
 
+// stopGrace is how long a worker that is stopped before its end has between SIGTERM to its
+// process group and SIGKILL.
+const stopGrace = 5 * time.Second
+
 // The kinds of WorkerEnd.
 const (
 	// EndExited: the process exited; Code is its exit code, nil when a signal ended it.
 	EndExited = "exited"
 	// EndTimedOut: the bridge killed the process group after Secs seconds.
 	EndTimedOut = "timed_out"
+	// EndStopped: the bridge stopped the process group before the worker ended, as it shut
+	// down: SIGTERM, then SIGKILL stopGrace later.
+	EndStopped = "stopped"
 	// EndNotRun: no process ran to its end. It could not start, the worktree could not be
 	// made, or the adapter spoke HTTP.
 	EndNotRun = "not_run"
@@ -46,7 +53,7 @@ const (
 
 // WorkerEnd is how a worker process ended.
 type WorkerEnd struct {
-	// Kind is exited, timed_out or not_run.
+	// Kind is exited, timed_out, stopped or not_run.
 	Kind string
 	// Code is the exit code; nil when a signal killed it.
 	Code *int32
@@ -56,6 +63,7 @@ type WorkerEnd struct {
 
 func exitedWith(code *int32) WorkerEnd { return WorkerEnd{Kind: EndExited, Code: code} }
 func timedOut(secs uint64) WorkerEnd   { return WorkerEnd{Kind: EndTimedOut, Secs: secs} }
+func stoppedAtShutdown() WorkerEnd     { return WorkerEnd{Kind: EndStopped} }
 func notRun() WorkerEnd                { return WorkerEnd{Kind: EndNotRun} }
 
 // Succeeded reports whether the process exited with code 0.
@@ -71,6 +79,8 @@ func (e WorkerEnd) Describe() string {
 		return "exit code " + strconv.Itoa(int(*e.Code))
 	case EndTimedOut:
 		return "timed out after " + strconv.FormatUint(e.Secs, 10) + " s"
+	case EndStopped:
+		return "stopped at shutdown"
 	}
 	return "did not run"
 }
@@ -183,11 +193,16 @@ func authorHandle(msg *api.Message) string {
 // Dispatch runs a worker for req, killing it with its whole process group when it runs past
 // the route's timeout_seconds.
 //
-// When ctx ends first, Dispatch stops waiting and returns a failure. A worker process that is
-// already running goes on alone, as it did when the Rust bridge dropped a dispatch: it is still
-// killed at its timeout, and its worktree still finished, while this process lives.
+// When ctx ends first, the worker is stopped, so that it does not outlive the bridge: its
+// process group gets SIGTERM, and SIGKILL stopGrace later, its worktree is finished, and
+// Dispatch returns a failure whose End is stopped. When ctx has ended before, no worker starts.
+// (The Rust bridge stopped waiting and left the worker running alone.)
 func Dispatch(ctx context.Context, req DispatchRequest) (DispatchOutcome, *DispatchFailure) {
 	route := &req.Route
+	if err := ctx.Err(); err != nil {
+		return DispatchOutcome{}, failed("route %s started no worker for message #%d: %v",
+			rustcompat.Debug(route.Name), req.Msg.ID, err)
+	}
 	timeout := time.Duration(route.TimeoutSecondsOrDefault()) * time.Second
 	// A worktree route always runs the agy CLI: over HTTP the conversation would not run in the
 	// worktree.
@@ -217,7 +232,7 @@ func Dispatch(ctx context.Context, req DispatchRequest) (DispatchOutcome, *Dispa
 					rustcompat.Debug(route.Name), req.Msg.ID, p)}
 			}
 		}()
-		out, fail := dispatchProcess(&req, timeout)
+		out, fail := dispatchProcess(&req, timeout, ctx.Done())
 		done <- result{out, fail}
 	}()
 	guard := time.NewTimer(timeout + guardAfter)
@@ -232,14 +247,12 @@ func Dispatch(ctx context.Context, req DispatchRequest) (DispatchOutcome, *Dispa
 				rustcompat.Debug(route.Name), secs, req.Msg.ID),
 			End: timedOut(secs),
 		}
-	case <-ctx.Done():
-		return DispatchOutcome{}, failed("route %s stopped waiting for message #%d: %v",
-			rustcompat.Debug(route.Name), req.Msg.ID, ctx.Err())
 	}
 }
 
-// dispatchProcess runs the worker process, in a fresh worktree when the route names one.
-func dispatchProcess(req *DispatchRequest, timeout time.Duration) (DispatchOutcome, *DispatchFailure) {
+// dispatchProcess runs the worker process, in a fresh worktree when the route names one. When
+// stop closes, the worker is stopped.
+func dispatchProcess(req *DispatchRequest, timeout time.Duration, stop <-chan struct{}) (DispatchOutcome, *DispatchFailure) {
 	workdir := req.Workdir
 	var wt *worktree
 	if repo, ok := req.Route.ResolvedWorktreeRepo(req.Home); ok {
@@ -250,7 +263,7 @@ func dispatchProcess(req *DispatchRequest, timeout time.Duration) (DispatchOutco
 		wt = created
 		workdir = &wt.path
 	}
-	out, fail := runWorker(req, workdir, timeout)
+	out, fail := runWorker(req, workdir, timeout, stop)
 	var kept *string
 	if wt != nil {
 		kept = wt.finish()
@@ -343,7 +356,7 @@ func (req *DispatchRequest) command() (workerCommand, *DispatchFailure) {
 }
 
 // runWorker runs the route's process for the message in workdir and reads how it went.
-func runWorker(req *DispatchRequest, workdir *string, timeout time.Duration) (DispatchOutcome, *DispatchFailure) {
+func runWorker(req *DispatchRequest, workdir *string, timeout time.Duration, stop <-chan struct{}) (DispatchOutcome, *DispatchFailure) {
 	route, msg := &req.Route, &req.Msg
 	wc, fail := req.command()
 	if fail != nil {
@@ -389,7 +402,7 @@ func runWorker(req *DispatchRequest, workdir *string, timeout time.Duration) (Di
 		cmd.Path, cmd.Err = path, nil
 	}
 
-	run, err := runChild(cmd, wc.stdin, timeout)
+	run, err := runChild(cmd, wc.stdin, timeout, stop)
 	if err != nil {
 		return DispatchOutcome{}, failed("could not run %s for route %s: %s",
 			rustcompat.Debug(wc.bin), rustcompat.Debug(route.Name), rustcompat.IOError(err))
@@ -598,10 +611,11 @@ type childRun struct {
 }
 
 // runChild runs cmd in a process group of its own, feeding it stdin (nil for none). At timeout
-// the whole group is killed. Once the process exits, whatever it left running in its group is
-// killed too, so nothing outlives the dispatch. Output of a pipe still held open pipeGrace after
-// that is dropped, as the Rust bridge dropped it.
-func runChild(cmd *exec.Cmd, stdin []byte, timeout time.Duration) (childRun, error) {
+// the whole group is killed; when stop closes first, the group is stopped (stopChild). Once the
+// process exits, whatever it left running in its group is killed too, so nothing outlives the
+// dispatch. Output of a pipe still held open pipeGrace after that is dropped, as the Rust bridge
+// dropped it.
+func runChild(cmd *exec.Cmd, stdin []byte, timeout time.Duration, stop <-chan struct{}) (childRun, error) {
 	inGroupOfItsOwn(cmd)
 	var opened []*os.File
 	closeAll := func() {
@@ -669,6 +683,8 @@ func runChild(cmd *exec.Cmd, stdin []byte, timeout time.Duration) (childRun, err
 		killGroup(cmd)
 		<-waited
 		end = timedOut(uint64(timeout / time.Second))
+	case <-stop:
+		end = stopChild(cmd, waited)
 	}
 	killGroup(cmd)
 	if stdinW != nil {
@@ -678,6 +694,27 @@ func runChild(cmd *exec.Cmd, stdin []byte, timeout time.Duration) (childRun, err
 	run.stdout = collect(stdout)
 	run.stderr = collect(stderr)
 	return run, nil
+}
+
+// stopChild stops a child that still runs when its dispatch is called off: SIGTERM to its process
+// group, so the worker can end cleanly, and SIGKILL to the group stopGrace later if the child has
+// not exited by then. A child that has exited already keeps its own end.
+func stopChild(cmd *exec.Cmd, waited <-chan error) WorkerEnd {
+	select {
+	case <-waited:
+		return exitOf(cmd.ProcessState)
+	default:
+	}
+	stopGroup(cmd)
+	grace := time.NewTimer(stopGrace)
+	defer grace.Stop()
+	select {
+	case <-waited:
+	case <-grace.C:
+		killGroup(cmd)
+		<-waited
+	}
+	return stoppedAtShutdown()
 }
 
 func exitOf(state *os.ProcessState) WorkerEnd {

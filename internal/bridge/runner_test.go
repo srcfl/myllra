@@ -442,16 +442,17 @@ func newLoopHarness(routes ...Route) *loopHarness {
 	cfg := &Config{Listeners: []Listener{listener}, Routes: routes}
 	h := &loopHarness{srv: &fakeMyllra{claims: map[int64]error{}, messages: map[int64]api.Message{}}, worker: &fakeDispatch{}, state: &memState{}}
 	h.rn = &runner{
-		cfg:        cfg,
-		routeTTLs:  map[string]uint64{},
-		stateDir:   "/state",
-		home:       boxed("/home/f"),
-		store:      &stateStore{path: "/state/bridge.json", save: h.state.save},
-		dispatch:   h.worker.dispatch,
-		now:        time.Now,
-		firstPause: time.Millisecond,
-		lastPause:  4 * time.Millisecond,
-		skillEvery: time.Hour,
+		cfg:           cfg,
+		routeTTLs:     map[string]uint64{},
+		stateDir:      "/state",
+		home:          boxed("/home/f"),
+		store:         &stateStore{path: "/state/bridge.json", save: h.state.save},
+		dispatch:      h.worker.dispatch,
+		now:           time.Now,
+		firstPause:    time.Millisecond,
+		lastPause:     4 * time.Millisecond,
+		skillEvery:    time.Hour,
+		shutdownGrace: time.Minute,
 	}
 	h.rn.note = func(text string) {
 		h.mu.Lock()
@@ -826,6 +827,70 @@ func TestOnceAcksWhatWasHandledBeforeAFailureAndFails(t *testing.T) {
 	}
 }
 
+// Ctrl-C or SIGTERM during --once: the worker that runs and ends within the grace is acked, no
+// message after it starts a worker, and the run fails.
+func TestOnceStoppedAcksAWorkerThatEndsInTheGraceAndStartsNoMore(t *testing.T) {
+	h := newLoopHarness(runnerRoute())
+	h.srv.waits = []api.WaitResponse{{Messages: queuedMessages(1, 2, 3), More: true}}
+	ctx, cancel := context.WithCancel(context.Background())
+	var started []int64
+	h.rn.dispatch = func(work context.Context, req DispatchRequest) (DispatchOutcome, *DispatchFailure) {
+		started = append(started, req.Msg.ID)
+		cancel()
+		time.Sleep(10 * time.Millisecond)
+		if work.Err() != nil {
+			t.Error("the worker was stopped before the grace ran out")
+		}
+		return DispatchOutcome{End: WorkerEnd{Kind: EndExited, Code: boxed(int32(0))}}, nil
+	}
+	if err := h.rn.drainOnce(ctx, h.l); err != errOnceStopped {
+		t.Fatal(err)
+	}
+	if !slices.Equal(started, []int64{1}) {
+		t.Fatalf("started %v", started)
+	}
+	if got := h.srv.calls(); !slices.Equal(got, []string{"wait timeout=0 limit=100 ack=false", "ack 1"}) {
+		t.Fatalf("calls %q", got)
+	}
+	if st := h.listenerState(); st.LastAckedID != 1 || st.Errors != 0 {
+		t.Fatalf("%+v", st)
+	}
+	// Stopped before a wait: nothing more is asked of the server.
+	if err := h.rn.drainOnce(ctx, h.l); err != errOnceStopped || len(h.srv.calls()) != 2 {
+		t.Fatal(err, h.srv.calls())
+	}
+}
+
+// A worker still running when the grace runs out is stopped; its message is not acked, so the
+// next run hands it on again.
+func TestOnceStoppedLeavesAWorkerPastTheGraceForTheNextRun(t *testing.T) {
+	h := newLoopHarness(runnerRoute())
+	h.rn.shutdownGrace = 10 * time.Millisecond
+	h.srv.waits = []api.WaitResponse{{Messages: queuedMessages(1, 2)}}
+	ctx, cancel := context.WithCancel(context.Background())
+	h.rn.dispatch = func(work context.Context, req DispatchRequest) (DispatchOutcome, *DispatchFailure) {
+		if req.Msg.ID == 1 {
+			return DispatchOutcome{}, nil
+		}
+		cancel()
+		<-work.Done()
+		return DispatchOutcome{}, &DispatchFailure{Message: "stopped", End: WorkerEnd{Kind: EndStopped}}
+	}
+	if err := h.rn.drainOnce(ctx, h.l); err != errOnceStopped {
+		t.Fatal(err)
+	}
+	if got := h.srv.calls(); !slices.Equal(got, []string{"wait timeout=0 limit=100 ack=false", "ack 1"}) {
+		t.Fatalf("calls %q", got)
+	}
+	want := []string{`myllra bridge (fredrik-claude/macmini-bridge): stopped the worker of route "r1" for #2 at shutdown; the message is handled again when the bridge next starts`}
+	if got := h.noted(); !slices.Equal(got, want) {
+		t.Fatalf("notes %q", got)
+	}
+	if st := h.listenerState(); st.LastAckedID != 1 || st.Errors != 0 {
+		t.Fatalf("%+v", st)
+	}
+}
+
 func streamEvent(id int64) client.Event {
 	m := runnerMessage()
 	m.ID, m.Ask = id, false
@@ -916,11 +981,14 @@ func TestTheStreamIsFollowedFromTheLastAckAndOpenedAgainWhenItEnds(t *testing.T)
 	}
 }
 
-// A worker that has started when Ctrl-C comes runs to its end and is acked.
+// A worker that has started when Ctrl-C or SIGTERM comes and ends within the grace is acked. No
+// message after it starts a worker.
 func TestAWorkerThatStartedBeforeShutdownIsAcked(t *testing.T) {
 	h := newLoopHarness(runnerRoute())
 	ctx, cancel := context.WithCancel(context.Background())
+	var started []int64
 	h.rn.dispatch = func(work context.Context, req DispatchRequest) (DispatchOutcome, *DispatchFailure) {
+		started = append(started, req.Msg.ID)
 		cancel()
 		time.Sleep(10 * time.Millisecond)
 		if work.Err() != nil {
@@ -930,8 +998,10 @@ func TestAWorkerThatStartedBeforeShutdownIsAcked(t *testing.T) {
 	}
 	h.srv.streams = []func(*int64, func(client.Event) error) error{
 		func(last *int64, fn func(client.Event) error) error {
-			if err := fn(streamEvent(7)); err != nil {
-				return err
+			for _, id := range []int64{7, 8} {
+				if err := fn(streamEvent(id)); err != nil {
+					return err
+				}
 			}
 			return ctx.Err()
 		},
@@ -940,8 +1010,90 @@ func TestAWorkerThatStartedBeforeShutdownIsAcked(t *testing.T) {
 	if got := h.srv.calls(); !slices.Equal(got, []string{"ack 7"}) {
 		t.Fatalf("calls %q", got)
 	}
+	if !slices.Equal(started, []int64{7}) {
+		t.Fatalf("started %v", started)
+	}
 	if h.srv.opened() != 1 {
 		t.Fatal("the stream was opened again after shutdown")
+	}
+}
+
+// A worker still running when the grace after shutdown runs out is stopped, and its message is
+// left for the bridge's next start: not acked, and not counted as an error.
+func TestAWorkerPastTheShutdownGraceIsStoppedAndLeftForTheNextStart(t *testing.T) {
+	h := newLoopHarness(runnerRoute())
+	h.rn.shutdownGrace = 50 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	var waited time.Duration
+	h.rn.dispatch = func(work context.Context, req DispatchRequest) (DispatchOutcome, *DispatchFailure) {
+		at := time.Now()
+		cancel()
+		// The note that the bridge stops comes first, and counts this worker.
+		deadline := time.Now().Add(5 * time.Second)
+		for len(h.noted()) < 2 && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		<-work.Done()
+		waited = time.Since(at)
+		return DispatchOutcome{}, &DispatchFailure{Message: "stopped", End: WorkerEnd{Kind: EndStopped}}
+	}
+	h.srv.streams = []func(*int64, func(client.Event) error) error{
+		func(last *int64, fn func(client.Event) error) error {
+			if err := fn(streamEvent(7)); err != nil {
+				return err
+			}
+			return ctx.Err()
+		},
+	}
+	h.rn.serve(ctx, []*listenerRun{h.l})
+	if waited < h.rn.shutdownGrace {
+		t.Fatalf("the worker was stopped after %s, before the grace ran out", waited)
+	}
+	if got := h.srv.calls(); len(got) != 0 {
+		t.Fatalf("calls %q", got)
+	}
+	want := []string{
+		"myllra bridge: started 1 listener(s) and 1 route(s)",
+		"myllra bridge: stopping; 1 worker(s) still running get 50ms to end before they are stopped",
+		`myllra bridge (fredrik-claude/macmini-bridge): stopped the worker of route "r1" for #7 at shutdown; the message is handled again when the bridge next starts`,
+	}
+	if got := h.noted(); !slices.Equal(got, want) {
+		t.Fatalf("notes %q", got)
+	}
+	if st := h.listenerState(); st.LastAckedID != 0 || st.Errors != 0 || st.Dispatched != 0 {
+		t.Fatalf("%+v", st)
+	}
+}
+
+// A worker stopped at shutdown on an ask the bridge claimed lets go of the claim, so that the
+// next start takes the ask again, and says nothing on the ask: it is not handled. Once the
+// workers' context has ended, no worker starts.
+func TestAWorkerStoppedAtShutdownLetsGoOfItsClaimAndIsNotHandled(t *testing.T) {
+	route := Route{Name: "fixer", Adapter: AdapterExec, Lifecycle: LifecycleEphemeral, OnlyAsks: true, AutoClaim: true}
+	h := newLoopHarness(route)
+	ctx, cancel := context.WithCancel(context.Background())
+	h.rn.dispatch = func(work context.Context, req DispatchRequest) (DispatchOutcome, *DispatchFailure) {
+		cancel()
+		return DispatchOutcome{}, &DispatchFailure{Message: `route "fixer" (w) stopped at shutdown: no stderr output`, End: WorkerEnd{Kind: EndStopped}}
+	}
+	msg := runnerMessage()
+	err := h.rn.handle(ctx, h.l, &msg)
+	var stopped *stoppedError
+	if !errors.As(err, &stopped) {
+		t.Fatal(err)
+	}
+	if got := h.srv.calls(); !slices.Equal(got, []string{"claim 10", "release 10"}) {
+		t.Fatalf("calls %q", got)
+	}
+	if st := h.listenerState(); st.Dispatched != 0 || st.Errors != 0 {
+		t.Fatalf("%+v", st)
+	}
+	h.rn.dispatch = func(context.Context, DispatchRequest) (DispatchOutcome, *DispatchFailure) {
+		t.Error("a worker started after shutdown")
+		return DispatchOutcome{}, nil
+	}
+	if err := h.rn.handle(ctx, h.l, &msg); !errors.As(err, &stopped) || len(h.srv.calls()) != 2 {
+		t.Fatal(err, h.srv.calls())
 	}
 }
 
@@ -1228,6 +1380,7 @@ func TestServeStartsEveryListenerAndEndsWithCtx(t *testing.T) {
 	want := []string{
 		"myllra bridge: started 2 listener(s) and 2 route(s)",
 		`myllra bridge: listener task error: task panicked with message "boom"`,
+		"myllra bridge: stopping",
 	}
 	if got := h.noted(); !slices.Equal(got, want) {
 		t.Fatalf("notes %q", got)

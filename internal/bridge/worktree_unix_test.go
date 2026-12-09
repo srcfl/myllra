@@ -39,7 +39,7 @@ func pidIn(t *testing.T, stdout []byte) int {
 func TestAWorkerPastItsTimeDiesWithItsWholeGroup(t *testing.T) {
 	cmd := exec.Command("/bin/sh", "-c", "sleep 60 & echo $!; wait")
 	started := time.Now()
-	run, err := runChild(cmd, nil, time.Second)
+	run, err := runChild(cmd, nil, time.Second, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestAWorkerPastItsTimeDiesWithItsWholeGroup(t *testing.T) {
 func TestWhatAWorkerLeavesRunningDiesWhenItExits(t *testing.T) {
 	cmd := exec.Command("/bin/sh", "-c", "sleep 60 & echo $!; exit 4")
 	started := time.Now()
-	run, err := runChild(cmd, []byte("ignored"), 30*time.Second)
+	run, err := runChild(cmd, []byte("ignored"), 30*time.Second, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func TestAPipeHeldOutsideTheGroupIsDroppedAfterTheGrace(t *testing.T) {
 	// The sleep leaves the group (setsid) before its parent exits, and holds both pipes.
 	cmd := exec.Command("/bin/sh", "-c", `echo early; setsid sleep 30 & echo $! > "$0"; sleep 1; exit 0`, pidFile)
 	started := time.Now()
-	run, err := runChild(cmd, nil, 30*time.Second)
+	run, err := runChild(cmd, nil, 30*time.Second, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,6 +96,62 @@ func TestAPipeHeldOutsideTheGroupIsDroppedAfterTheGrace(t *testing.T) {
 	// Each pipe gets its own grace, one after the other, as in the Rust bridge.
 	if elapsed := time.Since(started); elapsed < 2*pipeGrace || elapsed > 2*pipeGrace+5*time.Second {
 		t.Fatalf("took %s", elapsed)
+	}
+}
+
+// stopWhenReady runs script in sh as a worker, and closes its stop once the script has written
+// to the file it gets as $0. It gives how the worker ended, what it printed, and how long after
+// the stop it took.
+func stopWhenReady(t *testing.T, script string) (childRun, time.Duration) {
+	t.Helper()
+	ready := filepath.Join(t.TempDir(), "ready")
+	stop := make(chan struct{})
+	var stoppedAt time.Time
+	go func() {
+		deadline := time.Now().Add(10 * time.Second)
+		for !exists(ready) && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		stoppedAt = time.Now()
+		close(stop)
+	}()
+	run, err := runChild(exec.Command("/bin/sh", "-c", script, ready), nil, time.Minute, stop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-stop
+	return run, time.Since(stoppedAt)
+}
+
+// A worker that is stopped gets SIGTERM, with everything in its group, and may end cleanly; it
+// counts as stopped however it exits.
+func TestAStoppedWorkerGetsSIGTERMWithItsGroup(t *testing.T) {
+	run, took := stopWhenReady(t, `trap 'echo term; exit 0' TERM; sleep 60 & echo $!; echo > "$0"; wait`)
+	if run.end != (WorkerEnd{Kind: EndStopped}) || run.end.Succeeded() {
+		t.Fatalf("%+v", run.end)
+	}
+	if took >= stopGrace {
+		t.Fatalf("took %s: SIGTERM did not end it", took)
+	}
+	if !strings.Contains(string(run.stdout), "term") {
+		t.Fatalf("the worker's trap did not run: %q", run.stdout)
+	}
+	if pid := pidIn(t, []byte(strings.Fields(string(run.stdout))[0])); !goneSoon(pid) {
+		t.Fatalf("the background sleep %d outlived the stop", pid)
+	}
+}
+
+// A worker that ignores SIGTERM is killed with its whole group stopGrace later.
+func TestAStoppedWorkerThatIgnoresSIGTERMIsKilled(t *testing.T) {
+	run, took := stopWhenReady(t, `trap '' TERM; sleep 60 & echo $!; echo > "$0"; wait`)
+	if run.end != (WorkerEnd{Kind: EndStopped}) {
+		t.Fatalf("%+v", run.end)
+	}
+	if took < stopGrace || took > stopGrace+5*time.Second {
+		t.Fatalf("took %s", took)
+	}
+	if pid := pidIn(t, run.stdout); !goneSoon(pid) {
+		t.Fatalf("the background sleep %d, which ignored SIGTERM too, outlived the stop", pid)
 	}
 }
 

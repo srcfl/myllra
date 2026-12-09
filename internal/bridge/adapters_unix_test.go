@@ -184,19 +184,38 @@ func TestClaudeAndAgyGetTheirArguments(t *testing.T) {
 	}
 }
 
-// When the caller stops waiting, Dispatch returns at once; the worker goes on alone and is still
-// killed at its timeout.
-func TestDispatchStopsWaitingWhenItsContextEnds(t *testing.T) {
-	req := testRequest(t, Route{Adapter: AdapterExec, Command: []string{"/bin/sh", "-c", "sleep 3"},
-		TimeoutSeconds: ptr(uint64(2))})
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+// When its context ends, Dispatch stops the worker, whose whole group goes with it, and says so.
+func TestDispatchStopsTheWorkerWhenItsContextEnds(t *testing.T) {
+	out := t.TempDir()
+	req := testRequest(t, Route{Adapter: AdapterExec, Command: []string{"/bin/sh", "-c",
+		`sleep 60 & echo $! > "$OUT/child"; echo $$ > "$OUT/pid"; wait`}})
+	req.Env = envVars(t, "OUT="+out)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	go func() {
+		for !exists(filepath.Join(out, "pid")) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		cancel()
+	}()
 	started := time.Now()
 	_, fail := Dispatch(ctx, req)
-	if fail == nil || fail.Message != `route "r" stopped waiting for message #42: context deadline exceeded` {
+	if fail == nil || fail.Message != `route "r" (/bin/sh) stopped at shutdown: no stderr output` ||
+		fail.End != (WorkerEnd{Kind: EndStopped}) {
 		t.Fatalf("%+v", fail)
 	}
-	if time.Since(started) > 2*time.Second {
-		t.Fatal("Dispatch waited for the worker")
+	if time.Since(started) > stopGrace {
+		t.Fatal("SIGTERM did not stop the worker")
+	}
+	for _, name := range []string{"pid", "child"} {
+		if pid := pidIn(t, []byte(readFile(t, filepath.Join(out, name)))); !goneSoon(pid) {
+			t.Fatalf("the worker's %s %d outlived the stop", name, pid)
+		}
+	}
+
+	// A context that has ended starts no worker.
+	_, fail = Dispatch(ctx, req)
+	if fail == nil || fail.Message != `route "r" started no worker for message #42: context canceled` || fail.End.Kind != EndNotRun {
+		t.Fatalf("%+v", fail)
 	}
 }
