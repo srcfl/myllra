@@ -161,7 +161,7 @@ func (a *Authenticator) identify(ctx context.Context, h http.Header, session str
 			if err != nil {
 				return nil, err
 			}
-			return theAgentNamed(c, named)
+			return a.checkAgentNamed(ctx, c, named)
 		}
 		if a.cfg.OAuth != nil && !api.HasPrefix(token, api.AgentKeyPrefix) {
 			// An external token belongs to a person, so here the header picks the agent.
@@ -176,7 +176,25 @@ func (a *Authenticator) identify(ctx context.Context, h http.Header, session str
 	if err != nil {
 		return nil, err
 	}
-	return theAgentNamed(c, named)
+	return a.checkAgentNamed(ctx, c, named)
+}
+
+// checkAgentNamed is theAgentNamed, where a handle the caller's agent gave up in a rename also
+// names it for as long as that alias lives (core.IsAliasOf): a tool that still sends the old
+// handle goes on working for 30 days.
+func (a *Authenticator) checkAgentNamed(ctx context.Context, c *core.Caller, named *string) (*core.Caller, error) {
+	checked, err := theAgentNamed(c, named)
+	if err == nil {
+		return checked, nil
+	}
+	alias, aliasErr := a.svc.IsAliasOf(ctx, strings.ToLower(strings.TrimSpace(*named)), c.AgentID)
+	if aliasErr != nil {
+		return nil, aliasErr
+	}
+	if alias {
+		return c, nil
+	}
+	return nil, err
 }
 
 // agentNamed is Myllra-Agent (else Myller-Agent) when the request carries it as UTF-8 text.

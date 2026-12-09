@@ -151,6 +151,10 @@ func listPersons(ctx context.Context, q db.Querier, f personFilter) ([]api.Perso
 	if err != nil {
 		return nil, err
 	}
+	aliases, err := liveAliases(ctx, q, agentIDs)
+	if err != nil {
+		return nil, err
+	}
 
 	personIDs := make([]int64, len(people))
 	for i, p := range people {
@@ -173,6 +177,7 @@ func listPersons(ctx context.Context, q db.Querier, f personFilter) ([]api.Perso
 		person := p.info
 		for _, a := range agentsOf[p.id] {
 			agent := a.info
+			agent.Aliases = aliases[a.id]
 			agent.IsDefault = p.defaultAgentID != nil && *p.defaultAgentID == a.id
 			if agent.IsDefault {
 				person.DefaultAgent = &agent.Handle

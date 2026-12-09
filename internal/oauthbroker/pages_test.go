@@ -43,6 +43,11 @@ func TestThePagePicksTheNamedAgentElseTheMcpAgentElseTheDefaultElseTheOldest(t *
 	if got := preselected("viktor", nil, nil); got != "" {
 		t.Errorf("got %q", got)
 	}
+	// The -mcp agent after a rename, by its handle now, before the default.
+	renamed := []choiceAgent{choiceAgentOf("viktor-claude-ai", true), {Handle: "viktor-laptop", IsMCP: true}}
+	if got := preselected("viktor", nil, renamed); got != "viktor-laptop" {
+		t.Errorf("got %q", got)
+	}
 }
 
 // Rust: the_choice_page_lets_its_form_reach_the_client_and_nothing_else

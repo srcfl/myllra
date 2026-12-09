@@ -325,6 +325,7 @@ func TestLabelsAndActions(t *testing.T) {
 		ChangeUpdate:     {"update", "agent.update_denied"},
 		ChangeRemove:     {"remove", "agent.remove_denied"},
 		ChangeSetDefault: {"set_default", "agent.set_default_denied"},
+		ChangeRename:     {"rename", "agent.rename_denied"},
 	}
 	for _, c := range AgentChanges {
 		if got := [2]string{c.Label(), c.DeniedAction()}; got != labels[c] {

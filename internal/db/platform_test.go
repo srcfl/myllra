@@ -36,7 +36,7 @@ func TestTheEmbeddedMigrationsResolveAsSqlxDid(t *testing.T) {
 		"google oauth", "routing and descriptions", "webhook auth and custom secret",
 		"partner channels", "client diagnostics", "ask chains", "audit hash chain", "leases",
 		"webhook wake", "audit actor", "person asks", "oauth agent choice", "messages by hook",
-		"gate author owner now", "oauth retention", "agent clients",
+		"gate author owner now", "oauth retention", "agent handle history", "agent clients",
 	}
 	if len(list) != len(want) {
 		t.Fatalf("%d migrations, want %d", len(list), len(want))
@@ -68,6 +68,7 @@ func TestTheEmbeddedMigrationsResolveAsSqlxDid(t *testing.T) {
 		19: "dd12495bdf3543401e18c3e9bffab76309661da5e194413add2b9f01397d58cc267d8dc024b693fc02d8f77964a99346",
 		20: "5e81e40ee19517990688b365677fd066b4486bb07722a08dc21a09ecd90b8ace9ab18ab8241cdda14006a33456f74214",
 		21: "a9aa38f6ca5bd6f0c534271eed4d157c19f6a7e827c5b67521c5355a2b496f1206390dd00f2895c73c3129e69c749816",
+		22: "83fdff9828ef4ca5ab2abb6024928a9389e64e2b6b54196e0b3c43da951e6b61edd1e27d84b2c1b1265aeda7df99d997",
 		23: "e0b762cf9cd8073cf59c1fccd7c0b629878d1e3673fbceddd069e5d79f421fcc608255fc68dbac71b99cf71365f64a21",
 	}
 	for _, m := range list {

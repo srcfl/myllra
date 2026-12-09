@@ -191,8 +191,8 @@ type choiceView struct {
 }
 
 // preselected is the agent the page picks to begin with: the one the client named, else the
-// person's <handle>-mcp, which a sign-in got before there were picks, else their default agent,
-// else the oldest. Empty when there is none.
+// person's <handle>-mcp (by the handle it goes by now, when it was renamed), which a sign-in got
+// before there were picks, else their default agent, else the oldest. Empty when there is none.
 func preselected(personHandle string, named *string, agents []choiceAgent) string {
 	find := func(handle string) bool {
 		for _, a := range agents {
@@ -207,6 +207,11 @@ func preselected(personHandle string, named *string, agents []choiceAgent) strin
 	}
 	if mcp := mcpHandle(personHandle); find(mcp) {
 		return mcp
+	}
+	for _, a := range agents {
+		if a.IsMCP {
+			return a.Handle
+		}
 	}
 	for _, a := range agents {
 		if a.IsDefault {

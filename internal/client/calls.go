@@ -66,6 +66,12 @@ func (c *Client) SetOwnedDefaultAgent(ctx context.Context, handle string) (Reply
 	return call[api.AgentResponse](ctx, c, noBody(http.MethodPut, "agents", handle, "default"), nil)
 }
 
+// RenameOwnedAgent is POST agents/{handle}/rename.
+func (c *Client) RenameOwnedAgent(ctx context.Context, handle string, req *api.RenameAgentRequest) (Reply[api.AgentResponse], error) {
+	r, err := withBody(http.MethodPost, req, "agents", handle, "rename")
+	return call[api.AgentResponse](ctx, c, r, err)
+}
+
 // OwnedKeys is GET agents/{handle}/keys.
 func (c *Client) OwnedKeys(ctx context.Context, handle string) (Reply[api.KeysResponse], error) {
 	return call[api.KeysResponse](ctx, c, get("agents", handle, "keys"), nil)

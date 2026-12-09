@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/srcfl/myllra/internal/core"
 	"github.com/srcfl/myllra/internal/db"
 	"github.com/srcfl/myllra/internal/jsonx"
 )
@@ -459,14 +460,10 @@ func setPersonEmail(ctx context.Context, q db.Querier, personID int64, email str
 	return err
 }
 
-// handleTaken reports whether a person or an agent has handle.
+// handleTaken reports whether a person or an agent has handle, or an agent had it before a
+// rename (core.HandleTaken).
 func handleTaken(ctx context.Context, q db.Querier, handle string) (bool, error) {
-	var taken bool
-	err := q.QueryRow(ctx,
-		`select exists (select 1 from persons where handle = $1)
-             or exists (select 1 from agents where handle = $1)`,
-		handle).Scan(&taken)
-	return taken, err
+	return core.HandleTaken(ctx, q, handle)
 }
 
 // setDefaultAgentIfNone makes agentID the person's default agent when they have none.
@@ -485,6 +482,8 @@ type choiceAgent struct {
 	Kind        string
 	Description string
 	IsDefault   bool
+	// IsMCP: this is the person's <handle>-mcp, or was before a rename.
+	IsMCP bool
 	// AlsoUsedBy names the clients other than the app signing in that used the agent in the
 	// last day, "Grok and Claude Code"; empty when there are none (withOtherClients).
 	AlsoUsedBy string
@@ -495,7 +494,10 @@ type choiceAgent struct {
 func selectableAgents(ctx context.Context, q db.Querier, personID int64) ([]choiceAgent, error) {
 	rows, err := q.Query(ctx,
 		`select a.id, a.handle, a.name, a.kind, a.description,
-                coalesce(p.default_agent_id = a.id, false) as is_default
+                coalesce(p.default_agent_id = a.id, false) as is_default,
+                (a.handle = p.handle || '-mcp'
+                 or exists (select 1 from agent_handle_history h
+                             where h.agent_id = a.id and h.handle = p.handle || '-mcp')) as is_mcp
            from agents a
            join persons p on p.id = a.owner_id
           where a.owner_id = $1 and a.removed_at is null
@@ -507,7 +509,7 @@ func selectableAgents(ctx context.Context, q db.Querier, personID int64) ([]choi
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (choiceAgent, error) {
 		var a choiceAgent
-		err := row.Scan(&a.id, &a.Handle, &a.Name, &a.Kind, &a.Description, &a.IsDefault)
+		err := row.Scan(&a.id, &a.Handle, &a.Name, &a.Kind, &a.Description, &a.IsDefault, &a.IsMCP)
 		return a, err
 	})
 }
@@ -530,14 +532,30 @@ func scanAgentRef(row pgx.Row) (*agentRef, error) {
 	return &a, nil
 }
 
-// ownedLiveAgent is the agent named handle when it belongs to this live host person and is live
-// and has not run out.
+// ownedLiveAgent is the agent named handle, or that has it as an alias from a rename
+// (agent_handle), when it belongs to this live host person and is live and has not run out. The
+// handle it gives is the one the agent goes by now.
 func ownedLiveAgent(ctx context.Context, q db.Querier, personID int64, handle string) (*agentRef, error) {
 	return scanAgentRef(q.QueryRow(ctx,
 		`select a.id, a.handle
            from agents a
            join persons p on p.id = a.owner_id
-          where a.handle = $1 and a.owner_id = $2
+          where a.handle = agent_handle($1) and a.owner_id = $2
+            and a.removed_at is null
+            and (a.expires_at is null or a.expires_at > now())
+            and p.removed_at is null and p.partner_org_id is null`,
+		handle, personID))
+}
+
+// ownedMCPAgent is the person's <handle>-mcp (handle), live as ownedLiveAgent has it: by that
+// handle, or by the one it had before a rename, which stays its own for good.
+func ownedMCPAgent(ctx context.Context, q db.Querier, personID int64, handle string) (*agentRef, error) {
+	return scanAgentRef(q.QueryRow(ctx,
+		`select a.id, a.handle
+           from agents a
+           join persons p on p.id = a.owner_id
+          where (a.handle = $1 or a.id = (select agent_id from agent_handle_history where handle = $1))
+            and a.owner_id = $2
             and a.removed_at is null
             and (a.expires_at is null or a.expires_at > now())
             and p.removed_at is null and p.partner_org_id is null`,

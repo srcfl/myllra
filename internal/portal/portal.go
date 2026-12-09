@@ -222,10 +222,11 @@ func (p *Portal) CreateKey(w http.ResponseWriter, r *http.Request) error {
 // working. DELETE /api/v1/agents/{handle} removes one the same way (core.RemovePersonsAgent).
 func (p *Portal) RemoveAgent(w http.ResponseWriter, r *http.Request) error {
 	return p.changeAgent(w, r, func(ctx context.Context, tx pgx.Tx, s *oauthbroker.Session, handle string, _ oauthbroker.Form) error {
-		if err := core.RemovePersonsAgent(ctx, tx, s.PersonID, handle); err != nil {
+		agent, err := core.RemovePersonsAgent(ctx, tx, s.PersonID, handle)
+		if err != nil {
 			return err
 		}
-		return core.WriteAudit(ctx, tx, actor(s), "agent.portal_remove", handle, map[string]any{"owner": s.PersonHandle})
+		return core.WriteAudit(ctx, tx, actor(s), "agent.portal_remove", agent.Handle, map[string]any{"owner": s.PersonHandle})
 	})
 }
 
@@ -257,11 +258,12 @@ func (p *Portal) UpdateDescription(w http.ResponseWriter, r *http.Request) error
 // (core.SetPersonsDefaultAgent).
 func (p *Portal) SetDefaultAgent(w http.ResponseWriter, r *http.Request) error {
 	return p.changeAgent(w, r, func(ctx context.Context, tx pgx.Tx, s *oauthbroker.Session, handle string, _ oauthbroker.Form) error {
-		if _, err := core.SetPersonsDefaultAgent(ctx, tx, s.PersonID, handle); err != nil {
+		agent, err := core.SetPersonsDefaultAgent(ctx, tx, s.PersonID, handle)
+		if err != nil {
 			return err
 		}
 		return core.WriteAudit(ctx, tx, actor(s), "person.portal_set_default_agent", s.PersonHandle,
-			map[string]any{"default_agent": handle})
+			map[string]any{"default_agent": agent.Handle})
 	})
 }
 

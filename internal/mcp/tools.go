@@ -345,7 +345,9 @@ var toolTable = []Tool{
 			"and description. `remove` removes one: its keys and OAuth tokens stop working, and " +
 			"when it was the default your person's oldest live agent takes over. `set_default` " +
 			"makes one your person's default agent; when that is not you, you keep these rights " +
-			"only if you hold `agents`. `mint_key` and `revoke_key` manage " +
+			"only if you hold `agents`. `rename` gives one a new handle (`new_handle`); the old " +
+			"one still names it for 30 days, and no one may take it again. `mint_key` and " +
+			"`revoke_key` manage " +
 			"keys of those agents; `list_keys` shows the keys without secrets. You cannot name " +
 			"another person or grant a scope you do not hold.",
 		Usage: `Send {"action": "list"}, {"action": "create", "handle": "johan-codex"}, ` +
@@ -353,17 +355,20 @@ var toolTable = []Tool{
 			`{"action": "update", "handle": "johan-codex", "name": "Johan Codex", "kind": "codex"}, ` +
 			`{"action": "remove", "handle": "johan-codex"}, ` +
 			`{"action": "set_default", "handle": "johan-codex"}, ` +
+			`{"action": "rename", "handle": "johan-codex", "new_handle": "johan-billing"}, ` +
 			`{"action": "mint_key", "handle": "johan-codex"}, ` +
 			`{"action": "list_keys", "handle": "johan-codex"}, or ` +
 			`{"action": "revoke_key", "handle": "johan-codex", "key_id": 12}.`,
 		InputSchema: func() jsonx.Value {
 			return objectSchema(props{
 				"action": stringProp("What to do: list, create, describe, update, remove, set_default, "+
-					"mint_key, list_keys, or revoke_key.",
-					enum("list", "create", "describe", "update", "remove", "set_default", "mint_key", "list_keys",
-						"revoke_key")),
+					"rename, mint_key, list_keys, or revoke_key.",
+					enum("list", "create", "describe", "update", "remove", "set_default", "rename", "mint_key",
+						"list_keys", "revoke_key")),
 				"handle": stringProp("Handle of the agent to create or of one that already belongs "+
 					"to your person.", minLength(1)),
+				"new_handle": stringProp("The handle rename gives the agent: 1 to 32 of a-z, 0-9 and "+
+					"'-', one no person or agent has or had.", minLength(1)),
 				"name": stringProp("Display name for a created or updated agent. The handle when " +
 					"left out of create."),
 				"kind": stringProp("What the agent is, such as claude-code or codex. Empty when " +
@@ -702,6 +707,7 @@ type agentArgs struct {
 	Label       *string   `json:"label"`
 	KeyID       *int64    `json:"key_id"`
 	ExpiresAt   *string   `json:"expires_at"`
+	NewHandle   *string   `json:"new_handle"`
 }
 
 type gateArgs struct {
@@ -953,16 +959,17 @@ func parseAgent(a agentArgs) (Call, error) {
 		label       = argField{"label", a.Label != nil}
 		keyID       = argField{"key_id", a.KeyID != nil}
 		expiresAt   = argField{"expires_at", a.ExpiresAt != nil}
+		newHandle   = argField{"new_handle", a.NewHandle != nil}
 		act         = a.Action
 	)
 	switch act {
 	case "list":
-		if err := refuseAll(act, handle, name, kind, description, scopes, label, keyID, expiresAt); err != nil {
+		if err := refuseAll(act, handle, name, kind, description, scopes, label, keyID, expiresAt, newHandle); err != nil {
 			return nil, err
 		}
 		return listOwnedAgentsCall{}, nil
 	case "create":
-		if err := firstErr(needs(act, handle), refuseAll(act, keyID, expiresAt)); err != nil {
+		if err := firstErr(needs(act, handle), refuseAll(act, keyID, expiresAt, newHandle)); err != nil {
 			return nil, err
 		}
 		return createOwnedAgentCall{req: api.CreateOwnedAgentRequest{
@@ -974,13 +981,13 @@ func parseAgent(a agentArgs) (Call, error) {
 			Label:       a.Label,
 		}}, nil
 	case "describe":
-		err := firstErr(needs(act, handle, description), refuseAll(act, name, kind, scopes, label, keyID, expiresAt))
+		err := firstErr(needs(act, handle, description), refuseAll(act, name, kind, scopes, label, keyID, expiresAt, newHandle))
 		if err != nil {
 			return nil, err
 		}
 		return updateOwnedAgentCall{handle: *a.Handle, req: api.UpdateOwnedAgentRequest{Description: a.Description}}, nil
 	case "update":
-		err := firstErr(needs(act, handle), refuseAll(act, scopes, label, keyID, expiresAt))
+		err := firstErr(needs(act, handle), refuseAll(act, scopes, label, keyID, expiresAt, newHandle))
 		if err != nil {
 			return nil, err
 		}
@@ -993,25 +1000,31 @@ func parseAgent(a agentArgs) (Call, error) {
 			Description: a.Description,
 		}}, nil
 	case "remove":
-		err := firstErr(needs(act, handle), refuseAll(act, name, kind, description, scopes, label, keyID, expiresAt))
+		err := firstErr(needs(act, handle), refuseAll(act, name, kind, description, scopes, label, keyID, expiresAt, newHandle))
 		if err != nil {
 			return nil, err
 		}
 		return removeOwnedAgentCall{handle: *a.Handle}, nil
 	case "set_default":
-		err := firstErr(needs(act, handle), refuseAll(act, name, kind, description, scopes, label, keyID, expiresAt))
+		err := firstErr(needs(act, handle), refuseAll(act, name, kind, description, scopes, label, keyID, expiresAt, newHandle))
 		if err != nil {
 			return nil, err
 		}
 		return setOwnedDefaultAgentCall{handle: *a.Handle}, nil
+	case "rename":
+		err := firstErr(needs(act, handle, newHandle), refuseAll(act, name, kind, description, scopes, label, keyID, expiresAt))
+		if err != nil {
+			return nil, err
+		}
+		return renameOwnedAgentCall{handle: *a.Handle, req: api.RenameAgentRequest{Handle: *a.NewHandle}}, nil
 	case "list_keys":
-		err := firstErr(needs(act, handle), refuseAll(act, name, kind, description, scopes, label, keyID, expiresAt))
+		err := firstErr(needs(act, handle), refuseAll(act, name, kind, description, scopes, label, keyID, expiresAt, newHandle))
 		if err != nil {
 			return nil, err
 		}
 		return listOwnedKeysCall{handle: *a.Handle}, nil
 	case "mint_key":
-		if err := firstErr(needs(act, handle), refuseAll(act, name, kind, description, scopes, keyID)); err != nil {
+		if err := firstErr(needs(act, handle), refuseAll(act, name, kind, description, scopes, keyID, newHandle)); err != nil {
 			return nil, err
 		}
 		var expires *time.Time
@@ -1024,14 +1037,14 @@ func parseAgent(a agentArgs) (Call, error) {
 		}
 		return createOwnedKeyCall{handle: *a.Handle, req: api.CreateKeyRequest{Label: a.Label, ExpiresAt: expires}}, nil
 	case "revoke_key":
-		err := firstErr(needs(act, handle, keyID), refuseAll(act, name, kind, description, scopes, label, expiresAt))
+		err := firstErr(needs(act, handle, keyID), refuseAll(act, name, kind, description, scopes, label, expiresAt, newHandle))
 		if err != nil {
 			return nil, err
 		}
 		return revokeOwnedKeyCall{handle: *a.Handle, id: *a.KeyID}, nil
 	}
-	return nil, fmt.Errorf("action must be list, create, describe, update, remove, set_default, mint_key, "+
-		"list_keys or revoke_key, not %s.", rustcompat.Debug(act))
+	return nil, fmt.Errorf("action must be list, create, describe, update, remove, set_default, rename, "+
+		"mint_key, list_keys or revoke_key, not %s.", rustcompat.Debug(act))
 }
 
 // parseGate: list reads the queue; release, mask and stop decide one item, and fold into one
@@ -1549,6 +1562,16 @@ type setOwnedDefaultAgentCall struct{ handle string }
 
 func (k setOwnedDefaultAgentCall) Run(ctx context.Context, svc *core.Service, c *core.Caller) jsonx.Value {
 	resp, err := svc.SetOwnedDefaultAgent(ctx, c, k.handle)
+	return toolResult(svc, resp, err)
+}
+
+type renameOwnedAgentCall struct {
+	handle string
+	req    api.RenameAgentRequest
+}
+
+func (k renameOwnedAgentCall) Run(ctx context.Context, svc *core.Service, c *core.Caller) jsonx.Value {
+	resp, err := svc.RenameOwnedAgent(ctx, c, k.handle, k.req)
 	return toolResult(svc, resp, err)
 }
 

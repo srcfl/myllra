@@ -16,6 +16,7 @@ func TestTheAgentToolsNewerActionsTakeTheirArguments(t *testing.T) {
 			`{"handle":"h","op":"UpdateOwnedAgent","req":{"description":"d"}}`},
 		{`{"action": "remove", "handle": "h"}`, `{"handle":"h","op":"RemoveOwnedAgent"}`},
 		{`{"action": "set_default", "handle": "h"}`, `{"handle":"h","op":"SetOwnedDefaultAgent"}`},
+		{`{"action": "rename", "handle": "h", "new_handle": "g"}`, `{"handle":"h","op":"RenameOwnedAgent","req":{"handle":"g"}}`},
 	} {
 		call, err := builders["agent"](t, []byte(c.args))
 		if err != nil {
@@ -36,6 +37,10 @@ func TestTheAgentToolsNewerActionsTakeTheirArguments(t *testing.T) {
 		{`{"action": "remove", "handle": "h", "name": "N"}`, "`remove` does not take name."},
 		{`{"action": "set_default"}`, "set_default needs a handle."},
 		{`{"action": "set_default", "handle": "h", "key_id": 1}`, "`set_default` does not take key_id."},
+		{`{"action": "rename", "handle": "h"}`, "rename needs a new_handle."},
+		{`{"action": "rename", "new_handle": "g"}`, "rename needs a handle."},
+		{`{"action": "rename", "handle": "h", "new_handle": "g", "name": "N"}`, "`rename` does not take name."},
+		{`{"action": "list", "new_handle": "g"}`, "`list` does not take new_handle."},
 	} {
 		if _, err := builders["agent"](t, []byte(c.args)); err == nil || err.Error() != c.want {
 			t.Errorf("%s: got %v, want %q", c.args, err, c.want)

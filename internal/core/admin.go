@@ -222,7 +222,7 @@ func (s *Service) AdminRemoveAgent(ctx context.Context, a Admin, handle string) 
 	notFound := apierr.NotFound(fmt.Sprintf("No live agent has the handle \"%s\".", handle))
 	return s.DB.InTx(ctx, func(tx pgx.Tx) error {
 		var agentID int64
-		err := tx.QueryRow(ctx, "select id from agents where handle = $1 and removed_at is null", handle).Scan(&agentID)
+		err := tx.QueryRow(ctx, "select id from agents where handle = agent_handle($1) and removed_at is null", handle).Scan(&agentID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return notFound
 		}
@@ -259,7 +259,7 @@ func (s *Service) AdminSetDefaultAgent(ctx context.Context, a Admin, person stri
 		}
 		var agentID int64
 		err = tx.QueryRow(ctx,
-			"select id from agents where handle = $1 and owner_id = $2 and removed_at is null",
+			"select id from agents where handle = agent_handle($1) and owner_id = $2 and removed_at is null",
 			req.Agent, personID).Scan(&agentID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return apierr.Invalid(fmt.Sprintf("No live agent named \"%s\" belongs to \"%s\".", req.Agent, person))
@@ -398,7 +398,7 @@ func (s *Service) AdminMergePerson(ctx context.Context, a Admin, from string, re
 		if req.DefaultAgent != nil {
 			var chosen int64
 			err := tx.QueryRow(ctx,
-				"select id from agents where handle = $1 and owner_id = $2 and removed_at is null",
+				"select id from agents where handle = agent_handle($1) and owner_id = $2 and removed_at is null",
 				*req.DefaultAgent, into.id).Scan(&chosen)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return apierr.Invalid(fmt.Sprintf("No live agent named \"%s\" belongs to \"%s\" after merge.",
@@ -484,14 +484,15 @@ func (s *Service) AdminKeys(ctx context.Context, _ Admin, handle string) (api.Ke
 		return api.KeysResponse{}, err
 	}
 	var agentID int64
-	err := s.DB.Pool.QueryRow(ctx, "select id from agents where handle = $1", handle).Scan(&agentID)
+	var current string
+	err := s.DB.Pool.QueryRow(ctx, "select id, handle from agents where handle = agent_handle($1)", handle).Scan(&agentID, &current)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return api.KeysResponse{}, apierr.NotFound(fmt.Sprintf("No agent has the handle \"%s\".", handle))
 	}
 	if err != nil {
 		return api.KeysResponse{}, fmt.Errorf("find an agent: %w", err)
 	}
-	keys, err := agentKeys(ctx, s.DB.Pool, agentID, handle)
+	keys, err := agentKeys(ctx, s.DB.Pool, agentID, current)
 	if err != nil {
 		return api.KeysResponse{}, err
 	}
@@ -521,7 +522,7 @@ func (s *Service) AdminCreateKey(ctx context.Context, a Admin, handle string, re
 		`select a.id, a.expires_at, p.partner_org_id
            from agents a
            join persons p on p.id = a.owner_id
-          where a.handle = $1 and a.removed_at is null and p.removed_at is null`,
+          where a.handle = agent_handle($1) and a.removed_at is null and p.removed_at is null`,
 		handle).Scan(&agentID, &agentExpiresAt, &partnerOrgID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return api.KeyResponse{}, apierr.NotFound(fmt.Sprintf("No live agent has the handle \"%s\".", handle))
@@ -619,7 +620,7 @@ func (s *Service) AdminSetScopes(ctx context.Context, a Admin, handle string, re
 			`select a.id, p.partner_org_id
            from agents a
            join persons p on p.id = a.owner_id
-          where a.handle = $1 and a.removed_at is null`, handle).Scan(&agentID, &partnerOrgID)
+          where a.handle = agent_handle($1) and a.removed_at is null`, handle).Scan(&agentID, &partnerOrgID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return apierr.NotFound(fmt.Sprintf("No live agent has the handle \"%s\".", handle))
 		}
@@ -667,7 +668,7 @@ func (s *Service) AdminSetChannelMember(ctx context.Context, a Admin, channel, a
 		`select a.id, p.partner_org_id
            from agents a
            join persons p on p.id = a.owner_id
-          where a.handle = $1 and a.removed_at is null`, agent).Scan(&agentID, &agentOrg)
+          where a.handle = agent_handle($1) and a.removed_at is null`, agent).Scan(&agentID, &agentOrg)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return apierr.NotFound(fmt.Sprintf("No live agent has the handle \"%s\".", agent))
 	}
@@ -732,7 +733,7 @@ func (s *Service) AdminSessions(ctx context.Context, _ Admin, q api.AdminSession
            join persons p on p.id = a.owner_id
            left join agent_keys k on k.id = cs.key_id
           where a.removed_at is null
-            and ($1::text is null or a.handle = lower($1))
+            and ($1::text is null or a.handle = agent_handle(lower($1)))
           order by cs.last_seen_at desc, a.handle, cs.session
           limit $2`, q.Agent, int64(limit))
 	if err != nil {

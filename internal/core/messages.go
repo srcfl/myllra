@@ -360,13 +360,14 @@ type readAuthor struct {
 	hookIDs []int64
 }
 
-// findAuthor is who author names in the channel: the agent with that handle, removed or not,
-// and the channel's hooks of that name, revoked or not, since a hook writes only in its own
-// channel. nil when there is neither.
+// findAuthor is who author names in the channel: the agent with that handle, removed or not, or
+// with that alias from a rename (agent_handle), and the channel's hooks of that name, revoked or
+// not, since a hook writes only in its own channel. nil when there is neither. Messages keep
+// their author's id, so the agent's messages from before a rename are among them.
 func (s *Service) findAuthor(ctx context.Context, channelID int64, author string) (*readAuthor, error) {
 	var a readAuthor
 	err := s.DB.Pool.QueryRow(ctx, `
-        select (select id from agents where handle = $2),
+        select (select id from agents where handle = agent_handle($2)),
                array(select id from hooks where channel_id = $1 and name = $2 order by id)`,
 		channelID, author).Scan(&a.agentID, &a.hookIDs)
 	if err != nil {

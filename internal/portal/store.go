@@ -82,11 +82,12 @@ func keysOf(ctx context.Context, q db.Querier, agentIDs []int64) ([]keyRow, erro
 	})
 }
 
-// liveAgentID is the id of the person's live agent named handle; false when there is none.
+// liveAgentID is the id of the person's live agent named handle, or that has it as an alias from
+// a rename; false when there is none.
 // forUpdate locks its row.
 func liveAgentID(ctx context.Context, q db.Querier, personID int64, handle string, forUpdate bool) (int64, bool, error) {
 	sql := `select id from agents
-          where handle = $1 and owner_id = $2 and removed_at is null`
+          where handle = agent_handle($1) and owner_id = $2 and removed_at is null`
 	if forUpdate {
 		sql += " for update"
 	}
@@ -104,7 +105,7 @@ func setDescription(ctx context.Context, q db.Querier, personID int64, handle, d
 	var id int64
 	err := q.QueryRow(ctx,
 		`update agents set description = $1
-          where handle = $2 and owner_id = $3 and removed_at is null
+          where handle = agent_handle($2) and owner_id = $3 and removed_at is null
          returning id`,
 		description, handle, personID).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {

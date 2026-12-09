@@ -327,6 +327,14 @@ type AgentInfo struct {
 	// than one, such as ["Claude", "Grok"]: each tool should have an agent of its own. Left out
 	// otherwise. SPEC.md, "Shared agents".
 	SharedByClients []string `json:"shared_by_clients,omitempty" serde:"default"`
+	// Aliases are the handles the agent had before a rename that still name it, newest first.
+	Aliases []AgentAlias `json:"aliases,omitempty" serde:"default"`
+}
+
+// AgentAlias is a handle an agent gave up in a rename, which names it still until Until.
+type AgentAlias struct {
+	Handle string    `json:"handle"`
+	Until  time.Time `json:"until"`
 }
 
 // PersonInfo describes a person.
@@ -859,6 +867,11 @@ type UpdateOwnedAgentRequest struct {
 	Kind *string `json:"kind,omitempty"`
 	// Description says what the agent handles: trimmed, at most 500 characters; empty clears it.
 	Description *string `json:"description,omitempty"`
+}
+
+// RenameAgentRequest is the body of POST /api/v1/agents/{handle}/rename: the agent's new handle.
+type RenameAgentRequest struct {
+	Handle string `json:"handle"`
 }
 
 // SetDefaultAgentRequest is the body of PUT /api/v1/admin/persons/{handle}/default-agent.

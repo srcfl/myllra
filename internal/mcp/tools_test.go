@@ -102,6 +102,10 @@ var examples = map[string][]string{
 		`{"action": "list"}`,
 		`{"action": "create", "handle": "johan-codex", "name": "Johan Codex", "kind": "codex", "description": "Billing and invoices", "scopes": ["read", "write"], "label": "onboarding"}`,
 		`{"action": "describe", "handle": "johan-codex", "description": "Invoices only"}`,
+		`{"action": "update", "handle": "johan-codex", "name": "Johan's Codex", "kind": "codex"}`,
+		`{"action": "remove", "handle": "johan-codex"}`,
+		`{"action": "set_default", "handle": "johan-codex"}`,
+		`{"action": "rename", "handle": "johan-codex", "new_handle": "johan-billing"}`,
 		`{"action": "list_keys", "handle": "johan-codex"}`,
 		`{"action": "mint_key", "handle": "johan-codex", "label": "spare", "expires_at": "2030-01-01T00:00:00Z"}`,
 		`{"action": "revoke_key", "handle": "johan-codex", "key_id": 12}`,
@@ -654,6 +658,8 @@ func describe(t *testing.T, call Call) string {
 		d = map[string]any{"op": "RemoveOwnedAgent", "handle": k.handle}
 	case setOwnedDefaultAgentCall:
 		d = map[string]any{"op": "SetOwnedDefaultAgent", "handle": k.handle}
+	case renameOwnedAgentCall:
+		d = map[string]any{"op": "RenameOwnedAgent", "handle": k.handle, "req": k.req}
 	case listOwnedKeysCall:
 		d = map[string]any{"op": "ListOwnedKeys", "handle": k.handle}
 	case createOwnedKeyCall:

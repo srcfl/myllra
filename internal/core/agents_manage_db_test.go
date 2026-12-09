@@ -179,3 +179,98 @@ func TestTheDefaultAgentHandsTheDefaultOn(t *testing.T) {
 		t.Fatal("fredrik's default changed")
 	}
 }
+
+func TestARenameKeepsTheOldHandleForGoodAndAsAnAliasFor30Days(t *testing.T) {
+	e := newDirEnv(t)
+	e.person(t, "johan")
+	e.agent(t, "johan-robot", "johan")
+	e.agent(t, "johan-codex", "johan")
+	def := e.caller(t, "johan-robot")
+	key, err := e.s.CreateOwnedKey(e.ctx, def, "johan-codex", api.CreateKeyRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Refused before anything changes: rights first, then the handle, then whether it is free.
+	_, err = e.s.RenameOwnedAgent(e.ctx, e.caller(t, "johan-codex"), "johan-codex", api.RenameAgentRequest{Handle: "johan-x"})
+	wantRefusal(t, err, 403, "forbidden")
+	if e.s.Metrics.Denied(limits.ChangeRename, limits.DenialForbidden) != 1 || len(e.logged(t, "agent.rename_denied")) != 1 {
+		t.Fatal("the refused rename is not counted")
+	}
+	for _, bad := range []string{"", "Johan", "-x", strings.Repeat("x", 33)} {
+		_, err := e.s.RenameOwnedAgent(e.ctx, def, "johan-codex", api.RenameAgentRequest{Handle: bad})
+		wantRefusal(t, err, 400, "invalid")
+	}
+	for _, taken := range []string{"johan", "johan-robot", "johan-codex"} {
+		_, err := e.s.RenameOwnedAgent(e.ctx, def, "johan-codex", api.RenameAgentRequest{Handle: taken})
+		wantRefusal(t, err, 409, "conflict")
+	}
+
+	got, err := e.s.RenameOwnedAgent(e.ctx, def, "johan-codex", api.RenameAgentRequest{Handle: "johan-billing"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Agent.Handle != "johan-billing" || len(got.Agent.Aliases) != 1 || got.Agent.Aliases[0].Handle != "johan-codex" {
+		t.Fatalf("got %+v", got.Agent)
+	}
+	renamed := e.logged(t, "agent.renamed")
+	if len(renamed) != 1 || renamed[0].Target != "johan-codex" || *renamed[0].ActorID != "johan-robot" {
+		t.Fatalf("got %+v", renamed)
+	}
+	detail, _ := renamed[0].Detail.AsObject()
+	for k, want := range map[string]string{"actor": "johan-robot", "owner": "johan", "old_handle": "johan-codex", "new_handle": "johan-billing"} {
+		if got, _ := detail[k].AsString(); got != want {
+			t.Errorf("detail %s is %q, want %q", k, got, want)
+		}
+	}
+	if until, _ := detail["alias_until"].AsString(); len(detail) != 5 || !strings.HasPrefix(until, got.Agent.Aliases[0].Until.Format("2006-01-02T15:04:05")) {
+		t.Fatalf("detail %s", renamed[0].Detail)
+	}
+	// The key stays the agent's.
+	c, err := e.s.CallerForKey(e.ctx, key.Secret, "default")
+	if err != nil || c.Handle != "johan-billing" {
+		t.Fatalf("got %+v, %v", c, err)
+	}
+	// The old handle is taken for good: by no person, no agent, no rename.
+	_, err = e.s.AdminCreateAgent(e.ctx, e.admin, api.CreateAgentRequest{Handle: "johan-codex", Owner: "johan"})
+	wantRefusal(t, err, 409, "conflict")
+	_, err = e.s.AdminCreatePerson(e.ctx, e.admin, api.CreatePersonRequest{Handle: "johan-codex", Name: "x"})
+	wantRefusal(t, err, 409, "conflict")
+	_, err = e.s.RenameOwnedAgent(e.ctx, def, "johan-billing", api.RenameAgentRequest{Handle: "johan-codex"})
+	wantRefusal(t, err, 409, "conflict")
+
+	// A mention by the alias is the agent, once; one by a name no one has is not. Another agent
+	// whose name is the alias is not found by it.
+	e.exec(t, "update agents set name = 'johan-codex' where handle = 'johan-robot'")
+	found, err := e.s.ResolveMentions(e.ctx, "@johan-codex @johan-billing @johan-robot @nobody", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	billing := e.count(t, "select id from agents where handle = 'johan-billing'")
+	robot := e.count(t, "select id from agents where handle = 'johan-robot'")
+	if len(found.AgentIDs) != 2 || found.AgentIDs[0] != billing || found.AgentIDs[1] != robot ||
+		strings.Join(found.Unknown, ",") != "nobody" {
+		t.Fatalf("got %+v, want agents %d, %d", found, billing, robot)
+	}
+	if n := e.count(t, "select count(*) from agents where handle = 'johan-robot' and handle = agent_handle('johan-robot')"); n != 1 {
+		t.Fatal("agent_handle mixes up an agent's name and another's alias")
+	}
+
+	// When the alias runs out the old handle names no one, and is still taken.
+	e.exec(t, "update agent_handle_history set alias_until = now() - interval '1 second'")
+	_, err = e.s.UpdateOwnedAgent(e.ctx, def, "johan-codex", api.UpdateOwnedAgentRequest{Kind: new("codex")})
+	wantRefusal(t, err, 404, "not_found")
+	found, err = e.s.ResolveMentions(e.ctx, "@johan-codex", nil)
+	if err != nil || len(found.AgentIDs) != 0 || strings.Join(found.Unknown, ",") != "johan-codex" {
+		t.Fatalf("got %+v, %v", found, err)
+	}
+	if alias, err := e.s.IsAliasOf(e.ctx, "johan-codex", billing); err != nil || alias {
+		t.Fatalf("still an alias: %v %v", alias, err)
+	}
+	_, err = e.s.AdminCreateAgent(e.ctx, e.admin, api.CreateAgentRequest{Handle: "johan-codex", Owner: "johan"})
+	wantRefusal(t, err, 409, "conflict")
+	agent, err := e.s.UpdateOwnedAgent(e.ctx, def, "johan-billing", api.UpdateOwnedAgentRequest{Kind: new("codex")})
+	if err != nil || len(agent.Agent.Aliases) != 0 {
+		t.Fatalf("got %+v, %v", agent, err)
+	}
+}

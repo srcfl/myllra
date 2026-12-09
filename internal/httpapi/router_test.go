@@ -40,6 +40,7 @@ var addedSinceThePort = map[[2]string]bool{
 	{http.MethodDelete, "/api/v1/admin/channels/{channel}"}: true,
 	{http.MethodDelete, "/api/v1/agents/{handle}"}:          true,
 	{http.MethodPut, "/api/v1/agents/{handle}/default"}:     true,
+	{http.MethodPost, "/api/v1/agents/{handle}/rename"}:     true,
 }
 
 // The table has every route of the Rust router, in its order, and besides them only the routes
