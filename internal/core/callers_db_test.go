@@ -332,6 +332,10 @@ func TestCallerForAgentLimitsScopes(t *testing.T) {
 		t.Errorf("partner: %v %+v", err, c)
 	}
 
+	// An agent that ran out, or was removed, is no one.
+	f.exec("update agents set scopes = '{read}', expires_at = now() - interval '1 second' where id = $1", partnerAgent)
+	_, err = f.svc.CallerForAgent(f.ctx, partnerAgent, "s", nil)
+	expectAPIError(t, err, http.StatusUnauthorized, "")
 	f.exec("update agents set removed_at = now() where id = $1", agentID)
 	_, err = f.svc.CallerForAgent(f.ctx, agentID, "s", nil)
 	expectAPIError(t, err, http.StatusUnauthorized, "")

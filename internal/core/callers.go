@@ -67,8 +67,9 @@ const oauthAccessCallerSQL = `select a.id as agent_id, a.handle, a.name, a.kind,
             and p.removed_at is null
             and a.owner_id = p.id`
 
-// agentCallerSQL finds a live agent by its id, for external OAuth: the same liveness as that
-// path's own agent lookups (src/server/oauth.rs), with the person and the own channel.
+// agentCallerSQL finds a live agent by its id, for external OAuth, with the person and the own
+// channel: live as the other two have it, so an agent that ran out, or a partner person's agent
+// with no end, is no one.
 const agentCallerSQL = `select a.id as agent_id, a.handle, a.name, a.kind,
                 p.id as owner_id, p.handle as owner_handle, p.name as owner_name,
                 c.id as own_channel_id, c.name as own_channel, a.scopes,
@@ -80,6 +81,7 @@ const agentCallerSQL = `select a.id as agent_id, a.handle, a.name, a.kind,
           where a.id = $1
             and a.removed_at is null
             and (a.expires_at is null or a.expires_at > now())
+            and (p.partner_org_id is null or a.expires_at is not null)
             and p.removed_at is null`
 
 // callerColumns are the scan targets of a caller row, in the order every query above selects
@@ -134,11 +136,11 @@ func (s *Service) CallerForOAuthAccess(ctx context.Context, token, session strin
 	return c, nil
 }
 
-// CallerForAgent builds the Caller of a live agent the external OAuth validator picked. With
-// scopes nil the caller holds the agent's own scopes; otherwise only those of them that scopes
-// names too. An agent of a partner org holds no more than PartnerScopes either way. Nothing is
-// stamped, as the Rust build's external OAuth path stamps nothing. An agent that is no longer
-// live (removed after the validator picked it) is 401.
+// CallerForAgent builds the Caller of a live agent the external OAuth validator picked
+// (CallerForExternalOAuth). With scopes nil the caller holds the agent's own scopes; otherwise
+// only those of them that scopes names too. An agent of a partner org holds no more than
+// PartnerScopes either way. Nothing is stamped, as the Rust build's external OAuth path stamps
+// nothing. An agent that is no longer live (removed or run out after it was picked) is 401.
 func (s *Service) CallerForAgent(ctx context.Context, agentID int64, session string, scopes []string) (*Caller, error) {
 	c := &Caller{Session: session}
 	var agentScopes []string

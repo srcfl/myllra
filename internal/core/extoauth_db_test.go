@@ -152,7 +152,7 @@ func TestExternalOAuthRefusals(t *testing.T) {
 	wantOAuthRefusal(t, "a NUL in the e-mail", err, 400, "email holds a NUL character (U+0000); take it out and send again.")
 }
 
-// When <handle>-oauth cannot be made, the person's oldest agent that was not removed is used.
+// When <handle>-oauth cannot be made, the person's oldest live agent is used.
 func TestExternalOAuthFallsBackToTheOldestAgent(t *testing.T) {
 	e := newOAuthEnv(t)
 
@@ -167,16 +167,22 @@ func TestExternalOAuthFallsBackToTheOldestAgent(t *testing.T) {
 		t.Fatalf("taken handle: %+v, %v", c, err)
 	}
 
-	// The handle would be longer than 32 characters.
+	// The handle would be longer than 32 characters. An agent that was removed or ran out is
+	// skipped, older or not.
 	long := strings.Repeat("l", 27)
 	longID := e.person(t, long, "long@sourceful.energy")
 	removed := e.agent(t, long[:20]+"-a", longID)
 	e.exec(t, "update agents set removed_at = now() where id = $1", removed)
 	ranOut := e.agent(t, long[:20]+"-b", longID)
 	e.exec(t, "update agents set expires_at = now() - interval '1 minute' where id = $1", ranOut)
+	_, err = e.s.CallerForExternalOAuth(e.ctx, "long@sourceful.energy", nil, nil, "default")
+	wantOAuthRefusal(t, "only agents that ran out or were removed", err, 403,
+		"No live agent exists for "+long+"; ask an admin to make one.")
+	live := e.agent(t, long[:20]+"-c", longID)
+	e.agent(t, long[:20]+"-d", longID)
 	c, err = e.s.CallerForExternalOAuth(e.ctx, "long@sourceful.energy", nil, nil, "default")
-	if err != nil || c.AgentID != ranOut {
-		t.Fatalf("long handle: %+v, %v (the oldest agent is taken even when it ran out, as in the Rust build)", c, err)
+	if err != nil || c.AgentID != live {
+		t.Fatalf("long handle: %+v, %v", c, err)
 	}
 
 	// The handle is taken by a removed agent of the person's own, and they have no other.
@@ -187,16 +193,41 @@ func TestExternalOAuthFallsBackToTheOldestAgent(t *testing.T) {
 	wantOAuthRefusal(t, "no agent", err, 403, "No live agent exists for alone; ask an admin to make one.")
 }
 
-// An <handle>-oauth agent that ran out is missed by the first look, then found under the lock:
-// the Rust build answers with it, and so does this one.
-func TestExternalOAuthTakesAnOAuthAgentThatRanOut(t *testing.T) {
+// An <handle>-oauth agent that ran out is not taken, and keeps its handle, so it is not made
+// again: the person gets their oldest live agent, and with none, 403. An agent stops at its
+// expires_at however it was found.
+func TestExternalOAuthSkipsAnAgentThatRanOut(t *testing.T) {
 	e := newOAuthEnv(t)
 	fredrik := e.person(t, "fredrik", "fredrik@sourceful.energy")
 	oauth := e.agent(t, "fredrik-oauth", fredrik)
 	e.exec(t, "update agents set expires_at = now() - interval '1 minute' where id = $1", oauth)
+	_, err := e.s.CallerForExternalOAuth(e.ctx, "fredrik@sourceful.energy", nil, nil, "default")
+	wantOAuthRefusal(t, "an oauth agent that ran out", err, 403, "No live agent exists for fredrik; ask an admin to make one.")
+	var n int
+	_ = e.db.Pool.QueryRow(e.ctx, "select count(*) from agents where owner_id = $1", fredrik).Scan(&n)
+	if n != 1 {
+		t.Errorf("%d agents: an oauth agent was made again", n)
+	}
+	bot := e.agent(t, "fredrik-bot", fredrik)
 	c, err := e.s.CallerForExternalOAuth(e.ctx, "fredrik@sourceful.energy", nil, nil, "default")
-	if err != nil || c.AgentID != oauth {
-		t.Fatalf("%+v, %v", c, err)
+	if err != nil || c.AgentID != bot {
+		t.Fatalf("the live agent: %+v, %v", c, err)
+	}
+
+	// The agent this person's tokens reached runs out: the next token is refused.
+	anna := e.person(t, "anna", "anna@sourceful.energy")
+	c, err = e.s.CallerForExternalOAuth(e.ctx, "anna@sourceful.energy", nil, nil, "default")
+	if err != nil || c.Handle != "anna-oauth" {
+		t.Fatalf("anna-oauth: %+v, %v", c, err)
+	}
+	e.exec(t, "update agents set expires_at = now() - interval '1 second' where id = $1", c.AgentID)
+	_, err = e.s.CallerForExternalOAuth(e.ctx, "anna@sourceful.energy", nil, nil, "default")
+	wantOAuthRefusal(t, "anna-oauth ran out", err, 403, "No live agent exists for anna; ask an admin to make one.")
+	_, err = e.s.CallerForExternalOAuth(e.ctx, "anna@sourceful.energy", nil, oauthPtr("anna-oauth"), "default")
+	wantOAuthRefusal(t, "anna-oauth by name", err, 403, `No live agent named "anna-oauth" belongs to anna.`)
+	_ = e.db.Pool.QueryRow(e.ctx, "select count(*) from agents where owner_id = $1", anna).Scan(&n)
+	if n != 1 {
+		t.Errorf("%d agents of anna's", n)
 	}
 }
 
@@ -230,6 +261,18 @@ func TestExternalOAuthPartnerScopes(t *testing.T) {
 	if err != nil || !slices.Equal(c.Scopes, []string{"read", "write"}) {
 		t.Fatalf("partner with a host scope: %+v, %v", c, err)
 	}
+
+	// For a partner agent, expires_at is where access ends.
+	e.exec(t, "update agents set scopes = '{read,write}', expires_at = now() - interval '1 second' where id = $1", bot)
+	_, err = e.s.CallerForExternalOAuth(e.ctx, "pat@acme.example", nil, oauthPtr("pat-bot"), "default")
+	wantOAuthRefusal(t, "a partner agent that ran out", err, 403, `No live agent named "pat-bot" belongs to pat.`)
+	// A partner person's agent with no end at all (made before the person moved to the partner
+	// organisation) is not live for them either, as for their keys.
+	e.exec(t, "alter table agents disable trigger agents_partner_guard")
+	e.exec(t, "insert into agents (handle, name, kind, owner_id, scopes) values ('pat-forever', 'pat-forever', 'test', $1, '{read}')", partner)
+	e.exec(t, "alter table agents enable trigger agents_partner_guard")
+	_, err = e.s.CallerForExternalOAuth(e.ctx, "pat@acme.example", nil, oauthPtr("pat-forever"), "default")
+	wantOAuthRefusal(t, "a partner agent with no end", err, 403, `No live agent named "pat-forever" belongs to pat.`)
 }
 
 func oauthPtr[T any](v T) *T { return &v }
