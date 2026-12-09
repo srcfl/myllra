@@ -572,6 +572,15 @@ func ChannelTopic(ctx context.Context, r *cmdenv.Run, a ChannelTopicArgs) (cmden
 	})
 }
 
+// ChannelRemove is myllra channel rm.
+func ChannelRemove(ctx context.Context, r *cmdenv.Run, channel string) (cmdenv.Outcome, error) {
+	c, err := AgentClient(r)
+	if err != nil {
+		return cmdenv.Done, err
+	}
+	return showDone(r, c.RemoveChannel(ctx, channel), "removed #"+render.CleanLine(channel)+"\n")
+}
+
 // Follow is myllra follow (on) and unfollow, of one channel or with --all of every team channel.
 func Follow(ctx context.Context, r *cmdenv.Run, a FollowArgs, on bool) (cmdenv.Outcome, error) {
 	c, err := AgentClient(r)

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/srcfl/myllra/internal/api"
 	"github.com/srcfl/myllra/internal/testkit"
@@ -115,4 +116,44 @@ func TestAnAdminRemovesAnEmptyChannelAndItsHooksStop(t *testing.T) {
 	if !slices.Contains(names(t, ann), "kept") {
 		t.Fatal("kept went")
 	}
+}
+
+// The command line, against a real server: channel list makes nothing, channel rm removes what
+// its person made, and admin channel rm what someone else follows.
+func TestTheCommandLineListsAndRemovesChannels(t *testing.T) {
+	t.Parallel()
+	srv := testkit.Start(t)
+	srv.CreatePerson(t, "viktor")
+	srv.CreateAgent(t, "viktor-grok", "viktor")
+	grokKey := srv.CreateKey(t, "viktor-grok")
+	bob := srv.PersonWithAgent(t, "bob", "bob-a")
+	const limit = 30 * time.Second
+	myllra := func(args ...string) testkit.Result {
+		return testkit.Myllra(t, testkit.Home(t)).Env("MYLLRA_URL", srv.URL).Env("MYLLRA_KEY", grokKey).
+			Args(args...).RunWithin(limit)
+	}
+	admin := func(args ...string) testkit.Result {
+		return testkit.Myllra(t, testkit.Home(t)).Env("MYLLRA_URL", srv.URL).
+			Env("MYLLRA_ADMIN_TOKEN", *srv.AdminToken).Args(args...).RunWithin(limit)
+	}
+
+	myllra("channel", "add", "oops").OK(t)
+	myllra("channel", "add", "infra").OK(t)
+	if listed := myllra("channel", "list").OK(t).Stdout; !strings.Contains(listed, "#oops team") {
+		t.Fatal(listed)
+	}
+	if got := myllra("channel", "rm", "oops").OK(t).Stdout; got != "removed #oops\n" {
+		t.Fatal(got)
+	}
+	bob.Follow(t, "infra")
+	if said := myllra("channel", "rm", "infra").Failed(t).Stderr; !strings.Contains(said, "only an admin can remove it") {
+		t.Fatal(said)
+	}
+	if got := admin("admin", "channel", "rm", "infra").OK(t).Stdout; got != "removed #infra\n" {
+		t.Fatal(got)
+	}
+	if listed := names(t, bob); slices.Contains(listed, "oops") || slices.Contains(listed, "infra") {
+		t.Fatal(listed)
+	}
+	admin("admin", "channel", "rm", "infra").Failed(t)
 }

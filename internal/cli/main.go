@@ -131,9 +131,16 @@ var commands = map[string]runner{
 	"update":         with(Update, updateArgs),
 }
 
+// channel is myllra channel: m.Path[1] is the subcommand's own name, also when its alias (ls)
+// was typed.
 func channel(ctx context.Context, r *cmdenv.Run, m *argv.Matches) (cmdenv.Outcome, error) {
-	if m.Path[1] == "topic" {
+	switch m.Path[1] {
+	case "topic":
 		return ChannelTopic(ctx, r, channelTopicArgs(m))
+	case "list":
+		return Channels(ctx, r)
+	case "rm":
+		return ChannelRemove(ctx, r, str(m, "channel"))
 	}
 	return ChannelAdd(ctx, r, channelAddArgs(m))
 }
@@ -306,6 +313,7 @@ func adminArgs(m *argv.Matches) AdminArgs {
 		ID:           id(m),
 		Actor:        optStr(m, "actor"),
 		Limit:        argv.Opt[uint32](m, "limit"),
+		Channel:      str(m, "channel"),
 	}
 	// admin sessions takes the agent as an optional filter; the others take one agent.
 	if m.Path[1] == "sessions" {

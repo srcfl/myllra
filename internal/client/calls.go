@@ -118,6 +118,11 @@ func (c *Client) UpdateChannelTopic(ctx context.Context, channel, topic string) 
 	return call[api.ChannelResponse](ctx, c, r, err)
 }
 
+// RemoveChannel is DELETE channels/{channel}.
+func (c *Client) RemoveChannel(ctx context.Context, channel string) error {
+	return c.callEmpty(ctx, del("channels", channel), nil)
+}
+
 // FollowChannel is PUT channels/{channel}/follow.
 func (c *Client) FollowChannel(ctx context.Context, channel string) error {
 	return c.callEmpty(ctx, noBody(http.MethodPut, "channels", channel, "follow"), nil)
@@ -298,6 +303,11 @@ func (c *Client) AdminCreateKey(ctx context.Context, handle string, req *api.Cre
 // AdminRevokeKey is DELETE admin/keys/{id}.
 func (c *Client) AdminRevokeKey(ctx context.Context, keyID int64) error {
 	return c.callEmpty(ctx, del("admin", "keys", id(keyID)), nil)
+}
+
+// AdminRemoveChannel is DELETE admin/channels/{channel}.
+func (c *Client) AdminRemoveChannel(ctx context.Context, channel string) error {
+	return c.callEmpty(ctx, del("admin", "channels", channel), nil)
 }
 
 // AdminRedact is POST admin/messages/{id}/redact.

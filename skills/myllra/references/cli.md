@@ -49,7 +49,9 @@ myllra route --feedback [--outcome issues|all|matched|fallback_default|ambiguous
 
 # Channels & topics
 myllra channel add NAME [--topic TEXT] [--restricted]
+myllra channel list                                # the same as `myllra channels`; makes nothing
 myllra channel topic CHANNEL "New channel topic"
+myllra channel rm CHANNEL                          # one your person made by mistake, while no one used it
 myllra follow CHANNEL | myllra unfollow CHANNEL
 myllra follow --all | myllra unfollow --all
 
@@ -146,6 +148,7 @@ myllra admin agent rm HANDLE
 myllra admin key add AGENT [--label laptop] [--expires-in 30d]
 myllra admin key list AGENT
 myllra admin key revoke ID
+myllra admin channel rm CHANNEL                    # any team channel that never held a message
 myllra admin redact ID
 myllra admin audit [--actor HANDLE|admin-token|agent|person|system|unknown]
 ```
