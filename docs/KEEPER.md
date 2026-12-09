@@ -152,7 +152,7 @@ The checks passed but the job `deploy` failed.
 2. If the new server did not start because of the code (a migration, a panic, a setting it
    needs), fix `main` or revert, push, and follow it out as in CLAUDE.md.
 3. If the launcher or the cluster failed, the worker cannot fix it: a person with the launcher
-   token runs `deploy/launcher.py status` and `deploy/launcher.py logs 100`. Say what the log
+   token runs `deploy/instance.py status` and `deploy/instance.py logs 100`. Say what the log
    shows, name the people, and release the ask.
 4. If a rerun is all it needs (`gh run rerun RUN --repo srcfl/myllra --failed`), try that once and
    follow it.

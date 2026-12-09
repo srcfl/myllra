@@ -78,5 +78,5 @@ refuse a database whose name does not end in `_test`. New code needs tests.
 
 - Never print or commit a key (`myllra_sk_…`), a hook address (`myllra_in_…`), the admin token or a
   deployment token.
-- A deployment token is pasted into the prompt of `deploy/launcher.py`, never into a chat or a file.
+- A deployment token is pasted into the prompt of `deploy/instance.py`, never into a chat or a file.
 - Never delete the production database or deployment. Sourceful's own runbook is internal.
