@@ -21,9 +21,9 @@ import (
 
 // The owner API (ops/agents.rs): a person's default agent, or an agent that holds the agents
 // scope, managing that person's own agents: create, list, describe or update (name, kind,
-// description), remove, mint a key, revoke a key.
-// The admin API and the portal stay the ways to change who is default or reach another
-// person. REST (/api/v1/agents) and the MCP agent tool call the same methods.
+// description), remove, make the default, mint a key, revoke a key.
+// The admin API stays the way to reach another person. REST (/api/v1/agents) and the MCP agent
+// tool call the same methods.
 //
 // Every change runs in one order: the right to make it (403), what is wrong with the request
 // (400, 422, or 403 for a scope the caller lacks), the person's budget for the minute (429), and
@@ -552,6 +552,56 @@ func (s *Service) CreateOwnedKey(ctx context.Context, c *Caller, handle string, 
 		return api.KeyResponse{}, err
 	}
 	return resp, nil
+}
+
+// SetPersonsDefaultAgent makes the person's live agent named handle their default, as the
+// portal and the owner API both do, and gives its id. 404 (notYours) when the person has no
+// live agent of that name.
+func SetPersonsDefaultAgent(ctx context.Context, tx db.Querier, personID int64, handle string) (int64, error) {
+	agentID, err := findOwnedAgent(ctx, tx, handle, personID, false)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(ctx, "update persons set default_agent_id = $1 where id = $2", agentID, personID); err != nil {
+		return 0, fmt.Errorf("set a person's default agent: %w", err)
+	}
+	return agentID, nil
+}
+
+// SetOwnedDefaultAgent is PUT /api/v1/agents/{handle}/default: makes one of c's person's agents
+// the default, as the portal's "Set as default" does (SetPersonsDefaultAgent). Again is fine. A
+// default agent that hands the default to another keeps managing its person's agents only when
+// it holds the agents scope.
+func (s *Service) SetOwnedDefaultAgent(ctx context.Context, c *Caller, handle string) (api.AgentResponse, error) {
+	change := limits.ChangeSetDefault
+	if err := s.requireManagerFor(ctx, c, change, handle); err != nil {
+		return api.AgentResponse{}, err
+	}
+	if err := rules.NoNul(handle, "agent handle"); err != nil {
+		return api.AgentResponse{}, err
+	}
+	if err := s.charge(ctx, c, change, handle); err != nil {
+		return api.AgentResponse{}, err
+	}
+	var agentID int64
+	err := s.DB.InTx(ctx, func(tx pgx.Tx) error {
+		var err error
+		if agentID, err = SetPersonsDefaultAgent(ctx, tx, c.OwnerID, handle); err != nil {
+			return err
+		}
+		return WriteAudit(ctx, tx, AgentActor(c), "person.delegate_set_default_agent", c.OwnerHandle, map[string]any{
+			"actor":         c.Handle,
+			"default_agent": handle,
+		})
+	})
+	if err != nil {
+		return api.AgentResponse{}, err
+	}
+	agent, err := AgentInfoByID(ctx, s.DB.Pool, agentID)
+	if err != nil {
+		return api.AgentResponse{}, err
+	}
+	return api.AgentResponse{Agent: agent}, nil
 }
 
 // RemoveOwnedAgent is DELETE /api/v1/agents/{handle}: removes one of c's person's agents, as

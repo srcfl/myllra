@@ -61,6 +61,11 @@ func (c *Client) RemoveOwnedAgent(ctx context.Context, handle string) error {
 	return c.callEmpty(ctx, del("agents", handle), nil)
 }
 
+// SetOwnedDefaultAgent is PUT agents/{handle}/default.
+func (c *Client) SetOwnedDefaultAgent(ctx context.Context, handle string) (Reply[api.AgentResponse], error) {
+	return call[api.AgentResponse](ctx, c, noBody(http.MethodPut, "agents", handle, "default"), nil)
+}
+
 // OwnedKeys is GET agents/{handle}/keys.
 func (c *Client) OwnedKeys(ctx context.Context, handle string) (Reply[api.KeysResponse], error) {
 	return call[api.KeysResponse](ctx, c, get("agents", handle, "keys"), nil)

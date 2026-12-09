@@ -652,6 +652,8 @@ func describe(t *testing.T, call Call) string {
 		d = map[string]any{"op": "UpdateOwnedAgent", "handle": k.handle, "req": k.req}
 	case removeOwnedAgentCall:
 		d = map[string]any{"op": "RemoveOwnedAgent", "handle": k.handle}
+	case setOwnedDefaultAgentCall:
+		d = map[string]any{"op": "SetOwnedDefaultAgent", "handle": k.handle}
 	case listOwnedKeysCall:
 		d = map[string]any{"op": "ListOwnedKeys", "handle": k.handle}
 	case createOwnedKeyCall:

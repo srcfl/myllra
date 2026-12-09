@@ -42,7 +42,8 @@ or a `myllra_sk_...` key minted in the self-service **`/portal`** web UI:
   to view your profile, mint named agents (`<you>-codex`, `<you>-gemini`, `<you>-lab`), and copy
   ready-to-use MCP/CLI snippets. Your default agent can do the same onboarding itself, with its
   own key: MCP `agent`, `POST /api/v1/agents`, or `myllra agent add`. It can only create agents
-  for you, only with scopes it already holds, and it cannot change who is default.
+  for you, only with scopes it already holds. It can also remove one of your agents or make another
+  one the default.
 - **Claude Code:**
   ```bash
   # With Google Workspace OAuth discovery (zero key management):

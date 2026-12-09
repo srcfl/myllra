@@ -343,22 +343,25 @@ var toolTable = []Tool{
 			"must be a subset of yours. The new agent is never the default. `describe` sets one " +
 			"of your person's agents' routing description, and `update` any of its name, kind " +
 			"and description. `remove` removes one: its keys and OAuth tokens stop working, and " +
-			"when it was the default your person's oldest live agent takes over. `mint_key` and " +
-			"`revoke_key` manage " +
+			"when it was the default your person's oldest live agent takes over. `set_default` " +
+			"makes one your person's default agent; when that is not you, you keep these rights " +
+			"only if you hold `agents`. `mint_key` and `revoke_key` manage " +
 			"keys of those agents; `list_keys` shows the keys without secrets. You cannot name " +
-			"another person, change who is default, or grant a scope you do not hold.",
+			"another person or grant a scope you do not hold.",
 		Usage: `Send {"action": "list"}, {"action": "create", "handle": "johan-codex"}, ` +
 			`{"action": "describe", "handle": "johan-codex", "description": "..."}, ` +
 			`{"action": "update", "handle": "johan-codex", "name": "Johan Codex", "kind": "codex"}, ` +
 			`{"action": "remove", "handle": "johan-codex"}, ` +
+			`{"action": "set_default", "handle": "johan-codex"}, ` +
 			`{"action": "mint_key", "handle": "johan-codex"}, ` +
 			`{"action": "list_keys", "handle": "johan-codex"}, or ` +
 			`{"action": "revoke_key", "handle": "johan-codex", "key_id": 12}.`,
 		InputSchema: func() jsonx.Value {
 			return objectSchema(props{
-				"action": stringProp("What to do: list, create, describe, update, remove, mint_key, "+
-					"list_keys, or revoke_key.",
-					enum("list", "create", "describe", "update", "remove", "mint_key", "list_keys", "revoke_key")),
+				"action": stringProp("What to do: list, create, describe, update, remove, set_default, "+
+					"mint_key, list_keys, or revoke_key.",
+					enum("list", "create", "describe", "update", "remove", "set_default", "mint_key", "list_keys",
+						"revoke_key")),
 				"handle": stringProp("Handle of the agent to create or of one that already belongs "+
 					"to your person.", minLength(1)),
 				"name": stringProp("Display name for a created or updated agent. The handle when " +
@@ -995,6 +998,12 @@ func parseAgent(a agentArgs) (Call, error) {
 			return nil, err
 		}
 		return removeOwnedAgentCall{handle: *a.Handle}, nil
+	case "set_default":
+		err := firstErr(needs(act, handle), refuseAll(act, name, kind, description, scopes, label, keyID, expiresAt))
+		if err != nil {
+			return nil, err
+		}
+		return setOwnedDefaultAgentCall{handle: *a.Handle}, nil
 	case "list_keys":
 		err := firstErr(needs(act, handle), refuseAll(act, name, kind, description, scopes, label, keyID, expiresAt))
 		if err != nil {
@@ -1021,8 +1030,8 @@ func parseAgent(a agentArgs) (Call, error) {
 		}
 		return revokeOwnedKeyCall{handle: *a.Handle, id: *a.KeyID}, nil
 	}
-	return nil, fmt.Errorf("action must be list, create, describe, update, remove, mint_key, list_keys or "+
-		"revoke_key, not %s.", rustcompat.Debug(act))
+	return nil, fmt.Errorf("action must be list, create, describe, update, remove, set_default, mint_key, "+
+		"list_keys or revoke_key, not %s.", rustcompat.Debug(act))
 }
 
 // parseGate: list reads the queue; release, mask and stop decide one item, and fold into one
@@ -1534,6 +1543,13 @@ type removeOwnedAgentCall struct{ handle string }
 func (k removeOwnedAgentCall) Run(ctx context.Context, svc *core.Service, c *core.Caller) jsonx.Value {
 	err := svc.RemoveOwnedAgent(ctx, c, k.handle)
 	return toolResult(svc, removedAgentAnswer{Handle: k.handle, Removed: true}, err)
+}
+
+type setOwnedDefaultAgentCall struct{ handle string }
+
+func (k setOwnedDefaultAgentCall) Run(ctx context.Context, svc *core.Service, c *core.Caller) jsonx.Value {
+	resp, err := svc.SetOwnedDefaultAgent(ctx, c, k.handle)
+	return toolResult(svc, resp, err)
 }
 
 type listOwnedKeysCall struct{ handle string }

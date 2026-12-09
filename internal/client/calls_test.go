@@ -36,6 +36,7 @@ func TestEachCallGoesToItsRoute(t *testing.T) {
 		{"POST /api/v1/agents", func() error { return ignore(c.CreateOwnedAgent(ctx, nil)) }},
 		{"PATCH /api/v1/agents/h", func() error { return ignore(c.UpdateOwnedAgent(ctx, "h", nil)) }},
 		{"DELETE /api/v1/agents/h", func() error { return c.RemoveOwnedAgent(ctx, "h") }},
+		{"PUT /api/v1/agents/h/default", func() error { return ignore(c.SetOwnedDefaultAgent(ctx, "h")) }},
 		{"GET /api/v1/agents/h/keys", func() error { return ignore(c.OwnedKeys(ctx, "h")) }},
 		{"POST /api/v1/agents/h/keys", func() error { return ignore(c.CreateOwnedKey(ctx, "h", nil)) }},
 		{"DELETE /api/v1/agents/h/keys/3", func() error { return c.RevokeOwnedKey(ctx, "h", 3) }},

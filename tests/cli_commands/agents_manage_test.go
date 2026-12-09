@@ -38,3 +38,16 @@ func TestAgentRmRemovesOneOfThePersonsAgents(t *testing.T) {
 	}
 	single(t, f, "DELETE", "/api/v1/agents/johan-codex")
 }
+
+func TestAgentDefaultMakesOneThePersonsDefault(t *testing.T) {
+	t.Parallel()
+	home := testkit.Home(t)
+	made := agent("johan-codex", "johan")
+	made.IsDefault = true
+	f := serving(t, "PUT", "/api/v1/agents/johan-codex/default", 200, api.AgentResponse{Agent: made})
+	ran := run(t, home, f, "agent", "default", "johan-codex").OK(t)
+	if ran.Stdout != "johan-codex is now the default agent of johan\n" {
+		t.Fatalf("got %q", ran.Stdout)
+	}
+	single(t, f, "PUT", "/api/v1/agents/johan-codex/default")
+}

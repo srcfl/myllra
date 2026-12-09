@@ -253,17 +253,11 @@ func (p *Portal) UpdateDescription(w http.ResponseWriter, r *http.Request) error
 }
 
 // SetDefaultAgent is POST /portal/agents/{handle}/default: the agent a message to the person
-// goes to when it names none of theirs.
+// goes to when it names none of theirs. PUT /api/v1/agents/{handle}/default sets it the same way
+// (core.SetPersonsDefaultAgent).
 func (p *Portal) SetDefaultAgent(w http.ResponseWriter, r *http.Request) error {
 	return p.changeAgent(w, r, func(ctx context.Context, tx pgx.Tx, s *oauthbroker.Session, handle string, _ oauthbroker.Form) error {
-		agentID, found, err := liveAgentID(ctx, tx, s.PersonID, handle, false)
-		if err != nil {
-			return err
-		}
-		if !found {
-			return notYours(handle)
-		}
-		if err := setDefaultAgent(ctx, tx, s.PersonID, agentID); err != nil {
+		if _, err := core.SetPersonsDefaultAgent(ctx, tx, s.PersonID, handle); err != nil {
 			return err
 		}
 		return core.WriteAudit(ctx, tx, actor(s), "person.portal_set_default_agent", s.PersonHandle,

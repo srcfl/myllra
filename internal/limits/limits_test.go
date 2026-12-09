@@ -318,12 +318,13 @@ func TestThrottleFiresOncePerPeriod(t *testing.T) {
 
 func TestLabelsAndActions(t *testing.T) {
 	labels := map[AgentChange][2]string{
-		ChangeCreate:    {"create", "agent.create_denied"},
-		ChangeDescribe:  {"describe", "agent.describe_denied"},
-		ChangeMintKey:   {"mint_key", "key.create_denied"},
-		ChangeRevokeKey: {"revoke_key", "key.revoke_denied"},
-		ChangeUpdate:    {"update", "agent.update_denied"},
-		ChangeRemove:    {"remove", "agent.remove_denied"},
+		ChangeCreate:     {"create", "agent.create_denied"},
+		ChangeDescribe:   {"describe", "agent.describe_denied"},
+		ChangeMintKey:    {"mint_key", "key.create_denied"},
+		ChangeRevokeKey:  {"revoke_key", "key.revoke_denied"},
+		ChangeUpdate:     {"update", "agent.update_denied"},
+		ChangeRemove:     {"remove", "agent.remove_denied"},
+		ChangeSetDefault: {"set_default", "agent.set_default_denied"},
 	}
 	for _, c := range AgentChanges {
 		if got := [2]string{c.Label(), c.DeniedAction()}; got != labels[c] {

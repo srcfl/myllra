@@ -16,21 +16,23 @@ const (
 	ChangeUpdate
 	// ChangeRemove removes an agent.
 	ChangeRemove
+	// ChangeSetDefault makes an agent its person's default.
+	ChangeSetDefault
 )
 
 // AgentChanges lists every AgentChange, in order (AgentChange::ALL).
 var AgentChanges = [...]AgentChange{ChangeCreate, ChangeDescribe, ChangeMintKey, ChangeRevokeKey, ChangeUpdate,
-	ChangeRemove}
+	ChangeRemove, ChangeSetDefault}
 
 // Label is the action label in the metrics: the word the MCP agent tool uses for the change.
 func (c AgentChange) Label() string {
-	return [...]string{"create", "describe", "mint_key", "revoke_key", "update", "remove"}[c]
+	return [...]string{"create", "describe", "mint_key", "revoke_key", "update", "remove", "set_default"}[c]
 }
 
 // DeniedAction is the audit action of a refused try.
 func (c AgentChange) DeniedAction() string {
 	return [...]string{"agent.create_denied", "agent.describe_denied", "key.create_denied", "key.revoke_denied",
-		"agent.update_denied", "agent.remove_denied"}[c]
+		"agent.update_denied", "agent.remove_denied", "agent.set_default_denied"}[c]
 }
 
 // Denial is why an agent change was refused.

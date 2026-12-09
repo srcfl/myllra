@@ -351,6 +351,8 @@ func commandTree() *argv.Command {
 					},
 					{Name: "rm", About: "Remove one of your person's agents; its keys and OAuth tokens stop working",
 						Args: []argv.Arg{pos("handle", "")}},
+					{Name: "default", About: "Make one of your person's agents the default, which gets what names none of them",
+						Args: []argv.Arg{pos("handle", "")}},
 					{
 						Name:        "key",
 						SubRequired: true,

@@ -133,3 +133,49 @@ func TestTheDefaultAgentRemovesAnAgentAsThePortalDoes(t *testing.T) {
 		t.Fatal("the default did not move to johan-lab")
 	}
 }
+
+func TestTheDefaultAgentHandsTheDefaultOn(t *testing.T) {
+	e := newDirEnv(t)
+	e.person(t, "johan")
+	e.agent(t, "johan-robot", "johan")
+	e.agent(t, "johan-codex", "johan")
+	def := e.caller(t, "johan-robot")
+	codex := e.caller(t, "johan-codex")
+
+	// Not yet the default, codex may not take it.
+	_, err := e.s.SetOwnedDefaultAgent(e.ctx, codex, "johan-codex")
+	wantRefusal(t, err, 403, "forbidden")
+	if e.s.Metrics.Denied(limits.ChangeSetDefault, limits.DenialForbidden) != 1 ||
+		len(e.logged(t, "agent.set_default_denied")) != 1 {
+		t.Fatal("the refused change is not counted")
+	}
+	got, err := e.s.SetOwnedDefaultAgent(e.ctx, def, "johan-codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Agent.Handle != "johan-codex" || !got.Agent.IsDefault {
+		t.Fatalf("got %+v", got.Agent)
+	}
+	// Again is fine.
+	if _, err := e.s.SetOwnedDefaultAgent(e.ctx, codex, "johan-codex"); err != nil {
+		t.Fatal(err)
+	}
+	set := e.logged(t, "person.delegate_set_default_agent")
+	if len(set) != 2 || set[1].Target != "johan" || *set[1].ActorID != "johan-robot" ||
+		set[1].Detail.String() != `{"actor":"johan-robot","default_agent":"johan-codex"}` {
+		t.Fatalf("got %+v", set)
+	}
+	// The default moved, and so did the right to manage: robot holds no agents scope.
+	_, err = e.s.SetOwnedDefaultAgent(e.ctx, def, "johan-robot")
+	wantRefusal(t, err, 403, "forbidden")
+	if _, err := e.s.SetOwnedDefaultAgent(e.ctx, codex, "johan-robot"); err != nil {
+		t.Fatal(err)
+	}
+	e.person(t, "fredrik")
+	e.agent(t, "fredrik-bot", "fredrik")
+	_, err = e.s.SetOwnedDefaultAgent(e.ctx, def, "fredrik-bot")
+	wantRefusal(t, err, 404, "not_found")
+	if n := e.count(t, "select count(*) from persons p join agents a on a.id = p.default_agent_id where p.handle = 'fredrik' and a.handle = 'fredrik-bot'"); n != 1 {
+		t.Fatal("fredrik's default changed")
+	}
+}

@@ -85,3 +85,36 @@ func TestAnAgentIsRemovedOverRESTAndMCPAndItsKeyStops(t *testing.T) {
 		t.Fatalf("%d agent.delegate_remove entries", n)
 	}
 }
+
+func TestTheDefaultMovesOverRESTAndMCP(t *testing.T) {
+	t.Parallel()
+	srv := testkit.Start(t)
+	def := johan(t, srv)
+	codex := srv.Agent(create(t, def, map[string]any{"handle": "johan-codex"}).Secret)
+
+	codex.Put(t, "agents/johan-codex/default").ExpectError(t, http.StatusForbidden, "forbidden")
+	if n := deniedMetric(t, srv, "set_default", "forbidden"); n != 1 {
+		t.Fatalf("set_default/forbidden is %d", n)
+	}
+	var got api.AgentResponse
+	def.Put(t, "agents/johan-codex/default").Expect(t, http.StatusOK).JSON(t, &got)
+	if got.Agent.Handle != "johan-codex" || !got.Agent.IsDefault {
+		t.Fatalf("got %+v", got.Agent)
+	}
+	if !me(t, codex).Agent.IsDefault || me(t, def).Agent.IsDefault {
+		t.Fatal("the default did not move")
+	}
+	// robot is no longer the default and holds no agents scope; codex now manages.
+	def.Put(t, "agents/johan-robot/default").ExpectError(t, http.StatusForbidden, "forbidden")
+	result := mcpCall(t, codex, "agent", map[string]any{"action": "set_default", "handle": "johan-robot"})
+	expectToolError(t, result, false)
+	if str(t, result, "structuredContent", "agent", "handle") != "johan-robot" {
+		t.Fatalf("got %s", result)
+	}
+	if !me(t, def).Agent.IsDefault {
+		t.Fatal("the default did not move back")
+	}
+	if n := len(logged(t, srv, "person.delegate_set_default_agent")); n != 2 {
+		t.Fatalf("%d person.delegate_set_default_agent entries", n)
+	}
+}

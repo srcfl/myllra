@@ -113,11 +113,6 @@ func setDescription(ctx context.Context, q db.Querier, personID int64, handle, d
 	return err == nil, err
 }
 
-func setDefaultAgent(ctx context.Context, q db.Querier, personID, agentID int64) error {
-	_, err := q.Exec(ctx, "update persons set default_agent_id = $1 where id = $2", agentID, personID)
-	return err
-}
-
 // setDefaultAgentIfNone makes agentID the person's default agent when they have none.
 func setDefaultAgentIfNone(ctx context.Context, q db.Querier, personID, agentID int64) error {
 	_, err := q.Exec(ctx,
