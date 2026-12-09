@@ -10,8 +10,7 @@ import (
 	"sync"
 )
 
-// rootsPEM is Mozilla's roots as webpki-roots carried them into the Rust build; genroots
-// writes it.
+// rootsPEM is Mozilla's roots as the webpki-roots crate packages them; genroots writes it.
 //
 //go:embed roots.pem
 var rootsPEM []byte

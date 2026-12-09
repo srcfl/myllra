@@ -20,37 +20,34 @@ import (
 	"time"
 )
 
-// The roots.pem in the tree is what genroots writes from the webpki-roots it names, when that
-// crate is in Cargo's registry on this machine. It names 1.0.12, the one the Rust build locked
-// (Cargo.lock at the tag go-port-rust-oracle).
+// The roots.pem in the tree is what genroots writes from the webpki-roots it names. The test needs
+// that crate unpacked, and GENROOTS_CRATE set to its folder:
+//
+//	curl -sL https://static.crates.io/crates/webpki-roots/webpki-roots-1.0.12.crate | tar xz
+//	GENROOTS_CRATE=$PWD/webpki-roots-1.0.12 go test ./internal/tlsx/genroots
 func TestRootsPEMIsWebpkiRoots(t *testing.T) {
 	committed, err := os.ReadFile("../roots.pem")
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := regexp.MustCompile(`as webpki-roots (\S+) carried them`).FindSubmatch(committed)
+	m := regexp.MustCompile(`as the webpki-roots crate (\S+) packages them`).FindSubmatch(committed)
 	if m == nil {
 		t.Fatal("roots.pem does not name its webpki-roots")
 	}
 	version := string(m[1])
-	home := os.Getenv("CARGO_HOME")
-	if home == "" {
-		dir, err := os.UserHomeDir()
-		if err != nil {
-			t.Skip("no home folder")
-		}
-		home = filepath.Join(dir, ".cargo")
+	crate := os.Getenv("GENROOTS_CRATE")
+	if crate == "" {
+		t.Skipf("GENROOTS_CRATE is not set to an unpacked webpki-roots %s", version)
 	}
-	crates, _ := filepath.Glob(filepath.Join(home, "registry", "src", "*", "webpki-roots-"+version))
-	if len(crates) == 0 {
-		t.Skipf("webpki-roots %s is not in Cargo's registry here", version)
+	if filepath.Base(crate) != "webpki-roots-"+version {
+		t.Fatalf("GENROOTS_CRATE is %s; roots.pem names webpki-roots %s", crate, version)
 	}
 	var out bytes.Buffer
-	if err := run(crates[0], &out); err != nil {
+	if err := run(crate, &out); err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(out.Bytes(), committed) {
-		t.Fatalf("roots.pem is not what genroots writes from %s", crates[0])
+		t.Fatalf("roots.pem is not what genroots writes from %s", crate)
 	}
 }
 
@@ -139,7 +136,7 @@ func TestGenerateWritesEachRootWithItsConstraints(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.HasPrefix(out, []byte("# Mozilla's root certificates for TLS servers, as webpki-roots 9.9.9 carried them into the\n# Rust build of myllra: 2 roots.")) {
+	if !bytes.HasPrefix(out, []byte("# Mozilla's root certificates for TLS servers, as the webpki-roots crate 9.9.9 packages them:\n# 2 roots.")) {
 		t.Fatalf("%s", out)
 	}
 	var blocks []*pem.Block

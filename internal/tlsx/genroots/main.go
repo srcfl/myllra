@@ -1,10 +1,10 @@
-// Command genroots writes internal/tlsx/roots.pem from the source of the webpki-roots crate:
-// Mozilla's root certificates for TLS servers, which the Rust build of myllra carried in its
-// binary (reqwest's rustls-tls-webpki-roots) and trusted alone.
+// Command genroots writes internal/tlsx/roots.pem from the source of the webpki-roots crate,
+// which packages Mozilla's root certificates for TLS servers. Myllra trusts these alone, as it
+// always has.
 //
 //	go run ./internal/tlsx/genroots <webpki-roots crate folder> > internal/tlsx/roots.pem
 //
-// The crate folder needs no Rust: it is the unpacked .crate file, a gzipped tar, from
+// The crate folder needs no Rust toolchain: it is the unpacked .crate file, a gzipped tar, from
 // https://static.crates.io/crates/webpki-roots/webpki-roots-<version>.crate.
 //
 // The crate's src/lib.rs holds each root twice: the certificate, in a comment, and the trust
@@ -81,8 +81,8 @@ func generate(version string, src []byte) ([]byte, error) {
 		return nil, err
 	}
 	var b bytes.Buffer
-	fmt.Fprintf(&b, `# Mozilla's root certificates for TLS servers, as webpki-roots %s carried them into the
-# Rust build of myllra: %d roots. internal/tlsx trusts these and no others.
+	fmt.Fprintf(&b, `# Mozilla's root certificates for TLS servers, as the webpki-roots crate %s packages them:
+# %d roots. internal/tlsx trusts these and no others.
 #
 # Written by internal/tlsx/genroots from the crate's src/lib.rs; do not edit it by hand.
 # %s: the names below the root must lie in these DNS subtrees, as

@@ -28,7 +28,7 @@ import (
 
 // roots.pem holds as many certificates as its header says, and Roots trusts them.
 func TestRootsAreTheWholeBundle(t *testing.T) {
-	m := regexp.MustCompile(`carried them into the\n# Rust build of myllra: (\d+) roots`).FindSubmatch(rootsPEM)
+	m := regexp.MustCompile(`packages them:\n# (\d+) roots`).FindSubmatch(rootsPEM)
 	if m == nil {
 		t.Fatal("roots.pem has no header that counts its roots")
 	}
