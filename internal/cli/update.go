@@ -21,8 +21,8 @@ import (
 )
 
 // myllra update (update in src/cli/commands.rs): with --check it compares this build with the
-// server's version and the latest release; without, it fetches the release's install.sh through
-// the GitHub CLI and runs it with sh, which verifies what it downloads.
+// server's version and the latest release; without, it fetches install.sh at the newest release's
+// tag through the GitHub CLI and runs it with sh, which verifies what it downloads.
 
 // Update is myllra update.
 func Update(ctx context.Context, r *cmdenv.Run, a UpdateArgs) (cmdenv.Outcome, error) {
@@ -128,22 +128,60 @@ func visibleASCII(s string) bool {
 
 // latestRelease is the tag of the newest published release, if gh can tell.
 func (u updater) latestRelease(ctx context.Context) *string {
-	out, err := exec.CommandContext(ctx, u.gh, "release", "list", "--repo", "srcfl/myllra", "--limit", "1",
-		"--exclude-drafts", "--exclude-pre-releases", "--json", "tagName", "--jq", ".[0].tagName").Output()
-	if err != nil {
-		return nil
-	}
-	tag := strings.TrimSpace(strings.ToValidUTF8(string(out), "�"))
-	if tag == "" {
+	tag, err := u.newestTag(ctx)
+	if err != nil || tag == "" {
 		return nil
 	}
 	return &tag
 }
 
-// install fetches install.sh and pipes it to sh, which puts the release next to this program.
+// newestTag is the tag of the newest release, "" when there is none; err when gh could not
+// say.
+func (u updater) newestTag(ctx context.Context) (string, error) {
+	list := exec.CommandContext(ctx, u.gh, "release", "list", "--repo", "srcfl/myllra", "--limit", "1",
+		"--exclude-drafts", "--exclude-pre-releases", "--json", "tagName", "--jq", ".[0].tagName")
+	var stderr bytes.Buffer
+	list.Stderr = &stderr
+	out, err := list.Output()
+	if err != nil {
+		if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
+			return "", cmdenv.Failf("gh failed listing the releases: %s",
+				strings.TrimSpace(strings.ToValidUTF8(stderr.String(), "�")))
+		}
+		return "", cmdenv.Failf("could not run gh to list the releases (%s); ensure GitHub CLI is installed", rustcompat.IOError(err))
+	}
+	return strings.TrimSpace(strings.ToValidUTF8(string(out), "�")), nil
+}
+
+// isTag is a release tag as release.yml makes them, v and then a version: nothing that would
+// change the address it goes into.
+func isTag(s string) bool {
+	if len(s) < 2 || s[0] != 'v' {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '.' || c == '-' || c == '+') {
+			return false
+		}
+	}
+	return true
+}
+
+// install fetches install.sh as the newest release has it and pipes it to sh, which puts the
+// release (the newest, or the one asked for) next to this program. The script comes from the
+// release's tag, not from main: a push to main reaches every agent's machine only once a release
+// that passed CI carries it, as the program itself does.
 func (u updater) install(ctx context.Context, r *cmdenv.Run, release *string) (cmdenv.Outcome, error) {
 	dir := u.installDir(r)
-	fetch := exec.CommandContext(ctx, u.gh, "api", "repos/srcfl/myllra/contents/install.sh",
+	tag, err := u.newestTag(ctx)
+	if err != nil {
+		return cmdenv.Done, err
+	}
+	if !isTag(tag) {
+		return cmdenv.Done, cmdenv.Failf("srcfl/myllra has no release to install from (gh gave the newest as %q)", tag)
+	}
+	fetch := exec.CommandContext(ctx, u.gh, "api", "repos/srcfl/myllra/contents/install.sh?ref="+tag,
 		"-H", "Accept: application/vnd.github.raw")
 	var stderr bytes.Buffer
 	fetch.Stderr = &stderr

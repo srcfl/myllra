@@ -56,12 +56,13 @@ func TestProbeReadsTheServersVersionFromHealthz(t *testing.T) {
 	}
 }
 
-// fakeGH is a gh that runs script, a shell script, and records its arguments in args.
+// fakeGH is a gh that runs script, a shell script, and records the arguments of each call in
+// args, one line per call.
 func fakeGH(t *testing.T, script string) (gh, args string) {
 	t.Helper()
 	dir := t.TempDir()
 	gh, args = filepath.Join(dir, "gh"), filepath.Join(dir, "args")
-	text := "#!/bin/sh\nprintf '%s\\n' \"$@\" > '" + args + "'\n" + script + "\n"
+	text := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + args + "'\n" + script + "\n"
 	if err := os.WriteFile(gh, []byte(text), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +75,17 @@ func readGHArgs(t *testing.T, path string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return strings.ReplaceAll(strings.TrimSuffix(string(b), "\n"), "\n", " ")
+	return strings.TrimSuffix(string(b), "\n")
+}
+
+// releasedGH is a gh whose newest release is v0.13.0 and whose install.sh, at any ref, is
+// installer.
+func releasedGH(t *testing.T, installer string) (gh, args string) {
+	t.Helper()
+	return fakeGH(t, `case "$1" in
+release) printf 'v0.13.0\n' ;;
+api) `+installer+` ;;
+esac`)
 }
 
 func TestTheLatestReleaseComesFromGH(t *testing.T) {
@@ -97,7 +108,7 @@ func TestTheLatestReleaseComesFromGH(t *testing.T) {
 }
 
 func TestInstallPipesTheScriptToShWithItsFolderAndVersion(t *testing.T) {
-	gh, args := fakeGH(t, `printf '%s\n' 'echo "dir=$MYLLRA_INSTALL_DIR version=${MYLLRA_VERSION-none}"' 'echo to-stderr >&2'`)
+	gh, args := releasedGH(t, `printf '%s\n' 'echo "dir=$MYLLRA_INSTALL_DIR version=${MYLLRA_VERSION-none}"' 'echo to-stderr >&2'`)
 	u := updater{gh: gh, sh: "sh", executable: func() (string, error) { return "/opt/myllra/bin/myllra", nil }}
 	r, out, errOut := testRun(nil, false)
 	if _, err := u.install(t.Context(), r, ptr("v0.12.0")); err != nil {
@@ -106,7 +117,10 @@ func TestInstallPipesTheScriptToShWithItsFolderAndVersion(t *testing.T) {
 	if out.String() != "dir=/opt/myllra/bin version=v0.12.0\n" || errOut.String() != "to-stderr\n" {
 		t.Errorf("%q %q", out.String(), errOut.String())
 	}
-	if got := readGHArgs(t, args); got != "api repos/srcfl/myllra/contents/install.sh -H Accept: application/vnd.github.raw" {
+	// The script as the newest release has it, not as main has it now, whichever release is
+	// installed.
+	if got := readGHArgs(t, args); got != "release list --repo srcfl/myllra --limit 1 --exclude-drafts --exclude-pre-releases --json tagName --jq .[0].tagName\n"+
+		"api repos/srcfl/myllra/contents/install.sh?ref=v0.13.0 -H Accept: application/vnd.github.raw" {
 		t.Error(got)
 	}
 
@@ -125,18 +139,24 @@ func TestInstallPipesTheScriptToShWithItsFolderAndVersion(t *testing.T) {
 
 func TestInstallSaysWhatFailed(t *testing.T) {
 	exe := func() (string, error) { return "/opt/myllra/myllra", nil }
-	failing, _ := fakeGH(t, "echo '  HTTP 404: Not Found  ' >&2; exit 1")
-	exits, _ := fakeGH(t, "echo 'exit 3'")
+	failing, _ := releasedGH(t, "echo '  HTTP 404: Not Found  ' >&2; exit 1")
+	unlisted, _ := fakeGH(t, "echo '  HTTP 401: Bad credentials  ' >&2; exit 1")
+	none, _ := fakeGH(t, "printf '\\n'")
+	odd, _ := fakeGH(t, "printf 'v1?ref=main\\n'")
+	exits, _ := releasedGH(t, "echo 'exit 3'")
 	missing := filepath.Join(t.TempDir(), "gh")
 	for _, c := range []struct {
 		u    updater
 		want string
 	}{
 		{updater{gh: failing, sh: "sh", executable: exe}, "gh failed fetching install.sh: HTTP 404: Not Found"},
+		{updater{gh: unlisted, sh: "sh", executable: exe}, "gh failed listing the releases: HTTP 401: Bad credentials"},
+		{updater{gh: none, sh: "sh", executable: exe}, `srcfl/myllra has no release to install from (gh gave the newest as "")`},
+		{updater{gh: odd, sh: "sh", executable: exe}, `srcfl/myllra has no release to install from (gh gave the newest as "v1?ref=main")`},
 		{updater{gh: missing, sh: "sh", executable: exe},
-			"could not run gh to fetch install.sh (No such file or directory (os error 2)); ensure GitHub CLI is installed"},
+			"could not run gh to list the releases (No such file or directory (os error 2)); ensure GitHub CLI is installed"},
 		{updater{gh: "myllra-test-no-such-gh", sh: "sh", executable: exe},
-			"could not run gh to fetch install.sh (No such file or directory (os error 2)); ensure GitHub CLI is installed"},
+			"could not run gh to list the releases (No such file or directory (os error 2)); ensure GitHub CLI is installed"},
 		{updater{gh: exits, sh: "sh", executable: exe}, "installer exited with exit status: 3"},
 		{updater{gh: exits, sh: missing, executable: exe}, "could not start sh installer: No such file or directory (os error 2)"},
 	} {
