@@ -9,6 +9,7 @@ import (
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"strings"
 	"testing"
@@ -384,6 +385,44 @@ func TestVerifyReasons(t *testing.T) {
 		t.Errorf("an array payload: %v", err)
 	} else if _, ok := v.AsArray(); !ok {
 		t.Errorf("an array payload came back as %s", v)
+	}
+}
+
+// A token longer than MaxTokenBytes is refused before any part of it is decoded; one at the
+// limit still verifies. Below it, a header or payload nested deeper than JSON may be is
+// refused as JSON that does not read, without the stack its depth would take.
+func TestVerifyRefusesLongAndDeepTokens(t *testing.T) {
+	key := newECKey(t, elliptic.P256(), 32, crypto.SHA256)
+	keys := []JWK{key.jwk("k1", "P-256", "ES256")}
+	header := b64.EncodeToString([]byte(`{"alg":"ES256","kid":"k1"}`))
+	enc := func(s string) string { return b64.EncodeToString([]byte(s)) }
+
+	// The payload's pad fills the token up to the limit: the signature is 86 characters.
+	room := MaxTokenBytes - len(header) - 1 - 1 - 86
+	pad := strings.Repeat("p", room*3/4-len(`{"pad":""}`))
+	atLimit := signSegments(header, enc(`{"pad":"`+pad+`"}`), key.sign)
+	if len(atLimit) > MaxTokenBytes || len(atLimit) < MaxTokenBytes-3 {
+		t.Fatalf("the token at the limit is %d bytes", len(atLimit))
+	}
+	if v, err := Verify(atLimit, keys); err != nil {
+		t.Fatalf("a token of %d bytes: %v", len(atLimit), err)
+	} else if got, _ := v.Get("pad").AsString(); got != pad {
+		t.Fatal("the pad did not come back")
+	}
+
+	deep := strings.Repeat("[", 10_000)
+	for _, c := range []struct{ name, token, want string }{
+		{"a few bytes over", signSegments(header, enc(`{"pad":"`+pad+strings.Repeat("p", 4)+`"}`), key.sign), reasonTooLong},
+		{"a header of a million [", enc(strings.Repeat("[", 1<<20)) + ".x.x", reasonTooLong},
+		{"no dots at all", strings.Repeat("a", MaxTokenBytes+1), reasonTooLong},
+		{"a header of 10,000 [", enc(deep) + "." + enc(`{}`) + ".x", reasonHeaderJSON},
+		{"a payload of 10,000 [", signSegments(header, enc(deep), key.sign), reasonPayloadJSON},
+	} {
+		_, err := Verify(c.token, keys)
+		var ve *VerifyError
+		if !errors.As(err, &ve) || ve.Reason != c.want || IsSignatureMiss(err) {
+			t.Errorf("%s (%d bytes): %v, want %q", c.name, len(c.token), err, c.want)
+		}
 	}
 }
 

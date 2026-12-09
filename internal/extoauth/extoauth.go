@@ -138,10 +138,17 @@ type claims struct {
 	agent *string
 }
 
+// tokenTooLong is the 401 for a token longer than jose.MaxTokenBytes.
+const tokenTooLong = "Bearer token is too long."
+
 // Authenticate turns a token into the caller: the person's agent named by agentHeader, else
-// their default, provisioned when new. A token of three dot-separated parts is a JWT checked
-// against the issuer's keys; any other is introspected (RFC 7662).
+// their default, provisioned when new. A token longer than jose.MaxTokenBytes (16 KiB) is
+// refused at once, before it is decoded or sent to the issuer. A token of three dot-separated
+// parts is a JWT checked against the issuer's keys; any other is introspected (RFC 7662).
 func (v *Validator) Authenticate(ctx context.Context, token string, agentHeader *string, session string) (*core.Caller, error) {
+	if len(token) > jose.MaxTokenBytes {
+		return nil, apierr.Unauthorized(tokenTooLong)
+	}
 	var (
 		c   *claims
 		err error

@@ -1,6 +1,9 @@
 package jsonx
 
 import (
+	"errors"
+	"runtime/debug"
+	"strings"
 	"testing"
 	"time"
 )
@@ -140,6 +143,50 @@ func TestValueKeepsIntegersAndFloatsApart(t *testing.T) {
 	}
 	if got := v.String(); got != `[1,1.0,-5,18446744073709551615,1.8446744073709552e+19,100.0]` {
 		t.Fatal(got)
+	}
+}
+
+// Value nests arrays and objects at most 127 deep, as serde_json and DecodeStrict do, and a
+// document nested far deeper is refused at the limit: it costs neither the stack nor the time
+// its length would.
+func TestValueRefusesDeepNesting(t *testing.T) {
+	nest := func(open, close string, n int) []byte { // n levels around a 1
+		return []byte(strings.Repeat(open, n) + "1" + strings.Repeat(close, n))
+	}
+	for name, doc := range map[string][]byte{
+		"arrays 127 deep":  nest("[", "]", recursionLimit-1),
+		"objects 127 deep": nest(`{"a":`, "}", recursionLimit-1),
+		"mixed 127 deep":   []byte(`[` + string(nest(`{"a":[`, "]}", (recursionLimit-2)/2)) + `]`),
+	} {
+		if _, err := Parse(doc); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for name, doc := range map[string][]byte{
+		"arrays 128 deep":  nest("[", "]", recursionLimit),
+		"objects 128 deep": nest(`{"a":`, "}", recursionLimit),
+		"mixed 128 deep":   nest(`[{"a":`, "}]", recursionLimit/2),
+	} {
+		if _, err := Parse(doc); !errors.Is(err, errRecursionLimit) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+
+	// A million [ and nothing else. Without the limit each [ was a call of readValue's, some
+	// 500 MB of stack in all; with it 4 MB is plenty, and going past that ends the test binary.
+	defer debug.SetMaxStack(debug.SetMaxStack(4 << 20))
+	done := make(chan error, 1)
+	go func() {
+		_, err := Parse([]byte(strings.Repeat("[", 1<<20)))
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, errRecursionLimit) {
+			t.Fatalf("a million [: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a million [ took more than 5 seconds")
 	}
 }
 

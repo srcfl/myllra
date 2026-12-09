@@ -23,6 +23,11 @@ const (
 	JWKSTTL = 300 * time.Second
 	// ClockSkew is how far exp, nbf and iat may be off.
 	ClockSkew = 30 * time.Second
+	// MaxTokenBytes is the longest token Verify reads: 16 KiB. A longer one is refused before
+	// any part of it is decoded. Identity providers' tokens are a few KiB at most, even with
+	// many claims; a header or payload far longer is no token but an attempt to make the
+	// server decode and parse it.
+	MaxTokenBytes = 16 << 10
 )
 
 // JWK is one key of a key set. Every member but kty may be missing.
@@ -58,6 +63,7 @@ type Header struct {
 // The texts of a token that does not verify, as the Rust build's 401s word them.
 const (
 	reasonMalformed        = "Malformed bearer token."
+	reasonTooLong          = "Bearer token is too long."
 	reasonHeaderEncoding   = "Invalid token header encoding."
 	reasonHeaderJSON       = "Invalid token header JSON."
 	reasonAlg              = "Unsupported or insecure token signature algorithm."
@@ -101,10 +107,14 @@ var supportedAlgs = map[string]bool{
 func IsSupportedAlg(alg string) bool { return supportedAlgs[alg] }
 
 // Verify checks a compact JWS against keys and returns its payload. It checks only the
-// signature; claims are the caller's. The order of the checks is the Rust build's, since each
-// one has its own text: the shape, the header, the algorithm, the signature's encoding, the
-// signature, and only then the payload.
+// signature; claims are the caller's. A token longer than MaxTokenBytes is refused first.
+// Then the order of the checks is the Rust build's, since each one has its own text: the
+// shape, the header, the algorithm, the signature's encoding, the signature, and only then the
+// payload.
 func Verify(token string, keys []JWK) (jsonx.Value, error) {
+	if len(token) > MaxTokenBytes {
+		return invalid(reasonTooLong)
+	}
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
 		return invalid(reasonMalformed)

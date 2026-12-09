@@ -206,12 +206,13 @@ func (v Value) String() string {
 }
 
 // UnmarshalJSON reads JSON as serde_json reads it into a Value: an integer that fits u64 (or i64
-// when negative) stays an integer, every other number is an f64, and an object's later duplicate
-// key wins.
+// when negative) stays an integer, every other number is an f64, an object's later duplicate
+// key wins, and arrays and objects nest at most 127 deep (serde_json's recursion limit, as
+// DecodeStrict has it).
 func (v *Value) UnmarshalJSON(data []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
-	parsed, err := readValue(dec)
+	parsed, err := readValue(dec, recursionLimit)
 	if err != nil {
 		return err
 	}
@@ -229,7 +230,14 @@ func Parse(data []byte) (Value, error) {
 	return v, err
 }
 
-func readValue(dec *json.Decoder) (Value, error) {
+// errRecursionLimit is a document nested deeper than readValue reads.
+var errRecursionLimit = errors.New("jsonx: " + codeRecursionLimit)
+
+// readValue reads the next value from dec. depth is serde_json's remaining_depth, counted as
+// jsonDecoder.enter counts it: the 128th array or object inside another is refused. Each level
+// is a call of its own, so without the limit a body of nothing but [ would take a stack as deep
+// as it is long.
+func readValue(dec *json.Decoder, depth int) (Value, error) {
 	tok, err := dec.Token()
 	if err != nil {
 		return Value{}, err
@@ -248,11 +256,16 @@ func readValue(dec *json.Decoder) (Value, error) {
 		}
 		return Value{v: n}, nil
 	case json.Delim:
+		if t == '[' || t == '{' {
+			if depth--; depth == 0 {
+				return Value{}, errRecursionLimit
+			}
+		}
 		switch t {
 		case '[':
 			items := []Value{}
 			for dec.More() {
-				item, err := readValue(dec)
+				item, err := readValue(dec, depth)
 				if err != nil {
 					return Value{}, err
 				}
@@ -270,7 +283,7 @@ func readValue(dec *json.Decoder) (Value, error) {
 					return Value{}, err
 				}
 				key, _ := kt.(string)
-				item, err := readValue(dec)
+				item, err := readValue(dec, depth)
 				if err != nil {
 					return Value{}, err
 				}

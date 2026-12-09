@@ -16,6 +16,8 @@ type jsonDecoder struct {
 	depth int
 }
 
+// recursionLimit is serde_json's: the 128th array or object nested in another is refused, by
+// DecodeStrict and by Value's reader (readValue) alike.
 const recursionLimit = 128
 
 // serde_json's ErrorCode texts.

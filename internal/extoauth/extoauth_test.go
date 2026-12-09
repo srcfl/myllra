@@ -26,6 +26,7 @@ import (
 
 	"github.com/srcfl/myllra/internal/apierr"
 	"github.com/srcfl/myllra/internal/core"
+	"github.com/srcfl/myllra/internal/jose"
 	"github.com/srcfl/myllra/internal/jsonx"
 )
 
@@ -848,6 +849,31 @@ func TestIntrospectionEndpointFailures(t *testing.T) {
 	if p.discoveries.Load() != before {
 		t.Error("the key set address was discovered twice")
 	}
+}
+
+// A bearer token longer than jose.MaxTokenBytes is refused before it is decoded or sent to the
+// issuer, whether it looks like a JWT or not; one at the limit goes on as any other.
+func TestAuthenticateRefusesALongToken(t *testing.T) {
+	ctx := context.Background()
+	p := newIdP(t)
+	v := newValidator(t, idpCfg(p))
+	header := b64.EncodeToString([]byte(strings.Repeat("[", 1<<20)))
+	for name, token := range map[string]string{
+		"a JWT whose header is a million [": header + ".x.x",
+		"an opaque token":                   strings.Repeat("a", jose.MaxTokenBytes+1),
+	} {
+		_, err := v.Authenticate(ctx, token, nil, "default")
+		wantAPIError(t, name, err, 401, "Bearer token is too long.")
+	}
+	p.mu.Lock()
+	introspected := len(p.introspected)
+	p.mu.Unlock()
+	if d, k := p.discoveries.Load(), p.jwksFetches.Load(); d != 0 || k != 0 || introspected != 0 {
+		t.Fatalf("long tokens reached the issuer: %d discoveries, %d key set fetches, %d introspections", d, k, introspected)
+	}
+
+	_, err := v.Authenticate(ctx, strings.Repeat("a", jose.MaxTokenBytes), nil, "default")
+	wantAPIError(t, "an opaque token at the limit", err, 401, "OAuth token is inactive or revoked.")
 }
 
 // A request whose context ends while the issuer is slow gets the context's error, which the edge
