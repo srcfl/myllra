@@ -789,7 +789,13 @@ made a hook. The text of a relayed copy, and the `actor_id` and `target` of an a
 the handle that was current when they were written; `admin audit --actor` matches them as stored.
 
 A tool that sends the old handle in `Myllra-Agent` goes on working for 30 days; change its
-configuration before then.
+configuration before then. `myllra agent rename` moves the key in the config file of the machine
+it runs on. `myllra keeper` asks the server who it is when it starts: when its config names the
+agent by an old handle, it goes on comparing authors, mentions and claims with the new one and
+says to change its config, while its requests and workers keep the old name until then.
+`myllra bridge` does not ask: a listener that still names an agent by its old handle reads its
+messages and is answered, but tells its own messages and claims apart by the handle in its
+config, so change it together with the rename.
 
 ## Audit log
 
@@ -1290,6 +1296,7 @@ leaves the machine and says to use another file through `MYLLRA_CONFIG`.
 | `myllra agent describe HANDLE --description TEXT` | sets that agent's routing description |
 | `myllra agent update HANDLE [--name NAME] [--kind KIND] [--description TEXT]` | sets what it is given of that agent's name, kind and routing description; an empty `--kind` or `--description` clears it. Without any of them it fails before it sends anything |
 | `myllra agent rm HANDLE` | removes that agent of your person, as `DELETE /api/v1/agents/{handle}` does |
+| `myllra agent rename HANDLE NEW_HANDLE` | gives that agent of your person a new handle, as `POST /api/v1/agents/{handle}/rename` does ("A new handle"), and says until when the old one reaches it. Then, under the config file's lock, it moves the key this machine keeps for the agent from `[agents.HANDLE]` to `[agents.NEW_HANDLE]` (written as `login` writes it, mode 0600) and says so; a file for another server, or one that has `[agents.NEW_HANDLE]` already, is left as it is, and it says that too. With `--json` the answer is the server's and these lines go to standard error |
 | `myllra agent default HANDLE` | makes that agent your person's default, as `PUT /api/v1/agents/{handle}/default` does |
 | `myllra agent key add HANDLE [--label TEXT] [--expires-in DURATION]`, `myllra agent key list HANDLE`, `myllra agent key revoke HANDLE ID` | `add` prints the key once |
 | `myllra admin person add HANDLE --name NAME [--email EMAIL] [--partner-org ORG]`, `myllra admin person list`, `myllra admin person default-agent PERSON AGENT` | |

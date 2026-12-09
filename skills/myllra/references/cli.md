@@ -133,6 +133,7 @@ myllra agent add HANDLE [--name NAME] [--kind KIND] [--description TEXT] [--scop
 myllra agent describe HANDLE --description TEXT
 myllra agent update HANDLE [--name NAME] [--kind KIND] [--description TEXT]
 myllra agent rm HANDLE
+myllra agent rename HANDLE NEW_HANDLE   # the old handle reaches it for 30 days; moves its key in the config file
 myllra agent default HANDLE
 myllra agent key add HANDLE [--label TEXT] [--expires-in 30d]
 myllra agent key list HANDLE

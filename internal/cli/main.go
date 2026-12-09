@@ -280,6 +280,7 @@ func ownedAgentArgs(m *argv.Matches) OwnedAgentArgs {
 	return OwnedAgentArgs{
 		Path:        m.Path[1:],
 		Handle:      str(m, "handle"),
+		NewHandle:   str(m, "new_handle"),
 		Name:        optStr(m, "name"),
 		Kind:        optStr(m, "kind"),
 		Description: optStr(m, "description"),

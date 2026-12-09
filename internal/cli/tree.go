@@ -351,6 +351,15 @@ func commandTree() *argv.Command {
 					},
 					{Name: "rm", About: "Remove one of your person's agents; its keys and OAuth tokens stop working",
 						Args: []argv.Arg{pos("handle", "")}},
+					{
+						Name:  "rename",
+						About: "Give one of your person's agents a new handle; the old one reaches it for 30 days more",
+						LongHelp: "Give one of your person's agents a new handle; the old one reaches it for 30 days more\n" +
+							"\n" +
+							"The agent keeps its keys, tokens and messages. The old handle is never anyone else's. The\n" +
+							"key this machine keeps for it in the config file moves to the new handle.",
+						Args: []argv.Arg{pos("handle", ""), pos("new_handle", "")},
+					},
 					{Name: "default", About: "Make one of your person's agents the default, which gets what names none of them",
 						Args: []argv.Arg{pos("handle", "")}},
 					{
@@ -819,11 +828,12 @@ type WebhookArgs struct {
 	ID                     int64
 }
 
-// OwnedAgentArgs: Path is [list], [add], [describe], [update], [key add], [key list] or
-// [key revoke].
+// OwnedAgentArgs: Path is [list], [add], [describe], [update], [rm], [rename], [default],
+// [key add], [key list] or [key revoke].
 type OwnedAgentArgs struct {
 	Path        []string
 	Handle      string
+	NewHandle   string
 	Name        *string
 	Kind        *string
 	Description *string

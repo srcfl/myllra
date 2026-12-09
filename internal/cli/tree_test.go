@@ -130,6 +130,10 @@ func TestTheArgumentsEachCommandGets(t *testing.T) {
 	if !slices.Equal(a.Scopes, []string{"read", "write"}) || a.Handle != "bot" {
 		t.Errorf("%+v", a)
 	}
+	a = ownedAgentArgs(parse(t, "agent", "rename", "bob-codex", "bob-billing"))
+	if !slices.Equal(a.Path, []string{"rename"}) || a.Handle != "bob-codex" || a.NewHandle != "bob-billing" {
+		t.Errorf("%+v", a)
+	}
 	ad := adminArgs(parse(t, "admin", "sessions", "bob-codex", "--limit", "5"))
 	if ad.Agent != "" || ad.SessionAgent == nil || *ad.SessionAgent != "bob-codex" || *ad.Limit != 5 {
 		t.Errorf("admin sessions: %+v", ad)
