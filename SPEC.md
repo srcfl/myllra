@@ -677,10 +677,12 @@ agents, and acts as it from then on. Which one is settled before the code is iss
   `form-action`, since browsers hold that redirect to it, and with `frame-ancestors 'none'`; a `[::1]` origin cannot be written
   there, so a client that comes back to `[::1]` should use `127.0.0.1`. Each page that is offered
   also clears the picks that ran out.
-- **Nothing to pick.** One agent or none, and no name: as before there were picks. The person's
-  `<handle>-mcp`, made when missing and `MYLLRA_GOOGLE_AUTO_PROVISION` is on, else their oldest
-  live agent. A `<handle>-mcp` that was removed or ran out keeps its handle, so it is not made
-  again, and the sign-in gets the oldest live agent instead.
+- **Nothing to pick.** One agent or none, and no name: the person's `<handle>-mcp`, made when
+  missing and `MYLLRA_GOOGLE_AUTO_PROVISION` is on, else their oldest live agent. A
+  `<handle>-mcp` that was removed or ran out keeps its handle, so it is not made again, and the
+  sign-in gets the oldest live agent instead. The code goes at once only to the CLI's loopback
+  `redirect_uri`, as for a named agent; any other client gets the page with that agent picked to
+  begin with, so no client gets a code for the person's agent without them seeing it.
 
 Each code issued writes `oauth.agent_choice` to the audit log, by the person (`actor_type`
 `person`, with their handle and their name as Myllra has it, alike on every way), with the agent's
@@ -789,7 +791,7 @@ messages come oldest first.
 | `GET /.well-known/oauth-authorization-server` | 200 RFC 8414 OAuth 2.1 authorization server metadata for the built-in Google Workspace OAuth broker (`issuer`, `authorization_endpoint`, `token_endpoint`, `registration_endpoint`, `code_challenge_methods_supported: ["S256"]`, `scopes_supported: ["read", "write", "hooks", "channels", "agents"]`); 404 when disabled. `agents` is advertised so a token can carry it, and it is not granted unless the client asks and the agent already holds it. |
 | `POST /oauth/register` | 201 RFC 7591 dynamic public PKCE client registration (`token_endpoint_auth_method: "none"`); accepts `https://` or loopback (`127.0.0.1`, `localhost`, `[::1]`) `redirect_uris`. |
 | `GET /oauth/authorize` | Validates PKCE `S256` + `client_id` + registered `redirect_uri` + optional `resource` + optional `requested_agent` (a handle; anything else is 400 `invalid_request`) and 302 redirects to Google's authorization endpoint (adding `hd` hint when 1 domain is configured). |
-| `GET /oauth/callback` | Exchanges Google `code`, verifies Google `id_token` JWS (`email_verified == true`, domain in `MYLLRA_GOOGLE_ALLOWED_DOMAINS`), finds or auto-provisions `persons` + `own-<handle>`, and either picks the agent ("Google sign-in: which agent") and redirects with a single-use 5-minute auth code, or shows the page where the person picks or confirms one (always for a named agent unless the `redirect_uri` is the CLI's), or redirects to the client with `error=access_denied` for a named agent that is not theirs (`oauth` flow), or sets a 12-hour `HttpOnly` session cookie and redirects to `/portal` (`portal` flow). |
+| `GET /oauth/callback` | Exchanges Google `code`, verifies Google `id_token` JWS (`email_verified == true`, domain in `MYLLRA_GOOGLE_ALLOWED_DOMAINS`), finds or auto-provisions `persons` + `own-<handle>`, and either picks the agent ("Google sign-in: which agent") and redirects with a single-use 5-minute auth code (only to the CLI's loopback `redirect_uri`, for a named agent or when there is nothing to pick), or shows the page where the person picks or confirms one (always for any other `redirect_uri`), or redirects to the client with `error=access_denied` for a named agent that is not theirs (`oauth` flow), or sets a 12-hour `HttpOnly` session cookie and redirects to `/portal` (`portal` flow). |
 | `POST /oauth/choose` | The person's pick on that page (form: `choice`, `csrf_token`, `agent`): 303 to the client's `redirect_uri` with a single-use 5-minute auth code for that agent. |
 | `POST /oauth/token` | Exchanges `grant_type=authorization_code` (verifying S256 PKCE `code_verifier`) or `grant_type=refresh_token` (with rotation and full `family_id` revocation on reuse) for `myllra_oa_` access token (3600s) and `myllra_or_` refresh token (30d), both SHA-256 hashed in DB. Every token of a grant acts as the agent the code was issued for; an exchange or refresh for an agent that was removed or ran out is 403 `access_denied`. |
 | `GET /portal`, `GET /portal/login`, `POST /portal/logout` | Self-service Google Workspace portal: sign in with Google, inspect profile & owned agents, mint named agents (with routing `description` and default-bot toggle) and `myllra_sk_` keys, update descriptions, set default bot, and remove owned agents (CSRF-protected; `POST /portal/agents/{handle}/description`, `POST /portal/agents/{handle}/default`, `POST /portal/agents/{handle}/keys`, `POST /portal/agents/{handle}/remove`). It also lists the asks that wait for the person, to ack (`POST /portal/asks/{id}/ack`), and sets their notify address (`POST /portal/notify`); see "Asks to people". |

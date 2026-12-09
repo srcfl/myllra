@@ -489,12 +489,14 @@ func (b *Broker) callback(ctx context.Context, w http.ResponseWriter, q *callbac
 		return err
 	}
 
+	// A code that leaves the person's machine waits for them to confirm it on the page.
+	confirm := !(f.redirectURI != nil && isCLIRedirect(*f.redirectURI))
 	var wanted want
 	switch {
 	case f.kind == "oauth" && f.requestedAgent != nil:
-		wanted = want{named: *f.requestedAgent, confirm: !(f.redirectURI != nil && isCLIRedirect(*f.redirectURI))}
+		wanted = want{named: *f.requestedAgent, confirm: confirm}
 	case f.kind == "oauth":
-		wanted = want{any: true}
+		wanted = want{any: true, confirm: confirm}
 	}
 	in, err := b.signIn(ctx, identity, wanted)
 	if err != nil {

@@ -122,15 +122,17 @@ func checkGoogleClaims(payload jsonx.Value, cfg *Config, nonce string, now time.
 type want struct {
 	// any: the client named no agent.
 	any bool
-	// named is the agent the client named (requested_agent). With confirm, the person sees it
-	// picked on the page and presses Continue before any code is issued: the code goes to a
-	// client that is not the CLI, and anyone may register one (isCLIRedirect).
-	named   string
+	// named is the agent the client named (requested_agent).
+	named string
+	// confirm: the person sees the agent, named or the one they would get, picked on the page
+	// and presses Continue before any code is issued, since the code goes to a client that is
+	// not the CLI, and anyone may register one (isCLIRedirect).
 	confirm bool
 }
 
 // pick is the page where the person picks an agent: more than one to pick from and none named,
-// or one named that they are to confirm (named, picked to begin with).
+// one named that they are to confirm (named, picked to begin with), or the one they would get,
+// for a client that is not the CLI.
 type pick struct {
 	agents []choiceAgent
 	named  *string
@@ -252,14 +254,24 @@ func (b *Broker) signInTx(ctx context.Context, tx pgx.Tx, id *googleIdentity, w 
 		}
 		if len(agents) > 1 {
 			in.pick = &pick{agents: agents}
-		} else {
-			// Nothing to pick: the same agent as before there were picks.
-			agent, err := b.mcpOrOldestAgent(ctx, tx, actor, in)
-			if err != nil {
-				return nil, err
-			}
-			in.agent, in.via = agent, viaDefault
+			break
 		}
+		// Nothing to pick: the same agent as before there were picks.
+		agent, err := b.mcpOrOldestAgent(ctx, tx, actor, in)
+		if err != nil {
+			return nil, err
+		}
+		if !w.confirm {
+			in.agent, in.via = agent, viaDefault
+			break
+		}
+		// Still the page, with that agent picked to begin with (preselected): the code is for a
+		// client anyone may have registered, so the person sees which app, going back where, is
+		// to act as it. Read again, since the agent may have just been made.
+		if agents, err = selectableAgents(ctx, tx, in.personID); err != nil {
+			return nil, err
+		}
+		in.pick = &pick{agents: agents}
 	}
 	return in, nil
 }

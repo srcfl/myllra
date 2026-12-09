@@ -938,8 +938,11 @@ func TestGoogleOAuthCLICallbackSupportsHeadlessRemotePKCEAndEscapesHTML(t *testi
 	c := s.register(t, "myllra-cli", cliCallback)
 	c.verifier = "remote-verifier-" + strings.Repeat("r", 32)
 	c.state = "remote-state-123"
-	back := s.viaGoogle(t, c.authorize(t, pairs{{"scope", "read write"}}),
-		who{email: "eve@sourceful.energy", name: "Eve Remote"}).Expect(t, http.StatusFound)
+	// The copy page is not the person's own machine, so even with nothing to pick the person
+	// confirms the agent on the page first.
+	page := s.viaGoogle(t, c.authorize(t, pairs{{"scope", "read write"}}),
+		who{email: "eve@sourceful.energy", name: "Eve Remote"}).Expect(t, http.StatusOK)
+	back := s.pick(t, choiceFormOf(t, string(page.Body)), "eve-mcp").Expect(t, http.StatusSeeOther)
 	code := c.codeIn(t, back)
 
 	copyPage := s.browser.get(t, "/oauth/cli-callback", pairs{{"code", code}, {"state", c.state}}).Expect(t, http.StatusOK)
@@ -1134,9 +1137,9 @@ func TestTheActorOfASignInIsNamedAlikeHoweverTheAgentWasHad(t *testing.T) {
 	s.CreateAgent(t, "viktor-mcp", "viktor")
 	const email = "viktor@sourceful.energy"
 
-	// Given (nothing to pick), named (the command line), picked (the page).
-	c.tokensFor(t, c.signIn(t, email, nil))
+	// Given (nothing to pick, the command line), named (the command line), picked (the page).
 	c.redirect = loopbackRedirect
+	c.tokensFor(t, c.signIn(t, email, nil))
 	c.tokensFor(t, c.signIn(t, email, pairs{{"requested_agent", "viktor-mcp"}}))
 	c.redirect = choiceRedirect
 	s.CreateAgent(t, "viktor-lab", "viktor")
@@ -1160,6 +1163,9 @@ func TestWithoutAChoiceASignInGetsTheMCPAgentAsBefore(t *testing.T) {
 	t.Parallel()
 	c := startBroker(t)
 	s := c.s
+	// The command line's loopback address, where the code stays on the person's machine; any
+	// other client gets the page (TestAClientThatIsNotTheCLIAlwaysGetsThePage).
+	c.redirect = loopbackRedirect
 
 	// A new person is made with <handle>-mcp, and no page is shown; nor the next time.
 	for range 2 {
@@ -1186,6 +1192,45 @@ func TestWithoutAChoiceASignInGetsTheMCPAgentAsBefore(t *testing.T) {
 	}
 	if !slices.Equal(defaults, []string{"dana-mcp", "erik-mcp", "erik-mcp"}) {
 		t.Errorf("the agents given by default: %q, want [dana-mcp erik-mcp erik-mcp]", defaults)
+	}
+}
+
+// TestAClientThatIsNotTheCLIAlwaysGetsThePage: anyone may register a client with any https
+// address, so a sign-in that names no agent and has nothing to pick still shows the page, with
+// the agent the person would get picked, before a code leaves for such a client. Only the command
+// line's loopback address gets its code at once.
+func TestAClientThatIsNotTheCLIAlwaysGetsThePage(t *testing.T) {
+	t.Parallel()
+	c := startBroker(t)
+	s := c.s
+	const email = "erik@sourceful.energy"
+
+	// A new person: -mcp is made and picked on the page, and no code is issued yet.
+	for _, redirect := range []string{choiceRedirect, cliCallback} {
+		c.redirect = redirect
+		html := c.choicePage(t, email)
+		has(t, "the page for "+redirect, html, `value="erik-mcp" checked`)
+		expectEqual(t, "codes issued", s.codesIssued(t), 0)
+	}
+
+	// Continue gives the client that agent, as picked on the page.
+	c.redirect = choiceRedirect
+	back := s.pick(t, choiceFormOf(t, c.choicePage(t, email)), "erik-mcp").Expect(t, http.StatusSeeOther)
+	expectEqual(t, "the agent", s.agentOf(t, c.tokensFor(t, back)), "erik-mcp")
+
+	// The command line's loopback address gets it at once.
+	c.redirect = loopbackRedirect
+	back = c.signIn(t, email, nil).Expect(t, http.StatusFound)
+	expectEqual(t, "the agent", s.agentOf(t, c.tokensFor(t, back)), "erik-mcp")
+
+	var vias []string
+	for _, e := range s.choicesLogged(t) {
+		via, _ := e.Detail.Get("via").AsString()
+		vias = append(vias, via)
+	}
+	// Newest first.
+	if !slices.Equal(vias, []string{"default", "picker"}) {
+		t.Errorf("the choices were made via %q, want [default picker]", vias)
 	}
 }
 
@@ -1301,7 +1346,8 @@ func TestAnAgentThatRanOutIsNeitherOfferedNorCounted(t *testing.T) {
 	s.runOut(t, "dana-old")
 	const email = "dana@sourceful.energy"
 
-	// One live agent left: nothing to pick, so no page.
+	// One live agent left: nothing to pick, so no page for the command line.
+	c.redirect = loopbackRedirect
 	back := c.signIn(t, email, nil).Expect(t, http.StatusFound)
 	expectEqual(t, "the agent", s.agentOf(t, c.tokensFor(t, back)), "dana-mcp")
 
@@ -1328,6 +1374,7 @@ func TestAMCPAgentThatRanOutGivesWayToTheOldestLiveAgent(t *testing.T) {
 	s.CreateAgent(t, "erik-mcp", "erik")
 	s.CreateAgent(t, "erik-lab", "erik")
 	s.runOut(t, "erik-mcp")
+	c.redirect = loopbackRedirect
 	back := c.signIn(t, "erik@sourceful.energy", nil).Expect(t, http.StatusFound)
 	expectEqual(t, "the agent", s.agentOf(t, c.tokensFor(t, back)), "erik-lab")
 	logged := s.choicesLogged(t)
