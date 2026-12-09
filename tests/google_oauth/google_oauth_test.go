@@ -359,6 +359,18 @@ func (s *site) rows(t *testing.T, table string) int64 {
 	return n
 }
 
+// used reports whether a client is marked as one that got a code, which the purge of unused
+// clients never deletes.
+func (s *site) used(t *testing.T, clientID string) bool {
+	t.Helper()
+	var used bool
+	if err := s.DB.Pool.QueryRow(context.Background(),
+		"select used_at is not null from oauth_clients where client_id = $1", clientID).Scan(&used); err != nil {
+		t.Fatalf("client %s: %v", clientID, err)
+	}
+	return used
+}
+
 // codesIssued is how many authorization codes the broker has handed out.
 func (s *site) codesIssued(t *testing.T) int64 {
 	t.Helper()
@@ -1212,11 +1224,14 @@ func TestAClientThatIsNotTheCLIAlwaysGetsThePage(t *testing.T) {
 		has(t, "the page for "+redirect, html, `value="erik-mcp" checked`)
 		expectEqual(t, "codes issued", s.codesIssued(t), 0)
 	}
+	expectEqual(t, "a client without a code is used", s.used(t, c.id), false)
 
 	// Continue gives the client that agent, as picked on the page.
 	c.redirect = choiceRedirect
 	back := s.pick(t, choiceFormOf(t, c.choicePage(t, email)), "erik-mcp").Expect(t, http.StatusSeeOther)
 	expectEqual(t, "the agent", s.agentOf(t, c.tokensFor(t, back)), "erik-mcp")
+	// Its first code marks the client used, so the purge keeps it for good.
+	expectEqual(t, "a client with a code is used", s.used(t, c.id), true)
 
 	// The command line's loopback address gets it at once.
 	c.redirect = loopbackRedirect

@@ -140,6 +140,7 @@ func takeFlow(ctx context.Context, q db.Querier, id string) (*flow, error) {
 
 // ---- codes and picks ----
 
+// insertCode keeps a code, and marks its client used: the purge never deletes it then.
 func insertCode(ctx context.Context, q db.Querier, codeHash [32]byte, g *grant, personID, agentID int64, expiresAt time.Time) error {
 	_, err := q.Exec(ctx,
 		`insert into oauth_codes
@@ -148,6 +149,12 @@ func insertCode(ctx context.Context, q db.Querier, codeHash [32]byte, g *grant, 
          values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
 		codeHash[:], g.clientID, g.redirectURI, g.codeChallenge, g.resource,
 		personID, agentID, g.scopes, expiresAt)
+	if err != nil {
+		return err
+	}
+	_, err = q.Exec(ctx,
+		"update oauth_clients set used_at = now() where client_id = $1 and used_at is null",
+		g.clientID)
 	return err
 }
 
@@ -319,6 +326,86 @@ func insertWebSession(ctx context.Context, q db.Querier, tokenHash [32]byte, per
          values ($1, $2, $3, $4)`,
 		tokenHash[:], personID, csrfToken, expiresAt)
 	return err
+}
+
+// ---- retention (retention.go) ----
+
+// markUsedClients marks used every client that has a code or a token but no mark yet: one a
+// build from before used_at signed in through.
+func markUsedClients(ctx context.Context, q db.Querier) error {
+	_, err := q.Exec(ctx,
+		`update oauth_clients c
+            set used_at = now()
+          where c.used_at is null
+            and (exists (select 1 from oauth_codes k where k.client_id = c.client_id)
+                 or exists (select 1 from oauth_tokens t where t.client_id = c.client_id))`)
+	return err
+}
+
+// The deletes of rows that can never be used again, each of at most $2 rows: $1 is the cutoff.
+const (
+	purgeFlowsSQL = `delete from oauth_flows where id in (
+            select id from oauth_flows where expires_at < $1 limit $2)`
+	purgeChoicesSQL = `delete from oauth_agent_choices where id_hash in (
+            select id_hash from oauth_agent_choices where expires_at < $1 limit $2)`
+	purgeCodesSQL = `delete from oauth_codes where code_hash in (
+            select code_hash from oauth_codes where expires_at < $1 or used_at < $1 limit $2)`
+	purgeSessionsSQL = `delete from web_sessions where token_hash in (
+            select token_hash from web_sessions where expires_at < $1 limit $2)`
+	// A token is good until it is revoked or both its halves ran out; least() passes over a null
+	// revoked_at. A family goes once none of its tokens has been good since $1. Until then every
+	// token of it stays, the rotated ones too: a refresh token used again revokes the family
+	// (token.go), however long ago it was rotated.
+	purgeTokensSQL = `delete from oauth_tokens where id in (
+            select t.id from oauth_tokens t
+             where least(t.revoked_at, greatest(t.access_expires_at, t.refresh_expires_at)) < $1
+               and not exists (
+                   select 1 from oauth_tokens f
+                    where f.family_id = t.family_id
+                      and least(f.revoked_at, greatest(f.access_expires_at, f.refresh_expires_at)) >= $1)
+             limit $2)`
+)
+
+// purgeBatch runs one of the deletes above: how many rows it took.
+func purgeBatch(ctx context.Context, q db.Querier, sql string, cutoff time.Time, batch int) (int64, error) {
+	tag, err := q.Exec(ctx, sql, cutoff, batch)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
+// purgeUnusedClients deletes at most batch clients registered before cutoff that never got a
+// code, with the flows that name them: how many clients and flows it took. A client someone is
+// picking an agent for stays, and so does one a sign-in holds just now (skip locked). A flow does
+// not keep its client, since anyone may start one.
+func purgeUnusedClients(ctx context.Context, tx pgx.Tx, cutoff time.Time, batch int) (clients, flows int64, err error) {
+	rows, err := tx.Query(ctx,
+		`select c.client_id from oauth_clients c
+          where c.used_at is null and c.created_at < $1
+            and not exists (select 1 from oauth_codes k where k.client_id = c.client_id)
+            and not exists (select 1 from oauth_tokens t where t.client_id = c.client_id)
+            and not exists (select 1 from oauth_agent_choices a where a.client_id = c.client_id)
+          order by c.created_at
+          limit $2
+          for update skip locked`,
+		cutoff, batch)
+	if err != nil {
+		return 0, 0, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(ids) == 0 {
+		return 0, 0, err
+	}
+	tag, err := tx.Exec(ctx, "delete from oauth_flows where client_id = any($1)", ids)
+	if err != nil {
+		return 0, 0, err
+	}
+	flows = tag.RowsAffected()
+	if tag, err = tx.Exec(ctx, "delete from oauth_clients where client_id = any($1)", ids); err != nil {
+		return 0, 0, err
+	}
+	return tag.RowsAffected(), flows, nil
 }
 
 // ---- persons and agents ----

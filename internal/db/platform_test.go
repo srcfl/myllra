@@ -34,7 +34,7 @@ func TestTheEmbeddedMigrationsResolveAsSqlxDid(t *testing.T) {
 		"google oauth", "routing and descriptions", "webhook auth and custom secret",
 		"partner channels", "client diagnostics", "ask chains", "audit hash chain", "leases",
 		"webhook wake", "audit actor", "person asks", "oauth agent choice", "messages by hook",
-		"gate author owner now",
+		"gate author owner now", "oauth retention",
 	}
 	if len(list) != len(want) {
 		t.Fatalf("%d migrations, want %d", len(list), len(want))
@@ -59,6 +59,9 @@ func TestTheEmbeddedMigrationsResolveAsSqlxDid(t *testing.T) {
 	golden := map[int64]string{
 		1:  "f7fb2d35dc4294f1868299a99f2c3a030c4475772bcb3e7b5367a6b4a3cefc95863e1f127304f8977a6d7cebe05a6d49",
 		18: "68695b865a42dbf43d3fe6789001710272c894616319e3172a05a508c443d7692d57ab9155c9e75be54dd68ed420f328",
+		19: "dd12495bdf3543401e18c3e9bffab76309661da5e194413add2b9f01397d58cc267d8dc024b693fc02d8f77964a99346",
+		20: "5e81e40ee19517990688b365677fd066b4486bb07722a08dc21a09ecd90b8ace9ab18ab8241cdda14006a33456f74214",
+		21: "a9aa38f6ca5bd6f0c534271eed4d157c19f6a7e827c5b67521c5355a2b496f1206390dd00f2895c73c3129e69c749816",
 	}
 	for _, m := range list {
 		if sum, ok := golden[m.Version]; ok && hex.EncodeToString(m.Checksum) != sum {
