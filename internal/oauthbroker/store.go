@@ -479,18 +479,22 @@ func setDefaultAgentIfNone(ctx context.Context, q db.Querier, personID, agentID 
 
 // choiceAgent is one of the person's agents on the page where they pick one.
 type choiceAgent struct {
+	id          int64
 	Handle      string
 	Name        string
 	Kind        string
 	Description string
 	IsDefault   bool
+	// AlsoUsedBy names the clients other than the app signing in that used the agent in the
+	// last day, "Grok and Claude Code"; empty when there are none (withOtherClients).
+	AlsoUsedBy string
 }
 
 // selectableAgents are the person's agents a sign-in may act as: live and not run out, oldest
 // first.
 func selectableAgents(ctx context.Context, q db.Querier, personID int64) ([]choiceAgent, error) {
 	rows, err := q.Query(ctx,
-		`select a.handle, a.name, a.kind, a.description,
+		`select a.id, a.handle, a.name, a.kind, a.description,
                 coalesce(p.default_agent_id = a.id, false) as is_default
            from agents a
            join persons p on p.id = a.owner_id
@@ -503,7 +507,7 @@ func selectableAgents(ctx context.Context, q db.Querier, personID int64) ([]choi
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (choiceAgent, error) {
 		var a choiceAgent
-		err := row.Scan(&a.Handle, &a.Name, &a.Kind, &a.Description, &a.IsDefault)
+		err := row.Scan(&a.id, &a.Handle, &a.Name, &a.Kind, &a.Description, &a.IsDefault)
 		return a, err
 	})
 }

@@ -139,6 +139,44 @@ func TestTheChoicePageShowsAndPicksTheNamedAgent(t *testing.T) {
 	}
 }
 
+// An agent another client already uses says so, so the person can pick or make another (SPEC.md,
+// "Shared agents"); the page is otherwise the Rust build's, byte for byte.
+func TestTheChoicePageSaysWhichAgentsAnotherAppUses(t *testing.T) {
+	page := escapingPage()
+	page.Agents[1].AlsoUsedBy = inWords([]string{"Grok", "<i>Claude Code</i>"})
+	rec := httptest.NewRecorder()
+	if err := writeChoicePage(rec, page); err != nil {
+		t.Fatal(err)
+	}
+	html := rec.Body.String()
+	has := func(part string) {
+		t.Helper()
+		if !strings.Contains(html, part) {
+			t.Errorf("the page lacks %q:\n%s", part, html)
+		}
+	}
+	has(`<strong>@eve-mcp</strong> <span class="muted">eve-mcp</span><br><span class="muted">Also used by Grok and &lt;i&gt;Claude Code&lt;/i&gt;</span></span></label>`)
+	has(`</fieldset><p class="muted">An agent another app already uses would be shared with it, and what either posts would read as the same agent's. To give this app an agent of its own, add one in <a href="/portal">/portal</a> and connect again.</p><div><button`)
+	if strings.Count(html, "Also used by") != 1 {
+		t.Errorf("an agent no other client uses says it is used:\n%s", html)
+	}
+
+	// Without one, nothing of it is on the page.
+	rec = httptest.NewRecorder()
+	if err := writeChoicePage(rec, escapingPage()); err != nil {
+		t.Fatal(err)
+	}
+	if body := rec.Body.String(); strings.Contains(body, "Also used by") || strings.Contains(body, "/portal") {
+		t.Errorf("a page with no shared agent:\n%s", body)
+	}
+
+	for want, names := range map[string][]string{"": nil, "A": {"A"}, "A and B": {"A", "B"}, "A, B and C": {"A", "B", "C"}} {
+		if got := inWords(names); got != want {
+			t.Errorf("inWords(%q) = %q, want %q", names, got, want)
+		}
+	}
+}
+
 // Rust: html_escaping_escapes_special_chars, for the esc the templates call.
 func TestHTMLEscapingEscapesSpecialChars(t *testing.T) {
 	esc := PageFuncs["esc"].(func(string) string)
