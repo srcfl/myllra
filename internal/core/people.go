@@ -62,14 +62,19 @@ const (
 	// ask that waits for them, that no agent's done closed and they did not ack yet. A viewer
 	// ($2 its agent, $3 its person) counts only asks in channels its agent may see, and every
 	// ask that waits for its own person, so the count shows nothing of a channel it cannot read.
+	// The asks still open come first, in a materialized CTE: a closed ask stays in messages for
+	// good, and the check of who may see it is a function call per row.
 	awaitingSQL  = awaitingHead + ClosedSQL + awaitingTail
-	awaitingHead = `select pid, count(*) from messages m
-           join channels ch on ch.id = m.channel_id
-           cross join lateral unnest(m.mention_persons) as pid
-          where m.mention_persons && $1 and pid = any($1)
+	awaitingHead = `with waiting as materialized (
+         select m.id, m.channel_id, m.mention_persons from messages m
+          where m.mention_persons && $1
             and m.waits_for_person and m.redacted_at is null
             and not `
-	awaitingTail = `
+	awaitingTail = `)
+         select pid, count(*) from waiting m
+           join channels ch on ch.id = m.channel_id
+           cross join lateral unnest(m.mention_persons) as pid
+          where pid = any($1)
             and exists (select 1 from persons q
                          where q.id = pid and q.partner_org_id is null and q.removed_at is null)
             and ($2::bigint is null or pid = $3

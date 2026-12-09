@@ -65,20 +65,32 @@ on conflict (message_id) do update
 returning message_id
 `
 
-// openForCallerSQL is an open ask that wait would hand the caller for being in its own channel
-// (undirected), mentioning it (with @person scoped to default_agent_id when set) or a skill of
-// its session (session_has_skill, migration 0005), or being in a channel it follows
-// (agent_follows, migration 0002; undirected asks for named followers, all asks for follows_all
-// watchers). $1 agent, $2 person, $3 session; m message, ch channel. Open and Me.open_asks both
-// use it, so they always agree. An ask an agent already answered, which now waits for the person
-// it names, is left out: it is for that person now, and agents that see it again would answer it
+// openAsksSQL names open_asks: every ask still open to agents, with the columns
+// openForCallerSQL reads. An ask an agent already answered, which now waits for the person it
+// names, is left out: it is for that person now, and agents that see it again would answer it
 // again.
+//
+// Messages are append-only, so a closed ask stays in the index messages_open_asks for good; only
+// claims and person_acks say it is closed. The CTE is materialized so that these anti-joins drop
+// the closed asks first. Without it the planner ran the checks of who may see an ask, function
+// calls per row, on every ask ever posted.
+const openAsksSQL = `with open_asks as materialized (
+select m.id, m.channel_id, m.mention_agents, m.mention_persons, m.mention_skills
+  from messages m
+ where m.ask and m.redacted_at is null
+   and not exists (select 1 from claims d where d.message_id = m.id
+                    and (d.done_at is not null or d.answered_at is not null))
+   and not exists (select 1 from person_acks pk where pk.message_id = m.id))
+`
+
+// openForCallerSQL is true when the open ask m, a row of open_asks, is one that wait would hand
+// the caller for being in its own channel (undirected), mentioning it (with @person scoped to
+// default_agent_id when set) or a skill of its session (session_has_skill, migration 0005), or
+// being in a channel it follows (agent_follows, migration 0002; undirected asks for named
+// followers, all asks for follows_all watchers). $1 agent, $2 person, $3 session; ch is m's
+// channel. Open and Me.open_asks both use it, so they always agree.
 const openForCallerSQL = `
-m.ask and m.redacted_at is null
-and not exists (select 1 from claims d where d.message_id = m.id
-                 and (d.done_at is not null or d.answered_at is not null))
-and not exists (select 1 from person_acks pk where pk.message_id = m.id)
-and agent_can_see_channel($1, $2, ch.id, ch.kind, ch.owner_id, ch.restricted)
+agent_can_see_channel($1, $2, ch.id, ch.kind, ch.owner_id, ch.restricted)
 and ((ch.kind = 'own'
       and cardinality(m.mention_agents) = 0
       and cardinality(m.mention_persons) = 0
@@ -96,18 +108,28 @@ and ((ch.kind = 'own'
                   and cardinality(m.mention_skills) = 0))))
 `
 
-// openInChannelSQL is an open ask in channel $1, answered asks that wait for a person included.
-const openInChannelSQL = `
-m.channel_id = $1 and m.ask and m.redacted_at is null
-and not exists (select 1 from claims d where d.message_id = m.id and d.done_at is not null)
-and not exists (select 1 from person_acks pk where pk.message_id = m.id)
-`
+// openForCallerFromSQL is the open asks for the caller, after the select list.
+const openForCallerFromSQL = `
+  from open_asks m join channels ch on ch.id = m.channel_id
+ where ` + openForCallerSQL
+
+// openInChannelIDsSQL is the ids of the oldest $2 open asks in channel $1, answered asks that
+// wait for a person included.
+const openInChannelIDsSQL = `select m.id from messages m
+ where m.channel_id = $1 and m.ask and m.redacted_at is null
+   and not exists (select 1 from claims d where d.message_id = m.id and d.done_at is not null)
+   and not exists (select 1 from person_acks pk where pk.message_id = m.id)
+ order by m.id limit $2`
 
 const (
-	openInChannelQuery = MessageSelect + " where " + openInChannelSQL + " order by m.id limit $2"
-	openForCallerQuery = MessageSelect + " where " + openForCallerSQL + " order by m.id limit $4"
-	openCountQuery     = `select count(*) from messages m join channels ch on ch.id = m.channel_id
-          where ` + openForCallerSQL
+	// Open picks the ids of the asks it lists first, and MessageSelect renders only those, read
+	// by primary key from the array. With the filter on MessageSelect itself, its joins ran on
+	// every ask in reach, closed ones included, before the anti-joins dropped them; with the ids
+	// in "m.id in (...)", the planner rendered every message to find the few it lists.
+	openInChannelQuery = MessageSelect + " where m.id = any(array(" + openInChannelIDsSQL + ")) order by m.id"
+	openForCallerQuery = openAsksSQL + MessageSelect +
+		" where m.id = any(array(select m.id " + openForCallerFromSQL + " order by m.id limit $4)) order by m.id"
+	openCountQuery = openAsksSQL + "select count(*)" + openForCallerFromSQL
 
 	lockAskSQL        = "select id from messages where id = $1 for no key update"
 	namesAPersonQuery = "select " + NamesAPersonSQL + " from messages m where m.id = $1"

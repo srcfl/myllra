@@ -595,6 +595,82 @@ func TestDirectedOpenAsksStayOutOfUnmentionedFollowersOpenList(t *testing.T) {
 	}
 }
 
+// Open lists the oldest 200 open asks, and OpenCount counts them all. The asks that are closed or
+// that the caller may not see fall among the open ones and are dropped before the cap, so the cap
+// takes only asks it lists; with a channel, it takes the asks still open there, answered ones
+// that wait for a person included.
+func TestOpenCapsTheOldestOpenAsksAfterDroppingClosedAndHiddenOnes(t *testing.T) {
+	w := newClaimsWorld(t)
+	fa := w.personWithAgent("fredrik", "fredrik-a")
+	ta := w.personWithAgent("tobias", "tobias-a")
+	general := w.team("general", false)
+	secret := w.team("secret", true, ta)
+	quiet := w.team("quiet", false)
+	w.follow(fa, general)
+	w.follow(fa, secret)
+	w.exec(`insert into cursors (agent_id, session, acked_id) values ($1, $2, 0)`, fa.AgentID, fa.Session)
+	w.exec(`insert into skills (agent_id, session, name) values ($1, $2, 'printer')`, fa.AgentID, fa.Session)
+
+	var forFredrik, inGeneral []int64
+	for i := range 490 {
+		switch i % 7 {
+		case 0: // Undirected in a channel fredrik-a follows, with a claim that ran out.
+			id := w.ask(ta, general, "anyone free?")
+			w.mustClaim(ta, id)
+			w.expireClaim(id)
+			forFredrik, inGeneral = append(forFredrik, id), append(inGeneral, id)
+		case 1: // To a skill of its session, in a channel it does not follow.
+			forFredrik = append(forFredrik, w.ask(ta, quiet, "@printer print the report"))
+		case 2: // To it, held by another agent.
+			id := w.ask(ta, general, "@fredrik-a look at this")
+			w.mustClaim(ta, id)
+			forFredrik, inGeneral = append(forFredrik, id), append(inGeneral, id)
+		case 3: // Done.
+			w.mustDone(ta, w.ask(ta, general, "@fredrik-a restart it"), "Restarted.")
+		case 4: // In a restricted channel it follows but may not see.
+			w.ask(ta, secret, "@fredrik-a psst")
+		case 5: // Answered, so it waits for Fredrik: open in its channel only.
+			id := w.ask(ta, general, "@fredrik approve?")
+			w.mustDone(fa, id, "Fine by me; Fredrik decides.")
+			inGeneral = append(inGeneral, id)
+		case 6: // Acked by Fredrik before anyone answered, or redacted.
+			id := w.ask(ta, general, "@fredrik ok?")
+			if i%2 == 0 {
+				if err := w.s.AckAsk(w.ctx, fa.OwnerID, "fredrik", "Person fredrik", id); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				w.redact(id)
+			}
+		}
+	}
+
+	if got := w.openIDs(fa, nil); !slices.Equal(got, forFredrik[:200]) {
+		t.Errorf("open for fredrik-a: %d asks from %v, want 200 from %v", len(got), got[:min(3, len(got))], forFredrik[:3])
+	}
+	if n := w.openCount(fa); n != int64(len(forFredrik)) {
+		t.Errorf("open_asks %d, want %d", n, len(forFredrik))
+	}
+	got, err := w.s.Open(w.ctx, ta, api.OpenQuery{Channel: claimsStr("general")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := []int64{}
+	for _, m := range got.Messages {
+		ids = append(ids, m.ID)
+	}
+	if !slices.Equal(ids, inGeneral[:200]) {
+		t.Fatalf("open in general: %d asks, want 200", len(ids))
+	}
+	// Each comes with its claim as it stands, rendered as any message is.
+	expired, held, answered := got.Messages[0], got.Messages[1], got.Messages[2]
+	if expired.Claim == nil || expired.Claim.State != api.ClaimExpired || held.Claim == nil ||
+		held.Claim.State != api.ClaimHeld || held.Claim.Agent != "tobias-a" || answered.Claim == nil ||
+		answered.Claim.State != api.ClaimAwaitingPerson || !slices.Equal(answered.AwaitingPerson, []string{"fredrik"}) {
+		t.Errorf("%+v\n%+v\n%+v", expired, held, answered)
+	}
+}
+
 // ---- tests/hooks.rs ----
 
 // hookToken is the token of a hook's address.
