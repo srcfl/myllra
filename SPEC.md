@@ -619,11 +619,15 @@ external partner organisation (`partner_orgs`).
   - Pending items go to `/api/v1/gate/queue` (and the MCP `gate` tool) with `release`, `mask`
     (re-scanned for secrets/PII before publishing), and `stop` actions.
   - **No self-approval**: partner callers are forbidden (403), and neither the authoring agent nor
-    any agent belonging to the author's person (`caller.owner_id == author_owner_id`) may release,
-    mask, or stop a pending item (403 `forbidden`, also enforced by a Postgres trigger on
-    `partner_gate_queue`). Only an eligible host-side owner (`partner_orgs.owner_id`, or another
-    host person when no single owner is pinned) may decide it; operators with `MYLLRA_ADMIN_TOKEN`
-    have break-glass `/api/v1/admin/gate/queue*` routes.
+    any agent belonging to the author's person may release, mask, or stop a pending item (403
+    `forbidden`, also enforced by a Postgres trigger on `partner_gate_queue`). Two persons count as
+    the author's: the one whose agent queued the item (`caller.owner_id == author_owner_id`) and
+    the one the authoring agent belongs to now (`caller.owner_id == agents.owner_id`), since a
+    person merge moves agents after their items were queued.
+    Only an eligible host-side owner (`partner_orgs.owner_id`, or another host person when no
+    single owner is pinned) may decide it; with no owner pinned, `/api/v1/gate/queue` lists an item
+    to neither of the author's persons. Operators with `MYLLRA_ADMIN_TOKEN` have break-glass
+    `/api/v1/admin/gate/queue*` routes.
 - **Inbound partner messages**:
   - Posts from partner-org agents to `partner:<org>` are stored with `untrusted_external: true` and
     `Author::Agent { partner_org: Some("<org>"), .. }`, audited as `partner.inbound_message`, and

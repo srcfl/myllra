@@ -318,6 +318,67 @@ func TestPartnerNoSelfApproval(t *testing.T) {
 	}
 }
 
+// A merge moves the author's agent to another person after its item was queued. That person's
+// agents may not decide it either: not in Go, not in the list, not in the trigger.
+func TestPartnerNoSelfApprovalAfterAMerge(t *testing.T) {
+	w := newPartnerWorld(t)
+	alice := w.agent("alice-a", w.person("alice", nil))
+	bob := w.agent("bob-bot", w.person("bob", nil))
+	carol := w.agent("carol-a", w.person("carol", nil))
+	w.partner(nil)
+
+	posted, _, err := w.post(alice, "Plain prose for Acme from Alice", nil)
+	if err != nil || posted.Gate == nil || posted.Gate.Status != api.GatePending {
+		t.Fatalf("%+v %v", posted, err)
+	}
+	id := posted.Gate.ID
+	queued := func(c *core.Caller) bool {
+		t.Helper()
+		got, err := w.s.GateQueue(w.ctx, core.AgentApprover(c), api.GateQueueQuery{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range got.Items {
+			if item.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+	if !queued(bob) {
+		t.Fatal("before the merge bob may decide alice's item")
+	}
+
+	if _, err := w.s.AdminMergePerson(w.ctx, w.admin, "alice", api.MergePersonRequest{Into: "bob"}); err != nil {
+		t.Fatal(err)
+	}
+	if queued(bob) {
+		t.Error("after the merge bob's queue offers him his own agent's item")
+	}
+	if _, err := w.s.GateItem(w.ctx, bob, id); err == nil {
+		t.Error("after the merge bob sees the item in the approval view")
+	}
+	for _, kind := range []string{core.GateActionRelease, core.GateActionMask, core.GateActionStop} {
+		_, err := w.s.Decide(w.ctx, core.AgentApprover(bob), id, core.GateAction{Kind: kind})
+		errorIs(t, err, 403, api.CodeForbidden, "none of the author's own agents")
+	}
+	// The trigger refuses it too, for SQL that skips the server.
+	if _, err := w.db.Pool.Exec(w.ctx, `update partner_gate_queue
+	        set status = 'released', decided_by_agent_id = $2, decided_at = now() where id = $1`,
+		id, bob.AgentID); err == nil || !strings.Contains(err.Error(), "self-approval by author owner agents is forbidden") {
+		t.Fatalf("the trigger let bob release it: %v", err)
+	}
+
+	// Another host person still decides it.
+	if !queued(carol) {
+		t.Fatal("carol's queue lost the item")
+	}
+	got, err := w.s.Decide(w.ctx, core.AgentApprover(carol), id, core.GateAction{Kind: core.GateActionRelease})
+	if err != nil || got.Item.Status != api.GateReleased {
+		t.Fatalf("%+v %v", got.Item, err)
+	}
+}
+
 func TestPartnerSidesInboundAndDone(t *testing.T) {
 	w := newPartnerWorld(t)
 	fredrik := w.agent("fredrik-a", w.person("fredrik", nil))

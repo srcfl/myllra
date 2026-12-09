@@ -775,6 +775,64 @@ func TestS2NoSelfApprovalByAuthorOrSamePersonAgentsOrPartner(t *testing.T) {
 	mustFail(t, srv, "a second decision in SQL", "update partner_gate_queue set status = 'stopped' where id = $1", g2)
 }
 
+// A person merge moves the author's agent to the person merged into after its item was queued.
+// That person's agents may not decide the item either, and their queue no longer offers it.
+func TestS2NoSelfApprovalAfterAPersonMerge(t *testing.T) {
+	t.Parallel()
+	srv := testkit.Start(t)
+	alice := srv.PersonWithAgent(t, "alice", "alice-a")
+	bob := srv.PersonWithAgent(t, "bob", "bob-bot")
+	carol := srv.PersonWithAgent(t, "carol", "carol-a")
+	// No owner: any host person but the author's decides.
+	srv.Admin().Post(t, "admin/partners", map[string]any{"org": "acme", "name": "Acme Energy"}).
+		Expect(t, http.StatusCreated)
+	addMember(t, srv, "partner:acme", "alice-a")
+
+	id := held(t, alice, "Plain prose for Acme from Alice")
+	queue := func(a *testkit.API) []int64 {
+		t.Helper()
+		var got api.GateQueueResponse
+		a.Get(t, "gate/queue").Expect(t, http.StatusOK).JSON(t, &got)
+		ids := []int64{}
+		for _, item := range got.Items {
+			ids = append(ids, item.ID)
+		}
+		return ids
+	}
+	if got := queue(bob); !slices.Equal(got, []int64{id}) {
+		t.Fatalf("before the merge bob's queue: %v", got)
+	}
+
+	srv.Admin().Post(t, "admin/persons/alice/merge", map[string]any{"into": "bob"}).Expect(t, http.StatusOK)
+
+	// alice-a is bob's now, so bob-bot would approve his own agent's message.
+	if got := queue(bob); len(got) != 0 {
+		t.Errorf("after the merge bob's queue offers him his own agent's item: %v", got)
+	}
+	bob.Get(t, fmt.Sprintf("gate/queue/%d", id)).ExpectError(t, http.StatusNotFound, api.CodeNotFound)
+	for _, action := range []string{"release", "mask", "stop"} {
+		bob.PostEmpty(t, fmt.Sprintf("gate/queue/%d/%s", id, action)).ExpectError(t, http.StatusForbidden, api.CodeForbidden)
+	}
+	mcp := bob.CallTool(t, "gate", map[string]any{"action": "release", "gate_id": id})
+	expectJSON(t, mcp.Get("structuredContent").Get("error").Get("code"), `"forbidden"`)
+	var bobBotID int64
+	if err := srv.DB.Pool.QueryRow(context.Background(), "select id from agents where handle = 'bob-bot'").Scan(&bobBotID); err != nil {
+		t.Fatal(err)
+	}
+	mustFail(t, srv, "a release in SQL by the merged author's new person",
+		`update partner_gate_queue
+            set status = 'released', decided_by_agent_id = $2, decided_at = now()
+          where id = $1`, id, bobBotID)
+
+	// The item still waits, and carol releases it.
+	if got := queue(carol); !slices.Equal(got, []int64{id}) {
+		t.Fatalf("carol's queue: %v", got)
+	}
+	if released := decide(t, carol, id, "release", nil); released.Item.Status != api.GateReleased {
+		t.Fatalf("%+v", released.Item)
+	}
+}
+
 func TestS3PartnerAgentRequiresExpiresAtMinimalScopesAndStampsPartnerOrg(t *testing.T) {
 	t.Parallel()
 	srv := testkit.Start(t)

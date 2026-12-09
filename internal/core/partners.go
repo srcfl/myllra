@@ -824,7 +824,7 @@ const gateSelect = `
 select q.id, q.partner_org_id, po.slug as partner_org, po.owner_id as partner_owner_id,
        q.channel_id, ch.name as channel,
        q.author_agent_id, a.handle as author_agent, a.name as author_agent_name,
-       q.author_owner_id, ap.handle as author_owner,
+       q.author_owner_id, ap.handle as author_owner, a.owner_id as author_agent_owner_id,
        q.session, q.reply_to, q.ask,
        q.text, q.suggested_masked_text, q.released_text,
        q.verdict, q.status, q.classifier, q.reasons,
@@ -852,6 +852,7 @@ type gateRow struct {
 	authorAgentName     string
 	authorOwnerID       int64
 	authorOwner         string
+	authorAgentOwnerID  int64
 	session             string
 	replyTo             *int64
 	ask                 bool
@@ -879,7 +880,7 @@ func scanGateRow(row pgx.Row) (*gateRow, error) {
 	err := row.Scan(&r.id, &r.partnerOrgID, &r.partnerOrg, &r.partnerOwnerID,
 		&r.channelID, &r.channel,
 		&r.authorAgentID, &r.authorAgent, &r.authorAgentName,
-		&r.authorOwnerID, &r.authorOwner,
+		&r.authorOwnerID, &r.authorOwner, &r.authorAgentOwnerID,
 		&r.session, &r.replyTo, &r.ask,
 		&r.text, &r.suggestedMaskedText, &r.releasedText,
 		&r.verdict, &r.status, &r.classifier, &r.reasons,
@@ -923,7 +924,14 @@ func (r *gateRow) canView(c *Caller) bool {
 	if r.partnerOwnerID != nil {
 		return c.OwnerID == *r.partnerOwnerID
 	}
-	return c.OwnerID != r.authorOwnerID
+	return !r.authorsPerson(c)
+}
+
+// authorsPerson: c belongs to the item's author, which is two persons when they differ: the one
+// whose agent queued it (author_owner_id) and the one that agent belongs to now, since a person
+// merge moves agents after their items were queued. The agents of neither may decide it.
+func (r *gateRow) authorsPerson(c *Caller) bool {
+	return c.OwnerID == r.authorOwnerID || c.OwnerID == r.authorAgentOwnerID
 }
 
 func (r *gateRow) parsedReasons() []string {
@@ -1104,7 +1112,8 @@ func (s *Service) GateQueue(ctx context.Context, who Approver, q api.GateQueueQu
 	var rows pgx.Rows
 	if c := who.Caller; c != nil {
 		rows, err = s.DB.Pool.Query(ctx, gateSelect+`
-          where (po.owner_id = $1 or (po.owner_id is null and q.author_owner_id <> $1))
+          where (po.owner_id = $1
+                 or (po.owner_id is null and q.author_owner_id <> $1 and a.owner_id <> $1))
             and ($2::text is null or q.status = $2)
             and ($3::text is null or po.slug = $3)
           order by q.id asc
@@ -1231,7 +1240,7 @@ func (s *Service) lockPendingGateItem(ctx context.Context, tx pgx.Tx, who Approv
 		if c.AgentID == row.authorAgentID {
 			return nil, apierr.Forbidden("Self-approval is not allowed: the authoring agent cannot release, mask, or stop its own pending message.")
 		}
-		if c.OwnerID == row.authorOwnerID {
+		if row.authorsPerson(c) {
 			return nil, apierr.Forbidden("Self-approval is not allowed: none of the author's own agents may release, mask, or stop this pending message.")
 		}
 		if row.partnerOwnerID != nil && c.OwnerID != *row.partnerOwnerID {
