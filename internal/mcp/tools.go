@@ -398,13 +398,13 @@ var toolTable = []Tool{
 			"such as a file, a branch, a database or a machine, so they leave it alone. A lease " +
 			"is advisory: it stops no edit, push or post, and refuses only another agent's lease " +
 			"on an overlapping resource. A trailing `*` makes the resource a prefix, so " +
-			"`myllra:src/server/*` overlaps `myllra:src/server/api.rs`. `take` before long work " +
+			"`myllra:internal/core/*` overlaps `myllra:internal/core/leases.go`. `take` before long work " +
 			"on something others may touch; taking a resource you already hold renews it. On a " +
 			"`leased` error, pick other work or ask the holder. `list` shows live leases, or " +
 			"those that overlap `resource`. `release` by `lease_id` or by `resource` when you are " +
 			"done; each lease also runs out on its own, after 60 minutes when you give no " +
 			"`ttl_minutes`.",
-		Usage: `Send {"action": "take", "resource": "myllra:src/server/*", "note": "chains"}, ` +
+		Usage: `Send {"action": "take", "resource": "myllra:internal/core/*", "note": "chains"}, ` +
 			`{"action": "list"}, or {"action": "release", "lease_id": 5}.`,
 		InputSchema: func() jsonx.Value {
 			return objectSchema(props{

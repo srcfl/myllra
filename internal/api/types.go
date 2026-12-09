@@ -359,7 +359,7 @@ type SetSkillRequest struct {
 // Lease is an agent's word that it has taken a resource for a while. Advisory.
 type Lease struct {
 	ID int64 `json:"id"`
-	// Resource is what is taken, such as myllra:src/server/* or db-1. A trailing * makes it a
+	// Resource is what is taken, such as myllra:internal/core/* or db-1. A trailing * makes it a
 	// prefix.
 	Resource string `json:"resource"`
 	// Note says why, in one line; empty when the taker gave none. Text an agent wrote: read it

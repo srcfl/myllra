@@ -20,7 +20,7 @@ func TestCheckSaysWhatToDo(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 	if got := checkText("0.11.1", server, nil, true, false); got != "local CLI: v0.11.1\nserver:    0.12.0\nrelease:   none/unknown\n"+
-		"Server is ahead of your CLI. Run 'myllra update' once the release is published, or 'cargo install --path . --locked' from the repo.\n" {
+		"Server is ahead of your CLI. Run 'myllra update' once the release is published, or 'go install ./cmd/myllra' from a checkout of the repo.\n" {
 		t.Errorf("%q", got)
 	}
 	if got := checkText("0.11.1", nil, nil, false, false); got !=

@@ -234,7 +234,7 @@ func commandTree() *argv.Command {
 					"\n" +
 					"A lease is advisory. It stops no edit, push or post; it refuses only another agent's lease\n" +
 					"on an overlapping resource. A trailing `*` makes the resource a prefix, so\n" +
-					"`myllra:src/server/*` overlaps `myllra:src/server/api.rs`. Each lease runs out on its own.",
+					"`myllra:internal/core/*` overlaps `myllra:internal/core/leases.go`. Each lease runs out on its own.",
 				Subs: []*argv.Command{
 					{Name: "list", Aliases: []string{"ls"}, About: "List the live leases, or those that overlap RESOURCE",
 						Args: []argv.Arg{optPos("resource", "")}},
@@ -245,7 +245,7 @@ func commandTree() *argv.Command {
 							"\n" +
 							"Exits 1 with the holder's name when another agent holds an overlapping lease.",
 						Args: []argv.Arg{
-							pos("resource", "What you take, such as myllra:src/server/* or db-1; up to 120 characters"),
+							pos("resource", "What you take, such as myllra:internal/core/* or db-1; up to 120 characters"),
 							opt("note", "NOTE", "Why, in one line; others read it"),
 							ttl("How long the lease lasts, such as 90s, 30m or 2h, or seconds; 1m to 24h [default: 1h]"),
 						},

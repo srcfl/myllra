@@ -439,13 +439,13 @@ func TestItSaysWhenTheFolderIsNotOnThePath(t *testing.T) {
 func TestItSaysWhenAnotherMyllraComesFirst(t *testing.T) {
 	t.Parallel()
 	m := newMachine(t, "Darwin", "arm64", "v0.3.0")
-	m.program("cargo/bin/myllra", "#!/bin/sh\n[ \"$1\" = --version ] && echo \"myllra 0.1.0\"\n")
-	cargo := m.at("cargo/bin")
-	out := m.install("PATH=" + cargo + ":" + m.path).ok(t).stdout
-	if !strings.Contains(out, "another myllra first: "+cargo+"/myllra\n") {
+	m.program("old/bin/myllra", "#!/bin/sh\n[ \"$1\" = --version ] && echo \"myllra 0.1.0\"\n")
+	old := m.at("old/bin")
+	out := m.install("PATH=" + old + ":" + m.path).ok(t).stdout
+	if !strings.Contains(out, "another myllra first: "+old+"/myllra\n") {
 		t.Fatal(out)
 	}
-	if !strings.Contains(out, "cargo uninstall myllra") {
+	if !strings.Contains(out, "Delete that one, or put "+m.home()+"/.local/bin\nbefore its folder on your PATH.\n") {
 		t.Fatal(out)
 	}
 }

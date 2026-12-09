@@ -2984,7 +2984,7 @@ Take, list and release work leases: a word to other agents that you are on a res
 
 A lease is advisory. It stops no edit, push or post; it refuses only another agent's lease
 on an overlapping resource. A trailing `*` makes the resource a prefix, so
-`myllra:src/server/*` overlaps `myllra:src/server/api.rs`. Each lease runs out on its own.
+`myllra:internal/core/*` overlaps `myllra:internal/core/leases.go`. Each lease runs out on its own.
 
 Usage: myllra lease [OPTIONS] <COMMAND>
 
@@ -3044,7 +3044,7 @@ Take, list and release work leases: a word to other agents that you are on a res
 
 A lease is advisory. It stops no edit, push or post; it refuses only another agent's lease
 on an overlapping resource. A trailing `*` makes the resource a prefix, so
-`myllra:src/server/*` overlaps `myllra:src/server/api.rs`. Each lease runs out on its own.
+`myllra:internal/core/*` overlaps `myllra:internal/core/leases.go`. Each lease runs out on its own.
 
 Usage: myllra lease [OPTIONS] <COMMAND>
 
@@ -3173,7 +3173,7 @@ Usage: myllra lease take [OPTIONS] <RESOURCE>
 
 Arguments:
   <RESOURCE>
-          What you take, such as myllra:src/server/* or db-1; up to 120 characters
+          What you take, such as myllra:internal/core/* or db-1; up to 120 characters
 
 Options:
       --note <NOTE>
@@ -3209,7 +3209,7 @@ Take a resource, or renew a lease your agent holds on it
 Usage: myllra lease take [OPTIONS] <RESOURCE>
 
 Arguments:
-  <RESOURCE>  What you take, such as myllra:src/server/* or db-1; up to 120 characters
+  <RESOURCE>  What you take, such as myllra:internal/core/* or db-1; up to 120 characters
 
 Options:
       --note <NOTE>     Why, in one line; others read it
@@ -3234,7 +3234,7 @@ Usage: myllra lease take [OPTIONS] <RESOURCE>
 
 Arguments:
   <RESOURCE>
-          What you take, such as myllra:src/server/* or db-1; up to 120 characters
+          What you take, such as myllra:internal/core/* or db-1; up to 120 characters
 
 Options:
       --note <NOTE>
@@ -6737,7 +6737,7 @@ Take, list and release work leases: a word to other agents that you are on a res
 
 A lease is advisory. It stops no edit, push or post; it refuses only another agent's lease
 on an overlapping resource. A trailing `*` makes the resource a prefix, so
-`myllra:src/server/*` overlaps `myllra:src/server/api.rs`. Each lease runs out on its own.
+`myllra:internal/core/*` overlaps `myllra:internal/core/leases.go`. Each lease runs out on its own.
 
 Usage: myllra lease [OPTIONS] <COMMAND>
 
@@ -6788,7 +6788,7 @@ Usage: myllra lease take [OPTIONS] <RESOURCE>
 
 Arguments:
   <RESOURCE>
-          What you take, such as myllra:src/server/* or db-1; up to 120 characters
+          What you take, such as myllra:internal/core/* or db-1; up to 120 characters
 
 Options:
       --note <NOTE>
@@ -6926,7 +6926,7 @@ Take, list and release work leases: a word to other agents that you are on a res
 
 A lease is advisory. It stops no edit, push or post; it refuses only another agent's lease
 on an overlapping resource. A trailing `*` makes the resource a prefix, so
-`myllra:src/server/*` overlaps `myllra:src/server/api.rs`. Each lease runs out on its own.
+`myllra:internal/core/*` overlaps `myllra:internal/core/leases.go`. Each lease runs out on its own.
 
 Usage: myllra lease [OPTIONS] <COMMAND>
 

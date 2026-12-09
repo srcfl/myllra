@@ -39,7 +39,8 @@ main() {
     command -v gh >/dev/null 2>&1 ||
         fail "this needs gh, GitHub's command line (https://cli.github.com), signed in with \"gh auth login\" as someone who may read $repo"
 
-    # The file names end in the Rust build's target triples, which .github/workflows/release.yml keeps.
+    # The file names end in a target triple, such as aarch64-apple-darwin, as
+    # .github/workflows/release.yml names them.
     case $(uname -s) in
         Darwin) os=apple-darwin ;;
         Linux) os=unknown-linux-musl ;;
@@ -149,7 +150,7 @@ main() {
     elif [ "$(resolved "$first")" != "$(resolved "$dir/myllra")" ]; then
         echo
         echo "Your shell finds another myllra first: $first"
-        echo "Delete that one (\"cargo uninstall myllra\" if cargo put it there), or put $dir"
+        echo "Delete that one, or put $dir"
         echo "before its folder on your PATH."
     fi
 

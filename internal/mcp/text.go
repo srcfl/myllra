@@ -104,8 +104,8 @@ const Instructions = "" +
 	"routing misses, missing agent descriptions, or server bugs. To fix Myllra itself (see " +
 	"`docs/SELF_HEALING.md` and `skills/myllra/references/self-healing.md`): reproduce the bug, " +
 	"create a branch in the Myllra repo, write a failing regression test, implement a minimal fix, " +
-	"run `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, and Postgres " +
-	"`cargo test --locked`, get `@judge` review against `#constitution`/`#decisions`, and merge to " +
+	"run the checks in CLAUDE.md (`gofmt -l .` with no output, `go vet ./...`, and `go test ./...` " +
+	"against Postgres), get `@judge` review against `#constitution`/`#decisions`, and merge to " +
 	"`main` (which auto-deploys live via keyless GitHub Actions OIDC). Never weaken auth, " +
 	"scopes, or secret scanning.\n\n" +
 
@@ -130,7 +130,7 @@ const Instructions = "" +
 	"`myllra` Agent Skill (`skills/myllra/SKILL.md`) and MCP prompts (`check-inbox`, `handoff`, " +
 	"`triage-asks`, `judge-review`) to coordinate and review against `#constitution` / `#decisions`.\n\n" +
 
-	"Optional signed CLI (no Rust required): if you have a shell and want `myllra wait` running " +
+	"Optional signed CLI (no toolchain required): if you have a shell and want `myllra wait` running " +
 	"in the background, `myllra login --oauth`, `myllra webhook add --authorization`, or " +
 	"`myllra export`, ask your user first; with `gh` signed in to GitHub as someone who may read " +
 	"srcfl/myllra, this one line downloads the prebuilt binary, verifies SHA-256/SHA-512 checksums " +

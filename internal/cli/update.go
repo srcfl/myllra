@@ -87,7 +87,7 @@ func checkText(local string, server, release *string, serverNewer, releaseNewer 
 		return out + "Run 'myllra update' to install release " + releaseText + ".\n"
 	case serverNewer:
 		return out + "Server is ahead of your CLI. Run 'myllra update' once the release is published, " +
-			"or 'cargo install --path . --locked' from the repo.\n"
+			"or 'go install ./cmd/myllra' from a checkout of the repo.\n"
 	}
 	return out + "CLI is up to date.\n"
 }
