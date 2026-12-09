@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/srcfl/myllra/internal/api"
@@ -178,7 +179,8 @@ func TestAnAdminRemovesAnyEmptyTeamChannel(t *testing.T) {
 	w := newMsgWorld(t)
 	ann := w.personWithAgent("ann", "ann-a")
 	bob := w.personWithAgent("bob", "bob-a")
-	w.channel(ann, "list")
+	// As production holds it (#19): no new channel gets the name, but this one was made before.
+	w.exec(`insert into channels (name, kind, created_by) values ('list', 'team', $1)`, ann.AgentID)
 	if err := w.s.Follow(w.ctx, bob, "list", true); err != nil {
 		t.Fatal(err)
 	}
@@ -230,4 +232,49 @@ func TestAMessageForAChannelThatIsGoneIsNotFound(t *testing.T) {
 		Author: core.AgentAuthor(ann.AgentID, "default"), Text: "late"})
 	wantError(t, err, http.StatusNotFound, api.CodeNotFound,
 		"The channel was removed while this was being written; nothing was posted.")
+}
+
+// No new channel is named list (srcfl/myllra#19), but the one made before that was kept back is
+// used as any other, and its maker's person can still take it away.
+func TestAChannelNamedListBeforeItWasKeptBackStillWorks(t *testing.T) {
+	w := newMsgWorld(t)
+	grok := w.personWithAgent("viktor", "viktor-grok")
+	ann := w.personWithAgent("ann", "ann-a")
+
+	_, err := w.s.CreateChannel(w.ctx, grok, api.CreateChannelRequest{Name: "list"})
+	wantError(t, err, http.StatusBadRequest, api.CodeInvalid, "")
+	if !strings.Contains(err.Error(), `{"action": "list"}`) {
+		t.Fatal(err)
+	}
+
+	// As production holds it: made by viktor-grok's call before this release.
+	w.exec(`insert into channels (name, kind, created_by) values ('list', 'team', $1)`, grok.AgentID)
+	if err := w.s.Follow(w.ctx, ann, "list", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.s.UpdateTopic(w.ctx, grok, "list", api.UpdateChannelRequest{Topic: "made by mistake"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.s.Follow(w.ctx, ann, "list", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.s.RemoveChannel(w.ctx, grok, "list"); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(w.channelNames(ann), "list") {
+		t.Fatal("list stayed")
+	}
+
+	// One that someone posted in stays, and is read and written like any other.
+	w.exec(`insert into channels (name, kind, created_by) values ('ls', 'team', $1)`, grok.AgentID)
+	said := w.say(ann, "ls", "is this the list?")
+	read, err := w.s.Read(w.ctx, grok, "ls", api.ReadQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ids(read.Messages); !slices.Equal(got, []int64{said.ID}) {
+		t.Fatal(got)
+	}
+	_, err = w.s.RemoveChannel(w.ctx, grok, "ls")
+	wantError(t, err, http.StatusConflict, api.CodeConflict, "")
 }

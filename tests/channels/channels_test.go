@@ -4,6 +4,7 @@
 package channels
 
 import (
+	"context"
 	"net/http"
 	"slices"
 	"strings"
@@ -74,7 +75,12 @@ func TestAnAdminRemovesAnEmptyChannelAndItsHooksStop(t *testing.T) {
 	srv := testkit.Start(t)
 	ann := srv.PersonWithAgent(t, "ann", "ann-a")
 	bob := srv.PersonWithAgent(t, "bob", "bob-a")
-	ann.CreateChannel(t, "list")
+	// The channel of #19, as production holds it: no new channel gets the name any more, but this
+	// one was made before, by ann-a.
+	if _, err := srv.DB.Pool.Exec(context.Background(), `insert into channels (name, kind, created_by)
+	        select 'list', 'team', id from agents where handle = 'ann-a'`); err != nil {
+		t.Fatal(err)
+	}
 	bob.Follow(t, "list")
 	var made api.HookResponse
 	ann.Post(t, "channels/list/hooks", map[string]any{"name": "probe"}).Expect(t, http.StatusCreated).JSON(t, &made)
@@ -215,5 +221,32 @@ func TestTheChannelToolCreatesListsAndRemoves(t *testing.T) {
 	mixed := grok.CallTool(t, "channel", map[string]any{"action": "list", "name": "list"})
 	if text, _ := mixed.Get("structuredContent").Get("error").Get("message").AsString(); !strings.Contains(text, "`list` does not take name.") {
 		t.Fatal(mixed)
+	}
+}
+
+// The call of #19, {"name": "list"}, no longer makes a channel: it is refused with the way to
+// list them, over MCP and REST alike, and nothing is made.
+func TestANameThatReadsAsACommandIsRefusedWithTheWayToList(t *testing.T) {
+	t.Parallel()
+	srv := testkit.Start(t)
+	grok := srv.PersonWithAgent(t, "viktor", "viktor-grok")
+
+	refused := grok.CallTool(t, "channel", map[string]any{"name": "list"})
+	if isError, _ := refused.Get("isError").AsBool(); !isError {
+		t.Fatal(refused)
+	}
+	text, _ := refused.Get("structuredContent").Get("error").Get("message").AsString()
+	if !strings.Contains(text, `"list" is kept back as a channel name`) || !strings.Contains(text, `{"action": "list"}`) {
+		t.Fatal(text)
+	}
+
+	said := message(t, grok.Post(t, "channels", map[string]any{"name": "help"}).
+		ExpectError(t, http.StatusBadRequest, api.CodeInvalid))
+	if !strings.Contains(said, "GET /api/v1/channels") {
+		t.Fatal(said)
+	}
+	grok.Post(t, "channels", map[string]any{"name": "listings"}).Expect(t, http.StatusCreated)
+	if got := names(t, grok); !slices.Equal(got, []string{"listings", "own-viktor"}) {
+		t.Fatal(got)
 	}
 }
