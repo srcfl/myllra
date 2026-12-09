@@ -22,10 +22,13 @@ import (
 // against the routes, handed to a worker, and acked; or with --once, what is queued now.
 
 const (
-	// firstPause and lastPause bound the pause before a stream that failed is opened again;
-	// it doubles from one to the other.
+	// firstPause and lastPause bound the pause before a stream that failed is opened again, and
+	// before a message that could not be handled is tried again; it doubles from one to the other.
 	firstPause = time.Second
 	lastPause  = 30 * time.Second
+	// maxFailedDispatches is how many dispatches of one message may fail in a row before the
+	// bridge gives up on it: it acks the message and goes on with the next.
+	maxFailedDispatches = 5
 	// skillRefreshEvery is how often a listener announces its skills again.
 	skillRefreshEvery = 6 * time.Hour
 	// maxOnceBatches bounds --once: at most this many waits of 100 messages per listener.
@@ -96,10 +99,21 @@ func (g *routeGuard) reserve(routeName string) error {
 	}
 	g.started = g.started[drop:]
 	if len(g.started) >= int(g.perMinute) {
-		return fmt.Errorf("route %s hit rate limit (%d dispatches/min)", rustcompat.Debug(routeName), g.perMinute)
+		return &rateLimitError{route: routeName, perMinute: g.perMinute}
 	}
 	g.started = append(g.started, now)
 	return nil
+}
+
+// rateLimitError is a message a route's rate limit held back. Its worker never ran, so it does
+// not count as a failed dispatch: the message is tried again until the limit lets it through.
+type rateLimitError struct {
+	route     string
+	perMinute uint32
+}
+
+func (e *rateLimitError) Error() string {
+	return fmt.Sprintf("route %s hit rate limit (%d dispatches/min)", rustcompat.Debug(e.route), e.perMinute)
 }
 
 func (g *routeGuard) acquire() { g.slots <- struct{}{} }
@@ -399,7 +413,9 @@ func (rn *runner) refreshSkills(ctx context.Context, l *listenerRun) {
 var errStop = errors.New("stream stopped")
 
 // follow holds l's stream open until ctx ends: each message is handled and acked in turn, and a
-// stream that fails is opened again after a pause that doubles up to lastPause. A worker that
+// stream that fails is opened again after a pause that doubles up to lastPause. A message that
+// could not be handled is tried again after a pause that doubles with each try, up to lastPause;
+// after maxFailedDispatches failed dispatches in a row it is acked and skipped. A worker that
 // has started when ctx ends runs to its end and is acked.
 func (rn *runner) follow(ctx context.Context, l *listenerRun) {
 	work := context.WithoutCancel(ctx)
@@ -409,21 +425,45 @@ func (rn *runner) follow(ctx context.Context, l *listenerRun) {
 			last = &st.LastAckedID
 		}
 	})
+	// retry is the message that could not be handled: how often in a row it was tried and
+	// stopped the stream, and how many of those tries were dispatches that failed.
+	type retryState struct {
+		id            int64
+		tries, failed int
+	}
+	var retry retryState
 	pause := rn.firstPause
 	for ctx.Err() == nil {
 		err := l.srv.Follow(ctx, last, func(ev client.Event) error {
 			if err := rn.handle(work, l, &ev.Message); err != nil {
 				rn.note(fmt.Sprintf("myllra bridge (%s/%s): dispatch failed for #%d: %s", l.Agent, l.Session, ev.Message.ID, render.CleanLine(err.Error())))
 				rn.recordError(l)
-				return errStop
+				if retry.id != ev.ID {
+					retry = retryState{id: ev.ID}
+				}
+				retry.tries++
+				var limited *rateLimitError
+				if !errors.As(err, &limited) {
+					retry.failed++
+				}
+				if retry.failed < maxFailedDispatches {
+					return errStop
+				}
+				rn.note(fmt.Sprintf("myllra bridge (%s/%s): skipped #%d after %d failed dispatches and acked it; the last failure: %s", l.Agent, l.Session, ev.Message.ID, retry.failed, render.CleanLine(err.Error())))
 			}
-			if _, err := l.srv.Ack(work, ev.ID); err != nil {
-				rn.note(fmt.Sprintf("myllra bridge (%s/%s): ack failed for #%d: %s", l.Agent, l.Session, ev.ID, render.CleanLine(err.Error())))
-				return errStop
+			retry = retryState{}
+			_, ackErr := l.srv.Ack(work, ev.ID)
+			if ackErr != nil {
+				rn.note(fmt.Sprintf("myllra bridge (%s/%s): ack failed for #%d: %s", l.Agent, l.Session, ev.ID, render.CleanLine(ackErr.Error())))
 			}
+			// Go on after the message even when the ack failed: the stream opened again with
+			// Last-Event-ID acks it first, so its worker does not run a second time.
 			last = &ev.ID
 			if err := rn.recordAck(l, ev.ID); err != nil {
 				rn.note("myllra bridge: " + err.Error())
+			}
+			if ackErr != nil {
+				return errStop
 			}
 			return nil
 		})
@@ -441,9 +481,14 @@ func (rn *runner) follow(ctx context.Context, l *listenerRun) {
 				rn.recordError(l)
 			}
 		default:
-			// It opened, then broke or was stopped.
+			// It opened, then broke or was stopped. A message that could not be handled waits
+			// longer before each try.
 			pause = rn.firstPause
-			if !errors.Is(err, errStop) {
+			if errors.Is(err, errStop) {
+				for range retry.tries - 1 {
+					pause = min(pause*2, rn.lastPause)
+				}
+			} else {
 				rn.note(fmt.Sprintf("myllra bridge (%s/%s): stream read error: %s", l.Agent, l.Session, render.CleanLine(err.Error())))
 			}
 		}

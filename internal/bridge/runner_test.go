@@ -974,8 +974,203 @@ func TestAStreamThatFailsIsOpenedAgainAfterAPause(t *testing.T) {
 	if got := h.noted(); !slices.Equal(got, want) {
 		t.Fatalf("notes:\n%s", strings.Join(got, "\n"))
 	}
-	// The refused key and the failed dispatch count; a 502 may pass by itself.
-	if st := h.listenerState(); st.Errors != 2 || st.LastAckedID != 0 || st.Dispatched != 1 {
+	// The refused key and the failed dispatch count; a 502 may pass by itself. The ack that
+	// failed is left to the next stream, opened from #8.
+	if st := h.listenerState(); st.Errors != 2 || st.LastAckedID != 8 || st.Dispatched != 1 {
+		t.Fatalf("%+v", st)
+	}
+	if got := h.srv.follows; !slices.Equal(got, []string{"none", "none", "none", "none", "none", "8"}) {
+		t.Fatalf("followed from %q", got)
+	}
+}
+
+// replay is a stream as the server sends it: the events after last, then the end of the stream.
+// before runs first, if set.
+func replay(before func(), ids ...int64) func(*int64, func(client.Event) error) error {
+	return func(last *int64, fn func(client.Event) error) error {
+		if before != nil {
+			before()
+		}
+		for _, id := range ids {
+			if last != nil && id <= *last {
+				continue
+			}
+			if err := fn(streamEvent(id)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+}
+
+// openedAt wraps each stream to note when it was opened.
+func openedAt(streams []func(*int64, func(client.Event) error) error) ([]func(*int64, func(client.Event) error) error, *[]time.Time) {
+	var opened []time.Time
+	var out []func(*int64, func(client.Event) error) error
+	for _, s := range streams {
+		out = append(out, func(last *int64, fn func(client.Event) error) error {
+			opened = append(opened, time.Now())
+			return s(last, fn)
+		})
+	}
+	return out, &opened
+}
+
+func dispatchedIDs(reqs []DispatchRequest) []int64 {
+	var ids []int64
+	for _, r := range reqs {
+		ids = append(ids, r.Msg.ID)
+	}
+	return ids
+}
+
+// A worker that keeps failing on a message: it runs at most maxFailedDispatches times, with a
+// pause that doubles between them, then the message is acked and the listener goes on.
+func TestAMessageWhoseWorkerKeepsFailingIsTriedWithGrowingPausesThenSkipped(t *testing.T) {
+	h := newLoopHarness(Route{Name: "eph", Adapter: AdapterHerdr})
+	h.rn.firstPause, h.rn.lastPause = 10*time.Millisecond, 40*time.Millisecond
+	usage := &DispatchFailure{Message: "claude exited with 1: usage limit reached"}
+	for range maxFailedDispatches {
+		h.worker.results = append(h.worker.results, workerResult{fail: usage})
+	}
+	var streams []func(*int64, func(client.Event) error) error
+	for range maxFailedDispatches {
+		streams = append(streams, replay(nil, 8, 9))
+	}
+	var opened *[]time.Time
+	h.srv.streams, opened = openedAt(streams)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	g := goTask(func() { h.rn.follow(ctx, h.l) })
+	waitUntil(t, g, "the stream after #9", func() bool { return h.srv.opened() == maxFailedDispatches+1 })
+	cancel()
+	g.join()
+
+	if got := dispatchedIDs(h.worker.requests()); !slices.Equal(got, []int64{8, 8, 8, 8, 8, 9}) {
+		t.Fatalf("dispatched %v", got)
+	}
+	if got := h.srv.calls(); !slices.Equal(got, []string{"ack 8", "ack 9"}) {
+		t.Fatalf("calls %q", got)
+	}
+	if got := h.srv.follows; !slices.Equal(got, []string{"none", "none", "none", "none", "none", "9"}) {
+		t.Fatalf("followed from %q", got)
+	}
+	failed := "myllra bridge (fredrik-claude/macmini-bridge): dispatch failed for #8: claude exited with 1: usage limit reached"
+	want := []string{failed, failed, failed, failed, failed,
+		"myllra bridge (fredrik-claude/macmini-bridge): skipped #8 after 5 failed dispatches and acked it; the last failure: claude exited with 1: usage limit reached"}
+	if got := h.noted(); !slices.Equal(got, want) {
+		t.Fatalf("notes:\n%s", strings.Join(got, "\n"))
+	}
+	if st := h.listenerState(); st.Errors != 5 || st.LastAckedID != 9 || st.Dispatched != 1 {
+		t.Fatalf("%+v", st)
+	}
+	// The pauses between the five tries double up to lastPause.
+	var gaps []time.Duration
+	for i := 1; i < len(*opened); i++ {
+		gaps = append(gaps, (*opened)[i].Sub((*opened)[i-1]))
+	}
+	least := []time.Duration{10, 20, 40, 40}
+	for i := range least {
+		if gaps[i] < least[i]*time.Millisecond || gaps[i] > least[i]*time.Millisecond*8 {
+			t.Fatalf("pauses %v", gaps)
+		}
+	}
+}
+
+// The count of failed dispatches is per message: a message that runs after four failures leaves
+// none for the next. A route's rate limit holds a message back as long as it takes, without
+// counting as a failed dispatch.
+func TestTheFailedDispatchCountIsPerMessageAndLeavesOutTheRateLimit(t *testing.T) {
+	h := newLoopHarness(Route{Name: "eph", Adapter: AdapterHerdr})
+	no := workerResult{fail: &DispatchFailure{Message: "herdr is not running"}}
+	// #8 fails four times and then runs, and so does #9.
+	h.worker.results = []workerResult{no, no, no, no, {}, no, no, no, no, {}}
+	var streams []func(*int64, func(client.Event) error) error
+	for range 9 {
+		streams = append(streams, replay(nil, 8, 9))
+	}
+	// Then the rate limit holds #10 back more often than a worker may fail, until it lets it go.
+	guard := h.rn.plans[0].guard
+	setGuard := func(full bool) func() {
+		return func() {
+			guard.mu.Lock()
+			defer guard.mu.Unlock()
+			guard.perMinute, guard.started = 1, nil
+			if full {
+				guard.started = []time.Time{time.Now()}
+			}
+		}
+	}
+	streams = append(streams, replay(setGuard(true), 10))
+	for range maxFailedDispatches {
+		streams = append(streams, replay(nil, 10))
+	}
+	streams = append(streams, replay(setGuard(false), 10))
+	h.srv.streams = streams
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	g := goTask(func() { h.rn.follow(ctx, h.l) })
+	waitUntil(t, g, "every stream", func() bool { return h.srv.opened() == len(streams)+1 })
+	cancel()
+	g.join()
+
+	if got := dispatchedIDs(h.worker.requests()); !slices.Equal(got, []int64{8, 8, 8, 8, 8, 9, 9, 9, 9, 9, 10}) {
+		t.Fatalf("dispatched %v", got)
+	}
+	if got := h.srv.calls(); !slices.Equal(got, []string{"ack 8", "ack 9", "ack 10"}) {
+		t.Fatalf("calls %q", got)
+	}
+	limited := 0
+	for _, n := range h.noted() {
+		if strings.Contains(n, "skipped") {
+			t.Fatalf("notes:\n%s", strings.Join(h.noted(), "\n"))
+		}
+		if strings.HasSuffix(n, `dispatch failed for #10: route "eph" hit rate limit (1 dispatches/min)`) {
+			limited++
+		}
+	}
+	if limited != maxFailedDispatches+1 {
+		t.Fatalf("held back %d times", limited)
+	}
+	if st := h.listenerState(); st.LastAckedID != 10 || st.Dispatched != 3 || st.Errors != 4+4+maxFailedDispatches+1 {
+		t.Fatalf("%+v", st)
+	}
+}
+
+// A dispatch that ran but could not be acked is not dispatched again: the next stream goes on
+// after it, which acks it on the server.
+func TestAMessageWhoseAckFailedIsNotDispatchedAgain(t *testing.T) {
+	h := newLoopHarness(runnerRoute())
+	h.srv.ackErr = errors.New("could not reach the server")
+	h.srv.streams = []func(*int64, func(client.Event) error) error{
+		replay(nil, 7),
+		replay(func() {
+			h.srv.mu.Lock()
+			defer h.srv.mu.Unlock()
+			h.srv.ackErr = nil
+		}, 7, 8),
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	g := goTask(func() { h.rn.follow(ctx, h.l) })
+	waitUntil(t, g, "the third stream", func() bool { return h.srv.opened() == 3 })
+	cancel()
+	g.join()
+
+	if got := dispatchedIDs(h.worker.requests()); !slices.Equal(got, []int64{7, 8}) {
+		t.Fatalf("dispatched %v", got)
+	}
+	if got := h.srv.follows; !slices.Equal(got, []string{"none", "7", "8"}) {
+		t.Fatalf("followed from %q", got)
+	}
+	if got := h.srv.calls(); !slices.Equal(got, []string{"ack 7", "ack 8"}) {
+		t.Fatalf("calls %q", got)
+	}
+	want := []string{"myllra bridge (fredrik-claude/macmini-bridge): ack failed for #7: could not reach the server"}
+	if got := h.noted(); !slices.Equal(got, want) {
+		t.Fatalf("notes %q", got)
+	}
+	if st := h.listenerState(); st.LastAckedID != 8 || st.Dispatched != 2 || st.Errors != 0 {
 		t.Fatalf("%+v", st)
 	}
 }
