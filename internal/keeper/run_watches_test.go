@@ -511,6 +511,26 @@ func TestAWatchThatFailsIsNotedAndTheKeeperGoesOn(t *testing.T) {
 	}
 }
 
+// A gh that hangs holds up the ci watch only until its timeout: the keeper says so and goes on
+// with the next watch, here the /healthz alarm.
+func TestAGhThatHangsIsNotedAndTheOtherWatchesGoOn(t *testing.T) {
+	bin, _, _ := hangingGh(t)
+	url, _ := healthz(t)
+	wt := newWatchTest(t, ciSection(bin)+fmt.Sprintf("[health]\nurl = %q\ndown_after = 1\n", url))
+	wt.k.cfg.CI.timeout = 300 * time.Millisecond
+	started := time.Now()
+	wt.k.Once(context.Background())
+	if took := time.Since(started); took > 10*time.Second {
+		t.Fatalf("took %s", took)
+	}
+	if got := wt.stderr.String(); got != "myllra keeper: ci watch: "+bin+" run list gave no answer within 300ms and was stopped\n" {
+		t.Fatalf("%q", got)
+	}
+	if posts := wt.srv.seenPosts(); len(posts) != 1 || !strings.Contains(posts[0].req.Text, "has not answered") {
+		t.Fatalf("the health watch did not run after the ci watch: %+v", posts)
+	}
+}
+
 // ---- health --------------------------------------------------------------------------------
 
 // healthz is a /healthz whose answer a test switches.

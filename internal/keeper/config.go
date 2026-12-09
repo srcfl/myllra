@@ -12,6 +12,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/srcfl/myllra/internal/bridge"
@@ -61,6 +62,8 @@ type CIConfig struct {
 	// MaxTries is how many red runs in a row the keeper tries to fix before it asks people.
 	// Default: 2.
 	MaxTries uint32 `toml:"max_tries"`
+	// timeout is how long one gh call may take when it is not ghTimeout: shorter in the tests.
+	timeout time.Duration
 }
 
 // HealthConfig is the server's /healthz.

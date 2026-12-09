@@ -2,13 +2,99 @@ package keeper
 
 import (
 	"context"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/srcfl/myllra/internal/jsonx"
 )
+
+// hangingGh writes a gh that hangs, as on a keychain prompt no one answers, and leaves a
+// process that holds its output. It gives the gh and the files gh writes its own pid and that
+// process's pid to.
+func hangingGh(t *testing.T) (bin, pidFile, childFile string) {
+	t.Helper()
+	dir := t.TempDir()
+	bin, pidFile, childFile = filepath.Join(dir, "gh"), filepath.Join(dir, "pid"), filepath.Join(dir, "child")
+	script := "#!/bin/sh\n/bin/sleep 30 &\necho $! > \"" + childFile + "\"\necho $$ > \"" + pidFile + "\"\nexec /bin/sleep 30\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if b, err := os.ReadFile(childFile); err == nil {
+			_ = exec.Command("kill", strings.TrimSpace(string(b))).Run()
+		}
+	})
+	return bin, pidFile, childFile
+}
+
+// alive reports whether the process whose pid is in pidFile runs. None does when the file is
+// not there: gh was killed before it wrote it.
+func alive(pidFile string) bool {
+	b, err := os.ReadFile(pidFile)
+	if err != nil {
+		return false
+	}
+	return exec.Command("kill", "-0", strings.TrimSpace(string(b))).Run() == nil
+}
+
+// A gh that hangs is killed at its timeout and the call says so, even when a process it left
+// holds its output.
+func TestAGhThatHangsIsStoppedAtItsTimeout(t *testing.T) {
+	bin, pidFile, _ := hangingGh(t)
+	ci := &CIConfig{Repo: "srcfl/myllra", Branch: "main", Workflow: "ci.yml", GhBin: &bin, timeout: 300 * time.Millisecond}
+	started := time.Now()
+	_, err := GhRuns(context.Background(), ci)
+	if err == nil || err.Error() != bin+" run list gave no answer within 300ms and was stopped" {
+		t.Fatalf("%v", err)
+	}
+	if took := time.Since(started); took > ci.timeout+ghWaitDelay+5*time.Second {
+		t.Fatalf("took %s", took)
+	}
+	if alive(pidFile) {
+		t.Fatal("gh outlived its timeout")
+	}
+
+	// Whole seconds read as such.
+	bin, _, _ = hangingGh(t)
+	ci = &CIConfig{GhBin: &bin, timeout: time.Second}
+	if _, err := gh(context.Background(), ci, "run", "view", "2"); err == nil || err.Error() != bin+" run view gave no answer within 1 s and was stopped" {
+		t.Fatalf("%v", err)
+	}
+	if ghTimeout != time.Minute {
+		t.Fatalf("ghTimeout is %s", ghTimeout)
+	}
+}
+
+// A gh call that its caller ends is stopped at once, as before.
+func TestAGhCallEndsWithItsContext(t *testing.T) {
+	bin, pidFile, _ := hangingGh(t)
+	ci := &CIConfig{Repo: "srcfl/myllra", Branch: "main", Workflow: "ci.yml", GhBin: &bin}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		for {
+			if _, err := os.Stat(pidFile); err == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		cancel()
+	}()
+	started := time.Now()
+	if _, err := GhRuns(ctx, ci); !errors.Is(err, context.Canceled) {
+		t.Fatalf("%v", err)
+	}
+	if took := time.Since(started); took > ghWaitDelay+5*time.Second {
+		t.Fatalf("took %s", took)
+	}
+	if alive(pidFile) {
+		t.Fatal("gh outlived its caller")
+	}
+}
 
 const ghRunsJSON = `[
   {"databaseId": 3, "headSha": "abcdef1234", "status": "in_progress", "conclusion": "",

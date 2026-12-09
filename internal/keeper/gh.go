@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/srcfl/myllra/internal/jsonx"
@@ -61,23 +62,51 @@ type ghJob struct {
 	Conclusion string `json:"conclusion" serde:"default"`
 }
 
+// ghTimeout is how long one gh call may take. GitHub answers gh run list and gh run view in
+// seconds; a gh that takes longer hangs, on the network or on a keychain prompt no one answers.
+// It is killed then and its watch says so, and the keeper goes on with the other watches, the
+// /healthz alarm among them, and stops on Ctrl-C within that time.
+const ghTimeout = 60 * time.Second
+
+// ghWaitDelay is how long gh's output may stay open after gh has ended or been killed: a
+// process that gh started and that outlives it holds it.
+const ghWaitDelay = time.Second
+
 // gh runs the gh command line with args and gives what it printed. GitHub's answer can take a
-// while; ctx stops it.
+// while; ctx stops it, and so does ghTimeout.
 func gh(ctx context.Context, ci *CIConfig, args ...string) (string, error) {
 	bin := "gh"
 	if ci.GhBin != nil {
 		bin = *ci.GhBin
 	}
-	cmd := exec.CommandContext(ctx, bin, args...)
+	limit := ghTimeout
+	if ci.timeout > 0 {
+		limit = ci.timeout
+	}
+	call, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	cmd := exec.CommandContext(call, bin, args...)
 	if errors.Is(cmd.Err, exec.ErrDot) {
 		// Rust's Command runs a gh it finds through a relative PATH entry; so does this.
 		cmd.Err = nil
 	}
+	cmd.WaitDelay = ghWaitDelay
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
 	if ctx.Err() != nil {
 		return "", ctx.Err()
+	}
+	if err != nil && call.Err() != nil {
+		within := limit.String()
+		if limit%time.Second == 0 {
+			within = fmt.Sprintf("%d s", limit/time.Second)
+		}
+		return "", fmt.Errorf("%s %s gave no answer within %s and was stopped", bin, strings.Join(args[:min(len(args), 2)], " "), within)
+	}
+	if errors.Is(err, exec.ErrWaitDelay) {
+		// gh exited 0, and a process it left holds its output: what gh printed is all there.
+		err = nil
 	}
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
