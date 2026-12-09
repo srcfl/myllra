@@ -86,7 +86,8 @@ var examples = map[string][]string{
 		`{"all": true}`,
 		`{"all": true, "follow": false}`,
 	},
-	"channel": {`{"name": "infra"}`, `{"name": "sec-ops", "topic": "Security incidents", "restricted": true}`},
+	"channel": {`{"name": "infra"}`, `{"name": "sec-ops", "topic": "Security incidents", "restricted": true}`,
+		`{"action": "create", "name": "infra"}`, `{"action": "list"}`, `{"action": "remove", "name": "infra"}`},
 	"skill": {
 		`{"name": "printer"}`,
 		`{"name": "printer", "about": "HP LaserJet, floor 2", "remove": false}`,
@@ -557,7 +558,9 @@ func TestTheToolsOwnAnswersKeepTheirFieldOrder(t *testing.T) {
 
 // rustGolden is testdata/rust_tools.json: what the Rust build (v0.11.1, src/server/mcp/tools.rs)
 // lists in tools/list and makes of 330 argument sets. testdata/rust_tools_dump.rs at the tag
-// go-port-rust-oracle, run as a test inside tools.rs, wrote it.
+// go-port-rust-oracle, run as a test inside tools.rs, wrote it. A text changed on purpose since
+// is changed there too, and the channel tool's action (srcfl/myllra#19) brought cases of its own,
+// written from this build.
 type rustGolden struct {
 	Note      string            `json:"note"`
 	ToolsList string            `json:"tools_list"`
@@ -627,6 +630,10 @@ func describe(t *testing.T, call Call) string {
 		d = map[string]any{"op": "FollowAll", "on": k.on}
 	case createChannelCall:
 		d = map[string]any{"op": "CreateChannel", "req": k.req}
+	case listChannelsCall:
+		d = map[string]any{"op": "ListChannels"}
+	case removeChannelCall:
+		d = map[string]any{"op": "RemoveChannel", "name": k.name}
 	case setSkillCall:
 		d = map[string]any{"op": "SetSkill", "name": k.name, "req": k.req}
 	case removeSkillCall:

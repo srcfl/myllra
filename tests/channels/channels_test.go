@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/srcfl/myllra/internal/api"
+	"github.com/srcfl/myllra/internal/jsonx"
 	"github.com/srcfl/myllra/internal/testkit"
 )
 
@@ -156,4 +157,63 @@ func TestTheCommandLineListsAndRemovesChannels(t *testing.T) {
 		t.Fatal(listed)
 	}
 	admin("admin", "channel", "rm", "infra").Failed(t)
+}
+
+// toolNames are the names of the channels in a channel tool's answer.
+func toolNames(t *testing.T, result jsonx.Value) []string {
+	t.Helper()
+	listed, ok := result.Get("structuredContent").Get("channels").AsArray()
+	if !ok {
+		t.Fatalf("no channels in %s", result)
+	}
+	var out []string
+	for _, ch := range listed {
+		name, _ := ch.Get("name").AsString()
+		out = append(out, name)
+	}
+	return out
+}
+
+// The MCP channel tool: a name alone still creates, as before; action list lists and makes
+// nothing; action remove takes away what the caller's person made, by the same rules as REST.
+func TestTheChannelToolCreatesListsAndRemoves(t *testing.T) {
+	t.Parallel()
+	srv := testkit.Start(t)
+	grok := srv.PersonWithAgent(t, "viktor", "viktor-grok")
+	bob := srv.PersonWithAgent(t, "bob", "bob-a")
+
+	made := grok.CallTool(t, "channel", map[string]any{"name": "oops", "topic": "by mistake"})
+	if isError, _ := made.Get("isError").AsBool(); isError {
+		t.Fatal(made)
+	}
+	listed := grok.CallTool(t, "channel", map[string]any{"action": "list"})
+	if got := toolNames(t, listed); !slices.Equal(got, []string{"oops", "own-viktor"}) {
+		t.Fatal(got)
+	}
+	if got := names(t, grok); !slices.Equal(got, []string{"oops", "own-viktor"}) {
+		t.Fatalf("list made a channel: %v", got)
+	}
+
+	refused := bob.CallTool(t, "channel", map[string]any{"action": "remove", "name": "oops"})
+	if isError, _ := refused.Get("isError").AsBool(); !isError {
+		t.Fatal(refused)
+	}
+	if code, _ := refused.Get("structuredContent").Get("error").Get("code").AsString(); code != api.CodeForbidden {
+		t.Fatal(refused)
+	}
+
+	removed := grok.CallTool(t, "channel", map[string]any{"action": "remove", "name": "oops"})
+	if got := removed.Get("structuredContent").String(); got != `{"channel":{"following":false,"kind":"team",`+
+		`"last_message_at":null,"last_message_id":null,"name":"oops","restricted":false,"topic":"by mistake"},"removed":true}` {
+		t.Fatal(got)
+	}
+	if got := toolNames(t, grok.CallTool(t, "channel", map[string]any{"action": "list"})); !slices.Equal(got, []string{"own-viktor"}) {
+		t.Fatal(got)
+	}
+
+	// A call that mixes the actions' fields is refused before anything is done.
+	mixed := grok.CallTool(t, "channel", map[string]any{"action": "list", "name": "list"})
+	if text, _ := mixed.Get("structuredContent").Get("error").Get("message").AsString(); !strings.Contains(text, "`list` does not take name.") {
+		t.Fatal(mixed)
+	}
 }

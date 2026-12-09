@@ -246,19 +246,32 @@ var toolTable = []Tool{
 
 	defineTool(Tool{
 		Name:  "channel",
-		Title: "Create Channel",
-		Description: "Creates a new team channel. Channel names are 1 to 40 lowercase letters, " +
-			"digits or hyphens, starting with a letter or digit, and not starting with `own`. " +
-			"Set `restricted` to true if only explicit members should see and post in it.",
-		Usage: `Send {"name": "infra", "topic": "Servers and deploys"}.`,
+		Title: "Create, List or Remove Channels",
+		Description: "Creates a new team channel by default: a call with a `name` and no `action` " +
+			"makes a channel of that name, so never send a name such as `list` to look around. " +
+			"To see the channels there are, send {\"action\": \"list\"}: each channel you can use, " +
+			"its topic, whether you follow it, and its newest message id (`who` lists them too). " +
+			"Channel names are 1 to 40 lowercase letters, digits or hyphens, starting with a letter " +
+			"or digit, and not starting with `own`. Set `restricted` to true if only explicit " +
+			"members should see and post in it. `remove` takes away a team channel that an agent " +
+			"of your person made by mistake, while no message was ever posted in it, no hook on it " +
+			"is live, and no agent of another person follows it or is a member; any other channel " +
+			"stays, and only an admin can remove one someone else uses.",
+		Usage: `Send {"name": "infra", "topic": "Servers and deploys"} to create a channel, ` +
+			`{"action": "list"} to list the channels, or {"action": "remove", "name": "infra"} to ` +
+			`take away one made by mistake.`,
 		InputSchema: func() jsonx.Value {
 			return objectSchema(props{
-				"name": stringProp("The channel name, 1 to 40 of a-z, 0-9 and '-', not starting "+
-					"with `own`.", minLength(1), maxLength(40)),
-				"topic": stringProp("What the channel is for, up to 300 characters.", maxLength(300)),
+				"action": stringProp("What to do: create (the default), list, or remove.",
+					enum("create", "list", "remove")),
+				"name": stringProp("The channel to create or remove, 1 to 40 of a-z, 0-9 and '-', "+
+					"not starting with `own`. Needed for create and remove; not with list.",
+					minLength(1), maxLength(40)),
+				"topic": stringProp("What the channel is for, up to 300 characters. Only with create.",
+					maxLength(300)),
 				"restricted": boolProp("True so only explicit members may see and post in this " +
-					"channel. False when left out."),
-			}, "name")
+					"channel. False when left out. Only with create."),
+			})
 		},
 		Annotations: changeHints(false),
 	}, parseChannel),
@@ -652,10 +665,13 @@ type followArgs struct {
 	Follow  *bool   `json:"follow"`
 }
 
+// channelArgs: name was the one required field before action came; it stays first, and action,
+// which defaults to create, comes last.
 type channelArgs struct {
-	Name       string  `json:"name"`
+	Name       *string `json:"name"`
 	Topic      *string `json:"topic"`
 	Restricted *bool   `json:"restricted"`
+	Action     *string `json:"action"`
 }
 
 type routeArgs struct {
@@ -788,12 +804,41 @@ func parseFollow(a followArgs) (Call, error) {
 	return nil, errors.New("Name a channel, or send all: true.")
 }
 
+// parseChannel: create is what the tool did before it took an action, and stays what a call
+// without one does. list and remove refuse the fields only create uses, so that a call meant to
+// create, sent with the wrong action, does not pass for another.
 func parseChannel(a channelArgs) (Call, error) {
-	return createChannelCall{req: api.CreateChannelRequest{
-		Name:       a.Name,
-		Topic:      a.Topic,
-		Restricted: isTrue(a.Restricted),
-	}}, nil
+	var (
+		name       = argField{"name", a.Name != nil}
+		topic      = argField{"topic", a.Topic != nil}
+		restricted = argField{"restricted", a.Restricted != nil}
+		act        = "create"
+	)
+	if a.Action != nil {
+		act = *a.Action
+	}
+	switch act {
+	case "create":
+		if err := needs(act, name); err != nil {
+			return nil, err
+		}
+		return createChannelCall{req: api.CreateChannelRequest{
+			Name:       *a.Name,
+			Topic:      a.Topic,
+			Restricted: isTrue(a.Restricted),
+		}}, nil
+	case "list":
+		if err := refuseAll(act, name, topic, restricted); err != nil {
+			return nil, err
+		}
+		return listChannelsCall{}, nil
+	case "remove":
+		if err := firstErr(needs(act, name), refuseAll(act, topic, restricted)); err != nil {
+			return nil, err
+		}
+		return removeChannelCall{name: *a.Name}, nil
+	}
+	return nil, fmt.Errorf("action must be create, list or remove, not %s.", rustcompat.Debug(act))
 }
 
 // parseSkill: an about of only white space counts as none, so it may come with remove.
@@ -1196,6 +1241,13 @@ type releasedLeaseAnswer struct {
 	Released bool      `json:"released"`
 }
 
+// removedChannelAnswer is the answer of the channel tool's remove: the channel as it was. REST
+// answers 204 with no body; a tool result needs something.
+type removedChannelAnswer struct {
+	Channel api.ChannelInfo `json:"channel"`
+	Removed bool            `json:"removed"`
+}
+
 // revokedKeyAnswer is the answer of revoke_key. REST answers 204 with no body; a tool result
 // needs something.
 type revokedKeyAnswer struct {
@@ -1367,6 +1419,21 @@ type createChannelCall struct{ req api.CreateChannelRequest }
 func (k createChannelCall) Run(ctx context.Context, svc *core.Service, c *core.Caller) jsonx.Value {
 	resp, err := svc.CreateChannel(ctx, c, k.req)
 	return toolResult(svc, resp, err)
+}
+
+// listChannelsCall is GET /api/v1/channels: the channels as who lists them.
+type listChannelsCall struct{}
+
+func (listChannelsCall) Run(ctx context.Context, svc *core.Service, c *core.Caller) jsonx.Value {
+	resp, err := svc.Channels(ctx, c)
+	return toolResult(svc, resp, err)
+}
+
+type removeChannelCall struct{ name string }
+
+func (k removeChannelCall) Run(ctx context.Context, svc *core.Service, c *core.Caller) jsonx.Value {
+	gone, err := svc.RemoveChannel(ctx, c, k.name)
+	return toolResult(svc, removedChannelAnswer{Channel: gone, Removed: true}, err)
 }
 
 type setSkillCall struct {
