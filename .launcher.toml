@@ -1,6 +1,11 @@
-# How Sourceful's launcher runs the team's Myllra, deployment `myller` (see deploy/launcher.py).
-# The launcher reads this file at the deployment's git_ref, `launch`, on every deploy.
-# Schema: docs/APP-SPEC.md in srcfl/srcful-launcher.
+# How Sourceful's launcher runs Myllra instances: one deployment each, all from this file and the
+# branch `launch` (see deploy/instance.py). The launcher reads this file at the deployment's git_ref
+# on every deploy. Schema: docs/APP-SPEC.md in srcfl/srcful-launcher.
+#
+# Only what is the same for every instance is here. What belongs to one instance is set on its
+# deployment: its hosts (`update_deployment(slug, hosts=[...])`) and MYLLRA_PUBLIC_URL and
+# MYLLRA_CANONICAL_URL (`set_env_bulk`), all by `deploy/instance.py sync`. The launcher's default host,
+# <slug>.launch.sourceful.dev, always answers too.
 
 [images.myllra]
 context = "."
@@ -10,11 +15,5 @@ dockerfile = "Dockerfile"
 image = "myllra"
 port = 8787
 health = "/healthz"
-# Also served: myller.launch.sourceful.dev, the launcher's default host.
-# DNS for this one is a grey-cloud CNAME to the launcher's ingress, made by hand.
-hosts = ["sourceful.myllra.io"]
-# Links, OAuth and the Origin check use this address. A key set here wins over the same key in
-# app-env (set_env), so this file is where the address lives. MYLLRA_CANONICAL_URL makes the
-# server tell clients that reach it at the launcher's host to use this address instead;
-# MYLLRA_RELEASES_URL is where it reads the newest release, which it tells clients to update to.
-env = { MYLLRA_PUBLIC_URL = "https://sourceful.myllra.io", MYLLRA_CANONICAL_URL = "https://sourceful.myllra.io", MYLLRA_RELEASES_URL = "https://api.github.com/repos/srcfl/myllra/releases/latest" }
+# MYLLRA_RELEASES_URL is where the server reads the newest release, which it tells clients to update to.
+env = { MYLLRA_RELEASES_URL = "https://api.github.com/repos/srcfl/myllra/releases/latest" }
