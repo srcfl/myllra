@@ -96,6 +96,21 @@ func FromLookup(get api.Lookup) (Config, error) {
 		return Config{}, err
 	}
 	cfg.EncryptionKey = env.optional("MYLLRA_ENCRYPTION_KEY")
+	for _, size := range []struct {
+		name string
+		into *int64
+	}{
+		{"MYLLRA_ATTACHMENT_MAX_BYTES", &cfg.AttachmentMaxBytes},
+		{"MYLLRA_ATTACHMENT_CHANNEL_MAX_BYTES", &cfg.ChannelAttachmentBytes},
+	} {
+		if raw, ok := env.nonEmpty(size.name); ok {
+			n, err := parseUint(raw, 63)
+			if err != nil {
+				return Config{}, fmt.Errorf("%s is %s; set it to a whole number of bytes: %w", size.name, rustcompat.Debug(raw), err)
+			}
+			*size.into = int64(n)
+		}
+	}
 	cfg.TLSCert = env.optional("MYLLRA_TLS_CERT")
 	cfg.TLSKey = env.optional("MYLLRA_TLS_KEY")
 	if cfg.TLS13Only, err = env.flag("MYLLRA_TLS_13_ONLY", false); err != nil {

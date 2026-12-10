@@ -27,8 +27,14 @@ import (
 // AfterPublish once tx has committed.
 func (s *Service) Publish(ctx context.Context, tx db.Querier, msg *NewMessage, plan *ReachPlan, c *Caller, channel string) (id *int64, relayed []api.Relayed, err error) {
 	id, err = InsertMessage(ctx, tx, msg)
-	if err != nil || id == nil || plan == nil {
+	if err != nil || id == nil {
 		return id, nil, err
+	}
+	if err := linkAttachments(ctx, tx, "message_attachments", "message_id", *id, msg.Attachments); err != nil {
+		return nil, nil, err
+	}
+	if plan == nil {
+		return id, nil, nil
 	}
 	relayed, err = WriteCopies(ctx, tx, plan, c, channel, *id, msg.Text)
 	if err != nil {

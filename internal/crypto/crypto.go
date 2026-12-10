@@ -27,6 +27,14 @@ const (
 	hkdfInfo = "myller-webhook-secret-v1"
 )
 
+// hkdfBlobInfo derives the key that seals attachment bytes from the same master secret and
+// salt: a key of its own, so the two uses never share one.
+const hkdfBlobInfo = "myllra-attachment-v1"
+
+// blobVersion is the first byte of every sealed blob: the layout version 1 is blobVersion,
+// then nonce || ciphertext || tag.
+const blobVersion byte = 1
+
 // nonceAndTag is what AES-256-GCM adds to a plaintext: a 12-byte nonce and a 16-byte tag.
 const nonceAndTag = 12 + 16
 
@@ -34,12 +42,14 @@ const nonceAndTag = 12 + 16
 // the Rust build's base64 engine is.
 var encoding = base64.RawURLEncoding.Strict()
 
-// SecretCipher encrypts and decrypts values at rest (webhook secrets and authorization values)
-// with AES-256-GCM, under a key derived from MYLLRA_ENCRYPTION_KEY with HKDF-SHA-512. Its String,
-// GoString and LogValue hide the key. Safe for concurrent use.
+// SecretCipher encrypts and decrypts values at rest (webhook secrets and authorization values,
+// and the bytes of attachments) with AES-256-GCM, under keys derived from MYLLRA_ENCRYPTION_KEY
+// with HKDF-SHA-512. Its String, GoString and LogValue hide the keys. Safe for concurrent use.
 type SecretCipher struct {
 	// aead puts a random nonce in front of each ciphertext and reads it back from there.
 	aead cipher.AEAD
+	// blob does the same for attachments, under a key of their own (hkdfBlobInfo).
+	blob cipher.AEAD
 }
 
 // String never shows the key.
@@ -59,7 +69,21 @@ func NewSecretCipher(master string) (*SecretCipher, error) {
 		return nil, fmt.Errorf("MYLLRA_ENCRYPTION_KEY has fewer than %d characters; "+
 			"use a longer key, such as from `openssl rand -base64 32`", MinEncryptionKeyChars)
 	}
-	key, err := hkdf.Key(sha512.New, []byte(master), []byte(hkdfSalt), hkdfInfo, 32)
+	aead, err := derivedAEAD(master, hkdfInfo)
+	if err != nil {
+		return nil, err
+	}
+	blob, err := derivedAEAD(master, hkdfBlobInfo)
+	if err != nil {
+		return nil, err
+	}
+	return &SecretCipher{aead: aead, blob: blob}, nil
+}
+
+// derivedAEAD is AES-256-GCM with a random nonce, under the 256-bit key HKDF-SHA-512 derives
+// from master with the at-rest salt and info.
+func derivedAEAD(master, info string) (cipher.AEAD, error) {
+	key, err := hkdf.Key(sha512.New, []byte(master), []byte(hkdfSalt), info, 32)
 	if err != nil {
 		return nil, fmt.Errorf("HKDF expand failed: %w", err)
 	}
@@ -71,7 +95,31 @@ func NewSecretCipher(master string) (*SecretCipher, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid AES-256-GCM key: %w", err)
 	}
-	return &SecretCipher{aead: aead}, nil
+	return aead, nil
+}
+
+// SealBlob encrypts the bytes of an attachment bound to aad, with a fresh random nonce, as
+// blobVersion || nonce || ciphertext || tag. The same aad must be given to open it.
+func (c *SecretCipher) SealBlob(plain, aad []byte) []byte {
+	out := make([]byte, 1, 1+len(plain)+nonceAndTag)
+	out[0] = blobVersion
+	return c.blob.Seal(out, nil, plain, aad)
+}
+
+// OpenBlob opens what SealBlob made with the same aad. A blob of another layout, a wrong key, a
+// wrong aad or a changed byte all fail, and say nothing of the contents.
+func (c *SecretCipher) OpenBlob(sealed, aad []byte) ([]byte, error) {
+	if len(sealed) == 0 || sealed[0] != blobVersion {
+		return nil, errors.New("sealed attachment has an unknown layout")
+	}
+	if len(sealed) <= 1+nonceAndTag {
+		return nil, errors.New("sealed attachment is truncated")
+	}
+	plain, err := c.blob.Open(nil, nil, sealed[1:], aad)
+	if err != nil {
+		return nil, errors.New("could not decrypt attachment (wrong key or AAD)")
+	}
+	return plain, nil
 }
 
 // Encrypt encrypts plaintext bound to aad and returns enc:v1:<base64url(nonce || ct || tag)>.

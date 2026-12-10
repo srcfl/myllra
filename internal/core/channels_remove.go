@@ -35,6 +35,9 @@ type removableChannel struct {
 	// newest is its newest message; nil when it never held one. Messages are never deleted, so
 	// nil means none was ever posted there.
 	newest *int64
+	// newestFile is its newest attachment, removed or not; nil when no file was ever uploaded
+	// there. An attachment's row is never deleted either.
+	newestFile *int64
 }
 
 // lockChannelSQL reads a channel for removal and locks its row until the transaction ends, so
@@ -49,6 +52,9 @@ const lockChannelSQL = `select c.id, c.name, c.kind, c.topic, c.restricted, a.ow
 // newestMessageSQL is channel $1's newest message. It runs after lockChannelSQL, as a statement
 // of its own, so that it sees a message written by whoever held the row before the lock was had.
 const newestMessageSQL = "select max(id) from messages where channel_id = $1"
+
+// newestFileSQL is channel $1's newest attachment, run after lockChannelSQL for the same reason.
+const newestFileSQL = "select max(id) from attachments where channel_id = $1"
 
 // channelOthersSQL names the live agents of other persons than $2 that follow channel $1 or are
 // its members, at most five.
@@ -159,6 +165,9 @@ func lockChannel(ctx context.Context, tx pgx.Tx, where string, arg any) (*remova
 	if err := tx.QueryRow(ctx, newestMessageSQL, ch.id).Scan(&ch.newest); err != nil {
 		return nil, fmt.Errorf("find a channel's newest message: %w", err)
 	}
+	if err := tx.QueryRow(ctx, newestFileSQL, ch.id).Scan(&ch.newestFile); err != nil {
+		return nil, fmt.Errorf("find a channel's newest file: %w", err)
+	}
 	return &ch, nil
 }
 
@@ -174,13 +183,18 @@ func onlyTeamChannels(ch *removableChannel) error {
 	return apierr.Invalid(fmt.Sprintf("#%s is a partner channel; only a team channel can be removed.", ch.name))
 }
 
-// keepsMessages refuses to remove a channel that ever held a message; more ends the message.
+// keepsMessages refuses to remove a channel that ever held a message or a file; more ends the
+// message about messages.
 func keepsMessages(ch *removableChannel, more string) error {
-	if ch.newest == nil {
-		return nil
+	if ch.newest != nil {
+		return apierr.Conflict(fmt.Sprintf("#%s holds messages (the newest is %d), so it stays: a channel that "+
+			"ever held a message is never removed, so that nothing in it is lost.%s", ch.name, *ch.newest, more))
 	}
-	return apierr.Conflict(fmt.Sprintf("#%s holds messages (the newest is %d), so it stays: a channel that "+
-		"ever held a message is never removed, so that nothing in it is lost.%s", ch.name, *ch.newest, more))
+	if ch.newestFile != nil {
+		return apierr.Conflict(fmt.Sprintf("#%s holds files (the newest is %d), so it stays: a channel that "+
+			"ever held a file is never removed, so that nothing in it is lost.", ch.name, *ch.newestFile))
+	}
+	return nil
 }
 
 // dropChannel deletes ch, which holds no message, with its follows, its members and its hooks,

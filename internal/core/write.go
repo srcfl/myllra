@@ -66,6 +66,9 @@ type NewMessage struct {
 	Chain ChainLink
 	// RelayedFrom is the message this one is a relayed copy of (SPEC.md, "Reaching a person").
 	RelayedFrom *int64
+	// Attachments are the files of its channel the message points to, in order; checked
+	// beforehand (CheckPostAttachments).
+	Attachments []int64
 }
 
 // String keeps the text out of every log line.

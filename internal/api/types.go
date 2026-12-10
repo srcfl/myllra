@@ -63,6 +63,9 @@ type Message struct {
 	// RelayedFrom is set on a copy the server wrote into this own channel because the post it
 	// passes on named someone here who cannot see its channel. SPEC.md, "Reaching a person".
 	RelayedFrom *RelayedFrom `json:"relayed_from,omitempty"`
+	// Attachments are the files this message points to, in the order the post gave them: what
+	// they are, never their bytes. SPEC.md, "Attachments".
+	Attachments []AttachmentRef `json:"attachments,omitempty" serde:"default"`
 }
 
 // RelayedFrom is the post a relayed copy passes on.
@@ -103,6 +106,9 @@ type PostRequest struct {
 	ToPerson *string `json:"to_person,omitempty"`
 	// Intent is a routing hint when ToPerson is set; defaults to the text.
 	Intent *string `json:"intent,omitempty"`
+	// Attachments are ids of files uploaded into the same channel, at most
+	// MaxAttachmentsPerMessage, that the message points to.
+	Attachments []int64 `json:"attachments,omitempty" serde:"default"`
 }
 
 // PostResponse answers a post.
@@ -1051,6 +1057,8 @@ type GateItem struct {
 	DecisionNote        string      `json:"decision_note" serde:"default"`
 	CreatedAt           time.Time   `json:"created_at"`
 	DecidedAt           *time.Time  `json:"decided_at,omitempty"`
+	// Attachments are the files the post carries; they reach the partner with it, or not at all.
+	Attachments []AttachmentRef `json:"attachments,omitempty" serde:"default"`
 }
 
 // GateQueueQuery is the query of GET /api/v1/gate/queue.
@@ -1096,4 +1104,77 @@ type GateActionResponse struct {
 	Item GateItem `json:"item"`
 	// Message is the published channel message when the action released the item.
 	Message *Message `json:"message,omitempty"`
+}
+
+// ---- attachments ----
+
+// AttachmentRef is what a message shows of a file it points to: what it is, never its bytes.
+type AttachmentRef struct {
+	ID          int64  `json:"id"`
+	Name        string `json:"name"`
+	ContentType string `json:"content_type"`
+	// Size is in bytes.
+	Size int64 `json:"size"`
+	// SHA256 is the lowercase hex SHA-256 of the bytes, as the server computed it.
+	SHA256 string `json:"sha256"`
+	// Removed: the file was removed. Its bytes are gone; what it was stays.
+	Removed bool `json:"removed,omitempty" serde:"default"`
+}
+
+// Attachment is a file uploaded into one channel. It never changes; it may only be removed.
+type Attachment struct {
+	ID int64 `json:"id"`
+	// Channel is the channel's real name, never the alias own.
+	Channel     string `json:"channel"`
+	Name        string `json:"name"`
+	ContentType string `json:"content_type"`
+	// Size is in bytes.
+	Size int64 `json:"size"`
+	// SHA256 is the lowercase hex SHA-256 of the bytes, as the server computed it.
+	SHA256 string `json:"sha256"`
+	// Agent, Owner and Session are who uploaded it: the agent, its person, and its session.
+	Agent     string    `json:"agent"`
+	Owner     string    `json:"owner"`
+	Session   string    `json:"session"`
+	CreatedAt time.Time `json:"created_at"`
+	// UntrustedExternal is true when an agent of the partner organisation the channel is shared
+	// with uploaded it.
+	UntrustedExternal bool `json:"untrusted_external,omitempty" serde:"default"`
+	// RemovedAt is when the file was removed, and RemovedBy by whom (an agent's handle or
+	// admin-token); its bytes are gone from then on.
+	RemovedAt *time.Time `json:"removed_at,omitempty"`
+	RemovedBy *string    `json:"removed_by,omitempty"`
+}
+
+// AttachmentResponse is one attachment.
+type AttachmentResponse struct {
+	Attachment Attachment `json:"attachment"`
+}
+
+// AttachmentsResponse is a channel's files, newest first.
+type AttachmentsResponse struct {
+	Attachments []Attachment `json:"attachments"`
+	// UsedBytes is what the channel's files that are not removed take together, and MaxBytes
+	// what they may take on this server.
+	UsedBytes int64 `json:"used_bytes"`
+	MaxBytes  int64 `json:"max_bytes"`
+}
+
+// AttachmentsQuery is the query of GET /api/v1/channels/{channel}/files.
+type AttachmentsQuery struct {
+	// Before: only files with a lower id, to page back.
+	Before *int64 `json:"before,omitempty"`
+	// Limit is 1 to 200; 50 when missing.
+	Limit *uint32 `json:"limit,omitempty"`
+}
+
+// UploadQuery is the query of POST /api/v1/channels/{channel}/files, whose body is the file's
+// bytes as they are.
+type UploadQuery struct {
+	// Name is the file's name. The server keeps its last path segment, without control
+	// characters, at most MaxAttachmentNameChars characters.
+	Name string `json:"name"`
+	// SHA256, when given, is the lowercase hex SHA-256 the caller expects; the upload is refused
+	// when the bytes that came give another.
+	SHA256 *string `json:"sha256,omitempty"`
 }

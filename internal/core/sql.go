@@ -25,6 +25,14 @@ const claimStateSQL = `case when cl.done_at is not null then 'done'
 // channel. Read its rows with QueryMessages. mention_renamed, which the Rust build did not have,
 // is "old new" for each handle a mentioned agent gave up in a rename: a message written before
 // it names the agent by the old handle in its text.
+// messageAttachmentsSQL is the files message m points to, in their order, as JSON: what they
+// are, never their bytes (attachmentRefs reads it). SPEC.md, "Attachments".
+const messageAttachmentsSQL = `(select coalesce(json_agg(json_build_object(
+                'id', f.id, 'name', f.name, 'content_type', f.content_type, 'size', f.size,
+                'sha256', f.sha256, 'removed', f.removed_at is not null) order by l.position), '[]'::json)
+          from message_attachments l join attachments f on f.id = l.attachment_id
+         where l.message_id = m.id)`
+
 const MessageSelect = `
 select m.id, ch.name as channel,
        a.handle as agent_handle, a.name as agent_name, ap.handle as agent_owner,
@@ -52,7 +60,8 @@ select m.id, ch.name as channel,
                         order by array_position(m.mention_persons, w.id))
             else '{}'::text[] end as awaiting_person,
        pkp.handle as acked_by,
-       m.relayed_from, rfc.name as relayed_from_channel
+       m.relayed_from, rfc.name as relayed_from_channel,
+       ` + messageAttachmentsSQL + ` as attachments
   from messages m
   join channels ch on ch.id = m.channel_id
   left join agents a on a.id = m.agent_id

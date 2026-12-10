@@ -69,7 +69,7 @@ func TestReadJSONTexts(t *testing.T) {
 	for body, want := range map[string]string{
 		"{not json":                 "The body is not the JSON this route takes (key must be a string at line 1 column 2); fix it and send again.",
 		"":                          "The body is not the JSON this route takes (EOF while parsing a value at line 1 column 0); fix it and send again.",
-		"[]":                        "The body is not the JSON this route takes (invalid length 0, expected struct PostRequest with 6 elements at line 1 column 2); fix it and send again.",
+		"[]":                        "The body is not the JSON this route takes (invalid length 0, expected struct PostRequest with 7 elements at line 1 column 2); fix it and send again.",
 		`{"text": 5}`:               "The body is not the JSON this route takes (invalid type: integer `5`, expected a string at line 1 column 10); fix it and send again.",
 		`{}`:                        "The body is not the JSON this route takes (missing field `text` at line 1 column 2); fix it and send again.",
 		`{"text":"hi"} {"text":""}`: "The body is not the JSON this route takes (trailing characters at line 1 column 15); fix it and send again.",

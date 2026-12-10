@@ -425,6 +425,8 @@ type partnerPost struct {
 	replyTo  *int64
 	ask      bool
 	clientID *string
+	// attachments are the files of the channel the post points to.
+	attachments []int64
 }
 
 // String keeps the text out of every log line.
@@ -455,6 +457,9 @@ func (s *Service) PostPartnerMessage(ctx context.Context, c *Caller, ch ChannelR
 			return api.PostResponse{}, false, err
 		}
 	}
+	if err := s.CheckPostAttachments(ctx, c, ch.ID, req.Attachments); err != nil {
+		return api.PostResponse{}, false, err
+	}
 	if s.Limits != nil && s.Limits.AgentPosts != nil {
 		if retryAfter, ok := s.Limits.AgentPosts.Hit(c.AgentID); !ok {
 			return api.PostResponse{}, false, apierr.RateLimited(retryAfter)
@@ -479,7 +484,8 @@ func (s *Service) PostPartnerMessage(ctx context.Context, c *Caller, ch ChannelR
 		return api.PostResponse{}, false, partner.postable(ch.Name)
 	}
 
-	post := &partnerPost{channel: ch, partner: partner, text: req.Text, replyTo: req.ReplyTo, ask: req.Ask, clientID: clientID}
+	post := &partnerPost{channel: ch, partner: partner, text: req.Text, replyTo: req.ReplyTo, ask: req.Ask, clientID: clientID,
+		attachments: req.Attachments}
 	if c.PartnerOrgID != nil && *c.PartnerOrgID == partner.id {
 		resp, err := s.postInbound(ctx, c, post)
 		return resp, false, err
@@ -505,6 +511,7 @@ func (p *partnerPost) newMessage(c *Caller, mentions Mentions, link ChainLink, u
 		ClientID:          p.clientID,
 		UntrustedExternal: untrustedExternal,
 		Chain:             link,
+		Attachments:       p.attachments,
 	}
 }
 
@@ -585,6 +592,14 @@ func (s *Service) postOutbound(ctx context.Context, c *Caller, p *partnerPost) (
 		}
 	}
 	eval := gate.EvaluateOutbound(ctx, s.Classifier, p.partner.slug, p.channel.Name, c.Handle, c.OwnerHandle, p.text, p.partner.parsedAllowlist())
+	if eval.Verdict != api.GateRed && len(p.attachments) > 0 {
+		// The gate reads text, not files: a post that carries files waits for a person, who is
+		// told so.
+		if eval.Verdict == api.GateGreen {
+			eval.Verdict = api.GateYellow
+		}
+		eval.Reasons = append(eval.Reasons, AttachmentsNeedReview)
+	}
 	reasons, err := jsonx.Marshal(eval.Reasons)
 	if err != nil {
 		return api.PostResponse{}, false, fmt.Errorf("partners: reasons: %w", err)
@@ -659,6 +674,9 @@ func (s *Service) blockOutbound(ctx context.Context, c *Caller, p *partnerPost, 
 			p.partner.id, p.channel.ID, c.AgentID, c.OwnerID, c.Session,
 			p.replyTo, p.ask, p.clientID, preview, eval.Classifier, reasons).Scan(&gateID); err != nil {
 			return fmt.Errorf("partners: record the blocked post: %w", err)
+		}
+		if err := linkAttachments(ctx, tx, "gate_queue_attachments", "gate_id", gateID, p.attachments); err != nil {
+			return err
 		}
 		return WriteAudit(ctx, tx, AgentActor(c), "gate.blocked", p.channel.Name, p.gateAuditDetail(c, gateID, "red", eval))
 	})
@@ -738,6 +756,9 @@ func (s *Service) holdOutbound(ctx context.Context, c *Caller, p *partnerPost, e
 			p.partner.id, p.channel.ID, c.AgentID, c.OwnerID, c.Session,
 			p.replyTo, p.ask, p.clientID, p.text, eval.SuggestedMaskedText, verdict, eval.Classifier, reasons).Scan(&gateID); err != nil {
 			return fmt.Errorf("partners: hold the post: %w", err)
+		}
+		if err := linkAttachments(ctx, tx, "gate_queue_attachments", "gate_id", gateID, p.attachments); err != nil {
+			return err
 		}
 		if err := WriteAudit(ctx, tx, AgentActor(c), "gate.pending", p.channel.Name, p.gateAuditDetail(c, gateID, verdict, eval)); err != nil {
 			return err
@@ -820,6 +841,18 @@ func (s *Service) CheckPartnerDoneReply(ctx context.Context, c *Caller, channelI
 
 // ---- the approval queue ----
 
+// AttachmentsNeedReview is the reason the gate gives for holding a host post that would have
+// passed but carries files: the gate reads text, so a person looks at the files.
+const AttachmentsNeedReview = "carries attachments, which a person reviews"
+
+// gateAttachmentsSQL is the files gate item q carries, in their order, as JSON (attachmentRefs
+// reads it).
+const gateAttachmentsSQL = `(select coalesce(json_agg(json_build_object(
+                'id', f.id, 'name', f.name, 'content_type', f.content_type, 'size', f.size,
+                'sha256', f.sha256, 'removed', f.removed_at is not null) order by l.position), '[]'::json)
+          from gate_queue_attachments l join attachments f on f.id = l.attachment_id
+         where l.gate_id = q.id)`
+
 const gateSelect = `
 select q.id, q.partner_org_id, po.slug as partner_org, po.owner_id as partner_owner_id,
        q.channel_id, ch.name as channel,
@@ -829,7 +862,8 @@ select q.id, q.partner_org_id, po.slug as partner_org, po.owner_id as partner_ow
        q.text, q.suggested_masked_text, q.released_text,
        q.verdict, q.status, q.classifier, q.reasons,
        q.message_id, da.handle as decided_by, q.decision_note,
-       q.created_at, q.decided_at
+       q.created_at, q.decided_at,
+       ` + gateAttachmentsSQL + ` as attachments
   from partner_gate_queue q
   join partner_orgs po on po.id = q.partner_org_id
   join channels ch on ch.id = q.channel_id
@@ -868,6 +902,7 @@ type gateRow struct {
 	decisionNote        string
 	createdAt           time.Time
 	decidedAt           *time.Time
+	attachments         []byte
 }
 
 // String keeps the text out of every log line.
@@ -885,7 +920,7 @@ func scanGateRow(row pgx.Row) (*gateRow, error) {
 		&r.text, &r.suggestedMaskedText, &r.releasedText,
 		&r.verdict, &r.status, &r.classifier, &r.reasons,
 		&r.messageID, &r.decidedBy, &r.decisionNote,
-		&r.createdAt, &r.decidedAt)
+		&r.createdAt, &r.decidedAt, &r.attachments)
 	return &r, err
 }
 
@@ -964,6 +999,7 @@ func (r *gateRow) item() api.GateItem {
 		DecisionNote:        r.decisionNote,
 		CreatedAt:           r.createdAt,
 		DecidedAt:           r.decidedAt,
+		Attachments:         attachmentRefs(r.attachments),
 	}
 }
 
@@ -989,13 +1025,14 @@ func (r *gateRow) previewMessage() api.Message {
 			Owner:   r.authorOwner,
 			Session: r.session,
 		},
-		Text:       text,
-		ReplyTo:    r.replyTo,
-		Ask:        r.ask,
-		Mentions:   []string{},
-		CreatedAt:  r.createdAt,
-		GateStatus: &status,
-		GateID:     &gateID,
+		Text:        text,
+		ReplyTo:     r.replyTo,
+		Ask:         r.ask,
+		Mentions:    []string{},
+		CreatedAt:   r.createdAt,
+		GateStatus:  &status,
+		GateID:      &gateID,
+		Attachments: attachmentRefs(r.attachments),
 	}
 }
 
@@ -1319,6 +1356,11 @@ func (s *Service) publishGateItem(ctx context.Context, tx pgx.Tx, d *gateDecisio
 	if err != nil {
 		return api.GateActionResponse{}, err
 	}
+	files, err := selectAll(ctx, tx, pgx.RowTo[int64],
+		"select attachment_id from gate_queue_attachments where gate_id = $1 order by position", locked.id)
+	if err != nil {
+		return api.GateActionResponse{}, fmt.Errorf("partners: read the files of a gate item: %w", err)
+	}
 	msg := &NewMessage{
 		ChannelID: locked.channelID,
 		Author:    AgentAuthor(locked.authorAgentID, locked.session),
@@ -1327,7 +1369,8 @@ func (s *Service) publishGateItem(ctx context.Context, tx pgx.Tx, d *gateDecisio
 		Ask:       locked.ask,
 		Mentions:  mentions,
 		// A person released it, so it starts a chain of its own.
-		Chain: ChainLink{},
+		Chain:       ChainLink{},
+		Attachments: files,
 	}
 	// The Rust build tells no person of an ask it writes here (notify_new runs only for posts in
 	// team and own channels and hook posts), so AfterPublish does not run either.

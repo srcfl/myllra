@@ -138,7 +138,7 @@ func TestStartMigratesListensAndServes(t *testing.T) {
 	}
 	d := w.pool()
 	var ran int
-	if err := d.Pool.QueryRow(context.Background(), "select count(*) from _sqlx_migrations where success").Scan(&ran); err != nil || ran != 23 {
+	if err := d.Pool.QueryRow(context.Background(), "select count(*) from _sqlx_migrations where success").Scan(&ran); err != nil || ran != 24 {
 		t.Fatalf("%d migrations ran: %v", ran, err)
 	}
 

@@ -155,6 +155,9 @@ func start(ctx context.Context, cfg Config, log *slog.Logger, build assembler) (
 		WebhooksLocal: cfg.WebhooksLocal,
 		Cipher:        cipher,
 		Clients:       &core.ClientPolicy{Min: cfg.ClientMin, Pinned: cfg.ClientLatest, Canonical: cfg.CanonicalURL},
+
+		AttachmentMaxBytes:     cfg.AttachmentMaxBytes,
+		ChannelAttachmentBytes: cfg.ChannelAttachmentBytes,
 	})
 	if err != nil {
 		return nil, err

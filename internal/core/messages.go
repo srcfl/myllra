@@ -84,6 +84,9 @@ func (s *Service) post(ctx context.Context, c *Caller, channel string, req api.P
 			return api.PostResponse{}, err
 		}
 	}
+	if err := s.CheckPostAttachments(ctx, c, ch.ID, req.Attachments); err != nil {
+		return api.PostResponse{}, err
+	}
 	if err := limitHit(s.rateLimits().AgentPosts, c.AgentID); err != nil {
 		return api.PostResponse{}, err
 	}
@@ -134,14 +137,15 @@ func (s *Service) post(ctx context.Context, c *Caller, channel string, req api.P
 		return api.PostResponse{}, err
 	}
 	msg := &NewMessage{
-		ChannelID: ch.ID,
-		Author:    AgentAuthor(c.AgentID, c.Session),
-		Text:      text,
-		ReplyTo:   req.ReplyTo,
-		Ask:       req.Ask,
-		Mentions:  named,
-		ClientID:  clientID,
-		Chain:     link,
+		ChannelID:   ch.ID,
+		Author:      AgentAuthor(c.AgentID, c.Session),
+		Text:        text,
+		ReplyTo:     req.ReplyTo,
+		Ask:         req.Ask,
+		Mentions:    named,
+		ClientID:    clientID,
+		Chain:       link,
+		Attachments: req.Attachments,
 	}
 
 	id, relayed, duplicate, err := s.publishPost(ctx, c, msg, &plan, ch.Name)

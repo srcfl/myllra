@@ -1,0 +1,732 @@
+package core
+
+// Attachments (srcfl/myllra#30, phase 1): files uploaded into one channel, which messages in that
+// channel point to. SPEC.md, "Attachments", gives the rules:
+//   - a file belongs to one channel, and whoever may read the channel's messages may read it, by
+//     the same check (agent_can_see_channel); one the caller may not see answers as one that does
+//     not exist;
+//   - in a partner channel, an agent of the partner organisation sees the files its own side
+//     uploaded, and the host's only once a message the gate let out points to them;
+//   - a file never changes; it may be removed, once, by an agent of its uploader's person or an
+//     admin, and then its bytes are gone while what it was stays;
+//   - its bytes are sealed with AES-256-GCM, bound to its id and SHA-256, before they are stored;
+//     without MYLLRA_ENCRYPTION_KEY the server takes and gives out no file.
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/srcfl/myllra/internal/api"
+	"github.com/srcfl/myllra/internal/apierr"
+	"github.com/srcfl/myllra/internal/db"
+	"github.com/srcfl/myllra/internal/rules"
+)
+
+// AttachmentsOff is what a caller hears when the server has no MYLLRA_ENCRYPTION_KEY: files are
+// kept only sealed, so without the key none is taken or given out.
+const AttachmentsOff = "Attachments are switched off on this server: it keeps files only encrypted, and it has no " +
+	"MYLLRA_ENCRYPTION_KEY. Ask its operator to set one."
+
+// attachmentSelect is the select every read of an attachment starts with; f is the attachment
+// and ch its channel. Read its rows with scanAttachment.
+const attachmentSelect = `
+select f.id, ch.name as channel, f.name, f.content_type, f.size, f.sha256,
+       a.handle as agent, p.handle as owner, f.session, f.created_at, f.untrusted_external,
+       f.removed_at, f.removed_by, f.owner_id
+  from attachments f
+  join channels ch on ch.id = f.channel_id
+  join agents a on a.id = f.agent_id
+  join persons p on p.id = f.owner_id
+`
+
+// attachmentVisibleSQL is whether agent $2 of person $3, of the partner organisation $4 (null on
+// the host's side), may see attachment f in channel ch: it may read the channel's messages, by
+// the same rule as they, and in a partner channel an agent of the partner organisation sees only
+// the files its own side uploaded and those a published message points to. A host file reaches
+// the partner only in a message, and a host post that carries files always waits for a person
+// at the gate.
+const attachmentVisibleSQL = `agent_can_see_channel($2, $3, ch.id, ch.kind, ch.owner_id, ch.restricted)
+   and ($4::bigint is null or ch.kind <> 'partner' or f.untrusted_external
+        or exists (select 1 from message_attachments ma where ma.attachment_id = f.id))`
+
+// attachmentRow is a row of attachmentSelect.
+type attachmentRow struct {
+	api.Attachment
+	ownerID int64
+}
+
+func scanAttachment(row pgx.Row) (attachmentRow, error) {
+	var r attachmentRow
+	err := row.Scan(&r.ID, &r.Channel, &r.Name, &r.ContentType, &r.Size, &r.SHA256,
+		&r.Agent, &r.Owner, &r.Session, &r.CreatedAt, &r.UntrustedExternal,
+		&r.RemovedAt, &r.RemovedBy, &r.ownerID)
+	r.CreatedAt = r.CreatedAt.UTC()
+	r.RemovedAt = timeInUTC(r.RemovedAt)
+	return r, err
+}
+
+// noAttachment is what a caller hears of a file that does not exist or that it may not see:
+// the same, so that an id says nothing of a file in a channel the caller cannot read.
+func noAttachment(id int64) error {
+	return apierr.NotFound(fmt.Sprintf("No file %d that you can see; list a channel's files to find one.", id))
+}
+
+func (s *Service) blobs() BlobStore {
+	if s.Blobs != nil {
+		return s.Blobs
+	}
+	return PostgresBlobs{}
+}
+
+// AttachmentMaxBytes is the largest file this server takes.
+func (s *Service) AttachmentMaxBytes() int64 {
+	if s.Deps.AttachmentMaxBytes > 0 {
+		return s.Deps.AttachmentMaxBytes
+	}
+	return api.DefaultAttachmentMaxBytes
+}
+
+// channelAttachmentBytes is what one channel's files may take together.
+func (s *Service) channelAttachmentBytes() int64 {
+	if s.ChannelAttachmentBytes > 0 {
+		return s.ChannelAttachmentBytes
+	}
+	return api.DefaultChannelAttachmentBytes
+}
+
+// attachmentsOn is 503 unavailable when the server has no key to seal files with.
+func (s *Service) attachmentsOn() error {
+	if s.Cipher == nil {
+		return apierr.Unavailable(AttachmentsOff)
+	}
+	return nil
+}
+
+// partnerGuestOpen is 403 for an agent of a partner organisation while either side has switched
+// the partner channel off: then it reads no file, as it posts no message. It is decided before
+// any file is looked up, so it says nothing of whether one exists.
+func (s *Service) partnerGuestOpen(ctx context.Context, c *Caller) error {
+	if c.PartnerOrgID == nil {
+		return nil
+	}
+	partner, err := partnerByID(ctx, s.DB.Pool, *c.PartnerOrgID)
+	if err != nil {
+		return err
+	}
+	return partner.postable(api.PartnerChannelPrefix + partner.slug)
+}
+
+// attachmentAAD binds a sealed file to its attachment: its bytes open only as the bytes of the
+// attachment with that id and that SHA-256.
+func attachmentAAD(id int64, sum string) []byte {
+	return fmt.Appendf(nil, "attachment:%d:%s", id, sum)
+}
+
+// visibleAttachment reads attachment id if c may see it: 404, the same for one that does not
+// exist, when it may not.
+func (s *Service) visibleAttachment(ctx context.Context, q db.Querier, c *Caller, id int64) (attachmentRow, error) {
+	r, err := scanAttachment(q.QueryRow(ctx, attachmentSelect+" where f.id = $1 and "+attachmentVisibleSQL,
+		id, c.AgentID, c.OwnerID, c.PartnerOrgID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return attachmentRow{}, noAttachment(id)
+	}
+	if err != nil {
+		return attachmentRow{}, fmt.Errorf("find an attachment: %w", err)
+	}
+	return r, nil
+}
+
+// UploadAttachment is POST /api/v1/channels/{channel}/files: body is the file's bytes as they
+// are, q its name and, when the caller gives one, the SHA-256 it expects. It answers what was
+// stored.
+func (s *Service) UploadAttachment(ctx context.Context, c *Caller, channel string, q api.UploadQuery, body []byte) (api.Attachment, error) {
+	if err := c.RequireScope("write"); err != nil {
+		return api.Attachment{}, err
+	}
+	if err := s.attachmentsOn(); err != nil {
+		return api.Attachment{}, err
+	}
+	ch, err := s.Channel(ctx, c, channel)
+	if err != nil {
+		return api.Attachment{}, err
+	}
+	name, err := AttachmentName(q.Name)
+	if err != nil {
+		return api.Attachment{}, err
+	}
+	var expected string
+	if q.SHA256 != nil {
+		if expected, err = sha256Hex(*q.SHA256); err != nil {
+			return api.Attachment{}, err
+		}
+	}
+	if err := s.fitsOneFile(int64(len(body))); err != nil {
+		return api.Attachment{}, err
+	}
+	if ch.Kind == api.ChannelPartner {
+		if ch.PartnerOrgID == nil {
+			return api.Attachment{}, apierr.Internal()
+		}
+		partner, err := partnerByID(ctx, s.DB.Pool, *ch.PartnerOrgID)
+		if err != nil {
+			return api.Attachment{}, err
+		}
+		if err := partner.postable(ch.Name); err != nil {
+			return api.Attachment{}, err
+		}
+	}
+	if program := executableKind(body); program != "" {
+		return api.Attachment{}, apierr.Invalid(fmt.Sprintf("The file is %s, and this server takes no programs; "+
+			"pack it in an archive if it must be shared.", program))
+	}
+	digest := sha256.Sum256(body)
+	sum := hex.EncodeToString(digest[:])
+	if expected != "" && expected != sum {
+		return api.Attachment{}, apierr.Invalid(fmt.Sprintf("The SHA-256 of the bytes that came is %s, not the %s "+
+			"you gave: the file was cut or changed on the way. Nothing was stored; send it again.", sum, expected))
+	}
+	if l := s.rateLimits().AttachmentUploads; l != nil {
+		if retryAfter, ok := l.Hit(c.AgentID); !ok {
+			return api.Attachment{}, apierr.TooMany(fmt.Sprintf(
+				"Too many uploads in the last minute; try again in %d seconds.", retryAfter), retryAfter)
+		}
+	}
+	contentType := AttachmentType(body)
+	untrusted := ch.Kind == api.ChannelPartner && c.PartnerOrgID != nil && ch.PartnerOrgID != nil &&
+		*c.PartnerOrgID == *ch.PartnerOrgID
+
+	var stored attachmentRow
+	err = s.DB.InTx(ctx, func(tx pgx.Tx) error {
+		// One upload into a channel at a time, so that two cannot both fit in the room left. A
+		// post into the channel does not wait on this lock; removing the channel does.
+		var locked int64
+		err := tx.QueryRow(ctx, "select id from channels where id = $1 for no key update", ch.ID).Scan(&locked)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return apierr.NotFound("The channel was removed while this was being written; nothing was stored.")
+		}
+		if err != nil {
+			return fmt.Errorf("lock a channel for an upload: %w", err)
+		}
+		var used int64
+		if err := tx.QueryRow(ctx, "select coalesce(sum(size), 0)::bigint from attachments where channel_id = $1 and removed_at is null",
+			ch.ID).Scan(&used); err != nil {
+			return fmt.Errorf("sum a channel's files: %w", err)
+		}
+		if room := s.channelAttachmentBytes(); used+int64(len(body)) > room {
+			return apierr.TooLargeBecause(fmt.Sprintf("#%s holds %s of files, and this one (%s) would take it past the "+
+				"%s a channel holds on this server. Nothing was stored; remove files it no longer needs (myllra file rm ID).",
+				ch.Name, HumanBytes(used), HumanBytes(int64(len(body))), HumanBytes(room)))
+		}
+		var id int64
+		if err := tx.QueryRow(ctx, `insert into attachments
+                     (channel_id, agent_id, owner_id, session, name, content_type, size, sha256, untrusted_external)
+                 values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                 returning id`,
+			ch.ID, c.AgentID, c.OwnerID, c.Session, name, contentType, len(body), sum, untrusted).Scan(&id); err != nil {
+			return fmt.Errorf("record an attachment: %w", err)
+		}
+		if err := s.blobs().Put(ctx, tx, id, s.Cipher.SealBlob(body, attachmentAAD(id, sum))); err != nil {
+			return err
+		}
+		if err := WriteAudit(ctx, tx, AgentActor(c), "attachment.upload", ch.Name, map[string]any{
+			"attachment_id":      id,
+			"name":               name,
+			"content_type":       contentType,
+			"size":               len(body),
+			"sha256":             sum,
+			"untrusted_external": untrusted,
+		}); err != nil {
+			return err
+		}
+		stored, err = s.visibleAttachment(ctx, tx, c, id)
+		return err
+	})
+	if err != nil {
+		return api.Attachment{}, err
+	}
+	return stored.Attachment, nil
+}
+
+// fitsOneFile refuses an empty file and one larger than the server takes.
+func (s *Service) fitsOneFile(size int64) error {
+	if size == 0 {
+		return apierr.Invalid("The file is empty; send its bytes as the body.")
+	}
+	if most := s.AttachmentMaxBytes(); size > most {
+		return apierr.TooLargeBecause(fmt.Sprintf("The file is larger than the %s this server takes; nothing was stored.",
+			HumanBytes(most)))
+	}
+	return nil
+}
+
+// Attachments is GET /api/v1/channels/{channel}/files: the files of a channel c may see, newest
+// first, with what they take together.
+func (s *Service) Attachments(ctx context.Context, c *Caller, channel string, q api.AttachmentsQuery) (api.AttachmentsResponse, error) {
+	if err := c.RequireScope("read"); err != nil {
+		return api.AttachmentsResponse{}, err
+	}
+	if err := s.partnerGuestOpen(ctx, c); err != nil {
+		return api.AttachmentsResponse{}, err
+	}
+	ch, err := s.Channel(ctx, c, channel)
+	if err != nil {
+		return api.AttachmentsResponse{}, err
+	}
+	limit := uint32(50)
+	if q.Limit != nil {
+		if *q.Limit < 1 || *q.Limit > 200 {
+			return api.AttachmentsResponse{}, apierr.Invalid("limit is 1 to 200.")
+		}
+		limit = *q.Limit
+	}
+	rows, err := s.DB.Pool.Query(ctx, attachmentSelect+" where f.channel_id = $1 and "+attachmentVisibleSQL+`
+           and ($5::bigint is null or f.id < $5)
+         order by f.id desc limit $6`, ch.ID, c.AgentID, c.OwnerID, c.PartnerOrgID, q.Before, limit)
+	if err != nil {
+		return api.AttachmentsResponse{}, fmt.Errorf("list a channel's files: %w", err)
+	}
+	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (api.Attachment, error) {
+		r, err := scanAttachment(row)
+		return r.Attachment, err
+	})
+	if err != nil {
+		return api.AttachmentsResponse{}, fmt.Errorf("list a channel's files: %w", err)
+	}
+	var used int64
+	if err := s.DB.Pool.QueryRow(ctx, `select coalesce(sum(f.size), 0)::bigint
+           from attachments f join channels ch on ch.id = f.channel_id
+          where f.channel_id = $1 and f.removed_at is null and `+attachmentVisibleSQL,
+		ch.ID, c.AgentID, c.OwnerID, c.PartnerOrgID).Scan(&used); err != nil {
+		return api.AttachmentsResponse{}, fmt.Errorf("sum a channel's files: %w", err)
+	}
+	if list == nil {
+		list = []api.Attachment{}
+	}
+	return api.AttachmentsResponse{Attachments: list, UsedBytes: used, MaxBytes: s.channelAttachmentBytes()}, nil
+}
+
+// Attachment is GET /api/v1/files/{id}: what a file c may see is.
+func (s *Service) Attachment(ctx context.Context, c *Caller, id int64) (api.Attachment, error) {
+	if err := c.RequireScope("read"); err != nil {
+		return api.Attachment{}, err
+	}
+	if err := s.partnerGuestOpen(ctx, c); err != nil {
+		return api.Attachment{}, err
+	}
+	r, err := s.visibleAttachment(ctx, s.DB.Pool, c, id)
+	return r.Attachment, err
+}
+
+// AttachmentContent is GET /api/v1/files/{id}/content: a file c may see, with its bytes. A
+// removed file has none: 404.
+func (s *Service) AttachmentContent(ctx context.Context, c *Caller, id int64) (api.Attachment, []byte, error) {
+	if err := c.RequireScope("read"); err != nil {
+		return api.Attachment{}, nil, err
+	}
+	if err := s.attachmentsOn(); err != nil {
+		return api.Attachment{}, nil, err
+	}
+	if err := s.partnerGuestOpen(ctx, c); err != nil {
+		return api.Attachment{}, nil, err
+	}
+	r, err := s.visibleAttachment(ctx, s.DB.Pool, c, id)
+	if err != nil {
+		return api.Attachment{}, nil, err
+	}
+	body, err := s.attachmentBytes(ctx, r.Attachment)
+	return r.Attachment, body, err
+}
+
+// attachmentBytes opens the stored bytes of f, which the caller may see.
+func (s *Service) attachmentBytes(ctx context.Context, f api.Attachment) ([]byte, error) {
+	if f.RemovedAt != nil {
+		by := "an admin"
+		if f.RemovedBy != nil && *f.RemovedBy != AdminTokenLabel {
+			by = *f.RemovedBy
+		}
+		return nil, apierr.NotFound(fmt.Sprintf("File %d (%s) was removed by %s at %s; its bytes are gone.",
+			f.ID, f.Name, by, f.RemovedAt.Format(time.RFC3339)))
+	}
+	sealed, err := s.blobs().Get(ctx, s.DB.Pool, f.ID)
+	if err != nil {
+		return nil, err
+	}
+	body, err := s.Cipher.OpenBlob(sealed, attachmentAAD(f.ID, f.SHA256))
+	if err != nil {
+		return nil, fmt.Errorf("open attachment %d: %w", f.ID, err)
+	}
+	if digest := sha256.Sum256(body); hex.EncodeToString(digest[:]) != f.SHA256 {
+		return nil, fmt.Errorf("attachment %d opened to bytes of another SHA-256", f.ID)
+	}
+	return body, nil
+}
+
+// RemoveAttachment is DELETE /api/v1/files/{id}: an agent of the person whose agent uploaded a
+// file takes its bytes away. What it was stays, and a message that points to it shows it as
+// removed. Removing it again changes nothing.
+func (s *Service) RemoveAttachment(ctx context.Context, c *Caller, id int64) (api.Attachment, error) {
+	if err := c.RequireScope("write"); err != nil {
+		return api.Attachment{}, err
+	}
+	if err := s.partnerGuestOpen(ctx, c); err != nil {
+		return api.Attachment{}, err
+	}
+	r, err := s.visibleAttachment(ctx, s.DB.Pool, c, id)
+	if err != nil {
+		return api.Attachment{}, err
+	}
+	if r.ownerID != c.OwnerID {
+		return api.Attachment{}, apierr.Forbidden(fmt.Sprintf("Only an agent of the person whose agent uploaded file %d "+
+			"can remove it, and %s's %s did; ask them, or an admin.", id, r.Owner, r.Agent))
+	}
+	return s.removeAttachment(ctx, id, c.Handle, AgentActor(c), c)
+}
+
+// AdminRemoveAttachment is DELETE /api/v1/admin/files/{id}: takes any file's bytes away.
+func (s *Service) AdminRemoveAttachment(ctx context.Context, a Admin, id int64) (api.Attachment, error) {
+	return s.removeAttachment(ctx, id, AdminTokenLabel, a.Actor(), nil)
+}
+
+// removeAttachment marks attachment id removed by by, deletes its bytes and writes the audit
+// entry attachment.remove, all in one transaction. c, when not nil, reads it back.
+func (s *Service) removeAttachment(ctx context.Context, id int64, by string, actor Actor, c *Caller) (api.Attachment, error) {
+	var gone api.Attachment
+	err := s.DB.InTx(ctx, func(tx pgx.Tx) error {
+		r, err := scanAttachment(tx.QueryRow(ctx, attachmentSelect+" where f.id = $1 for update of f", id))
+		if errors.Is(err, pgx.ErrNoRows) {
+			if c != nil {
+				return noAttachment(id)
+			}
+			return apierr.NotFound(fmt.Sprintf("No file has the id %d.", id))
+		}
+		if err != nil {
+			return fmt.Errorf("lock an attachment to remove: %w", err)
+		}
+		if r.RemovedAt != nil {
+			gone = r.Attachment
+			return nil
+		}
+		if _, err := tx.Exec(ctx, "update attachments set removed_at = now(), removed_by = $2 where id = $1", id, by); err != nil {
+			return fmt.Errorf("remove an attachment: %w", err)
+		}
+		if err := s.blobs().Delete(ctx, tx, id); err != nil {
+			return err
+		}
+		if err := WriteAudit(ctx, tx, actor, "attachment.remove", r.Channel, map[string]any{
+			"attachment_id": id,
+			"name":          r.Name,
+			"size":          r.Size,
+			"sha256":        r.SHA256,
+			"uploaded_by":   r.Agent,
+		}); err != nil {
+			return err
+		}
+		r, err = scanAttachment(tx.QueryRow(ctx, attachmentSelect+" where f.id = $1", id))
+		gone = r.Attachment
+		return err
+	})
+	return gone, err
+}
+
+// CheckPostAttachments refuses a post that points to files it may not: more than
+// MaxAttachmentsPerMessage, one twice, or one that is not a file c may see in channel
+// channelID, which is the same answer for one that does not exist, or a removed one.
+func (s *Service) CheckPostAttachments(ctx context.Context, c *Caller, channelID int64, ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	if len(ids) > api.MaxAttachmentsPerMessage {
+		return apierr.Invalid(fmt.Sprintf("A message points to at most %d files, and this one names %d.",
+			api.MaxAttachmentsPerMessage, len(ids)))
+	}
+	for i, id := range ids {
+		if slices.Contains(ids[:i], id) {
+			return apierr.Invalid(fmt.Sprintf("attachments names file %d twice; name each file once.", id))
+		}
+	}
+	if err := s.attachmentsOn(); err != nil {
+		return err
+	}
+	rows, err := s.DB.Pool.Query(ctx, `select f.id, f.removed_at is not null
+           from attachments f join channels ch on ch.id = f.channel_id
+          where f.id = any($1) and f.channel_id = $5 and `+attachmentVisibleSQL,
+		ids, c.AgentID, c.OwnerID, c.PartnerOrgID, channelID)
+	if err != nil {
+		return fmt.Errorf("check a post's attachments: %w", err)
+	}
+	found := map[int64]bool{}
+	type file struct {
+		id      int64
+		removed bool
+	}
+	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (file, error) {
+		var f file
+		err := row.Scan(&f.id, &f.removed)
+		return f, err
+	})
+	if err != nil {
+		return fmt.Errorf("check a post's attachments: %w", err)
+	}
+	for _, f := range list {
+		found[f.id] = f.removed
+	}
+	for _, id := range ids {
+		removed, ok := found[id]
+		if !ok {
+			return apierr.Invalid(fmt.Sprintf("attachment %d is not a file in this channel that you can see; upload it "+
+				"here, or list the channel's files to find its id. Nothing was posted.", id))
+		}
+		if removed {
+			return apierr.Invalid(fmt.Sprintf("File %d was removed, so a new message cannot point to it. Nothing was posted.", id))
+		}
+	}
+	return nil
+}
+
+// insertAttachmentLinksSQL writes, for $1, one row per id of $2, in its order. %s is the table
+// and %s its id column.
+const insertAttachmentLinksSQL = `insert into %s (%s, attachment_id, position)
+select $1, x.id, x.ord - 1 from unnest($2::bigint[]) with ordinality as x(id, ord)`
+
+// linkAttachments points message (or gate item) id to the files ids, in their order.
+func linkAttachments(ctx context.Context, q db.Querier, table, column string, id int64, ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	if _, err := q.Exec(ctx, fmt.Sprintf(insertAttachmentLinksSQL, table, column), id, ids); err != nil {
+		return fmt.Errorf("point %s %d to its files: %w", column, id, err)
+	}
+	return nil
+}
+
+// attachmentRefs reads the JSON of messageAttachmentsSQL or gateAttachmentsSQL; nil when there
+// are none.
+func attachmentRefs(raw []byte) []api.AttachmentRef {
+	if len(raw) == 0 {
+		return nil
+	}
+	var refs []api.AttachmentRef
+	if err := json.Unmarshal(raw, &refs); err != nil || len(refs) == 0 {
+		return nil
+	}
+	return refs
+}
+
+// AttachmentName is the name a file is kept under: the last segment of raw as a path, without
+// control or format characters (such as those that turn text around), trimmed, and cut to
+// MaxAttachmentNameChars characters with its extension kept.
+func AttachmentName(raw string) (string, error) {
+	if !utf8.ValidString(raw) {
+		return "", apierr.Invalid("The file name is not UTF-8.")
+	}
+	name := raw
+	if i := strings.LastIndexAny(name, `/\`); i >= 0 {
+		name = name[i+1:]
+	}
+	name = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == utf8.RuneError {
+			return -1
+		}
+		return r
+	}, name)
+	name = strings.TrimSpace(name)
+	if name == "" || name == "." || name == ".." {
+		return "", apierr.Invalid("The file needs a name (name), such as report.pdf.")
+	}
+	runes := []rune(name)
+	if len(runes) <= api.MaxAttachmentNameChars {
+		return name, nil
+	}
+	ext := []rune{}
+	if dot := strings.LastIndexByte(name, '.'); dot > 0 && utf8.RuneCountInString(name[dot:]) <= 16 {
+		ext = []rune(name[dot:])
+	}
+	stem := runes[:api.MaxAttachmentNameChars-len(ext)]
+	return strings.TrimSpace(string(stem)) + string(ext), nil
+}
+
+// sha256Hex reads a SHA-256 the caller expects: 64 hex digits, in either case.
+func sha256Hex(raw string) (string, error) {
+	sum := strings.ToLower(strings.TrimSpace(raw))
+	if len(sum) != 64 {
+		return "", apierr.Invalid("sha256 is the SHA-256 of the file as 64 hex digits.")
+	}
+	if _, err := hex.DecodeString(sum); err != nil {
+		return "", apierr.Invalid("sha256 is the SHA-256 of the file as 64 hex digits.")
+	}
+	return sum, nil
+}
+
+// servedAs are the types the server sniffs (net/http.DetectContentType) that a file keeps; it
+// never takes the type a client names. Any other file, HTML, XML and SVG among them, is kept as
+// application/octet-stream, and every download is an attachment the browser does not render.
+var servedAs = map[string]bool{
+	"text/plain; charset=utf-8": true,
+	"application/pdf":           true,
+	"image/png":                 true,
+	"image/jpeg":                true,
+	"image/gif":                 true,
+	"image/webp":                true,
+	"image/bmp":                 true,
+	"application/zip":           true,
+	"application/x-gzip":        true,
+	"audio/mpeg":                true,
+	"audio/wave":                true,
+	"video/mp4":                 true,
+	"video/webm":                true,
+}
+
+// AttachmentType is the content type a file of these bytes is kept and served under. Text that
+// starts with markup is not kept as text: a browser that ignored nosniff could render it.
+func AttachmentType(body []byte) string {
+	sniffed := http.DetectContentType(body)
+	if strings.HasPrefix(sniffed, "text/") && bytes.HasPrefix(bytes.TrimLeft(body, "\ufeff \t\r\n"), []byte("<")) {
+		return "application/octet-stream"
+	}
+	if servedAs[sniffed] {
+		return sniffed
+	}
+	return "application/octet-stream"
+}
+
+// executableKind names the kind of program body is, or is empty when it is none the server
+// knows: an ELF, a Windows (PE) or a Mach-O program.
+func executableKind(body []byte) string {
+	switch {
+	case bytes.HasPrefix(body, []byte("\x7fELF")):
+		return "an ELF program"
+	case isPE(body):
+		return "a Windows program"
+	case isMachO(body):
+		return "a Mach-O program"
+	}
+	return ""
+}
+
+// isPE: an MZ header whose e_lfanew points to the PE signature.
+func isPE(b []byte) bool {
+	if len(b) < 0x40 || b[0] != 'M' || b[1] != 'Z' {
+		return false
+	}
+	at := int64(binary.LittleEndian.Uint32(b[0x3c:]))
+	return at+4 <= int64(len(b)) && string(b[at:at+4]) == "PE\x00\x00"
+}
+
+// isMachO: a thin Mach-O of either word size and byte order, or a fat one. A fat Mach-O and a
+// Java class file share their magic; a fat one names a handful of architectures where a class
+// file has its version.
+func isMachO(b []byte) bool {
+	if len(b) < 8 {
+		return false
+	}
+	switch binary.BigEndian.Uint32(b) {
+	case 0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe:
+		return true
+	case 0xcafebabe:
+		return binary.BigEndian.Uint32(b[4:]) < 30
+	}
+	return false
+}
+
+// HumanBytes writes n bytes as people read them: 512 B, 3.5 KiB, 10 MiB.
+func HumanBytes(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return strconv.FormatInt(n, 10) + " B"
+	}
+	value, suffix := float64(n), ""
+	for _, s := range []string{"KiB", "MiB", "GiB", "TiB"} {
+		value, suffix = value/unit, s
+		if value < unit {
+			break
+		}
+	}
+	text := strconv.FormatFloat(value, 'f', 1, 64)
+	return strings.TrimSuffix(text, ".0") + " " + suffix
+}
+
+// ---- a person's view, for /portal ----
+
+// personSeesChannelSQL is whether person $2, of the host's organisation, has a live agent that
+// may read channel ch. The portal shows a person what their agents may read, and no more; a
+// partner organisation's person sees nothing here.
+const personSeesChannelSQL = `exists (select 1 from agents pa join persons pp on pp.id = pa.owner_id
+                where pa.owner_id = $2 and pp.partner_org_id is null and pp.removed_at is null
+                  and pa.removed_at is null and (pa.expires_at is null or pa.expires_at > now())
+                  and agent_can_see_channel(pa.id, pa.owner_id, ch.id, ch.kind, ch.owner_id, ch.restricted))`
+
+// PersonFileChannels are the channels that hold files and that person may read through a live
+// agent, by name.
+func (s *Service) PersonFileChannels(ctx context.Context, person int64) ([]string, error) {
+	names, err := selectAll(ctx, s.DB.Pool, pgx.RowTo[string], `select ch.name from channels ch
+          where exists (select 1 from attachments f where f.channel_id = ch.id)
+            and `+strings.ReplaceAll(personSeesChannelSQL, "$2", "$1")+`
+          order by ch.name`, person)
+	if err != nil {
+		return nil, fmt.Errorf("list a person's channels with files: %w", err)
+	}
+	return names, nil
+}
+
+// PersonAttachments are the files of channel, newest first and at most 500, when person may read
+// it through a live agent: 404 otherwise, as for a channel that does not exist.
+func (s *Service) PersonAttachments(ctx context.Context, person int64, channel string) ([]api.Attachment, error) {
+	if err := rules.NoNul(channel, "The channel name"); err != nil {
+		return nil, err
+	}
+	rows, err := s.DB.Pool.Query(ctx, attachmentSelect+` where ch.name = $1 and `+personSeesChannelSQL+`
+         order by f.id desc limit 500`, channel, person)
+	if err != nil {
+		return nil, fmt.Errorf("list a channel's files for a person: %w", err)
+	}
+	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (api.Attachment, error) {
+		r, err := scanAttachment(row)
+		return r.Attachment, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list a channel's files for a person: %w", err)
+	}
+	if len(list) == 0 {
+		var visible bool
+		if err := s.DB.Pool.QueryRow(ctx, `select exists (select 1 from channels ch where ch.name = $1 and `+
+			personSeesChannelSQL+`)`, channel, person).Scan(&visible); err != nil {
+			return nil, fmt.Errorf("find a channel for a person: %w", err)
+		}
+		if !visible {
+			return nil, apierr.NotFound(fmt.Sprintf("No channel named \"%s\" that your agents can read.", channel))
+		}
+	}
+	return list, nil
+}
+
+// PersonAttachmentContent is a file person may read through a live agent, with its bytes: 404,
+// the same as for one that does not exist, otherwise.
+func (s *Service) PersonAttachmentContent(ctx context.Context, person, id int64) (api.Attachment, []byte, error) {
+	if err := s.attachmentsOn(); err != nil {
+		return api.Attachment{}, nil, err
+	}
+	r, err := scanAttachment(s.DB.Pool.QueryRow(ctx, attachmentSelect+" where f.id = $1 and "+personSeesChannelSQL, id, person))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return api.Attachment{}, nil, noAttachment(id)
+	}
+	if err != nil {
+		return api.Attachment{}, nil, fmt.Errorf("find an attachment for a person: %w", err)
+	}
+	body, err := s.attachmentBytes(ctx, r.Attachment)
+	return r.Attachment, body, err
+}
