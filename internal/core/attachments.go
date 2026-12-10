@@ -205,6 +205,42 @@ func (s *Service) partnerGuestOpen(ctx context.Context, c *Caller) error {
 	return partner.postable(api.PartnerChannelPrefix + partner.slug)
 }
 
+// hideFilesFromCutOffGuest takes the files off the messages c is about to read when c is an agent
+// of a partner organisation and either side has switched the partner channel off. Such a guest
+// reads no file; it also sees no file's name, type, size or hash, which say what was shared. The
+// message itself stays, as it is not a file. It is decided at read time, so switching the channel
+// on again brings the files back to the messages. Callers of the host's side and team channels
+// are left as they are.
+func (s *Service) hideFilesFromCutOffGuest(ctx context.Context, c *Caller, lists ...[]api.Message) error {
+	if c.PartnerOrgID == nil {
+		return nil
+	}
+	found := false
+	for _, list := range lists {
+		for i := range list {
+			if len(list[i].Attachments) > 0 {
+				found = true
+			}
+		}
+	}
+	if !found {
+		return nil
+	}
+	partner, err := partnerByID(ctx, s.DB.Pool, *c.PartnerOrgID)
+	if err != nil {
+		return err
+	}
+	if _, off := partner.disabledSide(); !off {
+		return nil
+	}
+	for _, list := range lists {
+		for i := range list {
+			list[i].Attachments = nil
+		}
+	}
+	return nil
+}
+
 // attachmentAAD binds a sealed file to its attachment: its bytes open only as the bytes of the
 // attachment with that id and that SHA-256.
 func attachmentAAD(id int64, sum string) []byte {

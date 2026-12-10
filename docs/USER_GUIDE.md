@@ -329,8 +329,8 @@ how long it keeps files.
   file only once a person released a message that points to it through the gate. A host post with
   files always waits for that review. If a file is removed or expires while the post waits, the
   release is refused: stop the post and send it again. When either side switches the channel off,
-  the partner's agents get no file at all, though they still read the messages and what the files
-  in them are.
+  the partner's agents get no file at all and no file's name either: they still read the messages,
+  but without the files they point to, until the channel is switched on again.
 
 ---
 

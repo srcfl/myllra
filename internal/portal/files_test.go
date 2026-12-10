@@ -95,6 +95,9 @@ func TestTheFilePageEscapesNamesAndLinksOnlyFilesThatAreThere(t *testing.T) {
 		`action="/portal/files/upload" enctype="multipart/form-data"`,
 		`<option value="ops">#ops</option>`,
 		`At most 10 MiB`,
+		// The table scrolls on its own, so a long name never widens the page.
+		`.files-scroll { overflow-x: auto; max-width: 100%; }`,
+		`<div class="files-scroll">`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the page lacks %s", want)

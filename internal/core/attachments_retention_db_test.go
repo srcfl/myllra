@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -866,4 +867,81 @@ func TestARetentionChangeWaitsForAPostThatPointsToItsFiles(t *testing.T) {
 	if got := w.info(alice, f.ID); got.State != api.AttachmentExpired {
 		t.Errorf("%+v", got)
 	}
+}
+
+// While either side has a partner channel switched off, the partner's agents read no file and see
+// none named in a message either: not its name, type, size or hash. The messages stay, the host's
+// side sees everything as before, and switching the channel on again brings the files back.
+func TestACutOffGuestSeesNoFileNames(t *testing.T) {
+	w := fileWorld(t)
+	alice := w.personWithAgent("alice", "alice-claude")
+	owner := "alice"
+	admin := core.NewAdmin(nil)
+	if _, err := w.s.AdminCreatePartner(w.ctx, admin, api.CreatePartnerRequest{Org: "acme", Name: "Acme", Owner: &owner, Restricted: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.s.AdminSetChannelMember(w.ctx, admin, "partner:acme", "alice-claude", true); err != nil {
+		t.Fatal(err)
+	}
+	org := w.id("select id from partner_orgs where slug = 'acme'")
+	carol := w.agent("carol-agent", w.person("carol", &org))
+	if err := w.s.AdminSetChannelMember(w.ctx, admin, "partner:acme", "carol-agent", true); err != nil {
+		t.Fatal(err)
+	}
+	f := w.upload(carol, "partner:acme", "price-list.txt", []byte("Prices."))
+	posted := w.post(carol, "partner:acme", api.PostRequest{Text: "Our prices.", Attachments: []int64{f.ID}}).Message
+	reply := w.post(carol, "partner:acme", api.PostRequest{Text: "More.", ReplyTo: &posted.ID}).Message
+
+	// files tells how many files each way of reading shows c.
+	files := func(c *core.Caller) []int {
+		t.Helper()
+		read, err := w.s.Read(w.ctx, c, "partner:acme", api.ReadQuery{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		one, err := w.s.Get(w.ctx, c, posted.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(read.Messages) != 2 || one.Message.ID != posted.ID || len(one.Replies) != 1 || one.Replies[0].ID != reply.ID {
+			t.Fatalf("the messages themselves went: %+v %+v", read, one)
+		}
+		var n []int
+		for _, m := range read.Messages {
+			n = append(n, len(m.Attachments))
+		}
+		return append(n, len(one.Message.Attachments))
+	}
+	want := func(c *core.Caller, what string, expect ...int) {
+		t.Helper()
+		if got := files(c); !slices.Equal(got, expect) {
+			t.Errorf("%s: files shown %v, want %v", what, got, expect)
+		}
+	}
+	want(carol, "both sides on", 1, 0, 1)
+	want(alice, "both sides on, host", 1, 0, 1)
+
+	for _, side := range []string{"partner", "local"} {
+		if side == "partner" {
+			if _, err := w.s.SetOwnSide(w.ctx, carol, "acme", api.UpdatePartnerSideRequest{Enabled: false}); err != nil {
+				t.Fatal(err)
+			}
+		} else if _, err := w.s.AdminSetLocalEnabled(w.ctx, admin, "acme", api.UpdatePartnerSideRequest{Enabled: false}); err != nil {
+			t.Fatal(err)
+		}
+		want(carol, side+" off", 0, 0, 0)
+		want(alice, side+" off, host", 1, 0, 1)
+		_, err := w.s.Attachment(w.ctx, carol, f.ID)
+		wantErrorStart(t, err, http.StatusForbidden, "Partner channel")
+		if side == "partner" {
+			if _, err := w.s.SetOwnSide(w.ctx, carol, "acme", api.UpdatePartnerSideRequest{Enabled: true}); err != nil {
+				t.Fatal(err)
+			}
+			want(carol, "switched on again", 1, 0, 1)
+		}
+	}
+	if _, err := w.s.AdminSetLocalEnabled(w.ctx, admin, "acme", api.UpdatePartnerSideRequest{Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	want(carol, "both sides on again", 1, 0, 1)
 }

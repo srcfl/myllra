@@ -2,6 +2,7 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Myllra Portal — files</title>{{headIcons}}<style>{{baseCSS}}{{pageCSS}}
+.files-scroll { overflow-x: auto; max-width: 100%; }
 .files { width: 100%; border-collapse: collapse; font-size: .9rem; }
 .files th, .files td { text-align: left; padding: .3rem .5rem; border-bottom: 1px solid var(--border); white-space: nowrap; }
 .files th a { text-decoration: none; }
@@ -44,6 +45,7 @@
 <p class="muted">{{.Available}} files, {{esc .Used}} of the {{esc .Max}} a channel holds{{if .Gone}}; {{.Gone}} removed or expired{{end}}. {{esc .Retention}}</p>
 {{if .Gone}}<p><a href="{{esc .GoneHref}}">{{if .ShowGone}}Hide removed and expired files{{else}}Show removed and expired files{{end}}</a></p>{{end}}
 {{if .Files}}
+<div class="files-scroll">
 <table class="files">
 <thead><tr><th class="num">Id</th>{{range .Columns}}<th{{if eq .Label "Size"}} class="num"{{end}}><a href="{{esc .Href}}">{{esc .Label}}</a> {{.Arrow}}</th>{{end}}<th>Expires</th><th></th></tr></thead>
 <tbody>
@@ -51,6 +53,7 @@
 {{end}}
 </tbody>
 </table>
+</div>
 {{if gt .Pages 1}}<p class="pager">{{if .PrevHref}}<a class="btn" href="{{esc .PrevHref}}">Previous</a>{{end}}<span class="muted">Page {{.Page}} of {{.Pages}}</span>{{if .NextHref}}<a class="btn" href="{{esc .NextHref}}">Next</a>{{end}}</p>{{end}}
 {{else}}
 <p class="muted">No files to show in this channel.</p>

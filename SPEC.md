@@ -606,9 +606,11 @@ was stays.
   and its release publishes the message with them. While either side is switched off, a partner
   caller gets 403 `forbidden` on every file route, the file retention included, the same for
   every id, and neither side uploads. The switch stops posts, not reads: a partner caller still
-  reads the channel's messages, and with them what each file is (`AttachmentRef`: name, type,
-  size, SHA-256, state), but never its bytes. Hiding that would mean hiding the messages, whose
-  text says as much; it is not done.
+  reads the channel's messages, but with the channel switched off by either side the messages come
+  without their `attachments`: no file's name, type, size, SHA-256 or state reaches a guest that
+  was cut off, on the read, message, open and wait routes, the event stream and MCP alike. A
+  message's own text is not a file and stays. It is decided at each read, so switching the channel
+  on again shows the files on the messages again. The host's side reads them throughout.
 - **Audit.** `attachment.upload` (target the channel; detail `attachment_id`, `name`,
   `content_type`, `size`, `sha256`, `untrusted_external`), `attachment.remove` (detail
   `attachment_id`, `name`, `size`, `sha256`, `uploaded_by`), `attachment.expire` (the same, and

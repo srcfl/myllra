@@ -293,6 +293,9 @@ func (s *Service) Wait(ctx context.Context, c *Caller, q api.WaitQuery) (api.Wai
 			return api.WaitResponse{}, err
 		}
 		if n := len(found.Messages); n > 0 {
+			if err := s.hideFilesFromCutOffGuest(ctx, c, found.Messages); err != nil {
+				return api.WaitResponse{}, err
+			}
 			// The skips of earlier looks are written now; with ack, the cursor moves past
 			// what this returns, and so past them too.
 			to := cursor
@@ -445,6 +448,9 @@ func (s *Service) stream(ctx context.Context, c *Caller, start int64, ack bool, 
 			return err
 		}
 		if n := len(found.Messages); n > 0 {
+			if err := s.hideFilesFromCutOffGuest(ctx, c, found.Messages); err != nil {
+				return err
+			}
 			for _, m := range found.Messages {
 				select {
 				case out <- m:

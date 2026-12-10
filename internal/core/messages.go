@@ -350,6 +350,9 @@ func (s *Service) Read(ctx context.Context, c *Caller, channel string, q api.Rea
 	if !scope.up {
 		slices.Reverse(messages)
 	}
+	if err := s.hideFilesFromCutOffGuest(ctx, c, messages); err != nil {
+		return api.MessagesResponse{}, err
+	}
 	resp := api.MessagesResponse{Messages: messages}
 	if edge != nil && len(messages) < int(limit) {
 		resp.SearchedTo = edge
@@ -502,7 +505,11 @@ func (s *Service) Get(ctx context.Context, c *Caller, id int64) (api.MessageResp
 	if err != nil {
 		return api.MessageResponse{}, err
 	}
-	return api.MessageResponse{Message: message, Replies: replies}, nil
+	one := []api.Message{message}
+	if err := s.hideFilesFromCutOffGuest(ctx, c, one, replies); err != nil {
+		return api.MessageResponse{}, err
+	}
+	return api.MessageResponse{Message: one[0], Replies: replies}, nil
 }
 
 // rateLimits are the Service's limits; none when it was made without any, as tests do.
