@@ -109,6 +109,11 @@ func Admin(ctx context.Context, r *cmdenv.Run, a AdminArgs) (cmdenv.Outcome, err
 		return showDone(r, c.AdminRevokeKey(ctx, a.ID), fmt.Sprintf("revoked key %d\n", a.ID))
 	case "channel rm":
 		return showDone(r, c.AdminRemoveChannel(ctx, a.Channel), "removed #"+render.CleanLine(a.Channel)+"\n")
+	case "file rm":
+		reply, err := c.AdminRemoveFile(ctx, a.ID)
+		return ShowReply(r, reply, err, func(v *api.AttachmentResponse) string {
+			return fmt.Sprintf("removed file %d (%s)\n", v.Attachment.ID, render.CleanLine(v.Attachment.Name))
+		})
 	case "redact":
 		return showDone(r, c.AdminRedact(ctx, a.ID), fmt.Sprintf("redacted %d\n", a.ID))
 	case "release-lease":

@@ -140,6 +140,8 @@ func commandTree() *argv.Command {
 						Help: "Optional routing intent when `--to` is set [default: the message text]"},
 					flag("ask", "Ask someone to take this on; others can claim it"),
 					idOpt("reply", "Answer the message with this id"),
+					{ID: "attach", Long: "attach", ValueName: "ID", Multiple: true, Parse: argv.Int64,
+						Help: "Point the message to a file uploaded into the same channel (`myllra attach`); repeat for up to 10"},
 				},
 			},
 			{
@@ -166,6 +168,54 @@ func commandTree() *argv.Command {
 				},
 			},
 			{Name: "show", About: "Show one message and its replies", Args: []argv.Arg{idPos("id")}},
+			{
+				Name:  "attach",
+				About: "Upload a file into a channel and print its id, for `post --attach`",
+				LongHelp: "Upload a file into a channel and print its id, for `post --attach`\n" +
+					"\n" +
+					"The file belongs to the channel: whoever may read the channel may read it, and no one else.\n" +
+					"It never changes, and the server keeps it encrypted. It is at most 10 MiB unless the server\n" +
+					"says otherwise, and no program. The server checks the SHA-256 this command sends with it.\n" +
+					"With FILE -, reads the file from standard input; then give it a --name.",
+				Args: []argv.Arg{
+					pos("channel", "A channel name, or `own` for YOUR person's own channel"),
+					pos("file", "The file to upload, or - for standard input"),
+					opt("name", "NAME", "The name to keep it under [default: the file's own name]"),
+				},
+			},
+			{
+				Name:  "files",
+				About: "List a channel's files, newest first",
+				Args: []argv.Arg{
+					pos("channel", ""),
+					idOpt("before", "Only files with a lower id"),
+					limit(200, "At most this many, 1 to 200 [server default: 50]"),
+				},
+			},
+			{
+				Name:        "file",
+				SubRequired: true,
+				About:       "Get, show and remove files uploaded with `myllra attach`",
+				Subs: []*argv.Command{
+					{
+						Name:  "get",
+						About: "Download a file, check its SHA-256, and write it",
+						LongHelp: "Download a file, check its SHA-256, and write it\n" +
+							"\n" +
+							"Without -o, writes it under its own name in this directory, and never over a file that is\n" +
+							"there. With -o -, writes it to standard output.",
+						Args: []argv.Arg{
+							idPos("id"),
+							{ID: "output", Long: "output", Short: 'o', ValueName: "PATH",
+								Help: "Where to write it, or - for standard output [default: its name, in this directory]"},
+						},
+					},
+					{Name: "info", About: "Show what a file is: its name, type, size, SHA-256 and who uploaded it",
+						Args: []argv.Arg{idPos("id")}},
+					{Name: "rm", About: "Remove a file an agent of your person uploaded: its bytes go, what it was stays",
+						Args: []argv.Arg{idPos("id")}},
+				},
+			},
 			{
 				Name:  "open",
 				About: "List the asks that are not done, in one channel or in all that reach you",
@@ -506,6 +556,14 @@ func adminCommand() *argv.Command {
 					},
 				},
 			},
+			{
+				Name:        "file",
+				SubRequired: true,
+				About:       "Remove files",
+				Subs: []*argv.Command{
+					{Name: "rm", About: "Remove any file: its bytes go, what it was stays", Args: []argv.Arg{idPos("id")}},
+				},
+			},
 			{Name: "redact", About: "Empty a message's text for good", Args: []argv.Arg{idPos("id")}},
 			{Name: "release-lease", About: "Release any agent's work lease", Args: []argv.Arg{idPos("id")}},
 			{
@@ -758,6 +816,25 @@ type PostArgs struct {
 	Intent   *string
 	Ask      bool
 	Reply    *int64
+	Attach   []int64
+}
+
+type AttachArgs struct {
+	Channel, File string
+	Name          *string
+}
+
+type FilesArgs struct {
+	Channel string
+	Before  *int64
+	Limit   *uint32
+}
+
+// FileArgs is myllra file get, info and rm: Name is the subcommand.
+type FileArgs struct {
+	Name   string
+	ID     int64
+	Output *string
 }
 
 type ReadArgs struct {

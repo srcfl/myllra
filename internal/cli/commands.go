@@ -615,7 +615,7 @@ func Post(ctx context.Context, r *cmdenv.Run, a PostArgs) (cmdenv.Outcome, error
 	}
 	clientID := newClientID()
 	request := &api.PostRequest{Text: text, ReplyTo: a.Reply, Ask: a.Ask, ClientID: &clientID,
-		ToPerson: a.ToPerson, Intent: a.Intent}
+		ToPerson: a.ToPerson, Intent: a.Intent, Attachments: a.Attach}
 	reply, err := c.Post(ctx, a.Channel, request)
 	if transient(err) {
 		if err := pause(ctx, postRetryPause); err != nil {

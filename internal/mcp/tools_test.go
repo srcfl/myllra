@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/srcfl/myllra/internal/api"
 	"github.com/srcfl/myllra/internal/core"
+	"github.com/srcfl/myllra/internal/httpx"
 	"github.com/srcfl/myllra/internal/jsonx"
 )
 
@@ -67,6 +69,7 @@ var examples = map[string][]string{
 	"post": {
 		`{"channel": "own", "text": "Deployed api 1.4."}`,
 		`{"channel": "alarms", "text": "On it.", "to_person": "viktor", "intent": "bergkvara", "reply_to": 412, "ask": false, "client_id": "req-1"}`,
+		`{"channel": "legal", "text": "The signed terms.", "attachments": [12, 13]}`,
 	},
 	"read": {
 		`{"channel": "general"}`,
@@ -124,6 +127,15 @@ var examples = map[string][]string{
 		`{"action": "release", "resource": "db-1"}`,
 	},
 	"person_agents": {`{"person": "fredrik"}`},
+	"file": {
+		`{"action": "list", "channel": "legal"}`,
+		`{"action": "list", "channel": "legal", "before": 40, "limit": 20}`,
+		`{"action": "attach", "channel": "legal", "name": "terms.txt", "text": "Clause 1."}`,
+		`{"action": "attach", "channel": "own", "name": "logo.png", "content_base64": "iVBORw0KGgo=", "sha256": "` + strings.Repeat("ab", 32) + `"}`,
+		`{"action": "info", "file_id": 12}`,
+		`{"action": "fetch", "file_id": 12}`,
+		`{"action": "remove", "file_id": 12}`,
+	},
 }
 
 func firstExample(t *testing.T, name string) map[string]jsonx.Value {
@@ -153,14 +165,14 @@ func schemaOf(t *testing.T, tool *Tool) (properties map[string]jsonx.Value, requ
 	return properties, required
 }
 
-// there_are_the_fifteen_tools_of_spec_md
-func TestThereAreTheFifteenToolsOfSpecMd(t *testing.T) {
+// there_are_the_fifteen_tools_of_spec_md, and the file tool since
+func TestThereAreTheSixteenToolsOfSpecMd(t *testing.T) {
 	var names []string
 	for _, tool := range tools() {
 		names = append(names, tool.Name)
 	}
 	want := []string{"who", "post", "read", "wait", "claim", "release", "done", "follow",
-		"channel", "skill", "route", "agent", "gate", "lease", "person_agents"}
+		"channel", "skill", "route", "agent", "gate", "lease", "person_agents", "file"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("got %v", names)
 	}
@@ -187,7 +199,7 @@ func TestEachSchemaIsAStrictObjectSchema(t *testing.T) {
 			switch kind {
 			case "string", "integer", "boolean":
 			case "array":
-				if items, _ := p.Get("items").Get("type").AsString(); items != "string" {
+				if items, _ := p.Get("items").Get("type").AsString(); items != "string" && items != "integer" {
 					t.Errorf("%s: %s holds %q", tool.Name, name, items)
 				}
 			default:
@@ -300,7 +312,7 @@ func TestAnUnknownToolIsNotAnArgumentError(t *testing.T) {
 		t.Errorf("code %d", err.Code)
 	}
 	want := `There is no tool named "shout"; the tools are who, post, read, wait, claim, release, ` +
-		`done, follow, channel, skill, route, agent, gate, lease, person_agents.`
+		`done, follow, channel, skill, route, agent, gate, lease, person_agents, file.`
 	if err.Message != want {
 		t.Errorf("got %q", err.Message)
 	}
@@ -563,8 +575,8 @@ func TestTheToolsOwnAnswersKeepTheirFieldOrder(t *testing.T) {
 // rustGolden is testdata/rust_tools.json: what the Rust build (v0.11.1, src/server/mcp/tools.rs)
 // lists in tools/list and makes of 330 argument sets. testdata/rust_tools_dump.rs at the tag
 // go-port-rust-oracle, run as a test inside tools.rs, wrote it. A text changed on purpose since
-// is changed there too, and the channel tool's action (srcfl/myllra#19) brought cases of its own,
-// written from this build.
+// is changed there too, and the channel tool's action (srcfl/myllra#19) and the file tool
+// (srcfl/myllra#30) brought cases of their own, written from this build.
 type rustGolden struct {
 	Note      string            `json:"note"`
 	ToolsList string            `json:"tools_list"`
@@ -706,6 +718,16 @@ func describe(t *testing.T, call Call) string {
 		}
 	case personAgentsCall:
 		d = map[string]any{"op": "PersonAgents", "person": k.person}
+	case fileAttachCall:
+		d = map[string]any{"op": "FileAttach", "channel": k.channel, "query": k.query, "size": len(k.body)}
+	case fileListCall:
+		d = map[string]any{"op": "FileList", "channel": k.channel, "query": k.query}
+	case fileInfoCall:
+		d = map[string]any{"op": "FileInfo", "id": k.id}
+	case fileFetchCall:
+		d = map[string]any{"op": "FileFetch", "id": k.id}
+	case fileRemoveCall:
+		d = map[string]any{"op": "FileRemove", "id": k.id}
 	default:
 		t.Fatalf("a call of type %T", call)
 	}
@@ -803,6 +825,7 @@ var builders = map[string]func(*testing.T, []byte) (Call, error){
 	"gate":          builder(parseGate),
 	"lease":         builder(parseLease),
 	"person_agents": builder(parsePersonAgents),
+	"file":          builder(parseFile),
 }
 
 func builder[A any](build func(A) (Call, error)) func(*testing.T, []byte) (Call, error) {
@@ -893,5 +916,36 @@ func TestExpiresAtIsReadAsChronoReadsIt(t *testing.T) {
 	}
 	if seen < 40 {
 		t.Errorf("only %d cases", seen)
+	}
+}
+
+// attach takes a file of up to 45 KiB: in base64, with the longest name and a long channel name,
+// a whole tools/call still fits in the 64 KiB an MCP request may be. One byte more is refused
+// before anything is sent, and text counts its bytes in UTF-8.
+func TestFileAttachFitsInOneMCPRequest(t *testing.T) {
+	body := bytes.Repeat([]byte{0xff}, maxAttachBytes)
+	args := fmt.Sprintf(`{"action": "attach", "channel": "%s", "name": "%s", "content_base64": "%s", "sha256": "%s"}`,
+		strings.Repeat("c", 80), strings.Repeat("n", api.MaxAttachmentNameChars), base64.StdEncoding.EncodeToString(body),
+		strings.Repeat("a", 64))
+	request := fmt.Sprintf(`{"jsonrpc":"2.0","id":"request-123456789","method":"tools/call","params":{"name":"file","arguments":%s}}`, args)
+	if len(request) > httpx.MaxBodyBytes {
+		t.Fatalf("a whole attach is %d bytes, more than an MCP request may be", len(request))
+	}
+	if k, ok := mustParse(t, "file", args).(fileAttachCall); !ok || len(k.body) != maxAttachBytes || !bytes.Equal(k.body, body) {
+		t.Fatal("the file did not come through whole")
+	}
+	tooLarge := base64.StdEncoding.EncodeToString(append(body, 0))
+	message := argsError(t, "file", `{"action": "attach", "channel": "own", "name": "a", "content_base64": "`+tooLarge+`"}`)
+	if !strings.HasPrefix(message, "attach takes at most 46080 bytes (45 KiB) through MCP, and this file is 46081; ") {
+		t.Errorf("%s", message)
+	}
+	text := strings.Repeat("é", maxAttachBytes/2) + "x"
+	message = argsError(t, "file", `{"action": "attach", "channel": "own", "name": "a", "text": "`+text+`"}`)
+	if !strings.Contains(message, "this file is 46081;") {
+		t.Errorf("%s", message)
+	}
+	// Base64 without its padding is taken too.
+	if k := mustParse(t, "file", `{"action": "attach", "channel": "own", "name": "a", "content_base64": "eA"}`).(fileAttachCall); string(k.body) != "x" {
+		t.Errorf("%q", k.body)
 	}
 }

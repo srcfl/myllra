@@ -77,8 +77,8 @@ func TestInitializeNeedsAProtocolVersion(t *testing.T) {
 	}
 }
 
-// methods.rs: tools_list_lists_the_fifteen_tools
-func TestToolsListListsTheFifteenTools(t *testing.T) {
+// methods.rs: tools_list_lists_the_fifteen_tools, and the file tool since
+func TestToolsListListsTheSixteenTools(t *testing.T) {
 	got, err := callMethod(t, "tools/list", "")
 	if err != nil {
 		t.Fatal(err)
@@ -98,7 +98,7 @@ func TestToolsListListsTheFifteenTools(t *testing.T) {
 			t.Errorf("%s: annotations %v", name, tool.Get("annotations"))
 		}
 	}
-	want := "who post read wait claim release done follow channel skill route agent gate lease person_agents"
+	want := "who post read wait claim release done follow channel skill route agent gate lease person_agents file"
 	if strings.Join(names, " ") != want {
 		t.Errorf("%q", names)
 	}

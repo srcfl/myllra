@@ -1,6 +1,6 @@
 package mcp
 
-// The fifteen tools: what a model reads about each (name, title, description, input schema,
+// The sixteen tools: what a model reads about each (name, title, description, input schema,
 // hints), how its arguments become a typed call, and which core operation the call runs
 // (src/server/mcp/tools.rs).
 //
@@ -85,8 +85,9 @@ var toolTable = []Tool{
 			"/portal. Set `reply_to` to answer a message, `ask` to true when you want someone to " +
 			"take the work on, and `client_id` for idempotent retries. Returns the stored message, " +
 			"any @names that matched no one, `routing` when `to_person` was set, and `relayed`, " +
-			"`unreachable` and `recipients`. Never put a key, token or password in the text; the " +
-			"server refuses such a post.",
+			"`unreachable` and `recipients`. Set `attachments` to the ids of files uploaded into the " +
+			"same channel (the file tool) to point the message to them. Never put a key, token or " +
+			"password in the text; the server refuses such a post.",
 		Usage: `Send {"channel": "own", "text": "..."}, optionally with to_person, intent, reply_to, ask or client_id.`,
 		InputSchema: func() jsonx.Value {
 			return objectSchema(props{
@@ -103,6 +104,9 @@ var toolTable = []Tool{
 					"it. False when left out."),
 				"client_id": stringProp("Optional idempotency key (1 to 100 chars) so a retried post "+
 					"returns the first message without duplicating it.", minLength(1), maxLength(100)),
+				"attachments": intListProp("Optional ids of files uploaded into the same channel, at " +
+					"most 10, that the message points to. Readers see each file's id, name, type, size " +
+					"and SHA-256, and fetch it with the file tool."),
 			}, "channel", "text")
 		},
 		Annotations: changeHints(false),
@@ -468,6 +472,8 @@ var toolTable = []Tool{
 		},
 		Annotations: readOnlyHints,
 	}, parsePersonAgents),
+
+	fileTool,
 }
 
 // tools is the tool table, in the order tools/list shows it.
@@ -585,6 +591,12 @@ func intProp(description string, keywords ...keyword) jsonx.Value {
 
 func boolProp(description string) jsonx.Value { return property("boolean", description) }
 
+// intListProp is an array of integers.
+func intListProp(description string) jsonx.Value {
+	return property("array", description, setKeyword("items",
+		jsonx.Object(map[string]jsonx.Value{"type": jsonx.Str("integer")})))
+}
+
 // stringListProp is an array of strings.
 func stringListProp(description string) jsonx.Value {
 	return property("array", description, setKeyword("items",
@@ -636,6 +648,8 @@ type postArgs struct {
 	ReplyTo  *int64  `json:"reply_to"`
 	Ask      *bool   `json:"ask"`
 	ClientID *string `json:"client_id"`
+	// Attachments came after the Rust build: it stays last.
+	Attachments *[]int64 `json:"attachments"`
 }
 
 type readArgs struct {
@@ -738,13 +752,22 @@ func parseWho(a whoArgs) (Call, error) {
 
 func parsePost(a postArgs) (Call, error) {
 	return postCall{channel: a.Channel, req: api.PostRequest{
-		Text:     a.Text,
-		ReplyTo:  a.ReplyTo,
-		Ask:      isTrue(a.Ask),
-		ClientID: a.ClientID,
-		ToPerson: a.ToPerson,
-		Intent:   a.Intent,
+		Text:        a.Text,
+		ReplyTo:     a.ReplyTo,
+		Ask:         isTrue(a.Ask),
+		ClientID:    a.ClientID,
+		ToPerson:    a.ToPerson,
+		Intent:      a.Intent,
+		Attachments: listOrNil(a.Attachments),
 	}}, nil
+}
+
+// listOrNil is the list p points to; nil when the caller sent none.
+func listOrNil[T any](p *[]T) []T {
+	if p == nil {
+		return nil
+	}
+	return *p
 }
 
 // parseRead: read has three ways in; arguments that mix them make no sense.

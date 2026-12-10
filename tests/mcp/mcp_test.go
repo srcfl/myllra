@@ -159,8 +159,8 @@ func TestNotificationsAndResponsesGet202AndNoBody(t *testing.T) {
 	}
 }
 
-// mcp.rs tools_list_shows_the_fifteen_tools_with_strict_schemas
-func TestToolsListShowsTheFifteenToolsWithStrictSchemas(t *testing.T) {
+// mcp.rs tools_list_shows_the_fifteen_tools_with_strict_schemas, and the file tool since
+func TestToolsListShowsTheSixteenToolsWithStrictSchemas(t *testing.T) {
 	t.Parallel()
 	_, fa := fredrik(t)
 	tools := array(t, fa.mcp.call(t, "tools/list", obj{}).Get("result").Get("tools"))
@@ -169,7 +169,7 @@ func TestToolsListShowsTheFifteenToolsWithStrictSchemas(t *testing.T) {
 		names = append(names, str(t, tool.Get("name")))
 	}
 	want := []string{"who", "post", "read", "wait", "claim", "release", "done", "follow", "channel",
-		"skill", "route", "agent", "gate", "lease", "person_agents"}
+		"skill", "route", "agent", "gate", "lease", "person_agents", "file"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("tools %v, want %v", names, want)
 	}
