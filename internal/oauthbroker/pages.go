@@ -32,7 +32,8 @@ const PageCSS = `
 }
 * { box-sizing: border-box; }
 body { margin: 0; font: 400 16px/1.55 var(--sans); background: var(--bg); color: var(--fg); -webkit-font-smoothing: antialiased; }
-.wrap { max-width: 820px; margin: 2.5rem auto; padding: 0 1.25rem; display: grid; gap: 1.25rem; }
+.wrap { max-width: 820px; margin: 2.5rem auto; padding: 0 1.25rem; display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.25rem; }
+.wrap > * { min-width: 0; }
 .top { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; flex-wrap: wrap; padding-bottom: 1.25rem; border-bottom: 1px solid var(--border); }
 .brand-head { display: flex; align-items: flex-start; gap: .75rem; }
 .brand-mark { display: block; flex-shrink: 0; margin-top: .2rem; }
@@ -41,7 +42,8 @@ h1, h2 { margin: 0 0 .5rem; text-wrap: balance; }
 h1 { font-size: 1.9rem; font-weight: 900; letter-spacing: -.03em; line-height: 1.05; }
 h2 { font-size: 1.2rem; font-weight: 600; letter-spacing: -.01em; }
 a { color: inherit; text-decoration: underline 1px var(--accent); text-underline-offset: .22em; }
-.card { background: var(--card); border: 1px solid var(--border); padding: 1.5rem; }
+.card { background: var(--card); border: 1px solid var(--border); padding: 1.5rem; overflow-wrap: anywhere; }
+@media (max-width: 480px) { .wrap { margin: 1.25rem auto; } .card { padding: 1rem; } }
 .banner { background: var(--banner-bg); border-color: var(--accent); }
 .warn { font-weight: 600; color: var(--danger); }
 .muted { color: var(--muted); font-size: .92rem; }
@@ -49,6 +51,8 @@ code, pre { font-family: var(--mono); font-size: .86rem; }
 code { background: var(--code-bg); padding: .1rem .35rem; }
 pre { background: var(--code-bg); padding: .85rem; overflow-x: auto; border: 1px solid var(--border); }
 pre code { background: none; padding: 0; }
+pre.text { white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: visible; }
+pre.text code { white-space: inherit; overflow-wrap: inherit; }
 .btn { display: inline-flex; align-items: center; min-height: 2.5rem; padding: .45rem 1rem; border: 1px solid var(--fg); background: transparent; color: var(--fg); text-decoration: none; cursor: pointer; font: 500 .92rem/1.2 var(--sans); }
 .btn:hover { opacity: .86; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--ink); }
@@ -63,7 +67,9 @@ label.chk { display: inline-flex; align-items: center; gap: .35rem; font-weight:
 .agent:first-of-type { border-top: 0; padding-top: .25rem; }
 .agent-head { display: grid; gap: .2rem; }
 .agent-actions { display: flex; gap: .5rem; flex-wrap: wrap; margin-top: .5rem; }
-.inline-form { display: inline-flex; gap: .4rem; align-items: center; }
+.inline-form { display: inline-flex; gap: .4rem; align-items: center; flex-wrap: wrap; max-width: 100%; }
+.inline-form input[type="text"], .inline-form input[type="url"] { flex: 1 1 12rem; min-width: 0; }
+.agent-head > * { min-width: 0; }
 .keys { margin: .4rem 0; padding-left: 1.25rem; font-size: .9rem; }
 .badge { display: inline-block; font: 500 11px/1.6 var(--mono); letter-spacing: .14em; text-transform: uppercase; padding: 0 .45rem; border: 1px solid var(--border); }
 .badge.active { color: #15803d; border-color: #15803d; }
@@ -72,10 +78,15 @@ label.chk { display: inline-flex; align-items: center; gap: .35rem; font-weight:
 `
 
 // choiceCSS is the picker's own few rules.
-const choiceCSS = ".choices { flex-direction: column; gap: 0.5rem; } " +
-	"label.choice { display: flex; align-items: flex-start; gap: 0.6rem; font-weight: 400; " +
-	"padding: 0.5rem 0.6rem; border: 1px solid var(--border); } " +
-	"label.choice input { margin-top: 0.3rem; }"
+const choiceCSS = ".choices { flex-direction: column; gap: 0.5rem; min-width: 0; } " +
+	"label.choice, div.choice { display: flex; align-items: flex-start; gap: 0.6rem; font-weight: 400; " +
+	"padding: 0.5rem 0.6rem; border: 1px solid var(--border); min-width: 0; } " +
+	"label.choice > span, label.pick > span { min-width: 0; } " +
+	"label.choice input, label.pick input { margin-top: 0.3rem; } " +
+	"div.choice { flex-direction: column; gap: 0.25rem; } " +
+	"label.pick { display: flex; align-items: flex-start; gap: 0.6rem; font-weight: 400; } " +
+	".new-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.5rem; padding-left: 1.6rem; } " +
+	".new-fields input[type=text] { width: 100%; min-width: 0; }"
 
 // PageFuncs are what the pages' templates call: esc escapes a value with htmlx; headIcons,
 // brandMark, baseCSS and pageCSS are the shared pieces of the look.
@@ -166,6 +177,15 @@ type choicePage struct {
 	Agents      []choiceAgent
 	// Named is the agent the client named (requested_agent), for the person to confirm.
 	Named *string
+	// NewAgent is what the "new agent" fields start with, or hold when the page comes back
+	// because they were refused (NewError is the refusal, NewSelected that the option is on).
+	NewAgent    newAgentFields
+	NewSelected bool
+	NewError    string
+	// Status is the page's status; zero is 200.
+	Status int
+	// Minutes is how long the page still works, in whole minutes; zero is the whole TTL.
+	Minutes int
 }
 
 type choiceOption struct {
@@ -188,6 +208,11 @@ type choiceView struct {
 	// Shared: another client already uses one of the agents (AlsoUsedBy).
 	Shared bool
 	TTL    int
+	// New is the option that makes an agent for the app; NewValue is its radio's value.
+	New        newAgentFields
+	NewChecked bool
+	NewError   string
+	NewValue   string
 }
 
 // preselected is the agent the page picks to begin with: the one the client named, else the
@@ -239,6 +264,10 @@ func choiceCSP(redirectURI string) string {
 
 func writeChoicePage(w http.ResponseWriter, p *choicePage) error {
 	picked := preselected(p.PersonHandle, p.Named, p.Agents)
+	newChecked := p.NewSelected || picked == ""
+	if newChecked {
+		picked = ""
+	}
 	options := make([]choiceOption, len(p.Agents))
 	shared := false
 	for i, a := range p.Agents {
@@ -253,7 +282,14 @@ func writeChoicePage(w http.ResponseWriter, p *choicePage) error {
 	if p.Named != nil {
 		named = *p.Named
 	}
-	return writePage(w, http.StatusOK, choiceCSP(p.RedirectURI), "choice.html", choiceView{
+	status, minutes := p.Status, p.Minutes
+	if status == 0 {
+		status = http.StatusOK
+	}
+	if minutes == 0 {
+		minutes = choiceTTLMinutes
+	}
+	return writePage(w, status, choiceCSP(p.RedirectURI), "choice.html", choiceView{
 		PersonHandle: p.PersonHandle,
 		PersonName:   p.PersonName,
 		Client:       strings.TrimSpace(p.ClientName),
@@ -264,7 +300,11 @@ func writeChoicePage(w http.ResponseWriter, p *choicePage) error {
 		ChoiceCSS:    choiceCSS,
 		Options:      options,
 		Shared:       shared,
-		TTL:          choiceTTLMinutes,
+		TTL:          minutes,
+		New:          p.NewAgent,
+		NewChecked:   newChecked,
+		NewError:     p.NewError,
+		NewValue:     newAgentChoice,
 	})
 }
 

@@ -893,7 +893,8 @@ agents, and acts as it from then on. Which one is settled before the code is iss
 - **Picked.** A client that names none, and a person with more than one agent to pick from (live,
   not run out), get a page after Google instead of a code: the person's own agents with their
   kind and description and which other clients use each ("Shared agents"), `<handle>-mcp`
-  picked to begin with (else the default agent, else the oldest), and **Continue**. A custom connector in claude.ai is such a client: it cannot add
+  picked to begin with (else the default agent, else the oldest), a last option **Create a new agent for this
+  app** (below), and **Continue**. A custom connector in claude.ai is such a client: it cannot add
   parameters of its own, and its address is fixed. The form goes to `POST /oauth/choose` with a
   one-time `choice` id (32 random bytes; the server keeps its SHA-256 in `oauth_agent_choices`)
   and a CSRF token, and needs no cookie. The id is what guards the form: it is secret, reaches
@@ -909,6 +910,21 @@ agents, and acts as it from then on. Which one is settled before the code is iss
   `form-action`, since browsers hold that redirect to it, and with `frame-ancestors 'none'`; a `[::1]` origin cannot be written
   there, so a client that comes back to `[::1]` should use `127.0.0.1`. Each page that is offered
   also clears the picks that ran out.
+- **A new agent for the app.** The picker's last option makes an agent of its own for the app, in the
+  same post that picks it (`agent=+new`, a value no handle can have, with `new_handle`, `new_name`
+  and `new_kind`). The fields start filled in from the app's name: the handle
+  `<person>-<app>` (with `-2`, `-3`, ... when taken), the app's name, and the app as the kind. The
+  agent is the person's the choice was offered to, never one the form names, made by the portal's
+  rules (`POST /portal/agents`): the handle, name and kind are checked the same way, a handle that
+  a person or an agent has, or had, is 409, and it holds the default scopes and no key, as the app
+  signs in with OAuth; it becomes the person's default agent only when they have none. The agent
+  and the code are written in one transaction, and the audit log gets `agent.oauth_create` (by the
+  person, with the owner, kind, scopes and `client_id` as detail) and `oauth.agent_choice` with
+  `via: "created"`. A handle that does not fit, text that is too long, or a handle that is taken shows
+  the page again with the answer's status (400 or 409), what was typed, the new option picked
+  and the refusal in words; that page holds a new one-time `choice` id and CSRF token, which run
+  out when the first would have, so trying again buys no more time. Every other check, including
+  the CSRF token, the time and that the person is live, comes first and is refused as for any pick.
 - **Nothing to pick.** One agent or none, and no name: the person's `<handle>-mcp`, made when
   missing and `MYLLRA_GOOGLE_AUTO_PROVISION` is on, else their oldest live agent. A
   `<handle>-mcp` that was removed or ran out keeps its handle, so it is not made again, and the
@@ -920,7 +936,7 @@ agents, and acts as it from then on. Which one is settled before the code is iss
 Each code issued writes `oauth.agent_choice` to the audit log, by the person (`actor_type`
 `person`, with their handle and their name as Myllra has it, alike on every way), with the agent's
 handle as `target` and `{"client_id", "via"}` as detail, where `via` is `requested_agent` (named,
-code to the CLI), `picker` (picked or confirmed on the page) or `default`. No token, code or id goes
+code to the CLI), `picker` (picked or confirmed on the page), `created` (a new agent made on the page) or `default`. No token, code or id goes
 in. The code, its tokens and every refresh carry that agent, and an exchange or refresh for an agent
 that was removed or ran out since is 403 `access_denied`; another agent needs a new sign-in.
 `myllra login --oauth` sends the run's `--agent` (or `MYLLRA_AGENT`) as `requested_agent`.

@@ -51,6 +51,7 @@ const (
 const (
 	viaRequested = "requested_agent"
 	viaPicker    = "picker"
+	viaCreated   = "created"
 	viaDefault   = "default"
 )
 
@@ -552,12 +553,23 @@ func (b *Broker) callback(ctx context.Context, w http.ResponseWriter, q *callbac
 // finishGrant issues the client its one-time code for agent, writes down which agent it got and
 // how (oauth.agent_choice), and sends the browser back to the client.
 func (b *Broker) finishGrant(ctx context.Context, w http.ResponseWriter, g *grant, actor core.Actor, personID int64, agent agentRef, via string, status int) error {
+	return b.issueCode(ctx, w, g, actor, personID, via, status, func(pgx.Tx) (agentRef, error) { return agent, nil })
+}
+
+// issueCode is finishGrant for an agent that is settled inside the transaction that writes the
+// code: agentFor runs first, and an agent it makes is made only when the code is, so a failure
+// leaves neither behind.
+func (b *Broker) issueCode(ctx context.Context, w http.ResponseWriter, g *grant, actor core.Actor, personID int64, via string, status int, agentFor func(tx pgx.Tx) (agentRef, error)) error {
 	suffix, err := randomLabel(32)
 	if err != nil {
 		return err
 	}
 	code := codePrefix + suffix
 	err = b.db().InTx(ctx, func(tx pgx.Tx) error {
+		agent, err := agentFor(tx)
+		if err != nil {
+			return err
+		}
 		if err := insertCode(ctx, tx, tokens.Hash(code), g, personID, agent.id, b.now().Add(codeTTL)); err != nil {
 			return err
 		}
@@ -581,6 +593,14 @@ func (b *Broker) finishGrant(ctx context.Context, w http.ResponseWriter, g *gran
 // id: it is secret (32 random bytes, kept here only as its SHA-256) and spent by the first try.
 // The CSRF token sits on the same page, so it adds a second check rather than more protection.
 func (b *Broker) offerChoice(ctx context.Context, w http.ResponseWriter, g *grant, in *signedIn, p *pick) error {
+	return b.showChoice(ctx, w, g, in.personID, in.personHandle, in.personName, p.agents, p.named,
+		b.now().Add(choiceTTL), nil)
+}
+
+// showChoice keeps g under a new one-time id that runs out at expires, and shows the picker.
+// again is what the person typed into the "new agent" fields when the page is shown a second
+// time, because that was refused; nil on the first.
+func (b *Broker) showChoice(ctx context.Context, w http.ResponseWriter, g *grant, personID int64, personHandle, personName string, agents []choiceAgent, named *string, expires time.Time, again *newAgentAgain) error {
 	id, err := randomLabel(32)
 	if err != nil {
 		return err
@@ -590,26 +610,42 @@ func (b *Broker) offerChoice(ctx context.Context, w http.ResponseWriter, g *gran
 		return err
 	}
 	var name string
+	var fresh newAgentFields
 	err = b.db().InTx(ctx, func(tx pgx.Tx) error {
-		if err := insertChoice(ctx, tx, tokens.Hash(id), csrf, g, in.personID, b.now().Add(choiceTTL)); err != nil {
+		if err := insertChoice(ctx, tx, tokens.Hash(id), csrf, g, personID, expires); err != nil {
 			return err
 		}
 		name, err = clientName(ctx, tx, g.clientID)
+		if err != nil {
+			return err
+		}
+		if again == nil {
+			fresh, err = suggestNewAgent(ctx, tx, personHandle, name)
+		}
 		return err
 	})
 	if err != nil {
 		return err
 	}
-	return writeChoicePage(w, &choicePage{
-		PersonHandle: in.personHandle,
-		PersonName:   in.personName,
+	page := &choicePage{
+		PersonHandle: personHandle,
+		PersonName:   personName,
 		ClientName:   name,
 		RedirectURI:  g.redirectURI,
 		Choice:       id,
 		CSRFToken:    csrf,
-		Agents:       b.withOtherClients(ctx, p.agents, name),
-		Named:        p.named,
-	})
+		Agents:       b.withOtherClients(ctx, agents, name),
+		Named:        named,
+		NewAgent:     fresh,
+		Minutes:      minutesLeft(expires.Sub(b.now())),
+	}
+	if again != nil {
+		page.NewAgent = again.fields
+		page.NewSelected = true
+		page.NewError = again.err.Message
+		page.Status = again.err.Status
+	}
+	return writeChoicePage(w, page)
 }
 
 // withOtherClients is agents, each with the clients other than the app called appName that used
@@ -716,6 +752,9 @@ func (b *Broker) choose(ctx context.Context, w http.ResponseWriter, body []byte)
 		return notHostPerson()
 	default:
 		return forbidden("access_denied", "This person account has been removed.")
+	}
+	if picked == newAgentChoice {
+		return b.chooseNew(ctx, w, c, p, form)
 	}
 	agent, err := ownedLiveAgent(ctx, b.db().Pool, c.personID, picked)
 	if err != nil {

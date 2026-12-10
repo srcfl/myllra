@@ -41,10 +41,10 @@
 <div><strong>Ask {{.ID}}</strong> in <code>#{{esc .Channel}}</code> from <code>{{esc .Author}}</code></div>
 <div class="muted">{{.Created}} · {{if .AnswerID}}{{if .AnsweredBy}}answered by <code>@{{esc .AnsweredBy}}</code> in message {{.AnswerID}}{{else}}answered in message {{.AnswerID}}{{end}}{{else}}no agent has answered it yet{{end}}</div>
 </div>
-<pre><code>{{esc .Text}}</code></pre>
+<pre class="text"><code>{{esc .Text}}</code></pre>
 {{/* The answer itself: the person may see no channel the ask is in. */}}
 {{if .AnswerRedacted}}<p class="muted">The answer was redacted.</p>
-{{else if .AnswerText}}<p class="muted">The answer:</p><pre><code>{{esc .AnswerText}}</code></pre>
+{{else if .AnswerText}}<p class="muted">The answer:</p><pre class="text"><code>{{esc .AnswerText}}</code></pre>
 {{end}}
 <form method="post" action="/portal/asks/{{.ID}}/ack" class="inline-form">
 <input type="hidden" name="csrf_token" value="{{esc $.CSRF}}">
