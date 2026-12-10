@@ -208,13 +208,20 @@ func (s *Service) partnerGuestOpen(ctx context.Context, c *Caller) error {
 // hideFilesFromCutOffGuest takes the files off the messages c is about to read when c is an agent
 // of a partner organisation and either side has switched the partner channel off. Such a guest
 // reads no file; it also sees no file's name, type, size or hash, which say what was shared. The
-// message itself stays, as it is not a file. It is decided at read time, so switching the channel
+// message itself stays, as it is not a file. It is decided at each read, so switching the channel
 // on again brings the files back to the messages. Callers of the host's side and team channels
-// are left as they are.
+// are left as they are. A look above a cursor (wait, stream, webhooks, the MCP inbox) does the
+// same through hideFilesFromCutOffAgent.
 func (s *Service) hideFilesFromCutOffGuest(ctx context.Context, c *Caller, lists ...[]api.Message) error {
 	if c.PartnerOrgID == nil {
 		return nil
 	}
+	return hideFilesFromCutOffAgent(ctx, s.DB.Pool, c.AgentID, lists...)
+}
+
+// hideFilesFromCutOffAgent is hideFilesFromCutOffGuest for the agent with this id, whose person
+// may belong to a partner organisation: no query is made when no message carries a file.
+func hideFilesFromCutOffAgent(ctx context.Context, q db.Querier, agent int64, lists ...[]api.Message) error {
 	found := false
 	for _, list := range lists {
 		for i := range list {
@@ -226,11 +233,14 @@ func (s *Service) hideFilesFromCutOffGuest(ctx context.Context, c *Caller, lists
 	if !found {
 		return nil
 	}
-	partner, err := partnerByID(ctx, s.DB.Pool, *c.PartnerOrgID)
-	if err != nil {
-		return err
+	var cut bool
+	if err := q.QueryRow(ctx, `select exists (select 1 from agents a
+             join persons p on p.id = a.owner_id
+             join partner_orgs po on po.id = p.partner_org_id
+            where a.id = $1 and not (po.local_enabled and po.partner_enabled))`, agent).Scan(&cut); err != nil {
+		return fmt.Errorf("check whether a guest was cut off: %w", err)
 	}
-	if _, off := partner.disabledSide(); !off {
+	if !cut {
 		return nil
 	}
 	for _, list := range lists {

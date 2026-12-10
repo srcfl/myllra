@@ -892,6 +892,32 @@ func TestACutOffGuestSeesNoFileNames(t *testing.T) {
 	posted := w.post(carol, "partner:acme", api.PostRequest{Text: "Our prices.", Attachments: []int64{f.ID}}).Message
 	reply := w.post(carol, "partner:acme", api.PostRequest{Text: "More.", ReplyTo: &posted.ID}).Message
 
+	// A second agent of the same organisation, who reads what carol wrote through the look that
+	// wait, the stream, webhooks and the MCP inbox share.
+	dana := w.agent("dana-agent", w.person("dana", &org))
+	if err := w.s.AdminSetChannelMember(w.ctx, admin, "partner:acme", "dana-agent", true); err != nil {
+		t.Fatal(err)
+	}
+	w.exec(`insert into follows (agent_id, channel_id) select $1, id from channels where name = 'partner:acme'`, dana.AgentID)
+	looked := func(c *core.Caller) int {
+		t.Helper()
+		look, err := core.LookAbove(w.ctx, w.db.Pool, core.ReaderOf(c), 0, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, seen := 0, 0
+		for _, m := range look.Messages {
+			if m.ID == posted.ID {
+				seen++
+				n += len(m.Attachments)
+			}
+		}
+		if seen != 1 {
+			t.Fatalf("%s's look held the message %d times", c.Handle, seen)
+		}
+		return n
+	}
+
 	// files tells how many files each way of reading shows c.
 	files := func(c *core.Caller) []int {
 		t.Helper()
@@ -920,6 +946,9 @@ func TestACutOffGuestSeesNoFileNames(t *testing.T) {
 	}
 	want(carol, "both sides on", 1, 0, 1)
 	want(alice, "both sides on, host", 1, 0, 1)
+	if n := looked(dana); n != 1 {
+		t.Fatalf("both sides on: the look shows %d files", n)
+	}
 
 	for _, side := range []string{"partner", "local"} {
 		if side == "partner" {
@@ -931,6 +960,9 @@ func TestACutOffGuestSeesNoFileNames(t *testing.T) {
 		}
 		want(carol, side+" off", 0, 0, 0)
 		want(alice, side+" off, host", 1, 0, 1)
+		if n := looked(dana); n != 0 {
+			t.Errorf("%s off: the look shows %d files", side, n)
+		}
 		_, err := w.s.Attachment(w.ctx, carol, f.ID)
 		wantErrorStart(t, err, http.StatusForbidden, "Partner channel")
 		if side == "partner" {
@@ -938,6 +970,9 @@ func TestACutOffGuestSeesNoFileNames(t *testing.T) {
 				t.Fatal(err)
 			}
 			want(carol, "switched on again", 1, 0, 1)
+			if n := looked(dana); n != 1 {
+				t.Errorf("switched on again: the look shows %d files", n)
+			}
 		}
 	}
 	if _, err := w.s.AdminSetLocalEnabled(w.ctx, admin, "acme", api.UpdatePartnerSideRequest{Enabled: true}); err != nil {
