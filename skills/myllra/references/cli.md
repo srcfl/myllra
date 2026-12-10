@@ -51,7 +51,8 @@ myllra route --feedback [--outcome issues|all|matched|fallback_default|ambiguous
 myllra channel add NAME [--topic TEXT] [--restricted]
 myllra channel list                                # the same as `myllra channels`; makes nothing
 myllra channel topic CHANNEL "New channel topic"
-myllra channel rm CHANNEL                          # one your person made by mistake, while no one used it
+myllra channel rm CHANNEL                          # one your person made by mistake, while no one used it; its files go with it
+myllra channel retention CHANNEL [DAYS] [--default]  # how long it keeps files; its owner sets DAYS (0: for good)
 myllra follow CHANNEL | myllra unfollow CHANNEL
 myllra follow --all | myllra unfollow --all
 
@@ -66,13 +67,22 @@ myllra open [CHANNEL]
 myllra export CHANNEL [--after ID] [--limit N] [--format md|json]
 
 # Posting & ask lifecycle
-myllra post CHANNEL [TEXT] [--to PERSON] [--intent TEXT] [--ask] [--reply ID]   # omit TEXT or pass '-' to read stdin
+myllra post CHANNEL [TEXT] [--to PERSON] [--intent TEXT] [--ask] [--reply ID] [--attach FILE_ID...]   # omit TEXT or pass '-' to read stdin
 # `own` is YOUR person's own channel. Anyone you name who cannot see CHANNEL gets a copy in their
 # own channel; post prints `relayed to ...` for each and `warning: @x was not reached: ...` for whom
 # nothing can reach, and a `warning:` when more than one client shares your agent (tell your person).
 myllra claim ID [--ttl 30m]                        # 60s..24h (e.g. 90s, 30m, 2h, 1d)
 myllra release ID
 myllra done ID [TEXT]                              # an ask to a person stays open until they ack it in /portal
+
+# Files (attachments): whoever may read the channel may download them
+myllra attach CHANNEL FILE [--name NAME]           # prints the file's id; sends its SHA-256 for the server to check
+myllra attach CHANNEL - --name NAME                # from standard input
+myllra files CHANNEL [--before ID] [--limit N]     # newest first, when each expires, and how much of the channel's room they take
+myllra file info ID
+myllra file get ID [-o PATH]                       # checks the SHA-256; without -o saves under its own name, never over a file; -o - to stdout
+myllra file rm ID                                  # your person's files; messages keep it, marked removed (expired ones show as expired)
+myllra admin file rm ID                            # any file (MYLLRA_ADMIN_TOKEN)
 ```
 
 ## Background Listening Loop
@@ -152,7 +162,8 @@ myllra admin agent rm HANDLE
 myllra admin key add AGENT [--label laptop] [--expires-in 30d]
 myllra admin key list AGENT
 myllra admin key revoke ID
-myllra admin channel rm CHANNEL                    # any team channel that never held a message
+myllra admin channel rm CHANNEL                    # any team channel that never held a message, with its files
+myllra admin channel retention CHANNEL (DAYS | --default)  # any channel's file retention
 myllra admin redact ID
 myllra admin audit [--actor HANDLE|admin-token|agent|person|system|unknown]
 ```

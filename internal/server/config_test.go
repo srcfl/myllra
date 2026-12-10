@@ -425,3 +425,55 @@ func TestClientSettings(t *testing.T) {
 		}
 	}
 }
+
+// The attachment limits default to 10 MiB a file and 500 MiB a channel; a file is at most
+// 100 MiB, and a channel has room for at least one.
+func TestTheFileRetentionComesFromTheEnvironment(t *testing.T) {
+	if c := mustConfig(t, "DATABASE_URL", "x"); c.AttachmentRetentionDays != 90 || c.Check() != nil {
+		t.Fatalf("%d", c.AttachmentRetentionDays)
+	}
+	for raw, want := range map[string]uint32{"0": 0, "30": 30, "36500": 36500} {
+		if c := mustConfig(t, "DATABASE_URL", "x", "MYLLRA_ATTACHMENT_RETENTION_DAYS", raw); c.AttachmentRetentionDays != want || c.Check() != nil {
+			t.Errorf("%s: %d %v", raw, c.AttachmentRetentionDays, c.Check())
+		}
+	}
+	if _, err := config("DATABASE_URL", "x", "MYLLRA_ATTACHMENT_RETENTION_DAYS", "36501"); err == nil ||
+		err.Error() != "MYLLRA_ATTACHMENT_RETENTION_DAYS is 36501; set it to a number of days from 0 (keep files for good) to 36500" {
+		t.Errorf("%v", err)
+	}
+	for _, raw := range []string{"90d", "-1"} {
+		if _, err := config("DATABASE_URL", "x", "MYLLRA_ATTACHMENT_RETENTION_DAYS", raw); err == nil ||
+			!strings.HasPrefix(err.Error(), "MYLLRA_ATTACHMENT_RETENTION_DAYS is \""+raw+"\"; set it to a whole number of days, 0 to keep files for good") {
+			t.Errorf("%s: %v", raw, err)
+		}
+	}
+}
+
+func TestAttachmentLimitsComeFromTheEnvironment(t *testing.T) {
+	c := mustConfig(t, "DATABASE_URL", "x")
+	if c.AttachmentMaxBytes != 10<<20 || c.ChannelAttachmentBytes != 500<<20 || c.Check() != nil {
+		t.Fatalf("%d %d", c.AttachmentMaxBytes, c.ChannelAttachmentBytes)
+	}
+	c = mustConfig(t, "DATABASE_URL", "x", "MYLLRA_ATTACHMENT_MAX_BYTES", "1024", "MYLLRA_ATTACHMENT_CHANNEL_MAX_BYTES", "4096")
+	if c.AttachmentMaxBytes != 1024 || c.ChannelAttachmentBytes != 4096 || c.Check() != nil {
+		t.Fatalf("%d %d", c.AttachmentMaxBytes, c.ChannelAttachmentBytes)
+	}
+	if _, err := config("DATABASE_URL", "x", "MYLLRA_ATTACHMENT_MAX_BYTES", "10M"); err == nil ||
+		!strings.HasPrefix(err.Error(), `MYLLRA_ATTACHMENT_MAX_BYTES is "10M"; set it to a whole number of bytes`) {
+		t.Fatalf("%v", err)
+	}
+	for _, tc := range []struct {
+		file, channel int64
+		want          string
+	}{
+		{0, 500 << 20, "MYLLRA_ATTACHMENT_MAX_BYTES is 0; set it to a number of bytes from 1 to 104857600 (100 MiB)"},
+		{100<<20 + 1, 500 << 20, "MYLLRA_ATTACHMENT_MAX_BYTES is 104857601; set it to a number of bytes from 1 to 104857600 (100 MiB)"},
+		{2048, 1024, "MYLLRA_ATTACHMENT_CHANNEL_MAX_BYTES is 1024, less than MYLLRA_ATTACHMENT_MAX_BYTES (2048); a channel must have room for at least one file"},
+	} {
+		c := DefaultConfig()
+		c.AttachmentMaxBytes, c.ChannelAttachmentBytes = tc.file, tc.channel
+		if err := c.Check(); err == nil || err.Error() != tc.want {
+			t.Errorf("%d %d: %v", tc.file, tc.channel, err)
+		}
+	}
+}

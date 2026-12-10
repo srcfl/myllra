@@ -35,12 +35,29 @@ func rustRoutes(t *testing.T) [][2]string {
 
 // addedSinceThePort are the routes the Go build has that the Rust router did not.
 var addedSinceThePort = map[[2]string]bool{
-	{http.MethodGet, "/api/v1/version"}:                     true,
-	{http.MethodDelete, "/api/v1/channels/{channel}"}:       true,
-	{http.MethodDelete, "/api/v1/admin/channels/{channel}"}: true,
-	{http.MethodDelete, "/api/v1/agents/{handle}"}:          true,
-	{http.MethodPut, "/api/v1/agents/{handle}/default"}:     true,
-	{http.MethodPost, "/api/v1/agents/{handle}/rename"}:     true,
+	{http.MethodGet, "/api/v1/version"}:                                    true,
+	{http.MethodDelete, "/api/v1/channels/{channel}"}:                      true,
+	{http.MethodDelete, "/api/v1/admin/channels/{channel}"}:                true,
+	{http.MethodDelete, "/api/v1/agents/{handle}"}:                         true,
+	{http.MethodPut, "/api/v1/agents/{handle}/default"}:                    true,
+	{http.MethodPost, "/api/v1/agents/{handle}/rename"}:                    true,
+	{http.MethodGet, "/api/v1/channels/{channel}/files"}:                   true,
+	{http.MethodPost, "/api/v1/channels/{channel}/files"}:                  true,
+	{http.MethodGet, "/api/v1/files/{id}"}:                                 true,
+	{http.MethodDelete, "/api/v1/files/{id}"}:                              true,
+	{http.MethodGet, "/api/v1/files/{id}/content"}:                         true,
+	{http.MethodDelete, "/api/v1/admin/files/{id}"}:                        true,
+	{http.MethodGet, "/portal/files"}:                                      true,
+	{http.MethodGet, "/portal/files/{id}"}:                                 true,
+	{http.MethodPost, "/portal/files/upload"}:                              true,
+	{http.MethodPost, "/portal/files/retention"}:                           true,
+	{http.MethodGet, "/portal/files/{id}/remove"}:                          true,
+	{http.MethodPost, "/portal/files/{id}/remove"}:                         true,
+	{http.MethodGet, "/api/v1/channels/{channel}/file-retention"}:          true,
+	{http.MethodPut, "/api/v1/channels/{channel}/file-retention"}:          true,
+	{http.MethodDelete, "/api/v1/channels/{channel}/file-retention"}:       true,
+	{http.MethodPut, "/api/v1/admin/channels/{channel}/file-retention"}:    true,
+	{http.MethodDelete, "/api/v1/admin/channels/{channel}/file-retention"}: true,
 }
 
 // The table has every route of the Rust router, in its order, and besides them only the routes

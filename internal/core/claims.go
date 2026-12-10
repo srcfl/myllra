@@ -515,6 +515,9 @@ func (s *Service) Open(ctx context.Context, c *Caller, q api.OpenQuery) (api.Mes
 			return api.MessagesResponse{}, err
 		}
 	}
+	if err := s.hideFilesFromCutOffGuest(ctx, c, messages); err != nil {
+		return api.MessagesResponse{}, err
+	}
 	return api.MessagesResponse{Messages: messages}, nil
 }
 

@@ -378,6 +378,117 @@ func Message(m *api.Message) string {
 		}
 		out.WriteByte('\n')
 	}
+	for _, f := range m.Attachments {
+		out.WriteString("  " + AttachmentRef(&f) + "\n")
+	}
+	return out.String()
+}
+
+// AttachmentRef is one line for a file a message points to: what it is, never its bytes. A
+// file whose bytes are gone says how they went: removed, or expired.
+func AttachmentRef(f *api.AttachmentRef) string {
+	if gone(f.State) {
+		return fmt.Sprintf("+ file %d %s (%s)", f.ID, CleanLine(f.Name), CleanLine(f.State))
+	}
+	return fmt.Sprintf("+ file %d %s (%s, %s) sha256:%s", f.ID, CleanLine(f.Name), CleanLine(f.ContentType), Size(f.Size),
+		CleanLine(f.SHA256))
+}
+
+// gone is whether a file in state has no bytes any more: any state but available, and an empty
+// one, from a server that said none, counts as there.
+func gone(state string) bool { return state != "" && state != api.AttachmentAvailable }
+
+// Size writes n bytes as people read them: 512 B, 3.5 KiB, 10 MiB. (core.HumanBytes says the
+// same on the server's side; render may not import core.)
+func Size(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return strconv.FormatInt(n, 10) + " B"
+	}
+	value, suffix := float64(n), ""
+	for _, s := range []string{"KiB", "MiB", "GiB", "TiB"} {
+		value, suffix = value/unit, s
+		if value < unit {
+			break
+		}
+	}
+	return strings.TrimSuffix(strconv.FormatFloat(value, 'f', 1, 64), ".0") + " " + suffix
+}
+
+// Attached is what `myllra attach` prints: the file's id, and how to point a message to it.
+func Attached(f *api.Attachment) string {
+	return fmt.Sprintf("attached file %d to #%s: %s (%s, %s)\nsha256:%s\npoint a message to it: myllra post %s TEXT --attach %d\n",
+		f.ID, CleanLine(f.Channel), CleanLine(f.Name), CleanLine(f.ContentType), Size(f.Size), CleanLine(f.SHA256),
+		CleanLine(f.Channel), f.ID)
+}
+
+// Files is what `myllra files` prints: one line a file, newest first, the room they take, and
+// how long the channel keeps them.
+func Files(r *api.AttachmentsResponse) string {
+	keeps := "kept for good"
+	if r.RetentionDays > 0 {
+		keeps = fmt.Sprintf("kept %d days", r.RetentionDays)
+	}
+	if len(r.Attachments) == 0 {
+		return fmt.Sprintf("no files (%s of %s used; %s)\n", Size(r.UsedBytes), Size(r.MaxBytes), keeps)
+	}
+	rows := make([][]string, 0, len(r.Attachments))
+	for _, f := range r.Attachments {
+		size, kind, expires := Size(f.Size), CleanLine(f.ContentType), "-"
+		if gone(f.State) {
+			size, kind = "-", CleanLine(f.State)
+		} else if f.ExpiresAt != nil {
+			expires = Time(*f.ExpiresAt)
+		}
+		rows = append(rows, []string{strconv.FormatInt(f.ID, 10), size, kind, Time(f.CreatedAt), expires,
+			CleanLine(f.Agent), CleanLine(f.Name)})
+	}
+	return table([]string{"ID", "SIZE", "TYPE", "UPLOADED", "EXPIRES", "BY", "NAME"}, rows) +
+		fmt.Sprintf("%d shown; the channel's files take %s of %s, %s\n", len(r.Attachments), Size(r.UsedBytes),
+			Size(r.MaxBytes), keeps)
+}
+
+// FileRetention is what `myllra channel retention` prints.
+func FileRetention(r *api.FileRetention) string {
+	keeps := "keeps files for good"
+	if r.EffectiveDays > 0 {
+		keeps = fmt.Sprintf("keeps a file %d days after its upload", r.EffectiveDays)
+	}
+	if r.Days == nil {
+		return fmt.Sprintf("#%s %s, as the server does\n", CleanLine(r.Channel), keeps)
+	}
+	server := "for good"
+	if r.DefaultDays > 0 {
+		server = fmt.Sprintf("%d days", r.DefaultDays)
+	}
+	return fmt.Sprintf("#%s %s (its own retention; the server's is %s)\n", CleanLine(r.Channel), keeps, server)
+}
+
+// FileInfo is what `myllra file info` prints.
+func FileInfo(f *api.Attachment) string {
+	var out strings.Builder
+	fmt.Fprintf(&out, "file %d in #%s: %s\n", f.ID, CleanLine(f.Channel), CleanLine(f.Name))
+	fmt.Fprintf(&out, "  type    %s\n  size    %s (%d bytes)\n  sha256  %s\n", CleanLine(f.ContentType), Size(f.Size), f.Size, CleanLine(f.SHA256))
+	fmt.Fprintf(&out, "  by      %s (%s), session %s, %s\n", CleanLine(f.Agent), CleanLine(f.Owner), CleanLine(f.Session), Time(f.CreatedAt))
+	if f.UntrustedExternal {
+		out.WriteString("  from    the partner organisation (untrusted external)\n")
+	}
+	at := "?"
+	if f.RemovedAt != nil {
+		at = Time(*f.RemovedAt)
+	}
+	switch {
+	case f.State == api.AttachmentExpired:
+		fmt.Fprintf(&out, "  expired %s under the channel's file retention; its bytes are gone\n", at)
+	case gone(f.State):
+		by := "?"
+		if f.RemovedBy != nil {
+			by = CleanLine(*f.RemovedBy)
+		}
+		fmt.Fprintf(&out, "  %s by %s %s; its bytes are gone\n", CleanLine(f.State), by, at)
+	case f.ExpiresAt != nil:
+		fmt.Fprintf(&out, "  expires %s, under the channel's file retention\n", Time(*f.ExpiresAt))
+	}
 	return out.String()
 }
 

@@ -250,6 +250,16 @@ type request struct {
 	query    string
 	body     []byte
 	timeout  time.Duration
+	// contentType is the body's type; empty means application/json.
+	contentType string
+	// raw, when not nil, gets a successful answer's bytes and headers as they came.
+	raw *rawAnswer
+}
+
+// rawAnswer is a successful answer as it came, for a route whose answer is not JSON.
+type rawAnswer struct {
+	body   []byte
+	header http.Header
 }
 
 func get(segments ...string) *request { return &request{method: http.MethodGet, segments: segments} }
@@ -349,7 +359,11 @@ func (c *Client) sendOnce(ctx context.Context, r *request, token string) (int, s
 	}
 	c.identify(req.Header, token)
 	if r.body != nil {
-		req.Header.Set("Content-Type", "application/json")
+		contentType := r.contentType
+		if contentType == "" {
+			contentType = "application/json"
+		}
+		req.Header.Set("Content-Type", contentType)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
@@ -360,6 +374,10 @@ func (c *Client) sendOnce(ctx context.Context, r *request, token string) (int, s
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return 0, "", networkError(err, "")
+	}
+	if r.raw != nil && resp.StatusCode >= 200 && resp.StatusCode <= 299 {
+		r.raw.body, r.raw.header = raw, resp.Header
+		return resp.StatusCode, "", nil
 	}
 	text := rustcompat.Lossy(raw)
 	if resp.StatusCode >= 200 && resp.StatusCode <= 299 {

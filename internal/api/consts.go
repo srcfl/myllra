@@ -55,6 +55,9 @@ const (
 	CanonicalURLHeader = "myllra-canonical-url"
 	// UpdateCommand is what a client runs to install the newest release.
 	UpdateCommand = "myllra update"
+	// FileSHA256Header is the lowercase hex SHA-256 of a file the server sends, so that a client
+	// can check that what came is what was stored.
+	FileSHA256Header = "myllra-sha256"
 )
 
 const (
@@ -157,6 +160,33 @@ const (
 	// UnansweredAfterSeconds is how long an agent that a webhook woke for an ask has to answer
 	// before the webhook and its session show it as unanswered.
 	UnansweredAfterSeconds uint32 = 600
+	// DefaultAttachmentMaxBytes is the largest file the server takes unless
+	// MYLLRA_ATTACHMENT_MAX_BYTES says otherwise.
+	DefaultAttachmentMaxBytes int64 = 10 << 20
+	// DefaultChannelAttachmentBytes is what one channel's files may take together unless
+	// MYLLRA_ATTACHMENT_CHANNEL_MAX_BYTES says otherwise.
+	DefaultChannelAttachmentBytes int64 = 500 << 20
+	// MaxAttachmentsPerMessage is how many files one message points to at most.
+	MaxAttachmentsPerMessage = 10
+	// MaxAttachmentNameChars is the longest file name, in characters.
+	MaxAttachmentNameChars = 200
+	// DefaultAttachmentRetentionDays is how many days a channel keeps a file unless
+	// MYLLRA_ATTACHMENT_RETENTION_DAYS or the channel says otherwise; 0 keeps files for good.
+	DefaultAttachmentRetentionDays uint32 = 90
+	// MaxAttachmentRetentionDays is the longest retention, server-wide or for a channel.
+	MaxAttachmentRetentionDays uint32 = 36_500
+)
+
+// The states of a file (Attachment.State, AttachmentRef.State).
+const (
+	// AttachmentAvailable: its bytes are there.
+	AttachmentAvailable = "available"
+	// AttachmentRemoved: an agent of its uploader's person, the person, or an admin removed it.
+	AttachmentRemoved = "removed"
+	// AttachmentExpired: the server deleted its bytes when its channel's retention ran out.
+	AttachmentExpired = "expired"
+	// RetentionRemover is Attachment.RemovedBy for a file that expired.
+	RetentionRemover = "retention"
 )
 
 // PartnerChannelPrefix starts every partner channel name (`partner:<org>`).

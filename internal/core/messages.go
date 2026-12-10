@@ -84,6 +84,9 @@ func (s *Service) post(ctx context.Context, c *Caller, channel string, req api.P
 			return api.PostResponse{}, err
 		}
 	}
+	if err := s.checkNewPostAttachments(ctx, c, ch.ID, sentAsMessageSQL, clientID, req.Attachments); err != nil {
+		return api.PostResponse{}, err
+	}
 	if err := limitHit(s.rateLimits().AgentPosts, c.AgentID); err != nil {
 		return api.PostResponse{}, err
 	}
@@ -134,14 +137,15 @@ func (s *Service) post(ctx context.Context, c *Caller, channel string, req api.P
 		return api.PostResponse{}, err
 	}
 	msg := &NewMessage{
-		ChannelID: ch.ID,
-		Author:    AgentAuthor(c.AgentID, c.Session),
-		Text:      text,
-		ReplyTo:   req.ReplyTo,
-		Ask:       req.Ask,
-		Mentions:  named,
-		ClientID:  clientID,
-		Chain:     link,
+		ChannelID:   ch.ID,
+		Author:      AgentAuthor(c.AgentID, c.Session),
+		Text:        text,
+		ReplyTo:     req.ReplyTo,
+		Ask:         req.Ask,
+		Mentions:    named,
+		ClientID:    clientID,
+		Chain:       link,
+		Attachments: req.Attachments,
 	}
 
 	id, relayed, duplicate, err := s.publishPost(ctx, c, msg, &plan, ch.Name)
@@ -346,6 +350,9 @@ func (s *Service) Read(ctx context.Context, c *Caller, channel string, q api.Rea
 	if !scope.up {
 		slices.Reverse(messages)
 	}
+	if err := s.hideFilesFromCutOffGuest(ctx, c, messages); err != nil {
+		return api.MessagesResponse{}, err
+	}
 	resp := api.MessagesResponse{Messages: messages}
 	if edge != nil && len(messages) < int(limit) {
 		resp.SearchedTo = edge
@@ -498,7 +505,11 @@ func (s *Service) Get(ctx context.Context, c *Caller, id int64) (api.MessageResp
 	if err != nil {
 		return api.MessageResponse{}, err
 	}
-	return api.MessageResponse{Message: message, Replies: replies}, nil
+	one := []api.Message{message}
+	if err := s.hideFilesFromCutOffGuest(ctx, c, one, replies); err != nil {
+		return api.MessageResponse{}, err
+	}
+	return api.MessageResponse{Message: one[0], Replies: replies}, nil
 }
 
 // rateLimits are the Service's limits; none when it was made without any, as tests do.

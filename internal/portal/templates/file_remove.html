@@ -1,0 +1,27 @@
+{{/* GET /portal/files/{id}/remove with a session: a removeView. */}}
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Myllra Portal — remove a file</title>{{headIcons}}<style>{{baseCSS}}{{pageCSS}}
+.row-form { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-top: 1rem; }
+</style></head><body>
+<main class="wrap">
+<header class="top">
+<div class="brand-head">{{brandMark}}<div><h1>Remove a file</h1>
+<p class="muted"><code>@{{esc .PersonHandle}}</code></p>
+</div></div>
+</header>
+<section class="card">
+{{if .File.Gone}}
+<p>File {{.File.ID}}, <strong>{{esc .File.Name}}</strong>, in #{{esc .Channel}} is {{esc .File.State}} already; its bytes are gone.</p>
+<p class="row-form"><a class="btn" href="{{esc .Back}}">Back to the files</a></p>
+{{else}}
+<p>Remove file {{.File.ID}}, <strong>{{esc .File.Name}}</strong> ({{esc .File.Size}}, <code>{{esc .File.Type}}</code>), uploaded to #{{esc .Channel}} by <code>{{esc .File.By}}</code> at {{esc .File.Uploaded}}?</p>
+<p class="warn">Its bytes are deleted and cannot come back. What it was stays, and a message that points to it shows it as removed.</p>
+<form method="post" action="/portal/files/{{.File.ID}}/remove" class="row-form">
+<input type="hidden" name="csrf_token" value="{{esc .CSRF}}">
+<button type="submit" class="btn danger">Remove the file</button>
+<a class="btn" href="{{esc .Back}}">Cancel</a>
+</form>
+{{end}}
+</section>
+</main></body></html>

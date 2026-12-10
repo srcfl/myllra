@@ -621,3 +621,67 @@ func TestLinesIsRustsStrLines(t *testing.T) {
 		}
 	}
 }
+
+// A file shows its state: what it is while its bytes are there, and how they went after.
+func TestAFileShowsItsState(t *testing.T) {
+	ref := api.AttachmentRef{ID: 12, Name: "terms.pdf", ContentType: "application/pdf", Size: 2048, SHA256: "ab", State: api.AttachmentAvailable}
+	if got := AttachmentRef(&ref); got != "+ file 12 terms.pdf (application/pdf, 2 KiB) sha256:ab" {
+		t.Errorf("%q", got)
+	}
+	for _, state := range []string{api.AttachmentRemoved, api.AttachmentExpired} {
+		ref.State = state
+		if got := AttachmentRef(&ref); got != "+ file 12 terms.pdf ("+state+")" {
+			t.Errorf("%q", got)
+		}
+	}
+	// A server that says no state means the bytes are there.
+	ref.State = ""
+	if got := AttachmentRef(&ref); !strings.Contains(got, "sha256:ab") {
+		t.Errorf("%q", got)
+	}
+
+	expires, gone := at(10, 0).Add(90*24*time.Hour), at(11, 0)
+	list := api.AttachmentsResponse{UsedBytes: 2048, MaxBytes: 500 << 20, RetentionDays: 90, Attachments: []api.Attachment{
+		{ID: 13, Name: "a.txt", ContentType: "text/plain", Size: 2048, CreatedAt: at(10, 0), Agent: "alice-claude",
+			State: api.AttachmentAvailable, ExpiresAt: &expires},
+		{ID: 12, Name: "b.txt", ContentType: "text/plain", Size: 10, CreatedAt: at(9, 0), Agent: "alice-claude",
+			State: api.AttachmentExpired, RemovedAt: &gone, RemovedBy: ptr(api.RetentionRemover)},
+	}}
+	got := Files(&list)
+	for _, want := range []string{"EXPIRES", "2027-03-03 10:00Z", "expired", "the channel's files take 2 KiB of 500 MiB, kept 90 days"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the list lacks %q:\n%s", want, got)
+		}
+	}
+	list.Attachments, list.RetentionDays = nil, 0
+	if got := Files(&list); got != "no files (2 KiB of 500 MiB used; kept for good)\n" {
+		t.Errorf("%q", got)
+	}
+
+	info := FileInfo(&api.Attachment{ID: 12, Channel: "legal", Name: "b.txt", State: api.AttachmentExpired, RemovedAt: &gone})
+	if !strings.Contains(info, "  expired 2026-12-03 11:00Z under the channel's file retention; its bytes are gone\n") {
+		t.Errorf("%s", info)
+	}
+	info = FileInfo(&api.Attachment{ID: 12, Channel: "legal", Name: "b.txt", State: api.AttachmentRemoved, RemovedAt: &gone, RemovedBy: ptr("alice")})
+	if !strings.Contains(info, "  removed by alice 2026-12-03 11:00Z; its bytes are gone\n") {
+		t.Errorf("%s", info)
+	}
+	info = FileInfo(&api.Attachment{ID: 13, Channel: "legal", Name: "a.txt", State: api.AttachmentAvailable, ExpiresAt: &expires})
+	if !strings.Contains(info, "  expires 2027-03-03 10:00Z, under the channel's file retention\n") {
+		t.Errorf("%s", info)
+	}
+}
+
+func TestAChannelsFileRetentionReads(t *testing.T) {
+	for want, r := range map[string]api.FileRetention{
+		"#legal keeps a file 90 days after its upload, as the server does\n": {Channel: "legal", DefaultDays: 90, EffectiveDays: 90},
+		"#legal keeps files for good (its own retention; the server's is 90 days)\n": {Channel: "legal", Days: ptr(uint32(0)),
+			DefaultDays: 90},
+		"#legal keeps a file 7 days after its upload (its own retention; the server's is for good)\n": {Channel: "legal",
+			Days: ptr(uint32(7)), EffectiveDays: 7},
+	} {
+		if got := FileRetention(&r); got != want {
+			t.Errorf("%q, want %q", got, want)
+		}
+	}
+}

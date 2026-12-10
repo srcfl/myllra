@@ -255,6 +255,11 @@ func lookUpTo(ctx context.Context, q db.Querier, r Reader, cursor, top int64, li
 	for i := range messages {
 		messages[i].Why = why[messages[i].ID]
 	}
+	// Every consumer of a look (wait, the stream, webhooks, the MCP inbox) gets it without files
+	// when the reader is a partner's agent whose channel a side switched off.
+	if err := hideFilesFromCutOffAgent(ctx, q, r.AgentID, messages); err != nil {
+		return Look{}, err
+	}
 	return Look{Messages: messages, More: more, Top: top}, nil
 }
 

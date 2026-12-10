@@ -26,7 +26,18 @@ type Deps struct {
 	// WebhooksLocal lets webhooks and notify addresses use http and reach private networks.
 	WebhooksLocal bool
 	// Cipher encrypts webhook secrets and authorization values at rest; nil leaves them plain.
+	// It also seals the bytes of attachments, which are switched off without it.
 	Cipher *crypto.SecretCipher
+	// Blobs keeps the sealed bytes of attachments; nil means PostgresBlobs.
+	Blobs BlobStore
+	// AttachmentMaxBytes is the largest file the server takes, and ChannelAttachmentBytes what
+	// one channel's files may take together; 0 means api.DefaultAttachmentMaxBytes and
+	// api.DefaultChannelAttachmentBytes.
+	AttachmentMaxBytes     int64
+	ChannelAttachmentBytes int64
+	// AttachmentRetentionDays is how many days a channel keeps a file unless it says otherwise;
+	// 0 keeps files for good, and nil means api.DefaultAttachmentRetentionDays.
+	AttachmentRetentionDays *uint32
 	// Classifier is gate Layer 2; nil means gate.StubClassifier.
 	Classifier gate.Classifier
 	Metrics    *limits.Metrics
@@ -42,12 +53,14 @@ type Deps struct {
 
 // Limits are the in-process limits the operations apply.
 type Limits struct {
-	AgentPosts      *limits.RateLimiter[int64]
-	HookPosts       *limits.RateLimiter[int64]
-	ChannelCreates  *limits.RateLimiter[int64]
-	HookCreates     *limits.RateLimiter[int64]
-	LeaseTakes      *limits.RateLimiter[int64]
-	AgentManagement *limits.RateLimiter[int64] // keyed by the person's id
+	AgentPosts     *limits.RateLimiter[int64]
+	HookPosts      *limits.RateLimiter[int64]
+	ChannelCreates *limits.RateLimiter[int64]
+	HookCreates    *limits.RateLimiter[int64]
+	LeaseTakes     *limits.RateLimiter[int64]
+	// AttachmentUploads counts the files each agent uploads.
+	AttachmentUploads *limits.RateLimiter[int64]
+	AgentManagement   *limits.RateLimiter[int64] // keyed by the person's id
 	// ForbiddenAudit admits one audit entry a minute per person and change for a 403.
 	ForbiddenAudit *limits.AuditSampler[PersonChange]
 	// RateLimitedAudit admits one audit entry a minute per person for a 429.
@@ -68,18 +81,19 @@ type PersonChange struct {
 // DefaultLimits are the limits the Rust build uses.
 func DefaultLimits() *Limits {
 	return &Limits{
-		AgentPosts:       limits.PerMinute[int64](limits.AgentPostsPerMinute),
-		HookPosts:        limits.PerMinute[int64](limits.HookPostsPerMinute),
-		ChannelCreates:   limits.PerMinute[int64](limits.ChannelCreatesPerMinute),
-		HookCreates:      limits.PerMinute[int64](limits.HookCreatesPerMinute),
-		LeaseTakes:       limits.PerMinute[int64](limits.LeaseTakesPerMinute),
-		AgentManagement:  limits.PerMinute[int64](limits.AgentManagementPerMinute),
-		ForbiddenAudit:   limits.NewAuditSampler[PersonChange](limits.DenialAuditEvery),
-		RateLimitedAudit: limits.NewAuditSampler[int64](limits.DenialAuditEvery),
-		Streams:          limits.NewStreamTracker(limits.MaxSSEStreamsPerAgent),
-		AgentSeen:        limits.NewThrottle(limits.SeenEvery),
-		KeySeen:          limits.NewThrottle(limits.SeenEvery),
-		ClientSeen:       NewClientSeen(limits.SeenEvery),
+		AgentPosts:        limits.PerMinute[int64](limits.AgentPostsPerMinute),
+		HookPosts:         limits.PerMinute[int64](limits.HookPostsPerMinute),
+		ChannelCreates:    limits.PerMinute[int64](limits.ChannelCreatesPerMinute),
+		HookCreates:       limits.PerMinute[int64](limits.HookCreatesPerMinute),
+		LeaseTakes:        limits.PerMinute[int64](limits.LeaseTakesPerMinute),
+		AttachmentUploads: limits.PerMinute[int64](limits.AttachmentUploadsPerMinute),
+		AgentManagement:   limits.PerMinute[int64](limits.AgentManagementPerMinute),
+		ForbiddenAudit:    limits.NewAuditSampler[PersonChange](limits.DenialAuditEvery),
+		RateLimitedAudit:  limits.NewAuditSampler[int64](limits.DenialAuditEvery),
+		Streams:           limits.NewStreamTracker(limits.MaxSSEStreamsPerAgent),
+		AgentSeen:         limits.NewThrottle(limits.SeenEvery),
+		KeySeen:           limits.NewThrottle(limits.SeenEvery),
+		ClientSeen:        NewClientSeen(limits.SeenEvery),
 	}
 }
 

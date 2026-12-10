@@ -19,6 +19,18 @@ const claimStateSQL = `case when cl.done_at is not null then 'done'
             when cl.expires_at <= now() then 'expired'
             else 'held' end`
 
+// attachmentRefSQL is the JSON a message or a gate item shows of file f: what it is and its
+// state, never its bytes (attachmentRefs reads it). SPEC.md, "Attachments".
+const attachmentRefSQL = `json_build_object(
+                'id', f.id, 'name', f.name, 'content_type', f.content_type, 'size', f.size, 'sha256', f.sha256,
+                'state', case f.removed_reason when 'expired' then 'expired' when 'removed' then 'removed'
+                         else 'available' end)`
+
+// messageAttachmentsSQL is the files message m points to, in their order, as JSON.
+const messageAttachmentsSQL = `(select coalesce(json_agg(` + attachmentRefSQL + ` order by l.position), '[]'::json)
+          from message_attachments l join attachments f on f.id = l.attachment_id
+         where l.message_id = m.id)`
+
 // MessageSelect is the select every message read starts with (ops/render.rs MESSAGE_SELECT). It
 // joins in the author, the mentions and the claim as it stands now, so a message looks the same
 // whichever route returns it. Callers add where and order by; m is the message and ch its
@@ -52,7 +64,8 @@ select m.id, ch.name as channel,
                         order by array_position(m.mention_persons, w.id))
             else '{}'::text[] end as awaiting_person,
        pkp.handle as acked_by,
-       m.relayed_from, rfc.name as relayed_from_channel
+       m.relayed_from, rfc.name as relayed_from_channel,
+       ` + messageAttachmentsSQL + ` as attachments
   from messages m
   join channels ch on ch.id = m.channel_id
   left join agents a on a.id = m.agent_id

@@ -581,6 +581,25 @@ func ChannelRemove(ctx context.Context, r *cmdenv.Run, channel string) (cmdenv.O
 	return showDone(r, c.RemoveChannel(ctx, channel), "removed #"+render.CleanLine(channel)+"\n")
 }
 
+// ChannelRetention is myllra channel retention: shows a channel's file retention, sets its own
+// to days, or with reset gives it the server's again.
+func ChannelRetention(ctx context.Context, r *cmdenv.Run, channel string, days *uint32, reset bool) (cmdenv.Outcome, error) {
+	c, err := AgentClient(r)
+	if err != nil {
+		return cmdenv.Done, err
+	}
+	var reply client.Reply[api.FileRetentionResponse]
+	switch {
+	case reset:
+		reply, err = c.ResetFileRetention(ctx, channel)
+	case days != nil:
+		reply, err = c.SetFileRetention(ctx, channel, &api.SetFileRetentionRequest{Days: *days})
+	default:
+		reply, err = c.FileRetention(ctx, channel)
+	}
+	return ShowReply(r, reply, err, func(v *api.FileRetentionResponse) string { return render.FileRetention(&v.Retention) })
+}
+
 // Follow is myllra follow (on) and unfollow, of one channel or with --all of every team channel.
 func Follow(ctx context.Context, r *cmdenv.Run, a FollowArgs, on bool) (cmdenv.Outcome, error) {
 	c, err := AgentClient(r)
@@ -615,7 +634,7 @@ func Post(ctx context.Context, r *cmdenv.Run, a PostArgs) (cmdenv.Outcome, error
 	}
 	clientID := newClientID()
 	request := &api.PostRequest{Text: text, ReplyTo: a.Reply, Ask: a.Ask, ClientID: &clientID,
-		ToPerson: a.ToPerson, Intent: a.Intent}
+		ToPerson: a.ToPerson, Intent: a.Intent, Attachments: a.Attach}
 	reply, err := c.Post(ctx, a.Channel, request)
 	if transient(err) {
 		if err := pause(ctx, postRetryPause); err != nil {

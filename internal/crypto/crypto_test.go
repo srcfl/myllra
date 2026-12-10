@@ -156,3 +156,59 @@ func firstPart(text string) string {
 	first, _, _ := strings.Cut(text, ": ")
 	return first
 }
+
+// An attachment's bytes come back only with the key and the associated data they were sealed
+// with; a changed byte, another layout or a cut blob fail, and the sealed bytes hold no plain
+// text. Each seal takes a fresh nonce.
+func TestBlobsOpenOnlyWithTheirKeyAndAAD(t *testing.T) {
+	cipher := mustCipher(t, strings.Repeat("a", 32))
+	plain := []byte("clause 4: the supplier delivers within 30 days\x00\xff")
+	aad := []byte("attachment:7:" + strings.Repeat("ab", 32))
+	sealed := cipher.SealBlob(plain, aad)
+	if sealed[0] != blobVersion || len(sealed) != 1+len(plain)+nonceAndTag {
+		t.Fatalf("layout: version %d, %d bytes for %d", sealed[0], len(sealed), len(plain))
+	}
+	if strings.Contains(string(sealed), "clause 4") {
+		t.Fatal("the sealed bytes hold the plain text")
+	}
+	if got, err := cipher.OpenBlob(sealed, aad); err != nil || string(got) != string(plain) {
+		t.Fatalf("%q, %v", got, err)
+	}
+	if again := cipher.SealBlob(plain, aad); string(again[1:13]) == string(sealed[1:13]) {
+		t.Error("two seals share a nonce")
+	}
+	if _, err := cipher.OpenBlob(sealed, []byte("attachment:8:"+strings.Repeat("ab", 32))); err == nil {
+		t.Error("another attachment's aad opened it")
+	}
+	if _, err := mustCipher(t, strings.Repeat("b", 32)).OpenBlob(sealed, aad); err == nil {
+		t.Error("another key opened it")
+	}
+	for i := 1; i < len(sealed); i += 17 {
+		changed := append([]byte(nil), sealed...)
+		changed[i] ^= 1
+		if _, err := cipher.OpenBlob(changed, aad); err == nil {
+			t.Errorf("a change at byte %d went unseen", i)
+		}
+	}
+	other := append([]byte{2}, sealed[1:]...)
+	if _, err := cipher.OpenBlob(other, aad); err == nil || !strings.Contains(err.Error(), "layout") {
+		t.Errorf("another layout: %v", err)
+	}
+	for _, cut := range [][]byte{nil, {blobVersion}, sealed[:1+nonceAndTag]} {
+		if _, err := cipher.OpenBlob(cut, aad); err == nil {
+			t.Errorf("%d bytes opened", len(cut))
+		}
+	}
+	// The key that seals blobs is not the one that seals webhook secrets.
+	text, err := cipher.Encrypt(string(plain), aad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := encoding.DecodeString(strings.TrimPrefix(text, EncryptedPrefix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cipher.OpenBlob(append([]byte{blobVersion}, raw...), aad); err == nil {
+		t.Error("the webhook key opened a blob")
+	}
+}

@@ -10,6 +10,8 @@ package core
 //   - the messages_in_order trigger picks its id and holds the writers' lock until the
 //     transaction ends, so the transaction stays short;
 //   - an ask that names a live person of the host organisation waits for them (InsertMessage);
+//   - the files it points to are locked before the writers' lock and checked after it, so it
+//     points to none that went or expired meanwhile;
 //   - its relayed copies, if any, go in with it or not at all;
 //   - an ask that names people tells them so only once the message is there for them to see.
 
@@ -26,9 +28,23 @@ import (
 // since the first post wrote them. c sends the copies and may be nil when plan is. Call
 // AfterPublish once tx has committed.
 func (s *Service) Publish(ctx context.Context, tx db.Querier, msg *NewMessage, plan *ReachPlan, c *Caller, channel string) (id *int64, relayed []api.Relayed, err error) {
+	files, err := lockFilesToLink(ctx, tx, msg.ChannelID, msg.Attachments)
+	if err != nil {
+		return nil, nil, err
+	}
 	id, err = InsertMessage(ctx, tx, msg)
-	if err != nil || id == nil || plan == nil {
+	if err != nil || id == nil {
 		return id, nil, err
+	}
+	// The writers' lock is held now: what is still there at this moment may be pointed to.
+	if err := s.checkFilesToLink(files); err != nil {
+		return nil, nil, err
+	}
+	if err := linkAttachments(ctx, tx, "message_attachments", "message_id", *id, msg.Attachments); err != nil {
+		return nil, nil, err
+	}
+	if plan == nil {
+		return id, nil, nil
 	}
 	relayed, err = WriteCopies(ctx, tx, plan, c, channel, *id, msg.Text)
 	if err != nil {

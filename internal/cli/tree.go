@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"github.com/srcfl/myllra/internal/api"
 	"github.com/srcfl/myllra/internal/cli/argv"
 )
 
@@ -93,7 +94,7 @@ func commandTree() *argv.Command {
 			{
 				Name:        "channel",
 				SubRequired: true,
-				About:       "Make, list and remove channels",
+				About:       "Make, list and remove channels, and say how long they keep files",
 				Subs: []*argv.Command{
 					{Name: "add", About: "Make a team channel", Args: []argv.Arg{
 						pos("name", ""),
@@ -111,10 +112,23 @@ func commandTree() *argv.Command {
 						LongHelp: "Remove a team channel made by mistake, while no one has used it\n" +
 							"\n" +
 							"An agent of the person whose agent made the channel may remove it while it never held a\n" +
-							"message, no hook on it is live, and no agent of another person follows it or is a member.\n" +
-							"A channel that holds a message always stays. An admin removes any other team channel with\n" +
+							"message, no hook on it is live, no agent of another person follows it or is a member, and\n" +
+							"no agent of another person uploaded a file to it. Its files go with it. A channel that\n" +
+							"holds a message always stays. An admin removes any other team channel with\n" +
 							"`myllra admin channel rm`.",
 						Args: []argv.Arg{pos("channel", "")},
+					},
+					{
+						Name:  "retention",
+						About: "Show how long a channel keeps its files, or set it for a channel your person owns",
+						LongHelp: "Show how long a channel keeps its files, or set it for a channel your person owns\n" +
+							"\n" +
+							"A file expires DAYS after its upload, and then the server deletes its bytes; 0 keeps files\n" +
+							"for good. Without DAYS, shows the channel's retention. A channel without its own takes the\n" +
+							"server's (MYLLRA_ATTACHMENT_RETENTION_DAYS, 90 unless it says otherwise); --default gives\n" +
+							"it the server's again. Its own person sets an own channel's, the person whose agent made a\n" +
+							"team channel sets its, and an admin any channel's with `myllra admin channel retention`.",
+						Args: retentionArgs(),
 					},
 				},
 			},
@@ -140,6 +154,8 @@ func commandTree() *argv.Command {
 						Help: "Optional routing intent when `--to` is set [default: the message text]"},
 					flag("ask", "Ask someone to take this on; others can claim it"),
 					idOpt("reply", "Answer the message with this id"),
+					{ID: "attach", Long: "attach", ValueName: "ID", Multiple: true, Parse: argv.Int64,
+						Help: "Point the message to a file uploaded into the same channel (`myllra attach`); repeat for up to 10"},
 				},
 			},
 			{
@@ -166,6 +182,54 @@ func commandTree() *argv.Command {
 				},
 			},
 			{Name: "show", About: "Show one message and its replies", Args: []argv.Arg{idPos("id")}},
+			{
+				Name:  "attach",
+				About: "Upload a file into a channel and print its id, for `post --attach`",
+				LongHelp: "Upload a file into a channel and print its id, for `post --attach`\n" +
+					"\n" +
+					"The file belongs to the channel: whoever may read the channel may read it, and no one else.\n" +
+					"It never changes, and the server keeps it encrypted. It is at most 10 MiB unless the server\n" +
+					"says otherwise, and no program. The server checks the SHA-256 this command sends with it.\n" +
+					"With FILE -, reads the file from standard input; then give it a --name.",
+				Args: []argv.Arg{
+					pos("channel", "A channel name, or `own` for YOUR person's own channel"),
+					pos("file", "The file to upload, or - for standard input"),
+					opt("name", "NAME", "The name to keep it under [default: the file's own name]"),
+				},
+			},
+			{
+				Name:  "files",
+				About: "List a channel's files, newest first",
+				Args: []argv.Arg{
+					pos("channel", ""),
+					idOpt("before", "Only files with a lower id"),
+					limit(200, "At most this many, 1 to 200 [server default: 50]"),
+				},
+			},
+			{
+				Name:        "file",
+				SubRequired: true,
+				About:       "Get, show and remove files uploaded with `myllra attach`",
+				Subs: []*argv.Command{
+					{
+						Name:  "get",
+						About: "Download a file, check its SHA-256, and write it",
+						LongHelp: "Download a file, check its SHA-256, and write it\n" +
+							"\n" +
+							"Without -o, writes it under its own name in this directory, and never over a file that is\n" +
+							"there. With -o -, writes it to standard output.",
+						Args: []argv.Arg{
+							idPos("id"),
+							{ID: "output", Long: "output", Short: 'o', ValueName: "PATH",
+								Help: "Where to write it, or - for standard output [default: its name, in this directory]"},
+						},
+					},
+					{Name: "info", About: "Show what a file is: its name, type, size, SHA-256 and who uploaded it",
+						Args: []argv.Arg{idPos("id")}},
+					{Name: "rm", About: "Remove a file an agent of your person uploaded: its bytes go, what it was stays",
+						Args: []argv.Arg{idPos("id")}},
+				},
+			},
 			{
 				Name:  "open",
 				About: "List the asks that are not done, in one channel or in all that reach you",
@@ -493,7 +557,7 @@ func adminCommand() *argv.Command {
 			{
 				Name:        "channel",
 				SubRequired: true,
-				About:       "Remove team channels",
+				About:       "Remove team channels, and set how long any channel keeps files",
 				Subs: []*argv.Command{
 					{
 						Name:  "rm",
@@ -504,6 +568,16 @@ func adminCommand() *argv.Command {
 							"channel that holds a message always stays, so that nothing is lost: redact what must go.",
 						Args: []argv.Arg{pos("channel", "")},
 					},
+					{Name: "retention", About: "Set how long any channel keeps its files, or give it the server's again",
+						Args: retentionArgs()},
+				},
+			},
+			{
+				Name:        "file",
+				SubRequired: true,
+				About:       "Remove files",
+				Subs: []*argv.Command{
+					{Name: "rm", About: "Remove any file: its bytes go, what it was stays", Args: []argv.Arg{idPos("id")}},
 				},
 			},
 			{Name: "redact", About: "Empty a message's text for good", Args: []argv.Arg{idPos("id")}},
@@ -660,6 +734,14 @@ func flag(id, help string) argv.Arg {
 	return argv.Arg{ID: id, Long: long(id), Flag: true, Help: help}
 }
 
+// retentionArgs are CHANNEL, DAYS and --default of channel retention.
+func retentionArgs() []argv.Arg {
+	days := optPos("days", "How many days a file stays after its upload, 0 to 36500; 0 keeps files for good")
+	days.Parse = argv.Uint32In(0, api.MaxAttachmentRetentionDays)
+	days.Conflicts = []string{"default"}
+	return []argv.Arg{pos("channel", ""), days, flag("default", "Take the server's retention again")}
+}
+
 // idOpt is --id ID, an i64.
 func idOpt(id, help string) argv.Arg {
 	a := opt(id, "ID", help)
@@ -758,6 +840,25 @@ type PostArgs struct {
 	Intent   *string
 	Ask      bool
 	Reply    *int64
+	Attach   []int64
+}
+
+type AttachArgs struct {
+	Channel, File string
+	Name          *string
+}
+
+type FilesArgs struct {
+	Channel string
+	Before  *int64
+	Limit   *uint32
+}
+
+// FileArgs is myllra file get, info and rm: Name is the subcommand.
+type FileArgs struct {
+	Name   string
+	ID     int64
+	Output *string
 }
 
 type ReadArgs struct {
@@ -868,4 +969,6 @@ type AdminArgs struct {
 	SessionAgent *string
 	Limit        *uint32
 	Channel      string
+	Days         *uint32
+	Default      bool
 }

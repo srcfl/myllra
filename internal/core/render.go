@@ -57,6 +57,7 @@ type messageRow struct {
 	ackedBy            *string
 	relayedFrom        *int64
 	relayedFromChannel *string
+	attachments        []byte
 }
 
 func (r *messageRow) String() string { return fmt.Sprintf("messageRow(%d, [text hidden])", r.id) }
@@ -80,6 +81,7 @@ func scanMessage(row pgx.Row) (api.Message, error) {
 		&r.awaitingPerson,
 		&r.ackedBy,
 		&r.relayedFrom, &r.relayedFromChannel,
+		&r.attachments,
 	)
 	if err != nil {
 		return api.Message{}, err
@@ -105,6 +107,7 @@ func (r *messageRow) message() api.Message {
 		Hop:               hopOf(r.hop),
 		AwaitingPerson:    r.awaitingPerson,
 		AckedBy:           r.ackedBy,
+		Attachments:       attachmentRefs(r.attachments),
 	}
 	if r.agentHandle != nil {
 		m.Author = api.Author{

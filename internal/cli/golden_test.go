@@ -89,6 +89,11 @@ var errorCases = [][]string{
 	{"claim", "1", "--ttl", "5x"}, {"claim", "1", "--ttl", "0"}, {"lease", "take", "r", "--ttl", "25h"},
 	{"agent", "add", "bob", "--expires-in", "5x"}, {"admin", "key", "add", "a", "--expires-in=abc"},
 	{"agent", "key", "add", "a", "--expires-in", ""},
+	// attachments
+	{"attach"}, {"attach", "ch"}, {"attach", "ch", "a.txt", "extra"}, {"attach", "ch", "a.txt", "--name"},
+	{"files"}, {"files", "ch", "--limit", "0"}, {"files", "ch", "--before", "x"},
+	{"file", "get"}, {"file", "get", "abc"}, {"file", "get", "1", "-o"}, {"file", "rm", "1", "2"},
+	{"post", "ch", "--attach", "x"}, {"post", "ch", "--attach"}, {"admin", "file", "rm"},
 }
 
 // clapCases is every command's --help, -h and help, its help on a missing subcommand, and the

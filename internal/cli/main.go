@@ -114,6 +114,9 @@ var commands = map[string]runner{
 	"read":           with(Read, readArgs),
 	"export":         with(Export, exportArgs),
 	"show":           with(Show, id),
+	"attach":         with(Attach, attachArgs),
+	"files":          with(Files, filesArgs),
+	"file":           with(File, fileArgs),
 	"open":           with(Open, channelArg),
 	"wait":           with(Wait, waitArgs),
 	"listen":         bare(Listen),
@@ -141,6 +144,8 @@ func channel(ctx context.Context, r *cmdenv.Run, m *argv.Matches) (cmdenv.Outcom
 		return Channels(ctx, r)
 	case "rm":
 		return ChannelRemove(ctx, r, str(m, "channel"))
+	case "retention":
+		return ChannelRetention(ctx, r, str(m, "channel"), argv.Opt[uint32](m, "days"), m.Flag("default"))
 	}
 	return ChannelAdd(ctx, r, channelAddArgs(m))
 }
@@ -201,7 +206,20 @@ func postArgs(m *argv.Matches) PostArgs {
 		Intent:   optStr(m, "intent"),
 		Ask:      m.Flag("ask"),
 		Reply:    argv.Opt[int64](m, "reply"),
+		Attach:   argv.All[int64](m, "attach"),
 	}
+}
+
+func attachArgs(m *argv.Matches) AttachArgs {
+	return AttachArgs{Channel: str(m, "channel"), File: str(m, "file"), Name: optStr(m, "name")}
+}
+
+func filesArgs(m *argv.Matches) FilesArgs {
+	return FilesArgs{Channel: str(m, "channel"), Before: argv.Opt[int64](m, "before"), Limit: argv.Opt[uint32](m, "limit")}
+}
+
+func fileArgs(m *argv.Matches) FileArgs {
+	return FileArgs{Name: m.Path[1], ID: id(m), Output: optStr(m, "output")}
 }
 
 func readArgs(m *argv.Matches) ReadArgs {
@@ -315,6 +333,8 @@ func adminArgs(m *argv.Matches) AdminArgs {
 		Actor:        optStr(m, "actor"),
 		Limit:        argv.Opt[uint32](m, "limit"),
 		Channel:      str(m, "channel"),
+		Days:         argv.Opt[uint32](m, "days"),
+		Default:      m.Flag("default"),
 	}
 	// admin sessions takes the agent as an optional filter; the others take one agent.
 	if m.Path[1] == "sessions" {

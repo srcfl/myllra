@@ -114,6 +114,12 @@ func TooLarge() *Error {
 	return newError(http.StatusRequestEntityTooLarge, api.CodeTooLarge, "The body is larger than 64 KiB; send less.")
 }
 
+// TooLargeBecause is 413 too_large in the words of a limit other than the 64 KiB body: a file
+// or a channel's room for files.
+func TooLargeBecause(message string) *Error {
+	return newError(http.StatusRequestEntityTooLarge, api.CodeTooLarge, message)
+}
+
 func SecretInText(shape string) *Error {
 	return newError(http.StatusUnprocessableEntity, api.CodeSecretInText, fmt.Sprintf(
 		"The text holds what looks like a secret (%s); take it out and post again.", shape))

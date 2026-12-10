@@ -5,8 +5,6 @@ import (
 	"net/http"
 	"sync/atomic"
 	"time"
-
-	"github.com/srcfl/myllra/internal/httpx"
 )
 
 // The request body, as the endpoints read it, and what becomes of the connection after it.
@@ -34,14 +32,14 @@ import (
 var aLongTimeAgo = time.Unix(1, 0)
 
 // limitBody puts the body of r under the request's limits, for every endpoint alike. It may be
-// read up to one byte past the 64 KiB limit: httpx.ReadBody reads up to that byte and answers
-// 413 too_large itself, and a reader that goes on gets *http.MaxBytesError, so no handler can read
-// more. The body is only refused when a handler reads it, as axum's DefaultBodyLimit did: GET
+// read up to one byte past limit, which is 64 KiB but on an upload's route: httpx.ReadBody reads
+// up to that byte and answers 413 too_large itself, and a reader that goes on gets
+// *http.MaxBytesError, so no handler can read more. The body is only refused when a handler reads it, as axum's DefaultBodyLimit did: GET
 // /api/v1/me with a large body still answers. And it may be read until deadline, where w can set
 // a read deadline (a test's recorder cannot).
 //
 // The hook it returns, if any, must run just before the head of the answer goes out.
-func limitBody(w http.ResponseWriter, r *http.Request, deadline time.Time) (beforeHead func(http.Header, int)) {
+func limitBody(w http.ResponseWriter, r *http.Request, deadline time.Time, limit int64) (beforeHead func(http.Header, int)) {
 	if r.Body == nil || r.Body == http.NoBody {
 		return nil
 	}
@@ -50,7 +48,7 @@ func limitBody(w http.ResponseWriter, r *http.Request, deadline time.Time) (befo
 		body := &watchedBody{ReadCloser: r.Body, conn: conn}
 		r.Body, beforeHead = body, body.beforeHead
 	}
-	r.Body = http.MaxBytesReader(nil, r.Body, httpx.MaxBodyBytes+1)
+	r.Body = http.MaxBytesReader(nil, r.Body, limit+1)
 	return beforeHead
 }
 

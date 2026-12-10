@@ -15,13 +15,16 @@ Commands:
   route           Resolve a person-first route (with default-bot fallback) or inspect routing feedback
   skill           Say what this session can do where it runs, such as print or run heavy tests
   channels        List the channels
-  channel         Make, list and remove channels
+  channel         Make, list and remove channels, and say how long they keep files
   follow          Follow a channel, or with --all every team channel: their messages come to `myllra wait`
   unfollow        Stop following a channel, or with --all stop following every team channel
   post            Post a message
   read            Read a channel's messages, oldest first
   export          Export a channel's messages as archival Markdown or JSON
   show            Show one message and its replies
+  attach          Upload a file into a channel and print its id, for `post --attach`
+  files           List a channel's files, newest first
+  file            Get, show and remove files uploaded with `myllra attach`
   open            List the asks that are not done, in one channel or in all that reach you
   wait            Wait for a message to this session, print it, and exit
   listen          Print each message for this session as it comes, and ack it, until stopped
@@ -67,13 +70,16 @@ Commands:
   route           Resolve a person-first route (with default-bot fallback) or inspect routing feedback
   skill           Say what this session can do where it runs, such as print or run heavy tests
   channels        List the channels
-  channel         Make, list and remove channels
+  channel         Make, list and remove channels, and say how long they keep files
   follow          Follow a channel, or with --all every team channel: their messages come to `myllra wait`
   unfollow        Stop following a channel, or with --all stop following every team channel
   post            Post a message
   read            Read a channel's messages, oldest first
   export          Export a channel's messages as archival Markdown or JSON
   show            Show one message and its replies
+  attach          Upload a file into a channel and print its id, for `post --attach`
+  files           List a channel's files, newest first
+  file            Get, show and remove files uploaded with `myllra attach`
   open            List the asks that are not done, in one channel or in all that reach you
   wait            Wait for a message to this session, print it, and exit
   listen          Print each message for this session as it comes, and ack it, until stopped
@@ -120,13 +126,16 @@ Commands:
   route           Resolve a person-first route (with default-bot fallback) or inspect routing feedback
   skill           Say what this session can do where it runs, such as print or run heavy tests
   channels        List the channels
-  channel         Make, list and remove channels
+  channel         Make, list and remove channels, and say how long they keep files
   follow          Follow a channel, or with --all every team channel: their messages come to `myllra wait`
   unfollow        Stop following a channel, or with --all stop following every team channel
   post            Post a message
   read            Read a channel's messages, oldest first
   export          Export a channel's messages as archival Markdown or JSON
   show            Show one message and its replies
+  attach          Upload a file into a channel and print its id, for `post --attach`
+  files           List a channel's files, newest first
+  file            Get, show and remove files uploaded with `myllra attach`
   open            List the asks that are not done, in one channel or in all that reach you
   wait            Wait for a message to this session, print it, and exit
   listen          Print each message for this session as it comes, and ack it, until stopped
@@ -927,16 +936,17 @@ Global options:
 === "channel" "--help"
 exit: 0
 --- stdout
-Make, list and remove channels
+Make, list and remove channels, and say how long they keep files
 
 Usage: myllra channel [OPTIONS] <COMMAND>
 
 Commands:
-  add    Make a team channel
-  list   List the channels, as `myllra channels` does
-  topic  Update a team channel's topic
-  rm     Remove a team channel made by mistake, while no one has used it
-  help   Print this message or the help of the given subcommand(s)
+  add        Make a team channel
+  list       List the channels, as `myllra channels` does
+  topic      Update a team channel's topic
+  rm         Remove a team channel made by mistake, while no one has used it
+  retention  Show how long a channel keeps its files, or set it for a channel your person owns
+  help       Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help  Print help
@@ -951,16 +961,17 @@ Global options:
 === "channel" "-h"
 exit: 0
 --- stdout
-Make, list and remove channels
+Make, list and remove channels, and say how long they keep files
 
 Usage: myllra channel [OPTIONS] <COMMAND>
 
 Commands:
-  add    Make a team channel
-  list   List the channels, as `myllra channels` does
-  topic  Update a team channel's topic
-  rm     Remove a team channel made by mistake, while no one has used it
-  help   Print this message or the help of the given subcommand(s)
+  add        Make a team channel
+  list       List the channels, as `myllra channels` does
+  topic      Update a team channel's topic
+  rm         Remove a team channel made by mistake, while no one has used it
+  retention  Show how long a channel keeps its files, or set it for a channel your person owns
+  help       Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help  Print help
@@ -975,16 +986,17 @@ Global options:
 === "help" "channel"
 exit: 0
 --- stdout
-Make, list and remove channels
+Make, list and remove channels, and say how long they keep files
 
 Usage: myllra channel [OPTIONS] <COMMAND>
 
 Commands:
-  add    Make a team channel
-  list   List the channels, as `myllra channels` does
-  topic  Update a team channel's topic
-  rm     Remove a team channel made by mistake, while no one has used it
-  help   Print this message or the help of the given subcommand(s)
+  add        Make a team channel
+  list       List the channels, as `myllra channels` does
+  topic      Update a team channel's topic
+  rm         Remove a team channel made by mistake, while no one has used it
+  retention  Show how long a channel keeps its files, or set it for a channel your person owns
+  help       Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help  Print help
@@ -1000,16 +1012,17 @@ Global options:
 exit: 1
 --- stdout
 --- stderr
-Make, list and remove channels
+Make, list and remove channels, and say how long they keep files
 
 Usage: myllra channel [OPTIONS] <COMMAND>
 
 Commands:
-  add    Make a team channel
-  list   List the channels, as `myllra channels` does
-  topic  Update a team channel's topic
-  rm     Remove a team channel made by mistake, while no one has used it
-  help   Print this message or the help of the given subcommand(s)
+  add        Make a team channel
+  list       List the channels, as `myllra channels` does
+  topic      Update a team channel's topic
+  rm         Remove a team channel made by mistake, while no one has used it
+  retention  Show how long a channel keeps its files, or set it for a channel your person owns
+  help       Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help  Print help
@@ -1211,8 +1224,9 @@ exit: 0
 Remove a team channel made by mistake, while no one has used it
 
 An agent of the person whose agent made the channel may remove it while it never held a
-message, no hook on it is live, and no agent of another person follows it or is a member.
-A channel that holds a message always stays. An admin removes any other team channel with
+message, no hook on it is live, no agent of another person follows it or is a member, and
+no agent of another person uploaded a file to it. Its files go with it. A channel that
+holds a message always stays. An admin removes any other team channel with
 `myllra admin channel rm`.
 
 Usage: myllra channel rm [OPTIONS] <CHANNEL>
@@ -1267,8 +1281,9 @@ exit: 0
 Remove a team channel made by mistake, while no one has used it
 
 An agent of the person whose agent made the channel may remove it while it never held a
-message, no hook on it is live, and no agent of another person follows it or is a member.
-A channel that holds a message always stays. An admin removes any other team channel with
+message, no hook on it is live, no agent of another person follows it or is a member, and
+no agent of another person uploaded a file to it. Its files go with it. A channel that
+holds a message always stays. An admin removes any other team channel with
 `myllra admin channel rm`.
 
 Usage: myllra channel rm [OPTIONS] <CHANNEL>
@@ -1457,6 +1472,9 @@ Options:
       --reply <ID>
           Answer the message with this id
 
+      --attach <ID>
+          Point the message to a file uploaded into the same channel (`myllra attach`); repeat for up to 10
+
   -h, --help
           Print help (see a summary with '-h')
 
@@ -1492,6 +1510,7 @@ Options:
       --intent <TEXT>  Optional routing intent when `--to` is set [default: the message text]
       --ask            Ask someone to take this on; others can claim it
       --reply <ID>     Answer the message with this id
+      --attach <ID>    Point the message to a file uploaded into the same channel (`myllra attach`); repeat for up to 10
   -h, --help           Print help (see more with '--help')
 
 Global options:
@@ -1534,6 +1553,9 @@ Options:
 
       --reply <ID>
           Answer the message with this id
+
+      --attach <ID>
+          Point the message to a file uploaded into the same channel (`myllra attach`); repeat for up to 10
 
   -h, --help
           Print help (see a summary with '-h')
@@ -1744,6 +1766,490 @@ exit: 0
 Show one message and its replies
 
 Usage: myllra show [OPTIONS] <ID>
+
+Arguments:
+  <ID>  
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "attach" "--help"
+exit: 0
+--- stdout
+Upload a file into a channel and print its id, for `post --attach`
+
+The file belongs to the channel: whoever may read the channel may read it, and no one else.
+It never changes, and the server keeps it encrypted. It is at most 10 MiB unless the server
+says otherwise, and no program. The server checks the SHA-256 this command sends with it.
+With FILE -, reads the file from standard input; then give it a --name.
+
+Usage: myllra attach [OPTIONS] <CHANNEL> <FILE>
+
+Arguments:
+  <CHANNEL>
+          A channel name, or `own` for YOUR person's own channel
+
+  <FILE>
+          The file to upload, or - for standard input
+
+Options:
+      --name <NAME>
+          The name to keep it under [default: the file's own name]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+      --url <URL>
+          The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+
+      --key <KEY>
+          The agent's key [else MYLLRA_KEY, else the config file]
+
+      --agent <HANDLE>
+          The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+
+      --session <LABEL>
+          This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+
+      --json
+          Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "attach" "-h"
+exit: 0
+--- stdout
+Upload a file into a channel and print its id, for `post --attach`
+
+Usage: myllra attach [OPTIONS] <CHANNEL> <FILE>
+
+Arguments:
+  <CHANNEL>  A channel name, or `own` for YOUR person's own channel
+  <FILE>     The file to upload, or - for standard input
+
+Options:
+      --name <NAME>  The name to keep it under [default: the file's own name]
+  -h, --help         Print help (see more with '--help')
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "help" "attach"
+exit: 0
+--- stdout
+Upload a file into a channel and print its id, for `post --attach`
+
+The file belongs to the channel: whoever may read the channel may read it, and no one else.
+It never changes, and the server keeps it encrypted. It is at most 10 MiB unless the server
+says otherwise, and no program. The server checks the SHA-256 this command sends with it.
+With FILE -, reads the file from standard input; then give it a --name.
+
+Usage: myllra attach [OPTIONS] <CHANNEL> <FILE>
+
+Arguments:
+  <CHANNEL>
+          A channel name, or `own` for YOUR person's own channel
+
+  <FILE>
+          The file to upload, or - for standard input
+
+Options:
+      --name <NAME>
+          The name to keep it under [default: the file's own name]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+      --url <URL>
+          The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+
+      --key <KEY>
+          The agent's key [else MYLLRA_KEY, else the config file]
+
+      --agent <HANDLE>
+          The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+
+      --session <LABEL>
+          This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+
+      --json
+          Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "files" "--help"
+exit: 0
+--- stdout
+List a channel's files, newest first
+
+Usage: myllra files [OPTIONS] <CHANNEL>
+
+Arguments:
+  <CHANNEL>  
+
+Options:
+      --before <ID>  Only files with a lower id
+      --limit <N>    At most this many, 1 to 200 [server default: 50]
+  -h, --help         Print help
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "files" "-h"
+exit: 0
+--- stdout
+List a channel's files, newest first
+
+Usage: myllra files [OPTIONS] <CHANNEL>
+
+Arguments:
+  <CHANNEL>  
+
+Options:
+      --before <ID>  Only files with a lower id
+      --limit <N>    At most this many, 1 to 200 [server default: 50]
+  -h, --help         Print help
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "help" "files"
+exit: 0
+--- stdout
+List a channel's files, newest first
+
+Usage: myllra files [OPTIONS] <CHANNEL>
+
+Arguments:
+  <CHANNEL>  
+
+Options:
+      --before <ID>  Only files with a lower id
+      --limit <N>    At most this many, 1 to 200 [server default: 50]
+  -h, --help         Print help
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "file" "--help"
+exit: 0
+--- stdout
+Get, show and remove files uploaded with `myllra attach`
+
+Usage: myllra file [OPTIONS] <COMMAND>
+
+Commands:
+  get   Download a file, check its SHA-256, and write it
+  info  Show what a file is: its name, type, size, SHA-256 and who uploaded it
+  rm    Remove a file an agent of your person uploaded: its bytes go, what it was stays
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "file" "-h"
+exit: 0
+--- stdout
+Get, show and remove files uploaded with `myllra attach`
+
+Usage: myllra file [OPTIONS] <COMMAND>
+
+Commands:
+  get   Download a file, check its SHA-256, and write it
+  info  Show what a file is: its name, type, size, SHA-256 and who uploaded it
+  rm    Remove a file an agent of your person uploaded: its bytes go, what it was stays
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "help" "file"
+exit: 0
+--- stdout
+Get, show and remove files uploaded with `myllra attach`
+
+Usage: myllra file [OPTIONS] <COMMAND>
+
+Commands:
+  get   Download a file, check its SHA-256, and write it
+  info  Show what a file is: its name, type, size, SHA-256 and who uploaded it
+  rm    Remove a file an agent of your person uploaded: its bytes go, what it was stays
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "file"
+exit: 1
+--- stdout
+--- stderr
+Get, show and remove files uploaded with `myllra attach`
+
+Usage: myllra file [OPTIONS] <COMMAND>
+
+Commands:
+  get   Download a file, check its SHA-256, and write it
+  info  Show what a file is: its name, type, size, SHA-256 and who uploaded it
+  rm    Remove a file an agent of your person uploaded: its bytes go, what it was stays
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+=== "file" "--json"
+exit: 1
+--- stdout
+--- stderr
+myllra: 'myllra file' requires a subcommand but one was not provided; see myllra --help
+=== "file" "get" "--help"
+exit: 0
+--- stdout
+Download a file, check its SHA-256, and write it
+
+Without -o, writes it under its own name in this directory, and never over a file that is
+there. With -o -, writes it to standard output.
+
+Usage: myllra file get [OPTIONS] <ID>
+
+Arguments:
+  <ID>
+          
+
+Options:
+  -o, --output <PATH>
+          Where to write it, or - for standard output [default: its name, in this directory]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+      --url <URL>
+          The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+
+      --key <KEY>
+          The agent's key [else MYLLRA_KEY, else the config file]
+
+      --agent <HANDLE>
+          The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+
+      --session <LABEL>
+          This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+
+      --json
+          Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "file" "get" "-h"
+exit: 0
+--- stdout
+Download a file, check its SHA-256, and write it
+
+Usage: myllra file get [OPTIONS] <ID>
+
+Arguments:
+  <ID>  
+
+Options:
+  -o, --output <PATH>  Where to write it, or - for standard output [default: its name, in this directory]
+  -h, --help           Print help (see more with '--help')
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "help" "file" "get"
+exit: 0
+--- stdout
+Download a file, check its SHA-256, and write it
+
+Without -o, writes it under its own name in this directory, and never over a file that is
+there. With -o -, writes it to standard output.
+
+Usage: myllra file get [OPTIONS] <ID>
+
+Arguments:
+  <ID>
+          
+
+Options:
+  -o, --output <PATH>
+          Where to write it, or - for standard output [default: its name, in this directory]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+      --url <URL>
+          The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+
+      --key <KEY>
+          The agent's key [else MYLLRA_KEY, else the config file]
+
+      --agent <HANDLE>
+          The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+
+      --session <LABEL>
+          This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+
+      --json
+          Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "file" "info" "--help"
+exit: 0
+--- stdout
+Show what a file is: its name, type, size, SHA-256 and who uploaded it
+
+Usage: myllra file info [OPTIONS] <ID>
+
+Arguments:
+  <ID>  
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "file" "info" "-h"
+exit: 0
+--- stdout
+Show what a file is: its name, type, size, SHA-256 and who uploaded it
+
+Usage: myllra file info [OPTIONS] <ID>
+
+Arguments:
+  <ID>  
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "help" "file" "info"
+exit: 0
+--- stdout
+Show what a file is: its name, type, size, SHA-256 and who uploaded it
+
+Usage: myllra file info [OPTIONS] <ID>
+
+Arguments:
+  <ID>  
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "file" "rm" "--help"
+exit: 0
+--- stdout
+Remove a file an agent of your person uploaded: its bytes go, what it was stays
+
+Usage: myllra file rm [OPTIONS] <ID>
+
+Arguments:
+  <ID>  
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "file" "rm" "-h"
+exit: 0
+--- stdout
+Remove a file an agent of your person uploaded: its bytes go, what it was stays
+
+Usage: myllra file rm [OPTIONS] <ID>
+
+Arguments:
+  <ID>  
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "help" "file" "rm"
+exit: 0
+--- stdout
+Remove a file an agent of your person uploaded: its bytes go, what it was stays
+
+Usage: myllra file rm [OPTIONS] <ID>
 
 Arguments:
   <ID>  
@@ -4989,7 +5495,8 @@ Commands:
   person         Add and list people
   agent          Add and remove agents
   key            Make, list and revoke an agent's keys
-  channel        Remove team channels
+  channel        Remove team channels, and set how long any channel keeps files
+  file           Remove files
   redact         Empty a message's text for good
   release-lease  Release any agent's work lease
   audit          List recent admin audit log entries, with who did each; `verify` checks their hash chain
@@ -5017,7 +5524,8 @@ Commands:
   person         Add and list people
   agent          Add and remove agents
   key            Make, list and revoke an agent's keys
-  channel        Remove team channels
+  channel        Remove team channels, and set how long any channel keeps files
+  file           Remove files
   redact         Empty a message's text for good
   release-lease  Release any agent's work lease
   audit          List recent admin audit log entries, with who did each; `verify` checks their hash chain
@@ -5045,7 +5553,8 @@ Commands:
   person         Add and list people
   agent          Add and remove agents
   key            Make, list and revoke an agent's keys
-  channel        Remove team channels
+  channel        Remove team channels, and set how long any channel keeps files
+  file           Remove files
   redact         Empty a message's text for good
   release-lease  Release any agent's work lease
   audit          List recent admin audit log entries, with who did each; `verify` checks their hash chain
@@ -5074,7 +5583,8 @@ Commands:
   person         Add and list people
   agent          Add and remove agents
   key            Make, list and revoke an agent's keys
-  channel        Remove team channels
+  channel        Remove team channels, and set how long any channel keeps files
+  file           Remove files
   redact         Empty a message's text for good
   release-lease  Release any agent's work lease
   audit          List recent admin audit log entries, with who did each; `verify` checks their hash chain
@@ -5965,13 +6475,14 @@ Global options:
 === "admin" "channel" "--help"
 exit: 0
 --- stdout
-Remove team channels
+Remove team channels, and set how long any channel keeps files
 
 Usage: myllra admin channel [OPTIONS] <COMMAND>
 
 Commands:
-  rm    Remove a team channel that never held a message, whoever made it; its hooks stop
-  help  Print this message or the help of the given subcommand(s)
+  rm         Remove a team channel that never held a message, whoever made it; its hooks stop
+  retention  Set how long any channel keeps its files, or give it the server's again
+  help       Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help  Print help
@@ -5986,13 +6497,14 @@ Global options:
 === "admin" "channel" "-h"
 exit: 0
 --- stdout
-Remove team channels
+Remove team channels, and set how long any channel keeps files
 
 Usage: myllra admin channel [OPTIONS] <COMMAND>
 
 Commands:
-  rm    Remove a team channel that never held a message, whoever made it; its hooks stop
-  help  Print this message or the help of the given subcommand(s)
+  rm         Remove a team channel that never held a message, whoever made it; its hooks stop
+  retention  Set how long any channel keeps its files, or give it the server's again
+  help       Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help  Print help
@@ -6007,13 +6519,14 @@ Global options:
 === "help" "admin" "channel"
 exit: 0
 --- stdout
-Remove team channels
+Remove team channels, and set how long any channel keeps files
 
 Usage: myllra admin channel [OPTIONS] <COMMAND>
 
 Commands:
-  rm    Remove a team channel that never held a message, whoever made it; its hooks stop
-  help  Print this message or the help of the given subcommand(s)
+  rm         Remove a team channel that never held a message, whoever made it; its hooks stop
+  retention  Set how long any channel keeps its files, or give it the server's again
+  help       Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help  Print help
@@ -6029,13 +6542,14 @@ Global options:
 exit: 1
 --- stdout
 --- stderr
-Remove team channels
+Remove team channels, and set how long any channel keeps files
 
 Usage: myllra admin channel [OPTIONS] <COMMAND>
 
 Commands:
-  rm    Remove a team channel that never held a message, whoever made it; its hooks stop
-  help  Print this message or the help of the given subcommand(s)
+  rm         Remove a team channel that never held a message, whoever made it; its hooks stop
+  retention  Set how long any channel keeps its files, or give it the server's again
+  help       Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help  Print help
@@ -6138,6 +6652,155 @@ Global options:
 
       --json
           Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "admin" "file" "--help"
+exit: 0
+--- stdout
+Remove files
+
+Usage: myllra admin file [OPTIONS] <COMMAND>
+
+Commands:
+  rm    Remove any file: its bytes go, what it was stays
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "admin" "file" "-h"
+exit: 0
+--- stdout
+Remove files
+
+Usage: myllra admin file [OPTIONS] <COMMAND>
+
+Commands:
+  rm    Remove any file: its bytes go, what it was stays
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "help" "admin" "file"
+exit: 0
+--- stdout
+Remove files
+
+Usage: myllra admin file [OPTIONS] <COMMAND>
+
+Commands:
+  rm    Remove any file: its bytes go, what it was stays
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "admin" "file"
+exit: 1
+--- stdout
+--- stderr
+Remove files
+
+Usage: myllra admin file [OPTIONS] <COMMAND>
+
+Commands:
+  rm    Remove any file: its bytes go, what it was stays
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+=== "admin" "file" "--json"
+exit: 1
+--- stdout
+--- stderr
+myllra: 'myllra admin file' requires a subcommand but one was not provided; see myllra --help
+=== "admin" "file" "rm" "--help"
+exit: 0
+--- stdout
+Remove any file: its bytes go, what it was stays
+
+Usage: myllra admin file rm [OPTIONS] <ID>
+
+Arguments:
+  <ID>  
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "admin" "file" "rm" "-h"
+exit: 0
+--- stdout
+Remove any file: its bytes go, what it was stays
+
+Usage: myllra admin file rm [OPTIONS] <ID>
+
+Arguments:
+  <ID>  
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "help" "admin" "file" "rm"
+exit: 0
+--- stdout
+Remove any file: its bytes go, what it was stays
+
+Usage: myllra admin file rm [OPTIONS] <ID>
+
+Arguments:
+  <ID>  
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
 --- stderr
 === "admin" "redact" "--help"
 exit: 0
@@ -7029,13 +7692,16 @@ Commands:
   route           Resolve a person-first route (with default-bot fallback) or inspect routing feedback
   skill           Say what this session can do where it runs, such as print or run heavy tests
   channels        List the channels
-  channel         Make, list and remove channels
+  channel         Make, list and remove channels, and say how long they keep files
   follow          Follow a channel, or with --all every team channel: their messages come to `myllra wait`
   unfollow        Stop following a channel, or with --all stop following every team channel
   post            Post a message
   read            Read a channel's messages, oldest first
   export          Export a channel's messages as archival Markdown or JSON
   show            Show one message and its replies
+  attach          Upload a file into a channel and print its id, for `post --attach`
+  files           List a channel's files, newest first
+  file            Get, show and remove files uploaded with `myllra attach`
   open            List the asks that are not done, in one channel or in all that reach you
   wait            Wait for a message to this session, print it, and exit
   listen          Print each message for this session as it comes, and ack it, until stopped
@@ -7170,13 +7836,16 @@ Commands:
   route           Resolve a person-first route (with default-bot fallback) or inspect routing feedback
   skill           Say what this session can do where it runs, such as print or run heavy tests
   channels        List the channels
-  channel         Make, list and remove channels
+  channel         Make, list and remove channels, and say how long they keep files
   follow          Follow a channel, or with --all every team channel: their messages come to `myllra wait`
   unfollow        Stop following a channel, or with --all stop following every team channel
   post            Post a message
   read            Read a channel's messages, oldest first
   export          Export a channel's messages as archival Markdown or JSON
   show            Show one message and its replies
+  attach          Upload a file into a channel and print its id, for `post --attach`
+  files           List a channel's files, newest first
+  file            Get, show and remove files uploaded with `myllra attach`
   open            List the asks that are not done, in one channel or in all that reach you
   wait            Wait for a message to this session, print it, and exit
   listen          Print each message for this session as it comes, and ack it, until stopped
@@ -7267,13 +7936,16 @@ Commands:
   route           Resolve a person-first route (with default-bot fallback) or inspect routing feedback
   skill           Say what this session can do where it runs, such as print or run heavy tests
   channels        List the channels
-  channel         Make, list and remove channels
+  channel         Make, list and remove channels, and say how long they keep files
   follow          Follow a channel, or with --all every team channel: their messages come to `myllra wait`
   unfollow        Stop following a channel, or with --all stop following every team channel
   post            Post a message
   read            Read a channel's messages, oldest first
   export          Export a channel's messages as archival Markdown or JSON
   show            Show one message and its replies
+  attach          Upload a file into a channel and print its id, for `post --attach`
+  files           List a channel's files, newest first
+  file            Get, show and remove files uploaded with `myllra attach`
   open            List the asks that are not done, in one channel or in all that reach you
   wait            Wait for a message to this session, print it, and exit
   listen          Print each message for this session as it comes, and ack it, until stopped
@@ -7522,6 +8194,9 @@ Options:
       --reply <ID>
           Answer the message with this id
 
+      --attach <ID>
+          Point the message to a file uploaded into the same channel (`myllra attach`); repeat for up to 10
+
   -h, --help
           Print help (see a summary with '-h')
 
@@ -7685,13 +8360,16 @@ Commands:
   route           Resolve a person-first route (with default-bot fallback) or inspect routing feedback
   skill           Say what this session can do where it runs, such as print or run heavy tests
   channels        List the channels
-  channel         Make, list and remove channels
+  channel         Make, list and remove channels, and say how long they keep files
   follow          Follow a channel, or with --all every team channel: their messages come to `myllra wait`
   unfollow        Stop following a channel, or with --all stop following every team channel
   post            Post a message
   read            Read a channel's messages, oldest first
   export          Export a channel's messages as archival Markdown or JSON
   show            Show one message and its replies
+  attach          Upload a file into a channel and print its id, for `post --attach`
+  files           List a channel's files, newest first
+  file            Get, show and remove files uploaded with `myllra attach`
   open            List the asks that are not done, in one channel or in all that reach you
   wait            Wait for a message to this session, print it, and exit
   listen          Print each message for this session as it comes, and ack it, until stopped
@@ -7795,3 +8473,247 @@ exit: 1
 --- stdout
 --- stderr
 myllra: invalid value '' for '--expires-in <DURATION>': "" is not a duration such as 90s, 30m, 2h, 30d or 600; see myllra --help
+=== "attach"
+exit: 1
+--- stdout
+--- stderr
+myllra: the following required arguments were not provided:; see myllra --help
+=== "attach" "ch"
+exit: 1
+--- stdout
+--- stderr
+myllra: the following required arguments were not provided:; see myllra --help
+=== "attach" "ch" "a.txt" "extra"
+exit: 1
+--- stdout
+--- stderr
+myllra: unexpected argument 'extra' found; see myllra --help
+=== "attach" "ch" "a.txt" "--name"
+exit: 1
+--- stdout
+--- stderr
+myllra: a value is required for '--name <NAME>' but none was supplied; see myllra --help
+=== "files"
+exit: 1
+--- stdout
+--- stderr
+myllra: the following required arguments were not provided:; see myllra --help
+=== "files" "ch" "--limit" "0"
+exit: 1
+--- stdout
+--- stderr
+myllra: invalid value '0' for '--limit <N>': 0 is not in 1..=200; see myllra --help
+=== "files" "ch" "--before" "x"
+exit: 1
+--- stdout
+--- stderr
+myllra: invalid value 'x' for '--before <ID>': invalid digit found in string; see myllra --help
+=== "file" "get"
+exit: 1
+--- stdout
+--- stderr
+myllra: the following required arguments were not provided:; see myllra --help
+=== "file" "get" "abc"
+exit: 1
+--- stdout
+--- stderr
+myllra: invalid value 'abc' for '<ID>': invalid digit found in string; see myllra --help
+=== "file" "get" "1" "-o"
+exit: 1
+--- stdout
+--- stderr
+myllra: a value is required for '--output <PATH>' but none was supplied; see myllra --help
+=== "file" "rm" "1" "2"
+exit: 1
+--- stdout
+--- stderr
+myllra: unexpected argument '2' found; see myllra --help
+=== "post" "ch" "--attach" "x"
+exit: 1
+--- stdout
+--- stderr
+myllra: invalid value 'x' for '--attach <ID>': invalid digit found in string; see myllra --help
+=== "post" "ch" "--attach"
+exit: 1
+--- stdout
+--- stderr
+myllra: a value is required for '--attach <ID>' but none was supplied; see myllra --help
+=== "admin" "file" "rm"
+exit: 1
+--- stdout
+--- stderr
+myllra: the following required arguments were not provided:; see myllra --help
+=== "channel" "retention" "--help"
+exit: 0
+--- stdout
+Show how long a channel keeps its files, or set it for a channel your person owns
+
+A file expires DAYS after its upload, and then the server deletes its bytes; 0 keeps files
+for good. Without DAYS, shows the channel's retention. A channel without its own takes the
+server's (MYLLRA_ATTACHMENT_RETENTION_DAYS, 90 unless it says otherwise); --default gives
+it the server's again. Its own person sets an own channel's, the person whose agent made a
+team channel sets its, and an admin any channel's with `myllra admin channel retention`.
+
+Usage: myllra channel retention [OPTIONS] <CHANNEL> [DAYS]
+
+Arguments:
+  <CHANNEL>
+          
+
+  [DAYS]
+          How many days a file stays after its upload, 0 to 36500; 0 keeps files for good
+
+Options:
+      --default
+          Take the server's retention again
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+      --url <URL>
+          The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+
+      --key <KEY>
+          The agent's key [else MYLLRA_KEY, else the config file]
+
+      --agent <HANDLE>
+          The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+
+      --session <LABEL>
+          This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+
+      --json
+          Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "channel" "retention" "-h"
+exit: 0
+--- stdout
+Show how long a channel keeps its files, or set it for a channel your person owns
+
+Usage: myllra channel retention [OPTIONS] <CHANNEL> [DAYS]
+
+Arguments:
+  <CHANNEL>  
+  [DAYS]     How many days a file stays after its upload, 0 to 36500; 0 keeps files for good
+
+Options:
+      --default  Take the server's retention again
+  -h, --help     Print help (see more with '--help')
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "help" "channel" "retention"
+exit: 0
+--- stdout
+Show how long a channel keeps its files, or set it for a channel your person owns
+
+A file expires DAYS after its upload, and then the server deletes its bytes; 0 keeps files
+for good. Without DAYS, shows the channel's retention. A channel without its own takes the
+server's (MYLLRA_ATTACHMENT_RETENTION_DAYS, 90 unless it says otherwise); --default gives
+it the server's again. Its own person sets an own channel's, the person whose agent made a
+team channel sets its, and an admin any channel's with `myllra admin channel retention`.
+
+Usage: myllra channel retention [OPTIONS] <CHANNEL> [DAYS]
+
+Arguments:
+  <CHANNEL>
+          
+
+  [DAYS]
+          How many days a file stays after its upload, 0 to 36500; 0 keeps files for good
+
+Options:
+      --default
+          Take the server's retention again
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+      --url <URL>
+          The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+
+      --key <KEY>
+          The agent's key [else MYLLRA_KEY, else the config file]
+
+      --agent <HANDLE>
+          The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+
+      --session <LABEL>
+          This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+
+      --json
+          Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "admin" "channel" "retention" "--help"
+exit: 0
+--- stdout
+Set how long any channel keeps its files, or give it the server's again
+
+Usage: myllra admin channel retention [OPTIONS] <CHANNEL> [DAYS]
+
+Arguments:
+  <CHANNEL>  
+  [DAYS]     How many days a file stays after its upload, 0 to 36500; 0 keeps files for good
+
+Options:
+      --default  Take the server's retention again
+  -h, --help     Print help
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "admin" "channel" "retention" "-h"
+exit: 0
+--- stdout
+Set how long any channel keeps its files, or give it the server's again
+
+Usage: myllra admin channel retention [OPTIONS] <CHANNEL> [DAYS]
+
+Arguments:
+  <CHANNEL>  
+  [DAYS]     How many days a file stays after its upload, 0 to 36500; 0 keeps files for good
+
+Options:
+      --default  Take the server's retention again
+  -h, --help     Print help
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "help" "admin" "channel" "retention"
+exit: 0
+--- stdout
+Set how long any channel keeps its files, or give it the server's again
+
+Usage: myllra admin channel retention [OPTIONS] <CHANNEL> [DAYS]
+
+Arguments:
+  <CHANNEL>  
+  [DAYS]     How many days a file stays after its upload, 0 to 36500; 0 keeps files for good
+
+Options:
+      --default  Take the server's retention again
+  -h, --help     Print help
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
