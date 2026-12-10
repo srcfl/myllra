@@ -31,19 +31,23 @@ func (s *surface) serve(w http.ResponseWriter, r *http.Request) {
 	deadline := time.Now().Add(s.timeout)
 	f := s.router.lookup(r.Method, r.URL.EscapedPath())
 	pattern, ep, stream := "-", endpoint(noRoute), false
+	limit := int64(httpx.MaxBodyBytes)
 	if f.res != nil {
 		pattern = f.res.pattern
 		ep = wrongMethod(f.res.allow)
 		if f.route != nil {
 			ep, stream = f.route.handle, f.route.stream
 			setPathValues(r, f.params)
+			if f.route.upload {
+				limit = s.svc.AttachmentMaxBytes()
+			}
 		}
 	}
 	s.svc.Metrics.TotalRequests.Add(1)
 
 	hw := &headerHook{ResponseWriter: w}
 	hw.before = append(hw.before, securityHeaders(pattern == "/healthz", s.svc.Clients), s.requestLog(r.Method, pattern))
-	if settle := limitBody(w, r, deadline); settle != nil {
+	if settle := limitBody(w, r, deadline, limit); settle != nil {
 		hw.before = append(hw.before, settle)
 	}
 	if stream {

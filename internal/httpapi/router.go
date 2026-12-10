@@ -27,6 +27,9 @@ type route struct {
 	// stream marks an answer that is sent as it goes (server-sent events). It is not buffered,
 	// and it is not cut off after 35 seconds.
 	stream bool
+	// upload marks a route whose body is a file: it may be up to MYLLRA_ATTACHMENT_MAX_BYTES,
+	// not 64 KiB.
+	upload bool
 	handle endpoint
 }
 
