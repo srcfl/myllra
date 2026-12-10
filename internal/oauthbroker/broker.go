@@ -177,7 +177,10 @@ func randomLabel(n int) (string, error) {
 
 // ---- Google ----
 
-// googleAuthorizeURL is where a sign-in goes at Google.
+// googleAuthorizeURL is where a sign-in goes at Google. It asks Google to let the person pick an
+// account (prompt=select_account): without it, a browser already signed in to another Google
+// account, such as a private one, went back with that account at once, and the server refused its
+// domain with no way to choose the work account.
 func (b *Broker) googleAuthorizeURL(flowID, nonce, verifier string) (string, error) {
 	u, ok := parseWebURL(b.cfg.AuthURL)
 	if !ok {
@@ -192,6 +195,7 @@ func (b *Broker) googleAuthorizeURL(flowID, nonce, verifier string) (string, err
 		{"nonce", nonce},
 		{"code_challenge", s256(verifier)},
 		{"code_challenge_method", "S256"},
+		{"prompt", "select_account"},
 	}
 	if len(b.cfg.AllowedDomains) == 1 {
 		pairs = append(pairs, [2]string{"hd", b.cfg.AllowedDomains[0]})

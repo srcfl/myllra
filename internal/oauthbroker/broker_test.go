@@ -101,14 +101,14 @@ func TestGoogleAuthorizeURL(t *testing.T) {
 	want := "https://accounts.google.com/o/oauth2/v2/auth?client_id=id%26x" +
 		"&redirect_uri=https%3A%2F%2Fmyllra.example.com%2Foauth%2Fcallback&response_type=code" +
 		"&scope=openid+email+profile&state=flow&nonce=nonce&code_challenge=" + s256("verifier") +
-		"&code_challenge_method=S256&hd=sourceful.energy"
+		"&code_challenge_method=S256&prompt=select_account&hd=sourceful.energy"
 	if got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
 	cfg.AllowedDomains = []string{"a.example", "b.example"}
 	cfg.AuthURL = "https://auth.example/o?x=1#f"
 	got, _ = testBroker(t, cfg).googleAuthorizeURL("f", "n", "v")
-	if !strings.HasPrefix(got, "https://auth.example/o?x=1&client_id=") || strings.Contains(got, "hd=") || !strings.HasSuffix(got, "#f") {
+	if !strings.HasPrefix(got, "https://auth.example/o?x=1&client_id=") || strings.Contains(got, "hd=") || !strings.Contains(got, "&prompt=select_account") || !strings.HasSuffix(got, "#f") {
 		t.Errorf("got %s", got)
 	}
 	cfg.AuthURL = "nope"

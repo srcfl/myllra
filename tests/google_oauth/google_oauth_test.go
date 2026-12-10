@@ -667,7 +667,7 @@ func TestGoogleOAuthBrokerFullPKCEFlowAndRefreshReuseDetection(t *testing.T) {
 	c.authorize(t, pairs{{"code_challenge_method", "plain"}}).Expect(t, http.StatusBadRequest)
 	c.authorize(t, pairs{{"resource", "https://attacker.example/mcp"}}).Expect(t, http.StatusBadRequest)
 
-	// 4. Valid /oauth/authorize redirects to Google with hd hint, nonce, and state.
+	// 4. Valid /oauth/authorize redirects to Google with hd hint, account chooser, nonce, and state.
 	c.state = "client-csrf-1"
 	toGoogle := c.authorize(t, pairs{{"scope", "read write"}, {"resource", testkit.PublicURL + "/mcp"}}).
 		Expect(t, http.StatusFound)
@@ -677,6 +677,9 @@ func TestGoogleOAuthBrokerFullPKCEFlowAndRefreshReuseDetection(t *testing.T) {
 	}
 	hd, _ := param(t, loc, "hd")
 	expectEqual(t, "hd", hd, domain)
+	// Google shows its account chooser, so a browser signed in to another account can pick this one.
+	prompt, _ := param(t, loc, "prompt")
+	expectEqual(t, "prompt", prompt, "select_account")
 
 	// 5. Disallowed domain is rejected at /oauth/callback.
 	s.viaGoogle(t, toGoogle, who{email: "outsider@gmail.com"}).Expect(t, http.StatusForbidden)
