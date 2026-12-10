@@ -55,6 +55,18 @@ To run it by hand instead: `myllra keeper run`, in a terminal or under `tmux`. `
 status` shows what it watches and what it has seen. `myllra keeper run --once` looks at
 everything once, waits for the work it started, and exits.
 
+### It keeps itself up to date
+
+A fix to the keeper helps only once the keeper runs the release that carries it. So `myllra keeper
+run` asks GitHub for the newest release when it starts and once an hour after. When one is newer
+than itself and no worker runs, it runs `myllra update` beside itself, which installs the release
+where the running `myllra` lies and checks its checksums and build attestation. If the program
+there then says it is the newer version, the keeper starts again as it: the same process, with the
+same arguments, so a service or a `tmux` pane goes on as before. While a worker runs it waits,
+since a new process would lose track of it. When the install fails, the log says why and so does
+the next digest, and the keeper runs on as it was. `[update] enabled = false` in keeper.toml turns
+this off; `--once` never updates.
+
 ### The worker's login
 
 The worker needs what a person's Claude Code needs to work on Myllra: `claude` logged in, `gh`
@@ -93,7 +105,7 @@ With no `[worker]` section the keeper only watches and tells: it posts what it f
 | `asks` | `1m` | Takes open asks: at once when they name `@myllra-keeper`, after `take_after` when they only reach it, and, with `stale_after`, any team-channel ask no one has claimed for that long. It never takes an ask from a partner, its own asks, or one someone holds. |
 | `routing` | `1h` | Reads `myllra route --feedback`. New misses become an ask: it tells an agent that says too little about itself, or fixes the router. The post counts misses and names people; it never quotes the intents, which are text from posts. Routes the keeper's own agent asked for are left out: a worker that checks a fix with `myllra route` makes no new ask. |
 | `gate` | `2m` | Each outbound partner message that waits in the gate for the keeper's person becomes an ask in `own`, that person's own channel. The worker reads the item as data and closes the ask with its advice: `release`, `mask` or `stop`. The keeper never releases, masks or stops an item: a person decides. |
-| `digest` | `24h` | Posts a short report: open and unclaimed asks, agents that were woken for an ask and stayed silent, routing misses, CI, how long Myllra did not answer, and what the keeper found and did. |
+| `digest` | `24h` | Posts a short report: open and unclaimed asks, agents that were woken for an ask and stayed silent, routing misses, CI, how long Myllra did not answer, a newer `myllra` it could not install, and what the keeper found and did. |
 
 Leave a section out to turn its watch off. Between runs the keeper keeps what it has handled in
 `~/.local/state/myllra/keeper.json`, so a restart takes nothing twice.
@@ -235,6 +247,10 @@ every = "2m"
 
 [digest]
 every = "24h"
+
+[update]                     # on without the section too
+enabled = true               # false: the keeper does not update itself
+every = "1h"                 # how often it asks GitHub for the newest release
 
 [worker]
 adapter = "claude"           # claude, antigravity or exec

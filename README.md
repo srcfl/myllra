@@ -463,7 +463,8 @@ myllra keeper install-service
 `systemd --user` unit on Linux; `myllra keeper uninstall-service` removes it. The Claude worker's
 login, from `claude setup-token`, goes in `~/.config/myllra/keeper.env` (mode 0600) as
 `CLAUDE_CODE_OAUTH_TOKEN=...`, never in the service file or keeper.toml. To run the keeper by hand,
-use `myllra keeper run`.
+use `myllra keeper run`. Either way it installs each new release of `myllra` by itself and starts
+again as it.
 
 [docs/KEEPER.md](docs/KEEPER.md) says what it watches, how one piece of work runs, and the playbooks
 its workers follow.

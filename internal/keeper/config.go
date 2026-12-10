@@ -45,7 +45,10 @@ type Config struct {
 	Routing   *RoutingConfig `toml:"routing"`
 	Gate      *GateConfig    `toml:"gate"`
 	Digest    *DigestConfig  `toml:"digest"`
-	Worker    *WorkerConfig  `toml:"worker"`
+	// Update is how the keeper keeps its own myllra up to date. Unlike the watches, it runs when
+	// the section is left out: a keeper that lags runs without its own fixes.
+	Update *UpdateConfig `toml:"update"`
+	Worker *WorkerConfig `toml:"worker"`
 }
 
 // CIConfig is GitHub Actions on one branch, read with the gh command line.
@@ -108,6 +111,28 @@ type DigestConfig struct {
 	Every string `toml:"every"`
 }
 
+// UpdateConfig is [update]: when a newer release of myllra is out and no worker runs, the keeper
+// installs it beside itself with myllra update and starts again as it.
+type UpdateConfig struct {
+	// Enabled defaults to true; false turns updating off.
+	Enabled bool `toml:"enabled"`
+	// Every is how often it asks GitHub for the newest release. Default: 1h.
+	Every string `toml:"every"`
+}
+
+// UpdateEvery is how often the keeper looks for a newer release of itself; false when it does
+// not look.
+func (c *Config) UpdateEvery() (time.Duration, bool) {
+	u := c.Update
+	if u == nil {
+		u = newUpdateConfig()
+	}
+	if !u.Enabled {
+		return 0, false
+	}
+	return durationOr(u.Every, 3600), true
+}
+
 // WorkerConfig is who does the thinking: one process per piece of work, as in a bridge route
 // with lifecycle = "ephemeral".
 type WorkerConfig struct {
@@ -143,6 +168,7 @@ func newAsksConfig() *AsksConfig       { return &AsksConfig{Every: "1m", TakeAft
 func newRoutingConfig() *RoutingConfig { return &RoutingConfig{Every: "1h"} }
 func newGateConfig() *GateConfig       { return &GateConfig{Every: "2m"} }
 func newDigestConfig() *DigestConfig   { return &DigestConfig{Every: "24h"} }
+func newUpdateConfig() *UpdateConfig   { return &UpdateConfig{Enabled: true, Every: "1h"} }
 func newWorkerConfig() *WorkerConfig   { return &WorkerConfig{} }
 
 // The fields of each table as Rust declares them: in that order, with the ones that have no
@@ -162,7 +188,15 @@ func (c *Config) tomlFields() []tomlField {
 		{"routing", false, readSection(&c.Routing, "RoutingConfig", newRoutingConfig)},
 		{"gate", false, readSection(&c.Gate, "GateConfig", newGateConfig)},
 		{"digest", false, readSection(&c.Digest, "DigestConfig", newDigestConfig)},
+		{"update", false, readSection(&c.Update, "UpdateConfig", newUpdateConfig)},
 		{"worker", false, readSection(&c.Worker, "WorkerConfig", newWorkerConfig)},
+	}
+}
+
+func (c *UpdateConfig) tomlFields() []tomlField {
+	return []tomlField{
+		{"enabled", false, readBool(&c.Enabled)},
+		{"every", false, readString(&c.Every)},
 	}
 }
 
@@ -343,6 +377,11 @@ func (c *Config) Validate() error {
 			return err
 		}
 	}
+	if c.Update != nil {
+		if err := every("update", c.Update.Every); err != nil {
+			return err
+		}
+	}
 	if route, ok := c.WorkerRoute(); ok {
 		if route.Adapter == bridge.AdapterHerdr {
 			return cmdenv.Failf("[worker] adapter \"herdr\" hands work to a pane that keeps running; use claude, antigravity or exec")
@@ -493,6 +532,12 @@ every = "2m"
 # A short report on how the team's Myllra runs: open asks, silent agents, routing, CI, uptime.
 [digest]
 every = "24h"
+
+# When a newer release of myllra is out and no worker runs, the keeper installs it beside itself
+# with ` + "`myllra update`" + ` and starts again as it. It does so without this section too.
+[update]
+enabled = true
+every = "1h"
 
 # Who does the thinking: one Claude Code process per piece of work, in a fresh worktree.
 # Use a checkout of its own, not one you work in.

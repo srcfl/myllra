@@ -185,6 +185,17 @@ func readSection[T tomlTable](dst *T, name string, fresh func() T) tomlRead {
 	}
 }
 
+func readBool(dst *bool) tomlRead {
+	return func(_ *tomlDoc, _ *tomlPlace, v any) error {
+		b, ok := v.(bool)
+		if !ok {
+			return invalidType(v, "a boolean")
+		}
+		*dst = b
+		return nil
+	}
+}
+
 func readString(dst *string) tomlRead {
 	return func(_ *tomlDoc, _ *tomlPlace, v any) error {
 		s, ok := v.(string)

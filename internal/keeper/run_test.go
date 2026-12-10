@@ -326,6 +326,7 @@ func TestStatusDescribesTheStarterAsTheRustBuildDid(t *testing.T) {
 	cfg := loadTOML(t, StarterTOML())
 	want := "agent:   myllra-keeper (session keeper), posts in #general\n" +
 		"watches: ci every 60s, health every 30s, asks every 60s, routing every 3600s, gate every 120s, digest\n" +
+		"updates: itself to a newer release of myllra, looking every 3600s\n" +
 		"worker:  Claude, at most 1 at a time, in worktrees of ~/repositories/myllra-keeper\n" +
 		"ci:      green or not looked at yet\n" +
 		"health:  up or not looked at yet\n" +
@@ -335,7 +336,7 @@ func TestStatusDescribesTheStarterAsTheRustBuildDid(t *testing.T) {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
 
-	cfg = loadTOML(t, "agent = \"k\"\nchannel = \"ops\"\n[worker]\nadapter = \"exec\"\ncommand = [\"w\"]\nworkdir = \"/w\"\nmax_concurrent = 3\n")
+	cfg = loadTOML(t, "agent = \"k\"\nchannel = \"ops\"\n[update]\nenabled = false\n[worker]\nadapter = \"exec\"\ncommand = [\"w\"]\nworkdir = \"/w\"\nmax_concurrent = 3\n")
 	since := at(10, 4)
 	state := State{
 		Handled: map[string]time.Time{"ci:1": at(9, 0), "ask:2": at(9, 1)},
@@ -345,6 +346,7 @@ func TestStatusDescribesTheStarterAsTheRustBuildDid(t *testing.T) {
 	}
 	want = "agent:   k (session keeper), posts in #ops\n" +
 		"watches: none\n" +
+		"updates: not itself\n" +
 		"worker:  Exec, at most 3 at a time, in /w\n" +
 		"ci:      red, 2 tries\n" +
 		"health:  down since 2026-12-08 10:04Z (HTTP 503)\n" +

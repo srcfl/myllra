@@ -40,6 +40,7 @@ import (
 	"github.com/srcfl/myllra/internal/render"
 	"github.com/srcfl/myllra/internal/rustcompat"
 	"github.com/srcfl/myllra/internal/tlsx"
+	"github.com/srcfl/myllra/internal/version"
 )
 
 // Watch is one thing the keeper looks at.
@@ -110,10 +111,15 @@ type timing struct {
 	staleAfter time.Duration
 	// digestEvery is [digest] every.
 	digestEvery time.Duration
+	// updateEvery is [update] every; 0 when the keeper does not update itself.
+	updateEvery time.Duration
 }
 
 func newTiming(cfg *Config) timing {
 	t := timing{watches: Watches(cfg)}
+	if every, ok := cfg.UpdateEvery(); ok {
+		t.updateEvery = max(every, time.Second)
+	}
 	if cfg.Asks != nil {
 		t.takeAfter = durationOr(cfg.Asks.TakeAfter, 600)
 		if cfg.Asks.StaleAfter != nil {
@@ -160,6 +166,13 @@ type Keeper struct {
 	timing     timing
 	prober     *http.Client
 	stderr     io.Writer
+
+	// exe is this program, which an update replaces; "" when it cannot be told, and then the
+	// keeper does not update itself.
+	exe     string
+	updater selfUpdater
+	// updateTrouble says why the last update did not install, for the digest; "" when none failed.
+	updateTrouble string
 
 	// now is the time on the wall; work runs a begun job to its end. Tests set both.
 	now  func() time.Time
@@ -219,8 +232,12 @@ func NewKeeper(r *cmdenv.Run, cfg Config) (*Keeper, error) {
 		timing:     newTiming(&cfg),
 		prober:     newProber(),
 		stderr:     r.Stderr,
+		updater:    newSelfUpdater(&cfg),
 		now:        func() time.Time { return time.Now().UTC() },
 		work:       RunJob,
+	}
+	if exe, err := os.Executable(); err == nil {
+		k.exe = exe
 	}
 	if _, err := WorkerEnv(envFile); err != nil {
 		k.note("myllra keeper: %s; no worker starts until that is fixed", err)
@@ -340,6 +357,8 @@ func (k *Keeper) Forever(ctx context.Context) {
 	// signal ends the process.
 	stop, unhook := signal.NotifyContext(ctx, os.Interrupt)
 	defer unhook()
+	// The first look for a newer release is at the start: a keeper that was down a while may lag.
+	nextUpdate := start
 	for stop.Err() == nil {
 		now := time.Now()
 		for _, w := range list {
@@ -347,6 +366,10 @@ func (k *Keeper) Forever(ctx context.Context) {
 				k.RunWatch(ctx, w.Watch)
 				next[w.Watch] = time.Now().Add(w.Every)
 			}
+		}
+		// A look that waited for a worker comes again at the next turn, not an hour later.
+		if every := k.timing.updateEvery; every > 0 && !nextUpdate.After(now) && k.selfUpdate(stop) {
+			nextUpdate = time.Now().Add(every)
 		}
 		secs := waitSeconds(next, now)
 		heard, failed := k.waitForNews(stop, secs)
@@ -1148,7 +1171,9 @@ type period struct {
 	watchesCI, ciRed bool
 	watchesHealth    bool
 	downSecs         int64
-	tally            Tally
+	// updateTrouble says why a newer release of myllra did not install; "" when none failed.
+	updateTrouble string
+	tally         Tally
 }
 
 // period finds out what the digest for since to now says.
@@ -1160,6 +1185,7 @@ func (k *Keeper) period(ctx context.Context, since, now time.Time) (period, erro
 		ciRed:         k.state.CI.Red,
 		watchesHealth: k.cfg.Health != nil,
 		downSecs:      k.state.Health.DownSecs,
+		updateTrouble: k.updateTrouble,
 		tally:         k.state.Tally,
 	}
 	asks, err := k.teamAsks(ctx)
@@ -1243,6 +1269,9 @@ func (p *period) text() string {
 			lines = append(lines, fmt.Sprintf("- Myllra did not answer for %d min in all.", (p.downSecs+59)/60))
 		}
 	}
+	if p.updateTrouble != "" {
+		lines = append(lines, fmt.Sprintf("- I run myllra v%s; %s.", version.Version, strings.TrimSuffix(p.updateTrouble, ".")))
+	}
 	t := p.tally
 	lines = append(lines, fmt.Sprintf("- I found %d thing(s), took %d piece(s) of work, finished %d and handed %d back.",
 		t.Found, t.Took, t.Done, t.HandedBack))
@@ -1294,6 +1323,11 @@ func Describe(cfg *Config, s *State) string {
 		watching = strings.Join(list, ", ")
 	}
 	fmt.Fprintf(&b, "watches: %s\n", watching)
+	if every, ok := cfg.UpdateEvery(); ok {
+		fmt.Fprintf(&b, "updates: itself to a newer release of myllra, looking every %ds\n", uint64(every/time.Second))
+	} else {
+		b.WriteString("updates: not itself\n")
+	}
 	if route, ok := cfg.WorkerRoute(); ok {
 		where := "in the keeper's folder"
 		switch {

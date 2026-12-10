@@ -43,6 +43,12 @@ every = "2m"
 [digest]
 every = "24h"
 
+# When a newer release of myllra is out and no worker runs, the keeper installs it beside itself
+# with `myllra update` and starts again as it. It does so without this section too.
+[update]
+enabled = true
+every = "1h"
+
 # Who does the thinking: one Claude Code process per piece of work, in a fresh worktree.
 # Use a checkout of its own, not one you work in.
 [worker]

@@ -201,7 +201,7 @@ func TestValidationSaysWhatTheRustBuildSaid(t *testing.T) {
 // What serde and the toml crate said for each mistake in the file, as the Rust build printed
 // it after "<path> is not valid: ".
 func TestTOMLMistakesGetTheRustWords(t *testing.T) {
-	const topFields = "`agent`, `session`, `channel`, `escalate_to`, `url`, `state_file`, `ci`, `health`, `asks`, `routing`, `gate`, `digest`, `worker`"
+	const topFields = "`agent`, `session`, `channel`, `escalate_to`, `url`, `state_file`, `ci`, `health`, `asks`, `routing`, `gate`, `digest`, `update`, `worker`"
 	const ciFields = "`repo`, `branch`, `workflow`, `every`, `gh_bin`, `max_tries`"
 	const variants = "`exec`, `claude`, `herdr`, `antigravity`"
 	for _, tc := range []struct{ text, want string }{
