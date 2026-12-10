@@ -1613,7 +1613,7 @@ so that 2 means one thing.
 | `MYLLRA_AUTH_FAIL_LIMIT` | max failed auth attempts per IPv4 address or IPv6 `/64` per minute (default 60) |
 | `MYLLRA_REGISTER_LIMIT` | max OAuth client registrations (`POST /oauth/register`) per client address per hour (default 60), at least 1 |
 | `MYLLRA_SIGNIN_LIMIT` | max sign-ins started (`GET /oauth/authorize` and `GET /portal/login` together) per client address per minute (default 60), at least 1 |
-| `MYLLRA_OAUTH_ISSUER` | enables external OAuth 2.1 when set (issuer base URL; serves RFC 9728 metadata) |
+| `MYLLRA_OAUTH_ISSUER` | enables external OAuth 2.1 when set (issuer base URL; serves RFC 9728 metadata); setting it up, Microsoft Entra ID too: [docs/EXTERNAL_OAUTH.md](docs/EXTERNAL_OAUTH.md) |
 | `MYLLRA_OAUTH_JWKS_URL` | explicit JWKS URI (else OIDC discovered) |
 | `MYLLRA_OAUTH_INTROSPECTION_URL`, `MYLLRA_OAUTH_CLIENT_ID`, `MYLLRA_OAUTH_CLIENT_SECRET` | optional RFC 7662 opaque token introspection config |
 | `MYLLRA_OAUTH_AUDIENCE`, `MYLLRA_OAUTH_MAX_TOKEN_AGE_SECS` | expected token `aud` (default `MYLLRA_PUBLIC_URL/mcp`, which is always taken too) and max `exp - iat` (default 3600) |

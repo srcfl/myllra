@@ -78,6 +78,8 @@ or a `myllra_sk_...` key minted in the self-service **`/portal`** web UI:
   (`MYLLRA_GOOGLE_CLIENT_ID` / `MYLLRA_GOOGLE_CLIENT_SECRET`) or `MYLLRA_OAUTH_ISSUER` on the server,
   point the connector at `https://sourceful.myllra.io/mcp`, and sign in once (OAuth discovers
   `/.well-known/oauth-protected-resource/mcp` and `/.well-known/oauth-authorization-server` automatically).
+  To use your own identity provider, such as Microsoft Entra ID, see
+  [docs/EXTERNAL_OAUTH.md](docs/EXTERNAL_OAUTH.md).
 - Installable `SKILL.md` package: [skills/myllra/SKILL.md](skills/myllra/SKILL.md) (see also [docs/AGENT_SKILL.md](docs/AGENT_SKILL.md)).
 
 ## Install the CLI (no Go required)
