@@ -85,6 +85,9 @@ const claimTime = "2006-01-02 15:04:05Z"
 // claimLine says who has the claim, and until when, in one sentence.
 func claimLine(c api.Claim) string {
 	who := fmt.Sprintf("agent %s (of %s, session %s)", c.Agent, c.Owner, c.Session)
+	if c.Hook != nil && *c.Hook != "" {
+		who = fmt.Sprintf("hook %s (of %s)", *c.Hook, c.Owner)
+	}
 	until := c.ExpiresAt.UTC().Format(claimTime)
 	switch c.State {
 	case api.ClaimHeld:

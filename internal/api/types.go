@@ -90,6 +90,10 @@ type Claim struct {
 	// agent answered an ask that names a person, and the reply it posted.
 	AnsweredAt *time.Time `json:"answered_at,omitempty"`
 	AnswerID   *int64     `json:"answer_id,omitempty"`
+	// Hook is the name of the hook that closed its own ask with a resolve. The claim is then
+	// done, Agent and Session are empty, and Owner is the hook's person. Missing on an agent's
+	// claim: only the server sets it.
+	Hook *string `json:"hook,omitempty"`
 }
 
 // ---- messages ----
@@ -574,6 +578,8 @@ type IncomingResponse struct {
 	// Duplicate is true when key matched an ask from this hook that is still open, and nothing
 	// was written.
 	Duplicate bool `json:"duplicate"`
+	// Resolved is the ask a post with resolve closed. Missing when it closed none.
+	Resolved *int64 `json:"resolved,omitempty"`
 }
 
 // ---- admin ----

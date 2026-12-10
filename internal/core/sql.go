@@ -52,8 +52,9 @@ select m.id, ch.name as channel,
        array(select hh.handle || ' ' || hx.handle from agent_handle_history hh
                join agents hx on hx.id = hh.agent_id
               where hh.agent_id = any(m.mention_agents)) as mention_renamed,
-       cl.message_id as claim_message_id, ca.handle as claim_agent, cp.handle as claim_owner,
-       cl.session as claim_session,
+       cl.message_id as claim_message_id, ca.handle as claim_agent,
+       coalesce(cp.handle, clhp.handle) as claim_owner,
+       cl.session as claim_session, clh.name as claim_hook,
        ` + claimStateSQL + ` as claim_state,
        cl.claimed_at, cl.expires_at, cl.done_at, cl.outcome_id, cl.answered_at, cl.answer_id,
        case when m.waits_for_person and m.redacted_at is null and cl.done_at is null
@@ -77,6 +78,9 @@ select m.id, ch.name as channel,
   left join claims cl on cl.message_id = m.id
   left join agents ca on ca.id = cl.agent_id
   left join persons cp on cp.id = ca.owner_id
+  left join hooks clh on clh.id = cl.hook_id
+  left join agents clha on clha.id = clh.created_by
+  left join persons clhp on clhp.id = clha.owner_id
   left join person_acks pk on pk.message_id = m.id
   left join persons pkp on pkp.id = pk.person_id
   left join messages rf on rf.id = m.relayed_from
@@ -85,12 +89,17 @@ select m.id, ch.name as channel,
 
 // claimSelect is the claim on one message ($1) as it stands now (ops/render.rs CLAIM_SELECT).
 const claimSelect = `
-select cl.message_id, ca.handle as agent, cp.handle as owner, cl.session,
+select cl.message_id, coalesce(ca.handle, '') as agent, coalesce(cp.handle, clhp.handle, '') as owner,
+       cl.session,
        ` + claimStateSQL + ` as state,
-       cl.claimed_at, cl.expires_at, cl.done_at, cl.outcome_id, cl.answered_at, cl.answer_id
+       cl.claimed_at, cl.expires_at, cl.done_at, cl.outcome_id, cl.answered_at, cl.answer_id,
+       clh.name as hook
   from claims cl
-  join agents ca on ca.id = cl.agent_id
-  join persons cp on cp.id = ca.owner_id
+  left join agents ca on ca.id = cl.agent_id
+  left join persons cp on cp.id = ca.owner_id
+  left join hooks clh on clh.id = cl.hook_id
+  left join agents clha on clha.id = clh.created_by
+  left join persons clhp on clhp.id = clha.owner_id
  where cl.message_id = $1
 `
 

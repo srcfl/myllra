@@ -200,3 +200,28 @@ func bodyArg(c golden.Case, i int) []byte {
 	c.T().Fatalf("a body: %s", c.Args[i])
 	return nil
 }
+
+// A boolean resolve in a JSON object is what the body says, true or false; anything else says
+// nothing, and the query decides.
+func TestResolveIsOnlyABoolean(t *testing.T) {
+	yes, no := true, false
+	for body, want := range map[string]*bool{
+		`{"text": "over", "key": "disk", "resolve": true}`:   &yes,
+		`{"text": "over", "key": "disk", "resolve": false}`:  &no,
+		`{"text": "over", "key": "disk", "resolve": "true"}`: nil,
+		`{"text": "over", "key": "disk", "resolve": 1}`:      nil,
+		`{"text": "over", "key": "disk", "resolve": null}`:   nil,
+		`{"text": "over", "key": "disk"}`:                    nil,
+		`{"alert": "cpu", "resolve": true}`:                  &yes,
+		`["resolve", true]`:                                  nil,
+		"resolve=true":                                       nil,
+	} {
+		in, err := Parse([]byte(body), nil)
+		if err != nil {
+			t.Fatalf("%s: %v", body, err)
+		}
+		if (in.Resolve == nil) != (want == nil) || (want != nil && *in.Resolve != *want) {
+			t.Errorf("%s: resolve is %v, want %v", body, in.Resolve, want)
+		}
+	}
+}

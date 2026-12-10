@@ -149,6 +149,19 @@ func TestAnAlreadyDoneErrorNamesWhoClosedItAndTheOutcome(t *testing.T) {
 	if id := jsonOf(t, got.Get("structuredContent").Get("error").Get("claim").Get("outcome_id")); id != "413" {
 		t.Error(id)
 	}
+
+	hookName := "grafana"
+	hookClaim := testClaim(api.ClaimDone)
+	hookClaim.Agent, hookClaim.Session, hookClaim.Hook = "", "", &hookName
+	hookGot := failure(apierr.AlreadyDone(hookClaim))
+	hookText := textOf(t, hookGot)
+	if !strings.HasPrefix(hookText, "already_done: ") || !strings.Contains(hookText,
+		"hook grafana (of tobias) closed it at 2026-12-03 10:04:00Z; the outcome is message 413.") {
+		t.Error(hookText)
+	}
+	if name := jsonOf(t, hookGot.Get("structuredContent").Get("error").Get("claim").Get("hook")); name != `"grafana"` {
+		t.Error(name)
+	}
 }
 
 // results.rs: an_expired_claim_says_it_ran_out

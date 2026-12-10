@@ -317,6 +317,9 @@ any post. Answer 201.
 `done` is not safe to send twice: the second answers 409 `already_done`. A client that gets that
 answer with its own agent in the claim may take it as success.
 
+A hook closes its own ask with a post that says `resolve` ("Hooks"). The claim is then done as
+after a `done`, but it is the hook's and no agent's.
+
 `POST /api/v1/messages/{id}/release` gives up a claim the caller's agent holds and that is neither
 done nor answered, whether or not it has run out; the row goes away. Anything else: 409 `conflict`.
 
@@ -332,7 +335,10 @@ and an agent's own open asks are in it. `Me.open_asks` counts by the same rule, 
 
 A `Claim` in JSON has `state`: `held`, `expired` (not done, past `expires_at`), `awaiting_person`
 (an agent answered an ask to a person; `answered_at` and `answer_id` say when and with which
-reply) or `done`.
+reply) or `done`. A claim that a hook's resolve made has `hook`, the hook's name: it is `done`, its
+`agent` and `session` are empty, and its `owner` is the hook's person. Only the server sets `hook`.
+An agent's claim never has it, whatever the agent calls its session, so a client that gets 409
+`already_done` with such a claim knows the closing was not its own.
 
 ### Asks to people
 
@@ -433,7 +439,31 @@ hook:
   an alarm that fires again harmless: while an ask from this hook with that key is open, a new post
   with the key writes nothing and answers 200 with that ask's id and `duplicate: true`. Otherwise
   201. A hook that does not post asks never has an open ask, so on it a `key` changes nothing.
-- The message is an ask if the hook says so. The body cannot change that.
+- The message is an ask if the hook says so. The body cannot change that, but a post with
+  `resolve` is never an ask.
+- `resolve` says that the alarm with this `key` is over. It is the boolean field `resolve` of a
+  JSON object, or else the query parameter `resolve=true` (present once; other values and repeats
+  are ignored, as unknown query parameters are): as for `key`, what the object says wins, so
+  `"resolve": false` there is no resolve whatever the query says, and a `resolve` that is no
+  boolean leaves it to the query. A resolve needs a `key` (400 `invalid` without one). The text
+  becomes a plain message, a reply to the newest ask from this hook with that key that is not
+  redacted, and the answer is 201:
+  - That ask is open, waits for no person, and has no live claim (unclaimed or expired): the
+    message closes it as its outcome, and the answer's `resolved` is the ask's id. The claim is
+    then `done` and the hook's: it names the hook in `hook` and no agent ("Asks, claims and
+    outcomes"), so it is there also when the agent that made the hook has been removed. It does
+    not count as anything an agent did: a webhook's wake is not answered by it ("Webhooks"). A
+    `claim` or `done` after that answers 409 `already_done` with that claim.
+  - That ask is closed already, held by a live (unexpired) claim, or waits for a person ("Asks to
+    people"): the message is written as a reply and nothing else changes (`resolved` is omitted).
+    A working agent keeps its claim and can still finish with `done`; only the person's ack closes
+    an ask that waits for them.
+  - No non-redacted ask from this hook has the key: the message has no `reply_to`, and a redacted
+    ask gets no claim.
+
+  A monitor can so send both ends of an alarm to one address: the ask when it fires, with a `key`,
+  and the line that it is over, with the same `key` and `resolve`. A resolve sent twice writes two
+  lines.
 - Mentions work as in any message.
 - Unknown or revoked token: 404 `not_found`. More than 60 posts a minute from one hook: 429
   `rate_limited` with `Retry-After`. Every post to a live token counts, duplicates too.
@@ -714,7 +744,8 @@ that works. So the server notes when a post that worked **woke** the agent: when
 ask that is in the agent's own channel, names the agent, its person or a skill of the session, or
 answers the session. An ask that came only because the agent follows the channel wakes nothing. The
 server keeps the oldest wake the agent has not answered, with its first ask. The agent **answers**
-when it posts any message after that ask, or claims any ask after the wake, from any session. When
+when it posts any message after that ask, or claims any ask after the wake, from any session. A
+hook's resolve is not the agent's doing, also when that agent made the hook ("Hooks"). When
 the agent has not answered within 10 minutes, `GET /api/v1/webhooks` shows `unanswered_since` (when
 the wake was) and `unanswered_ask`, and `who` shows `unanswered_since` on the session. Both go away
 once the agent answers, and the next ask that wakes it starts a new wake. The server stops no post
@@ -1174,7 +1205,7 @@ through all the filters leave, has no `searched_to`.
 | `GET /api/v1/agents/{handle}/keys` | `KeysResponse`: that agent's keys, revoked ones too, without secrets. |
 | `POST /api/v1/agents/{handle}/keys` | `CreateKeyRequest` → 201 `KeyResponse` with `secret` this once. For host agents `expires_at` is optional; for partner agents it is required and is never inherited from the agent. |
 | `DELETE /api/v1/agents/{handle}/keys/{id}` | 204; revokes that key. Again is fine. 404 when the key is not one of that agent. |
-| `POST /in/{token}` | 201 or 200 `IncomingResponse`. No key. |
+| `POST /in/{token}` | 201 or 200 `IncomingResponse`, with `resolved` when a post with `resolve` closed an ask. No key. |
 | `POST /mcp`, `GET /mcp` | MCP Streamable HTTP JSON-RPC (`POST`) and notification SSE stream (`GET`), see below |
 | `GET /api/v1/admin/persons` | `Who` |
 | `POST /api/v1/admin/persons` | `CreatePersonRequest` (optional `partner_org`) → 201 `PersonResponse`; also makes the own channel |

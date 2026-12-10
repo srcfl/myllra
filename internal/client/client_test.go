@@ -44,6 +44,18 @@ func apiError(code, message string, c *api.Claim) *Error {
 }
 
 func TestErrorLines(t *testing.T) {
+	hookName := "grafana"
+	hookDone, hookOutcome := at(10, 7), int64(415)
+	hookClaim := &api.Claim{
+		MessageID: 412,
+		Owner:     "fredrik",
+		State:     api.ClaimDone,
+		ClaimedAt: hookDone,
+		ExpiresAt: hookDone,
+		DoneAt:    &hookDone,
+		OutcomeID: &hookOutcome,
+		Hook:      &hookName,
+	}
 	for _, tc := range []struct {
 		err  *Error
 		want string
@@ -53,6 +65,8 @@ func TestErrorLines(t *testing.T) {
 			"Another agent holds this ask. (claimed); tobias-claude (tobias) mac/infra holds it until 2026-12-03 10:35Z"},
 		{apiError("already_done", "This ask is done.", claim(api.ClaimDone)),
 			"This ask is done. (already_done); tobias-claude (tobias) mac/infra did it at 2026-12-03 10:07Z, outcome in 415"},
+		{apiError("already_done", "This ask is done.", hookClaim),
+			"This ask is done. (already_done); hook:grafana (fredrik) did it at 2026-12-03 10:07Z, outcome in 415"},
 		{apiError("invalid", "two\nlines\x1b[31m", nil), "two lines (invalid)"},
 		{&Error{Kind: ErrStatus, Status: 502}, "the server answered 502 Bad Gateway"},
 		{&Error{Kind: ErrStatus, Status: 413}, "the server answered 413 Payload Too Large"},

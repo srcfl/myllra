@@ -138,7 +138,8 @@ const (
 	ensureClaimRowSQL = `insert into claims (message_id, agent_id, session, expires_at)
          values ($1, $2, $3, now())
          on conflict (message_id) do nothing`
-	lockClaimRowSQL = `select agent_id, (done_at is not null) as done, (expires_at <= now()) as expired,
+	// lockClaimRowSQL: the agent is 0 for a claim a hook closed, which no agent holds.
+	lockClaimRowSQL = `select coalesce(agent_id, 0), (done_at is not null) as done, (expires_at <= now()) as expired,
                 (answered_at is not null) as answered
            from claims where message_id = $1 for update`
 	releaseClaimSQL = `delete from claims

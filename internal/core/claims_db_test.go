@@ -696,7 +696,7 @@ func (w *claimsWorld) hook(c *core.Caller, channel, name string, ask *bool) (api
 }
 
 func (w *claimsWorld) hookPost(token string, key *string, body string) (api.IncomingResponse, error) {
-	return w.s.HookPost(w.ctx, token, key, []byte(body))
+	return w.s.HookPost(w.ctx, token, key, false, []byte(body))
 }
 
 // making_and_listing_hooks

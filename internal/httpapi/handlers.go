@@ -453,6 +453,26 @@ type incomingQuery struct {
 	Key *string `json:"key,omitempty"`
 }
 
+// queryValues returns every value for name from the query string, parsed with jsonx.ParseForm so
+// it agrees with httpx.ReadQuery (splitting only on &, never dropping parameters around ; or
+// malformed percent escapes).
+func queryValues(r *http.Request, name string) []string {
+	var values []string
+	for _, pair := range jsonx.ParseForm(r.URL.RawQuery) {
+		if pair[0] == name {
+			values = append(values, pair[1])
+		}
+	}
+	return values
+}
+
+// queryFlag is true only when the query string carries name=true once; other values and repeats
+// are ignored, as unknown query parameters on /in/{token} are.
+func queryFlag(r *http.Request, name string) bool {
+	values := queryValues(r, name)
+	return len(values) == 1 && values[0] == "true"
+}
+
 // incoming is POST /in/{token}: 201, or 200 for a duplicate. An unknown token counts as a failed
 // sign-in for the client's address.
 func incoming(s *surface, w http.ResponseWriter, r *http.Request) error {
@@ -469,7 +489,7 @@ func incoming(s *surface, w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	answer, err := s.svc.HookPost(r.Context(), token, q.Key, raw)
+	answer, err := s.svc.HookPost(r.Context(), token, q.Key, queryFlag(r, "resolve"), raw)
 	if err != nil {
 		if e, isAPI := errors.AsType[*apierr.Error](err); isAPI && e.Status == http.StatusNotFound {
 			if limited := s.auth.RecordFailure(ip); limited != nil {

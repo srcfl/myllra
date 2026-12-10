@@ -111,6 +111,9 @@ func apiLine(d *api.ErrorDetail) string {
 		return b.String()
 	}
 	who := fmt.Sprintf("%s (%s) %s", render.CleanLine(c.Agent), render.CleanLine(c.Owner), render.CleanLine(c.Session))
+	if c.Hook != nil && *c.Hook != "" {
+		who = fmt.Sprintf("hook:%s (%s)", render.CleanLine(*c.Hook), render.CleanLine(c.Owner))
+	}
 	switch c.State {
 	case api.ClaimHeld:
 		fmt.Fprintf(&b, "; %s holds it until %s", who, render.Time(c.ExpiresAt))
