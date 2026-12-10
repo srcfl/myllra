@@ -49,11 +49,18 @@ and to keep working after the access token runs out, through its refresh token
   `myllra:agents` as delegated scopes. Clients must ask for them with the identifier URI in front
   (for example `https://myllra.example.com/mcp/myllra:read`). The bare `myllra:*` names that Myllra's
   metadata lists do not work with Entra, so set the scopes in each client's configuration.
+- **Access token version 2.** In the app's manifest, set `api.requestedAccessTokenVersion` (in the
+  older manifest view `accessTokenAcceptedVersion`) to `2`. The API's registration, not the
+  endpoint a client uses, decides the version, and the default (`null`) gives v1 tokens. Their
+  `iss` is `https://sts.windows.net/<tenant-id>/`, so Myllra, which expects the v2.0 issuer below,
+  refuses them with "Token issuer does not match."
 - **E-mail.** Myllra maps a token to a person by its `email` claim. Make sure your access tokens
   carry it (in Entra, an optional `email` claim on the access token); a token without it is 403
   "Token is missing a verified email claim."
-- **Audience.** The token's `aud` must be `MYLLRA_PUBLIC_URL/mcp` or `MYLLRA_OAUTH_AUDIENCE`. If
-  your tokens carry the API app's client id as `aud` instead, set `MYLLRA_OAUTH_AUDIENCE` to it.
+- **Audience.** The token's `aud` must be `MYLLRA_PUBLIC_URL/mcp` or `MYLLRA_OAUTH_AUDIENCE`.
+  Microsoft documents a v2 token's `aud` as the API app's client id; if your tokens carry it, set
+  `MYLLRA_OAUTH_AUDIENCE` to that client id, or every token is refused with "Token audience does
+  not match."
 
 ### The client app registration (Claude Code, Codex)
 
