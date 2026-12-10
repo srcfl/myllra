@@ -202,7 +202,7 @@ func (k fileFetchCall) Run(ctx context.Context, svc *core.Service, c *core.Calle
 	if err != nil {
 		return toolFailure(svc, err)
 	}
-	if f.RemovedAt == nil && f.Size > maxFetchBytes {
+	if f.State == api.AttachmentAvailable && f.Size > maxFetchBytes {
 		return toolFailure(svc, tooLargeToFetch(f))
 	}
 	f, body, err := svc.AttachmentContent(ctx, c, k.id)

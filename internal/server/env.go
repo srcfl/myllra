@@ -111,6 +111,14 @@ func FromLookup(get api.Lookup) (Config, error) {
 			*size.into = int64(n)
 		}
 	}
+	if raw, ok := env.nonEmpty("MYLLRA_ATTACHMENT_RETENTION_DAYS"); ok {
+		n, err := parseUint(raw, 32)
+		if err != nil {
+			return Config{}, fmt.Errorf("MYLLRA_ATTACHMENT_RETENTION_DAYS is %s; set it to a whole number of days, 0 to keep files for good: %w",
+				rustcompat.Debug(raw), err)
+		}
+		cfg.AttachmentRetentionDays = uint32(n)
+	}
 	cfg.TLSCert = env.optional("MYLLRA_TLS_CERT")
 	cfg.TLSKey = env.optional("MYLLRA_TLS_KEY")
 	if cfg.TLS13Only, err = env.flag("MYLLRA_TLS_13_ONLY", false); err != nil {

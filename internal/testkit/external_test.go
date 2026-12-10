@@ -32,7 +32,8 @@ func TestEveryConfigFieldGoesThroughTheEnvironment(t *testing.T) {
 			v.SetString(text)
 		case field.Type.Kind() == reflect.Bool:
 			v.SetBool(!v.Bool())
-		case field.Type.Kind() == reflect.Int || field.Type.Kind() == reflect.Int64 || field.Type.Kind() == reflect.Uint64:
+		case field.Type.Kind() == reflect.Int || field.Type.Kind() == reflect.Int64 || field.Type.Kind() == reflect.Uint64 ||
+			field.Type.Kind() == reflect.Uint32:
 			if v.CanInt() {
 				v.SetInt(v.Int() + 7)
 			} else {

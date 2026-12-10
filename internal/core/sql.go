@@ -19,20 +19,24 @@ const claimStateSQL = `case when cl.done_at is not null then 'done'
             when cl.expires_at <= now() then 'expired'
             else 'held' end`
 
+// attachmentRefSQL is the JSON a message or a gate item shows of file f: what it is and its
+// state, never its bytes (attachmentRefs reads it). SPEC.md, "Attachments".
+const attachmentRefSQL = `json_build_object(
+                'id', f.id, 'name', f.name, 'content_type', f.content_type, 'size', f.size, 'sha256', f.sha256,
+                'state', case f.removed_reason when 'expired' then 'expired' when 'removed' then 'removed'
+                         else 'available' end)`
+
+// messageAttachmentsSQL is the files message m points to, in their order, as JSON.
+const messageAttachmentsSQL = `(select coalesce(json_agg(` + attachmentRefSQL + ` order by l.position), '[]'::json)
+          from message_attachments l join attachments f on f.id = l.attachment_id
+         where l.message_id = m.id)`
+
 // MessageSelect is the select every message read starts with (ops/render.rs MESSAGE_SELECT). It
 // joins in the author, the mentions and the claim as it stands now, so a message looks the same
 // whichever route returns it. Callers add where and order by; m is the message and ch its
 // channel. Read its rows with QueryMessages. mention_renamed, which the Rust build did not have,
 // is "old new" for each handle a mentioned agent gave up in a rename: a message written before
 // it names the agent by the old handle in its text.
-// messageAttachmentsSQL is the files message m points to, in their order, as JSON: what they
-// are, never their bytes (attachmentRefs reads it). SPEC.md, "Attachments".
-const messageAttachmentsSQL = `(select coalesce(json_agg(json_build_object(
-                'id', f.id, 'name', f.name, 'content_type', f.content_type, 'size', f.size,
-                'sha256', f.sha256, 'removed', f.removed_at is not null) order by l.position), '[]'::json)
-          from message_attachments l join attachments f on f.id = l.attachment_id
-         where l.message_id = m.id)`
-
 const MessageSelect = `
 select m.id, ch.name as channel,
        a.handle as agent_handle, a.name as agent_name, ap.handle as agent_owner,

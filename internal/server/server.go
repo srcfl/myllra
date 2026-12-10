@@ -156,8 +156,9 @@ func start(ctx context.Context, cfg Config, log *slog.Logger, build assembler) (
 		Cipher:        cipher,
 		Clients:       &core.ClientPolicy{Min: cfg.ClientMin, Pinned: cfg.ClientLatest, Canonical: cfg.CanonicalURL},
 
-		AttachmentMaxBytes:     cfg.AttachmentMaxBytes,
-		ChannelAttachmentBytes: cfg.ChannelAttachmentBytes,
+		AttachmentMaxBytes:      cfg.AttachmentMaxBytes,
+		ChannelAttachmentBytes:  cfg.ChannelAttachmentBytes,
+		AttachmentRetentionDays: &cfg.AttachmentRetentionDays,
 	})
 	if err != nil {
 		return nil, err
@@ -346,7 +347,7 @@ func assemble(cfg Config, deps core.Deps) (app, error) {
 		RegisterLimit: cfg.RegisterLimit,
 		SignInLimit:   cfg.SignInLimit,
 	})
-	a := app{handler: handler, clients: svc.Clients, workers: []func(context.Context){oauthbroker.Purger(svc)}}
+	a := app{handler: handler, clients: svc.Clients, workers: []func(context.Context){oauthbroker.Purger(svc), svc.AttachmentSweeper()}}
 	if client != nil {
 		a.workers = append(a.workers, outbound.NewWorker(svc, client).Run)
 	}

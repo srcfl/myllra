@@ -7,8 +7,9 @@ package core
 //     not exist;
 //   - in a partner channel, an agent of the partner organisation sees the files its own side
 //     uploaded, and the host's only once a message the gate let out points to them;
-//   - a file never changes; it may be removed, once, by an agent of its uploader's person or an
-//     admin, and then its bytes are gone while what it was stays;
+//   - a file never changes; it may be removed, once, by its uploader's person (an agent of
+//     theirs) or an admin, or expire under its channel's retention, and
+//     then its bytes are gone while what it was stays;
 //   - its bytes are sealed with AES-256-GCM, bound to its id and SHA-256, before they are stored;
 //     without MYLLRA_ENCRYPTION_KEY the server takes and gives out no file.
 
@@ -47,7 +48,7 @@ const AttachmentsOff = "Attachments are switched off on this server: it keeps fi
 const attachmentSelect = `
 select f.id, ch.name as channel, f.name, f.content_type, f.size, f.sha256,
        a.handle as agent, p.handle as owner, f.session, f.created_at, f.untrusted_external,
-       f.removed_at, f.removed_by, f.owner_id
+       f.removed_at, f.removed_by, f.owner_id, f.removed_reason, ch.file_retention_days
   from attachments f
   join channels ch on ch.id = f.channel_id
   join agents a on a.id = f.agent_id
@@ -70,14 +71,60 @@ type attachmentRow struct {
 	ownerID int64
 }
 
-func scanAttachment(row pgx.Row) (attachmentRow, error) {
+// scanAttachment reads a row of attachmentSelect, with the file's state, and when it is
+// available when it expires under its channel's retention as it stands now.
+func (s *Service) scanAttachment(row pgx.Row) (attachmentRow, error) {
 	var r attachmentRow
+	var reason *string
+	var channelDays *int32
 	err := row.Scan(&r.ID, &r.Channel, &r.Name, &r.ContentType, &r.Size, &r.SHA256,
 		&r.Agent, &r.Owner, &r.Session, &r.CreatedAt, &r.UntrustedExternal,
-		&r.RemovedAt, &r.RemovedBy, &r.ownerID)
+		&r.RemovedAt, &r.RemovedBy, &r.ownerID, &reason, &channelDays)
 	r.CreatedAt = r.CreatedAt.UTC()
 	r.RemovedAt = timeInUTC(r.RemovedAt)
+	r.State = attachmentState(reason)
+	if r.State == api.AttachmentAvailable {
+		r.ExpiresAt = expiresAt(r.CreatedAt, s.retentionDays(channelDays))
+	}
 	return r, err
+}
+
+// attachmentState is the state of a file whose removed_reason is reason.
+func attachmentState(reason *string) string {
+	switch {
+	case reason == nil:
+		return api.AttachmentAvailable
+	case *reason == "expired":
+		return api.AttachmentExpired
+	}
+	return api.AttachmentRemoved
+}
+
+// expiresAt is when a file made at created expires under a retention of days; nil for 0, which
+// keeps it for good.
+func expiresAt(created time.Time, days uint32) *time.Time {
+	if days == 0 {
+		return nil
+	}
+	at := created.Add(time.Duration(days) * 24 * time.Hour)
+	return &at
+}
+
+// AttachmentRetentionDays is the server's retention: how many days a channel keeps a file
+// unless it says otherwise; 0 for good.
+func (s *Service) AttachmentRetentionDays() uint32 {
+	if s.Deps.AttachmentRetentionDays != nil {
+		return *s.Deps.AttachmentRetentionDays
+	}
+	return api.DefaultAttachmentRetentionDays
+}
+
+// retentionDays is the retention of a channel whose own is channelDays (nil: the server's).
+func (s *Service) retentionDays(channelDays *int32) uint32 {
+	if channelDays != nil && *channelDays >= 0 {
+		return uint32(*channelDays)
+	}
+	return s.AttachmentRetentionDays()
 }
 
 // noAttachment is what a caller hears of a file that does not exist or that it may not see:
@@ -140,7 +187,7 @@ func attachmentAAD(id int64, sum string) []byte {
 // visibleAttachment reads attachment id if c may see it: 404, the same for one that does not
 // exist, when it may not.
 func (s *Service) visibleAttachment(ctx context.Context, q db.Querier, c *Caller, id int64) (attachmentRow, error) {
-	r, err := scanAttachment(q.QueryRow(ctx, attachmentSelect+" where f.id = $1 and "+attachmentVisibleSQL,
+	r, err := s.scanAttachment(q.QueryRow(ctx, attachmentSelect+" where f.id = $1 and "+attachmentVisibleSQL,
 		id, c.AgentID, c.OwnerID, c.PartnerOrgID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return attachmentRow{}, noAttachment(id)
@@ -301,7 +348,7 @@ func (s *Service) Attachments(ctx context.Context, c *Caller, channel string, q 
 		return api.AttachmentsResponse{}, fmt.Errorf("list a channel's files: %w", err)
 	}
 	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (api.Attachment, error) {
-		r, err := scanAttachment(row)
+		r, err := s.scanAttachment(row)
 		return r.Attachment, err
 	})
 	if err != nil {
@@ -317,7 +364,12 @@ func (s *Service) Attachments(ctx context.Context, c *Caller, channel string, q 
 	if list == nil {
 		list = []api.Attachment{}
 	}
-	return api.AttachmentsResponse{Attachments: list, UsedBytes: used, MaxBytes: s.channelAttachmentBytes()}, nil
+	var channelDays *int32
+	if err := s.DB.Pool.QueryRow(ctx, "select file_retention_days from channels where id = $1", ch.ID).Scan(&channelDays); err != nil {
+		return api.AttachmentsResponse{}, fmt.Errorf("read a channel's file retention: %w", err)
+	}
+	return api.AttachmentsResponse{Attachments: list, UsedBytes: used, MaxBytes: s.channelAttachmentBytes(),
+		RetentionDays: s.retentionDays(channelDays)}, nil
 }
 
 // Attachment is GET /api/v1/files/{id}: what a file c may see is.
@@ -354,13 +406,8 @@ func (s *Service) AttachmentContent(ctx context.Context, c *Caller, id int64) (a
 
 // attachmentBytes opens the stored bytes of f, which the caller may see.
 func (s *Service) attachmentBytes(ctx context.Context, f api.Attachment) ([]byte, error) {
-	if f.RemovedAt != nil {
-		by := "an admin"
-		if f.RemovedBy != nil && *f.RemovedBy != AdminTokenLabel {
-			by = *f.RemovedBy
-		}
-		return nil, apierr.NotFound(fmt.Sprintf("File %d (%s) was removed by %s at %s; its bytes are gone.",
-			f.ID, f.Name, by, f.RemovedAt.Format(time.RFC3339)))
+	if f.State != api.AttachmentAvailable {
+		return nil, apierr.NotFound(goneText(f) + "; its bytes are gone.")
 	}
 	sealed, err := s.blobs().Get(ctx, s.DB.Pool, f.ID)
 	if err != nil {
@@ -374,6 +421,23 @@ func (s *Service) attachmentBytes(ctx context.Context, f api.Attachment) ([]byte
 		return nil, fmt.Errorf("attachment %d opened to bytes of another SHA-256", f.ID)
 	}
 	return body, nil
+}
+
+// goneText says how file f, which is not available, went: "File 12 (terms.pdf) was removed by
+// alice-claude at ..." or "... expired at ... under #legal's retention".
+func goneText(f api.Attachment) string {
+	at := "an unknown time"
+	if f.RemovedAt != nil {
+		at = f.RemovedAt.Format(time.RFC3339)
+	}
+	if f.State == api.AttachmentExpired {
+		return fmt.Sprintf("File %d (%s) expired at %s under #%s's file retention", f.ID, f.Name, at, f.Channel)
+	}
+	by := "an admin"
+	if f.RemovedBy != nil && *f.RemovedBy != AdminTokenLabel {
+		by = *f.RemovedBy
+	}
+	return fmt.Sprintf("File %d (%s) was removed by %s at %s", f.ID, f.Name, by, at)
 }
 
 // RemoveAttachment is DELETE /api/v1/files/{id}: an agent of the person whose agent uploaded a
@@ -394,22 +458,23 @@ func (s *Service) RemoveAttachment(ctx context.Context, c *Caller, id int64) (ap
 		return api.Attachment{}, apierr.Forbidden(fmt.Sprintf("Only an agent of the person whose agent uploaded file %d "+
 			"can remove it, and %s's %s did; ask them, or an admin.", id, r.Owner, r.Agent))
 	}
-	return s.removeAttachment(ctx, id, c.Handle, AgentActor(c), c)
+	return s.removeAttachment(ctx, id, c.Handle, AgentActor(c), true)
 }
 
 // AdminRemoveAttachment is DELETE /api/v1/admin/files/{id}: takes any file's bytes away.
 func (s *Service) AdminRemoveAttachment(ctx context.Context, a Admin, id int64) (api.Attachment, error) {
-	return s.removeAttachment(ctx, id, AdminTokenLabel, a.Actor(), nil)
+	return s.removeAttachment(ctx, id, AdminTokenLabel, a.Actor(), false)
 }
 
 // removeAttachment marks attachment id removed by by, deletes its bytes and writes the audit
-// entry attachment.remove, all in one transaction. c, when not nil, reads it back.
-func (s *Service) removeAttachment(ctx context.Context, id int64, by string, actor Actor, c *Caller) (api.Attachment, error) {
+// entry attachment.remove, all in one transaction. A file that is gone already stays as it is.
+// hidden says an id that names nothing as one the caller may not see.
+func (s *Service) removeAttachment(ctx context.Context, id int64, by string, actor Actor, hidden bool) (api.Attachment, error) {
 	var gone api.Attachment
 	err := s.DB.InTx(ctx, func(tx pgx.Tx) error {
-		r, err := scanAttachment(tx.QueryRow(ctx, attachmentSelect+" where f.id = $1 for update of f", id))
+		r, err := s.scanAttachment(tx.QueryRow(ctx, attachmentSelect+" where f.id = $1 for update of f", id))
 		if errors.Is(err, pgx.ErrNoRows) {
-			if c != nil {
+			if hidden {
 				return noAttachment(id)
 			}
 			return apierr.NotFound(fmt.Sprintf("No file has the id %d.", id))
@@ -417,11 +482,12 @@ func (s *Service) removeAttachment(ctx context.Context, id int64, by string, act
 		if err != nil {
 			return fmt.Errorf("lock an attachment to remove: %w", err)
 		}
-		if r.RemovedAt != nil {
+		if r.State != api.AttachmentAvailable {
 			gone = r.Attachment
 			return nil
 		}
-		if _, err := tx.Exec(ctx, "update attachments set removed_at = now(), removed_by = $2 where id = $1", id, by); err != nil {
+		if _, err := tx.Exec(ctx, `update attachments set removed_at = now(), removed_by = $2, removed_reason = 'removed'
+                  where id = $1`, id, by); err != nil {
 			return fmt.Errorf("remove an attachment: %w", err)
 		}
 		if err := s.blobs().Delete(ctx, tx, id); err != nil {
@@ -436,7 +502,7 @@ func (s *Service) removeAttachment(ctx context.Context, id int64, by string, act
 		}); err != nil {
 			return err
 		}
-		r, err = scanAttachment(tx.QueryRow(ctx, attachmentSelect+" where f.id = $1", id))
+		r, err = s.scanAttachment(tx.QueryRow(ctx, attachmentSelect+" where f.id = $1", id))
 		gone = r.Attachment
 		return err
 	})
@@ -445,7 +511,7 @@ func (s *Service) removeAttachment(ctx context.Context, id int64, by string, act
 
 // CheckPostAttachments refuses a post that points to files it may not: more than
 // MaxAttachmentsPerMessage, one twice, or one that is not a file c may see in channel
-// channelID, which is the same answer for one that does not exist, or a removed one.
+// channelID, which is the same answer for one that does not exist, or one whose bytes are gone.
 func (s *Service) CheckPostAttachments(ctx context.Context, c *Caller, channelID int64, ids []int64) error {
 	if len(ids) == 0 {
 		return nil
@@ -462,36 +528,39 @@ func (s *Service) CheckPostAttachments(ctx context.Context, c *Caller, channelID
 	if err := s.attachmentsOn(); err != nil {
 		return err
 	}
-	rows, err := s.DB.Pool.Query(ctx, `select f.id, f.removed_at is not null
+	rows, err := s.DB.Pool.Query(ctx, `select f.id, f.removed_reason
            from attachments f join channels ch on ch.id = f.channel_id
           where f.id = any($1) and f.channel_id = $5 and `+attachmentVisibleSQL,
 		ids, c.AgentID, c.OwnerID, c.PartnerOrgID, channelID)
 	if err != nil {
 		return fmt.Errorf("check a post's attachments: %w", err)
 	}
-	found := map[int64]bool{}
+	found := map[int64]string{}
 	type file struct {
-		id      int64
-		removed bool
+		id     int64
+		reason *string
 	}
 	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (file, error) {
 		var f file
-		err := row.Scan(&f.id, &f.removed)
+		err := row.Scan(&f.id, &f.reason)
 		return f, err
 	})
 	if err != nil {
 		return fmt.Errorf("check a post's attachments: %w", err)
 	}
 	for _, f := range list {
-		found[f.id] = f.removed
+		found[f.id] = attachmentState(f.reason)
 	}
 	for _, id := range ids {
-		removed, ok := found[id]
-		if !ok {
+		state, ok := found[id]
+		switch {
+		case !ok:
 			return apierr.Invalid(fmt.Sprintf("attachment %d is not a file in this channel that you can see; upload it "+
 				"here, or list the channel's files to find its id. Nothing was posted.", id))
-		}
-		if removed {
+		case state == api.AttachmentExpired:
+			return apierr.Invalid(fmt.Sprintf("File %d expired, so a new message cannot point to it; upload it again. "+
+				"Nothing was posted.", id))
+		case state != api.AttachmentAvailable:
 			return apierr.Invalid(fmt.Sprintf("File %d was removed, so a new message cannot point to it. Nothing was posted.", id))
 		}
 	}
@@ -695,7 +764,7 @@ func (s *Service) PersonAttachments(ctx context.Context, person int64, channel s
 		return nil, fmt.Errorf("list a channel's files for a person: %w", err)
 	}
 	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (api.Attachment, error) {
-		r, err := scanAttachment(row)
+		r, err := s.scanAttachment(row)
 		return r.Attachment, err
 	})
 	if err != nil {
@@ -720,7 +789,7 @@ func (s *Service) PersonAttachmentContent(ctx context.Context, person, id int64)
 	if err := s.attachmentsOn(); err != nil {
 		return api.Attachment{}, nil, err
 	}
-	r, err := scanAttachment(s.DB.Pool.QueryRow(ctx, attachmentSelect+" where f.id = $1 and "+personSeesChannelSQL, id, person))
+	r, err := s.scanAttachment(s.DB.Pool.QueryRow(ctx, attachmentSelect+" where f.id = $1 and "+personSeesChannelSQL, id, person))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return api.Attachment{}, nil, noAttachment(id)
 	}

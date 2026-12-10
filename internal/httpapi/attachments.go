@@ -74,3 +74,33 @@ func adminRemoveFile(svc *core.Service, ctx context.Context, a core.Admin, id in
 	f, err := svc.AdminRemoveAttachment(ctx, a, id)
 	return api.AttachmentResponse{Attachment: f}, err
 }
+
+// fileRetention is GET /api/v1/channels/{channel}/file-retention.
+func fileRetention(svc *core.Service, ctx context.Context, c *core.Caller, channel string) (api.FileRetentionResponse, error) {
+	r, err := svc.FileRetention(ctx, c, channel)
+	return api.FileRetentionResponse{Retention: r}, err
+}
+
+// setFileRetention is PUT /api/v1/channels/{channel}/file-retention.
+func setFileRetention(svc *core.Service, ctx context.Context, c *core.Caller, channel string, req api.SetFileRetentionRequest) (api.FileRetentionResponse, error) {
+	r, err := svc.SetFileRetention(ctx, c, channel, req)
+	return api.FileRetentionResponse{Retention: r}, err
+}
+
+// resetFileRetention is DELETE /api/v1/channels/{channel}/file-retention.
+func resetFileRetention(svc *core.Service, ctx context.Context, c *core.Caller, channel string) (api.FileRetentionResponse, error) {
+	r, err := svc.ResetFileRetention(ctx, c, channel)
+	return api.FileRetentionResponse{Retention: r}, err
+}
+
+// adminSetFileRetention is PUT /api/v1/admin/channels/{channel}/file-retention.
+func adminSetFileRetention(svc *core.Service, ctx context.Context, a core.Admin, channel string, req api.SetFileRetentionRequest) (api.FileRetentionResponse, error) {
+	r, err := svc.AdminSetFileRetention(ctx, a, channel, &req.Days)
+	return api.FileRetentionResponse{Retention: r}, err
+}
+
+// adminResetFileRetention is DELETE /api/v1/admin/channels/{channel}/file-retention.
+func adminResetFileRetention(svc *core.Service, ctx context.Context, a core.Admin, channel string) (api.FileRetentionResponse, error) {
+	r, err := svc.AdminSetFileRetention(ctx, a, channel, nil)
+	return api.FileRetentionResponse{Retention: r}, err
+}

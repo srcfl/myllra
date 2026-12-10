@@ -847,9 +847,7 @@ const AttachmentsNeedReview = "carries attachments, which a person reviews"
 
 // gateAttachmentsSQL is the files gate item q carries, in their order, as JSON (attachmentRefs
 // reads it).
-const gateAttachmentsSQL = `(select coalesce(json_agg(json_build_object(
-                'id', f.id, 'name', f.name, 'content_type', f.content_type, 'size', f.size,
-                'sha256', f.sha256, 'removed', f.removed_at is not null) order by l.position), '[]'::json)
+const gateAttachmentsSQL = `(select coalesce(json_agg(` + attachmentRefSQL + ` order by l.position), '[]'::json)
           from gate_queue_attachments l join attachments f on f.id = l.attachment_id
          where l.gate_id = q.id)`
 

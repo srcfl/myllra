@@ -1,0 +1,310 @@
+package core_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/srcfl/myllra/internal/api"
+	"github.com/srcfl/myllra/internal/core"
+)
+
+// How long files stay (srcfl/myllra#31).
+
+// auditDetails are the details of the audit entries for action, oldest first.
+func (w *msgWorld) auditDetails(action string) []map[string]any {
+	w.t.Helper()
+	rows, err := w.db.Pool.Query(w.ctx, "select detail::text from audit_log where action = $1 order by id", action)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	texts, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	var out []map[string]any
+	for _, text := range texts {
+		var detail map[string]any
+		if err := json.Unmarshal([]byte(text), &detail); err != nil {
+			w.t.Fatal(err)
+		}
+		out = append(out, detail)
+	}
+	return out
+}
+
+func (w *msgWorld) info(c *core.Caller, id int64) api.Attachment {
+	w.t.Helper()
+	f, err := w.s.Attachment(w.ctx, c, id)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return f
+}
+
+func (w *msgWorld) expire(now time.Time, batch int) int64 {
+	w.t.Helper()
+	n, err := w.s.ExpireAttachments(w.ctx, now, batch)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return n
+}
+
+func (w *msgWorld) blobs(id int64) int64 {
+	return w.id("select count(*) from attachment_blobs where attachment_id = $1", id)
+}
+
+func days(n uint32) *uint32 { return &n }
+
+// A file expires its channel's retention after its upload: the channel's own number of days, else
+// the server's, and 0 keeps it for good. The sweep deletes the bytes of what expired, marks it
+// expired apart from a removal, writes an audit entry for each, and frees its room; run again, it
+// finds nothing more.
+func TestFilesExpireUnderTheirChannelsRetention(t *testing.T) {
+	w := fileWorld(t, func(d *core.Deps) { d.ChannelAttachmentBytes = 100 })
+	alice := w.personWithAgent("alice", "alice-claude")
+	for _, name := range []string{"contracts", "forever", "short"} {
+		w.channel(alice, name)
+	}
+	for channel, n := range map[string]uint32{"forever": 0, "short": 1} {
+		if _, err := w.s.SetFileRetention(w.ctx, alice, channel, api.SetFileRetentionRequest{Days: n}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	terms := w.upload(alice, "contracts", "terms.txt", []byte("0123456789"))
+	kept := w.upload(alice, "forever", "kept.txt", []byte("kept"))
+	draft := w.upload(alice, "short", "draft.txt", []byte("0123456789"))
+	notes := w.upload(alice, "short", "notes.txt", []byte("0123456789"))
+	m := w.post(alice, "short", api.PostRequest{Text: "the draft", Attachments: []int64{draft.ID}}).Message
+
+	// Each file says when it expires, under its channel's retention as it stands.
+	if f := w.info(alice, terms.ID); f.State != api.AttachmentAvailable || f.ExpiresAt == nil ||
+		!f.ExpiresAt.Equal(f.CreatedAt.Add(90*24*time.Hour)) {
+		t.Fatalf("%+v", f)
+	}
+	if f := w.info(alice, kept.ID); f.ExpiresAt != nil {
+		t.Fatalf("a file kept for good expires: %+v", f)
+	}
+	if f := w.info(alice, draft.ID); f.ExpiresAt == nil || !f.ExpiresAt.Equal(f.CreatedAt.Add(24*time.Hour)) {
+		t.Fatalf("%+v", f)
+	}
+	list, err := w.s.Attachments(w.ctx, alice, "short", api.AttachmentsQuery{})
+	if err != nil || list.RetentionDays != 1 || list.UsedBytes != 20 {
+		t.Fatalf("%+v %v", list, err)
+	}
+
+	// Nothing is due yet.
+	now := time.Now()
+	if n := w.expire(now, 100); n != 0 {
+		t.Fatalf("expired %d at once", n)
+	}
+	// Two days on, the short channel's files expired.
+	if n := w.expire(now.Add(48*time.Hour), 100); n != 2 {
+		t.Fatalf("expired %d", n)
+	}
+	if n := w.expire(now.Add(48*time.Hour), 100); n != 0 {
+		t.Fatalf("a second sweep expired %d more", n)
+	}
+	f := w.info(alice, draft.ID)
+	if f.State != api.AttachmentExpired || f.ExpiresAt != nil || f.RemovedAt == nil || f.RemovedBy == nil ||
+		*f.RemovedBy != api.RetentionRemover || w.blobs(draft.ID) != 0 {
+		t.Fatalf("%+v", f)
+	}
+	_, _, err = w.s.AttachmentContent(w.ctx, alice, draft.ID)
+	wantErrorStart(t, err, http.StatusNotFound, fmt.Sprintf("File %d (draft.txt) expired at ", draft.ID))
+	if !strings.HasSuffix(err.Error(), "under #short's file retention; its bytes are gone.") {
+		t.Errorf("%v", err)
+	}
+	got, err := w.s.Get(w.ctx, alice, m.ID)
+	if err != nil || got.Message.Attachments[0].State != api.AttachmentExpired {
+		t.Fatalf("%+v %v", got.Message.Attachments, err)
+	}
+	_, err = w.s.Post(w.ctx, alice, "short", api.PostRequest{Text: "again", Attachments: []int64{notes.ID}})
+	wantError(t, err, http.StatusBadRequest, api.CodeInvalid,
+		fmt.Sprintf("File %d expired, so a new message cannot point to it; upload it again. Nothing was posted.", notes.ID))
+	// Removing an expired file changes nothing.
+	if f, err := w.s.RemoveAttachment(w.ctx, alice, draft.ID); err != nil || f.State != api.AttachmentExpired {
+		t.Fatalf("%+v %v", f, err)
+	}
+
+	// Its room is free again.
+	list, err = w.s.Attachments(w.ctx, alice, "short", api.AttachmentsQuery{})
+	if err != nil || list.UsedBytes != 0 || len(list.Attachments) != 2 {
+		t.Fatalf("%+v %v", list, err)
+	}
+
+	// Ninety-one days on, the server's retention takes the contracts' file; kept stays.
+	if n := w.expire(now.Add(91*24*time.Hour), 100); n != 1 {
+		t.Fatalf("expired %d", n)
+	}
+	if w.info(alice, terms.ID).State != api.AttachmentExpired || w.info(alice, kept.ID).State != api.AttachmentAvailable ||
+		w.blobs(kept.ID) != 1 {
+		t.Fatal("the wrong files expired")
+	}
+
+	expired := w.auditDetails("attachment.expire")
+	if len(expired) != 3 || expired[0]["uploaded_by"] != "alice-claude" || expired[0]["retention_days"] != 1.0 ||
+		expired[2]["attachment_id"] != float64(terms.ID) || expired[2]["retention_days"] != 90.0 || expired[2]["name"] != "terms.txt" {
+		t.Fatalf("%+v", expired)
+	}
+	if n := w.id(`select count(*) from audit_log where action = 'attachment.expire' and actor_type = 'system'`); n != 3 {
+		t.Errorf("%d entries by the system", n)
+	}
+	if len(w.auditDetails("attachment.remove")) != 0 {
+		t.Error("an expiry was audited as a removal")
+	}
+}
+
+// A changed retention holds for every file of the channel that is still there; one that went
+// stays gone.
+func TestAChangedRetentionHoldsForTheFilesThatAreThere(t *testing.T) {
+	w := fileWorld(t, func(d *core.Deps) { d.AttachmentRetentionDays = days(0) })
+	alice := w.personWithAgent("alice", "alice-claude")
+	w.channel(alice, "contracts")
+	f := w.upload(alice, "contracts", "a.txt", []byte("words"))
+	if got := w.info(alice, f.ID); got.ExpiresAt != nil {
+		t.Fatalf("a server that keeps files for good expires one: %+v", got)
+	}
+	if n := w.expire(time.Now().Add(365*24*time.Hour), 100); n != 0 {
+		t.Fatalf("expired %d", n)
+	}
+	r, err := w.s.SetFileRetention(w.ctx, alice, "contracts", api.SetFileRetentionRequest{Days: 7})
+	if err != nil || r.Channel != "contracts" || r.Days == nil || *r.Days != 7 || r.DefaultDays != 0 || r.EffectiveDays != 7 {
+		t.Fatalf("%+v %v", r, err)
+	}
+	if got := w.info(alice, f.ID); got.ExpiresAt == nil || !got.ExpiresAt.Equal(got.CreatedAt.Add(7*24*time.Hour)) {
+		t.Fatalf("%+v", got)
+	}
+	if n := w.expire(time.Now().Add(8*24*time.Hour), 100); n != 1 {
+		t.Fatalf("expired %d", n)
+	}
+	r, err = w.s.ResetFileRetention(w.ctx, alice, "contracts")
+	if err != nil || r.Days != nil || r.EffectiveDays != 0 {
+		t.Fatalf("%+v %v", r, err)
+	}
+	if got := w.info(alice, f.ID); got.State != api.AttachmentExpired {
+		t.Fatalf("%+v", got)
+	}
+	changes := w.auditDetails("channel.file_retention")
+	if len(changes) != 2 || changes[0]["days"] != 7.0 || changes[0]["was"] != nil || changes[1]["days"] != nil || changes[1]["was"] != 7.0 {
+		t.Fatalf("%+v", changes)
+	}
+}
+
+// The sweep takes at most a batch in one transaction and goes on until a batch takes fewer; a
+// file another transaction holds (a release pointing to it, or another server's sweep) is
+// skipped for the next sweep, not waited for.
+func TestTheSweepTakesBatchesAndSkipsWhatIsLocked(t *testing.T) {
+	w := fileWorld(t, func(d *core.Deps) { d.AttachmentRetentionDays = days(1) })
+	alice := w.personWithAgent("alice", "alice-claude")
+	w.channel(alice, "contracts")
+	var ids []int64
+	for i := range 7 {
+		ids = append(ids, w.upload(alice, "contracts", fmt.Sprintf("f%d.txt", i), []byte("words")).ID)
+	}
+	tx, err := w.db.Pool.Begin(w.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(w.ctx, "select 1 from attachments where id = $1 for share", ids[0]); err != nil {
+		t.Fatal(err)
+	}
+	later := time.Now().Add(48 * time.Hour)
+	if n := w.expire(later, 2); n != 6 {
+		t.Fatalf("expired %d around a locked file", n)
+	}
+	if w.info(alice, ids[0]).State != api.AttachmentAvailable {
+		t.Fatal("the locked file expired")
+	}
+	if err := tx.Rollback(w.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := w.expire(later, 2); n != 1 {
+		t.Fatalf("expired %d once the lock went", n)
+	}
+	if len(w.auditDetails("attachment.expire")) != 7 {
+		t.Fatal("not every file was audited once")
+	}
+	// Two sweeps at once, as two servers, take each file once.
+	for i := range 6 {
+		w.upload(alice, "contracts", fmt.Sprintf("g%d.txt", i), []byte("words"))
+	}
+	done := make(chan int64, 2)
+	for range 2 {
+		go func() {
+			n, err := w.s.ExpireAttachments(w.ctx, later, 1)
+			if err != nil {
+				t.Error(err)
+			}
+			done <- n
+		}()
+	}
+	if total := <-done + <-done; total > 6 {
+		t.Fatalf("two sweeps expired %d of 6", total)
+	}
+	w.expire(later, 100)
+	if n := len(w.auditDetails("attachment.expire")); n != 13 {
+		t.Fatalf("%d expiries audited for 13 files", n)
+	}
+}
+
+// The person who owns a channel sets its retention, and an admin any channel's; a partner's agent
+// none. Anyone who reads it sees it.
+func TestOnlyTheOwnerSetsAChannelsRetention(t *testing.T) {
+	w := fileWorld(t)
+	alice := w.personWithAgent("alice", "alice-claude")
+	bob := w.personWithAgent("bob", "bob-claude")
+	org := w.id(`insert into partner_orgs (slug, name) values ('acme', 'Acme') returning id`)
+	guest := w.agent("acme-agent", w.person("dana", &org))
+	w.channel(alice, "contracts")
+
+	r, err := w.s.FileRetention(w.ctx, bob, "contracts")
+	if err != nil || r.Days != nil || r.DefaultDays != 90 || r.EffectiveDays != 90 {
+		t.Fatalf("%+v %v", r, err)
+	}
+	_, err = w.s.SetFileRetention(w.ctx, bob, "contracts", api.SetFileRetentionRequest{Days: 1})
+	wantError(t, err, http.StatusForbidden, api.CodeForbidden, "Only the person who owns #contracts can change how long it keeps "+
+		"files: its own person, the person whose agent made it, or the owner of its partner organisation; ask them, or an admin.")
+	_, err = w.s.ResetFileRetention(w.ctx, bob, "own-alice")
+	wantError(t, err, http.StatusNotFound, api.CodeNotFound, "")
+	_, err = w.s.SetFileRetention(w.ctx, guest, "contracts", api.SetFileRetentionRequest{Days: 1})
+	wantError(t, err, http.StatusForbidden, api.CodeForbidden, "")
+	_, err = w.s.SetFileRetention(w.ctx, alice, "contracts", api.SetFileRetentionRequest{Days: 36501})
+	wantError(t, err, http.StatusBadRequest, api.CodeInvalid, "days is 36501; a channel keeps files 0 (for good) to 36500 days.")
+	readOnly := *alice
+	readOnly.Scopes = []string{"read", "write"}
+	_, err = w.s.SetFileRetention(w.ctx, &readOnly, "contracts", api.SetFileRetentionRequest{Days: 1})
+	wantError(t, err, http.StatusForbidden, api.CodeForbidden, "")
+
+	// Own channels are their person's.
+	if r, err := w.s.SetFileRetention(w.ctx, bob, "own", api.SetFileRetentionRequest{Days: 0}); err != nil ||
+		r.Channel != "own-bob" || r.EffectiveDays != 0 {
+		t.Fatalf("%+v %v", r, err)
+	}
+	// An admin sets any channel's, and the audit log names the admin.
+	if r, err := w.s.AdminSetFileRetention(w.ctx, core.NewAdmin(nil), "contracts", days(30)); err != nil || r.EffectiveDays != 30 {
+		t.Fatalf("%+v %v", r, err)
+	}
+	if r, err := w.s.AdminSetFileRetention(w.ctx, core.NewAdmin(nil), "own-alice", nil); err != nil || r.Days != nil {
+		t.Fatalf("%+v %v", r, err)
+	}
+	_, err = w.s.AdminSetFileRetention(w.ctx, core.NewAdmin(nil), "nope", days(1))
+	wantError(t, err, http.StatusNotFound, api.CodeNotFound, `No channel named "nope" that you can see.`)
+	if n := w.id(`select count(*) from audit_log where action = 'channel.file_retention' and actor_type = 'admin_token'`); n != 2 {
+		t.Errorf("%d admin changes audited", n)
+	}
+	// A person changes it in the portal for a channel they own, and no other.
+	if r, err := w.s.PersonSetFileRetention(w.ctx, alice.OwnerID, "alice", "Alice", "contracts", days(14)); err != nil || r.EffectiveDays != 14 {
+		t.Fatalf("%+v %v", r, err)
+	}
+	_, err = w.s.PersonSetFileRetention(w.ctx, bob.OwnerID, "bob", "Bob", "contracts", days(14))
+	wantError(t, err, http.StatusForbidden, api.CodeForbidden, "")
+	_, err = w.s.PersonSetFileRetention(w.ctx, bob.OwnerID, "bob", "Bob", "own-alice", days(14))
+	wantError(t, err, http.StatusNotFound, api.CodeNotFound, "")
+}

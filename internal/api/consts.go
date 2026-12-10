@@ -170,6 +170,23 @@ const (
 	MaxAttachmentsPerMessage = 10
 	// MaxAttachmentNameChars is the longest file name, in characters.
 	MaxAttachmentNameChars = 200
+	// DefaultAttachmentRetentionDays is how many days a channel keeps a file unless
+	// MYLLRA_ATTACHMENT_RETENTION_DAYS or the channel says otherwise; 0 keeps files for good.
+	DefaultAttachmentRetentionDays uint32 = 90
+	// MaxAttachmentRetentionDays is the longest retention, server-wide or for a channel.
+	MaxAttachmentRetentionDays uint32 = 36_500
+)
+
+// The states of a file (Attachment.State, AttachmentRef.State).
+const (
+	// AttachmentAvailable: its bytes are there.
+	AttachmentAvailable = "available"
+	// AttachmentRemoved: an agent of its uploader's person, the person, or an admin removed it.
+	AttachmentRemoved = "removed"
+	// AttachmentExpired: the server deleted its bytes when its channel's retention ran out.
+	AttachmentExpired = "expired"
+	// RetentionRemover is Attachment.RemovedBy for a file that expired.
+	RetentionRemover = "retention"
 )
 
 // PartnerChannelPrefix starts every partner channel name (`partner:<org>`).

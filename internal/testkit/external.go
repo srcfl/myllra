@@ -215,6 +215,7 @@ func toEnv(cfg server.Config) [][2]string {
 		{"MYLLRA_SIGNIN_LIMIT", strconv.Itoa(cfg.SignInLimit)},
 		{"MYLLRA_ATTACHMENT_MAX_BYTES", strconv.FormatInt(cfg.AttachmentMaxBytes, 10)},
 		{"MYLLRA_ATTACHMENT_CHANNEL_MAX_BYTES", strconv.FormatInt(cfg.ChannelAttachmentBytes, 10)},
+		{"MYLLRA_ATTACHMENT_RETENTION_DAYS", strconv.FormatUint(uint64(cfg.AttachmentRetentionDays), 10)},
 		{"MYLLRA_OAUTH_MAX_TOKEN_AGE_SECS", strconv.FormatUint(cfg.OAuthMaxTokenAgeSecs, 10)},
 		{"MYLLRA_GOOGLE_ISSUER_URL", cfg.GoogleIssuerURL},
 		{"MYLLRA_GOOGLE_AUTH_URL", cfg.GoogleAuthURL},

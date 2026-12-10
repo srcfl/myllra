@@ -122,8 +122,9 @@ func TestFilesAreSealedAtRest(t *testing.T) {
 	}
 }
 
-// An attachment never changes and is never deleted; it is removed once, and a link points only
-// within its channel and never changes either.
+// An attachment never changes and is not deleted while its channel is there; it is removed or
+// expires once, and a link points only within its channel, only to a file still there, and never
+// changes either.
 func TestAttachmentRowsAndLinksNeverChange(t *testing.T) {
 	w := fileWorld(t)
 	alice := w.personWithAgent("alice", "alice-claude")
@@ -148,13 +149,32 @@ func TestAttachmentRowsAndLinksNeverChange(t *testing.T) {
 		other.ID, f.ID); err == nil {
 		t.Error("a message in another channel points to the file")
 	}
-	w.exec("update attachments set removed_at = now(), removed_by = 'alice-claude' where id = $1", f.ID)
-	if _, err := w.db.Pool.Exec(w.ctx, "update attachments set removed_at = now(), removed_by = 'x' where id = $1", f.ID); err == nil {
-		t.Error("removed twice")
+	for _, sql := range []string{
+		// A removal says why, and the reason is one of two.
+		"update attachments set removed_at = now(), removed_by = 'alice-claude' where id = $1",
+		"update attachments set removed_at = now(), removed_by = 'alice-claude', removed_reason = 'lost' where id = $1",
+		"update attachments set removed_reason = 'removed' where id = $1",
+	} {
+		if _, err := w.db.Pool.Exec(w.ctx, sql, f.ID); err == nil {
+			t.Errorf("%s went through", sql)
+		}
+	}
+	w.exec("update attachments set removed_at = now(), removed_by = 'alice-claude', removed_reason = 'removed' where id = $1", f.ID)
+	for _, reason := range []string{"removed", "expired"} {
+		if _, err := w.db.Pool.Exec(w.ctx, "update attachments set removed_at = now(), removed_by = 'x', removed_reason = $2 where id = $1",
+			f.ID, reason); err == nil {
+			t.Errorf("removed twice, the second time %s", reason)
+		}
 	}
 	got, err := w.s.Get(w.ctx, alice, m.ID)
-	if refs := got.Message.Attachments; err != nil || len(refs) != 1 || !refs[0].Removed || refs[0].Name != "a.txt" {
+	if refs := got.Message.Attachments; err != nil || len(refs) != 1 || refs[0].State != api.AttachmentRemoved || refs[0].Name != "a.txt" {
 		t.Fatalf("%+v %v", got.Message.Attachments, err)
+	}
+	// Nothing new points to a file whose bytes are gone, whatever the code above checked.
+	again := w.say(alice, "contracts", "and again")
+	_, err = w.db.Pool.Exec(w.ctx, "insert into message_attachments (message_id, attachment_id, position) values ($1, $2, 0)", again.ID, f.ID)
+	if err == nil || !strings.Contains(err.Error(), "was removed or expired; nothing new may point to it") {
+		t.Errorf("a new message points to the removed file: %v", err)
 	}
 }
 

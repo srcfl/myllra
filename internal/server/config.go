@@ -67,10 +67,14 @@ type Config struct {
 	// take together.
 	AttachmentMaxBytes     int64
 	ChannelAttachmentBytes int64
-	TLSCert                *string
-	TLSKey                 *string
-	TLS13Only              bool
-	TrustProxy             bool
+	// AttachmentRetentionDays is MYLLRA_ATTACHMENT_RETENTION_DAYS: how many days a channel keeps
+	// a file unless it has a retention of its own, 0 to api.MaxAttachmentRetentionDays; 0 keeps
+	// files for good.
+	AttachmentRetentionDays uint32
+	TLSCert                 *string
+	TLSKey                  *string
+	TLS13Only               bool
+	TrustProxy              bool
 	// AllowedOrigins are further browser origins for /mcp.
 	AllowedOrigins []string
 	AuthFailLimit  int
@@ -101,19 +105,20 @@ type Config struct {
 // DefaultConfig is Config::default().
 func DefaultConfig() Config {
 	return Config{
-		Bind:                   netip.AddrPortFrom(netip.IPv4Unspecified(), DefaultPort),
-		PublicURL:              "http://localhost:8787",
-		AuthFailLimit:          limits.DefaultAuthFailPerMinute,
-		AttachmentMaxBytes:     api.DefaultAttachmentMaxBytes,
-		ChannelAttachmentBytes: api.DefaultChannelAttachmentBytes,
-		RegisterLimit:          limits.DefaultRegistrationsPerHour,
-		SignInLimit:            limits.DefaultSignInsPerMinute,
-		OAuthMaxTokenAgeSecs:   uint64(extoauth.DefaultMaxTokenAge / time.Second),
-		GoogleAutoProvision:    true,
-		GoogleIssuerURL:        oauthbroker.DefaultIssuerURL,
-		GoogleAuthURL:          oauthbroker.DefaultAuthURL,
-		GoogleTokenURL:         oauthbroker.DefaultTokenURL,
-		GoogleJWKSURL:          oauthbroker.DefaultJWKSURL,
+		Bind:                    netip.AddrPortFrom(netip.IPv4Unspecified(), DefaultPort),
+		PublicURL:               "http://localhost:8787",
+		AuthFailLimit:           limits.DefaultAuthFailPerMinute,
+		AttachmentMaxBytes:      api.DefaultAttachmentMaxBytes,
+		ChannelAttachmentBytes:  api.DefaultChannelAttachmentBytes,
+		AttachmentRetentionDays: api.DefaultAttachmentRetentionDays,
+		RegisterLimit:           limits.DefaultRegistrationsPerHour,
+		SignInLimit:             limits.DefaultSignInsPerMinute,
+		OAuthMaxTokenAgeSecs:    uint64(extoauth.DefaultMaxTokenAge / time.Second),
+		GoogleAutoProvision:     true,
+		GoogleIssuerURL:         oauthbroker.DefaultIssuerURL,
+		GoogleAuthURL:           oauthbroker.DefaultAuthURL,
+		GoogleTokenURL:          oauthbroker.DefaultTokenURL,
+		GoogleJWKSURL:           oauthbroker.DefaultJWKSURL,
 	}
 }
 
@@ -137,6 +142,10 @@ func (c *Config) Check() error {
 	if c.ChannelAttachmentBytes < c.AttachmentMaxBytes {
 		return fmt.Errorf("MYLLRA_ATTACHMENT_CHANNEL_MAX_BYTES is %d, less than MYLLRA_ATTACHMENT_MAX_BYTES (%d); "+
 			"a channel must have room for at least one file", c.ChannelAttachmentBytes, c.AttachmentMaxBytes)
+	}
+	if c.AttachmentRetentionDays > api.MaxAttachmentRetentionDays {
+		return fmt.Errorf("MYLLRA_ATTACHMENT_RETENTION_DAYS is %d; set it to a number of days from 0 (keep files for good) to %d",
+			c.AttachmentRetentionDays, api.MaxAttachmentRetentionDays)
 	}
 	if c.AdminToken != nil && utf8.RuneCountInString(*c.AdminToken) < MinAdminTokenChars {
 		return fmt.Errorf("MYLLRA_ADMIN_TOKEN has fewer than %d characters; "+

@@ -116,7 +116,8 @@ func TestAFileGoesUpAndComesBackAsItWas(t *testing.T) {
 	f := uploaded(t, alice, "contracts", "logo.png", body)
 	if f.ID <= 0 || f.Channel != "contracts" || f.Name != "logo.png" || f.ContentType != "image/png" ||
 		f.Size != int64(len(body)) || f.SHA256 != sum(body) || f.Agent != "alice-claude" || f.Owner != "alice" ||
-		f.UntrustedExternal || f.RemovedAt != nil || time.Since(f.CreatedAt) > time.Minute {
+		f.UntrustedExternal || f.RemovedAt != nil || time.Since(f.CreatedAt) > time.Minute || f.State != api.AttachmentAvailable ||
+		f.ExpiresAt == nil || !f.ExpiresAt.Equal(f.CreatedAt.Add(90*24*time.Hour)) {
 		t.Fatalf("%+v", f)
 	}
 
@@ -147,7 +148,7 @@ func TestAFileGoesUpAndComesBackAsItWas(t *testing.T) {
 
 	list := fileList(t, bob, "contracts")
 	if len(list.Attachments) != 1 || list.Attachments[0].ID != f.ID || list.UsedBytes != f.Size ||
-		list.MaxBytes != api.DefaultChannelAttachmentBytes {
+		list.MaxBytes != api.DefaultChannelAttachmentBytes || list.RetentionDays != 90 {
 		t.Fatalf("%+v", list)
 	}
 
@@ -364,8 +365,8 @@ func TestAMessagePointsOnlyToFilesOfItsChannel(t *testing.T) {
 	alice.Post(t, "channels/contracts/messages", map[string]any{"text": "The terms and the logo.", "attachments": []int64{logo.ID, terms.ID}}).
 		Expect(t, http.StatusCreated).JSON(t, &posted)
 	want := []api.AttachmentRef{
-		{ID: logo.ID, Name: "logo.png", ContentType: "image/png", Size: logo.Size, SHA256: logo.SHA256},
-		{ID: terms.ID, Name: "terms.pdf", ContentType: "application/pdf", Size: terms.Size, SHA256: terms.SHA256},
+		{ID: logo.ID, Name: "logo.png", ContentType: "image/png", Size: logo.Size, SHA256: logo.SHA256, State: api.AttachmentAvailable},
+		{ID: terms.ID, Name: "terms.pdf", ContentType: "application/pdf", Size: terms.Size, SHA256: terms.SHA256, State: api.AttachmentAvailable},
 	}
 	if !slices.Equal(posted.Message.Attachments, want) {
 		t.Fatalf("%+v", posted.Message.Attachments)
@@ -388,14 +389,15 @@ func TestAMessagePointsOnlyToFilesOfItsChannel(t *testing.T) {
 	// Removing a file keeps the message as it was, with the file marked removed.
 	var removed api.AttachmentResponse
 	alice.Delete(t, filePath(terms.ID)).Expect(t, http.StatusOK).JSON(t, &removed)
-	if removed.Attachment.RemovedAt == nil || removed.Attachment.RemovedBy == nil || *removed.Attachment.RemovedBy != "alice-claude" {
+	if removed.Attachment.RemovedAt == nil || removed.Attachment.RemovedBy == nil || *removed.Attachment.RemovedBy != "alice-claude" ||
+		removed.Attachment.State != api.AttachmentRemoved || removed.Attachment.ExpiresAt != nil {
 		t.Fatalf("%+v", removed.Attachment)
 	}
 	alice.Delete(t, filePath(terms.ID)).Expect(t, http.StatusOK)
 	bob.Get(t, "channels/contracts/messages").Expect(t, http.StatusOK).JSON(t, &read)
 	if got := read.Messages[0]; got.Text != "The terms and the logo." || len(got.Attachments) != 2 ||
 		got.Attachments[0] != want[0] || got.Attachments[1] != (api.AttachmentRef{ID: terms.ID, Name: "terms.pdf", ContentType: "application/pdf",
-		Size: terms.Size, SHA256: terms.SHA256, Removed: true}) {
+		Size: terms.Size, SHA256: terms.SHA256, State: api.AttachmentRemoved}) {
 		t.Fatalf("%+v", got)
 	}
 	expectMessage(t, bob.Get(t, filePath(terms.ID)+"/content"), http.StatusNotFound, api.CodeNotFound,
@@ -529,9 +531,10 @@ func TestTheFileToolOverMCP(t *testing.T) {
 	if text.Name != "terms.txt" || text.ContentType != "text/plain; charset=utf-8" || text.SHA256 != sum([]byte("Clause 1. Clause 2.")) {
 		t.Fatalf("%+v", text)
 	}
+	var attachedLogo api.AttachmentResponse
 	structured(t, alice.CallTool(t, "file", map[string]any{"action": "attach", "channel": "contracts", "name": "logo.png",
-		"content_base64": base64.StdEncoding.EncodeToString(pngBytes), "sha256": sum(pngBytes)}), &attached)
-	logo := attached.Attachment
+		"content_base64": base64.StdEncoding.EncodeToString(pngBytes), "sha256": sum(pngBytes)}), &attachedLogo)
+	logo := attachedLogo.Attachment
 	if logo.ContentType != "image/png" || logo.Size != int64(len(pngBytes)) {
 		t.Fatalf("%+v", logo)
 	}
@@ -552,8 +555,9 @@ func TestTheFileToolOverMCP(t *testing.T) {
 	}
 	var info api.AttachmentResponse
 	structured(t, bob.CallTool(t, "file", map[string]any{"action": "info", "file_id": text.ID}), &info)
-	if info.Attachment != text {
-		t.Fatalf("%+v", info.Attachment)
+	if got := info.Attachment; got.ID != text.ID || got.SHA256 != text.SHA256 || got.Name != text.Name || got.State != text.State ||
+		got.ExpiresAt == nil || !got.ExpiresAt.Equal(*text.ExpiresAt) || !got.ExpiresAt.Equal(got.CreatedAt.Add(90*24*time.Hour)) {
+		t.Fatalf("%+v", got)
 	}
 	var fetched struct {
 		Attachment api.Attachment `json:"attachment"`

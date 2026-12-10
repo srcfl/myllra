@@ -35,6 +35,9 @@ type Deps struct {
 	// api.DefaultChannelAttachmentBytes.
 	AttachmentMaxBytes     int64
 	ChannelAttachmentBytes int64
+	// AttachmentRetentionDays is how many days a channel keeps a file unless it says otherwise;
+	// 0 keeps files for good, and nil means api.DefaultAttachmentRetentionDays.
+	AttachmentRetentionDays *uint32
 	// Classifier is gate Layer 2; nil means gate.StubClassifier.
 	Classifier gate.Classifier
 	Metrics    *limits.Metrics
