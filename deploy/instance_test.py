@@ -83,6 +83,21 @@ class Secrets(unittest.TestCase):
             self.assertEqual(instance.runtime_values(i), v)
 
 
+class SyncMakesNoSecrets(unittest.TestCase):
+    def test_without_secret_files_sync_sends_only_the_address(self):
+        with tempfile.TemporaryDirectory() as d:
+            i = instance.Instance("acme", Path(d))
+            v = instance.runtime_values(i, make_secrets=False)
+            self.assertEqual(sorted(v), ["MYLLRA_CANONICAL_URL", "MYLLRA_PUBLIC_URL", "MYLLRA_TRUST_PROXY"])
+            self.assertFalse(i.dir.exists())
+
+    def test_with_secret_files_sync_sends_the_same_values(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch("builtins.print"):
+            i = instance.Instance("acme", Path(d))
+            made = instance.runtime_values(i)
+            self.assertEqual(instance.runtime_values(i, make_secrets=False), made)
+
+
 class ExtraEnv(unittest.TestCase):
     def inst(self, d, text):
         i = instance.Instance("acme", Path(d))

@@ -246,17 +246,22 @@ def extra_values(inst: Instance) -> dict[str, str]:
     return out
 
 
-def runtime_values(inst: Instance) -> dict[str, str]:
+def runtime_values(inst: Instance, make_secrets: bool = True) -> dict[str, str]:
     """The settings every instance gets. The address lives here, not in the repo's .launcher.toml,
-    which holds only what is the same for all instances."""
-    return {
+    which holds only what is the same for all instances. With make_secrets off, the admin token and
+    encryption key are sent only if their files exist, never made: a new encryption key could not
+    open the secrets a running server has stored."""
+    values = {
         **extra_values(inst),
         "MYLLRA_PUBLIC_URL": inst.public_url,
         "MYLLRA_CANONICAL_URL": inst.public_url,
-        "MYLLRA_ADMIN_TOKEN": read_or_create_secret(inst.admin_token_file, "an admin token"),
-        "MYLLRA_ENCRYPTION_KEY": read_or_create_secret(inst.encryption_key_file, "an encryption key"),
         "MYLLRA_TRUST_PROXY": "true",
     }
+    for key, path, label in (("MYLLRA_ADMIN_TOKEN", inst.admin_token_file, "an admin token"),
+                             ("MYLLRA_ENCRYPTION_KEY", inst.encryption_key_file, "an encryption key")):
+        if make_secrets or path.exists():
+            values[key] = read_or_create_secret(path, label)
+    return values
 
 
 async def ensure_deployment(session, inst: Instance) -> None:
@@ -265,12 +270,15 @@ async def ensure_deployment(session, inst: Instance) -> None:
         await call(session, "deploy", git_url=GIT_URL, git_ref=GIT_REF, name=inst.name, port=PORT,
                    health_path="/healthz", hosts=[inst.host])
         print(f"deploy: asked the launcher to build and deploy {inst.name} from {GIT_REF}")
-    elif inst.host not in hosts:
-        await call(session, "update_deployment", slug=inst.name, hosts=[inst.host])
-        await call(session, "redeploy", slug=inst.name)
-        print(f"deploy: {inst.name} now serves its address; rebuilding")
     else:
-        print(f"deploy: {inst.name} is already deployed")
+        # `status` lists the spec's hosts and the deployment's together, so a host that .launcher.toml
+        # still names looks set. Setting it on the deployment is a no-op when it already is.
+        await call(session, "update_deployment", slug=inst.name, hosts=[inst.host])
+        if inst.host not in hosts:
+            await call(session, "redeploy", slug=inst.name)
+            print(f"deploy: {inst.name} now serves its address; rebuilding")
+        else:
+            print(f"deploy: {inst.name} is already deployed")
 
 
 async def wait_ready(session, inst: Instance, timeout_secs: int = 1200) -> None:
@@ -345,6 +353,8 @@ def ensure_first_admin(inst: Instance, run=myllra) -> None:
 
 
 async def up(session, inst: Instance) -> None:
+    if inst.name == PRIMARY and not (inst.admin_token_file.exists() and inst.encryption_key_file.exists()):
+        raise Failed(f"{PRIMARY} is already running with secrets this machine does not hold; use `sync`, which makes none")
     ensure_dns(inst)
     await ensure_deployment(session, inst)
     # Safe to repeat: the same database comes back.
@@ -361,10 +371,10 @@ async def sync(session, inst: Instance) -> None:
     hosts = await deployment_hosts(session, inst.name)
     if hosts is None:
         raise Failed(f"{inst.name} is not deployed; run `add` or `up`")
-    if inst.host not in hosts:
-        await call(session, "update_deployment", slug=inst.name, hosts=[inst.host])
-        print(f"{inst.name} now serves {inst.host}")
-    print(await call(session, "set_env_bulk", slug=inst.name, values=runtime_values(inst)))
+    # Always set: `status` shows the spec's hosts too, so it cannot tell whether the deployment holds it.
+    await call(session, "update_deployment", slug=inst.name, hosts=[inst.host])
+    print(f"{inst.name} holds its host {inst.host} on the deployment")
+    print(await call(session, "set_env_bulk", slug=inst.name, values=runtime_values(inst, make_secrets=False)))
 
 
 def slugs_in_listing(listing: str) -> list[str]:
