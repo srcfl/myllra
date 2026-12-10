@@ -990,12 +990,9 @@ func (s *Service) PersonAttachments(ctx context.Context, person int64, q PersonF
 	var channelID int64
 	var channelDays *int32
 	var owner *int64
-	err := s.DB.Pool.QueryRow(ctx, `select ch.id, ch.name, ch.file_retention_days, `+channelOwnerSQL+`,
-                (select count(*) from attachments f where f.channel_id = ch.id and f.removed_at is null),
-                (select count(*) from attachments f where f.channel_id = ch.id and f.removed_at is not null),
-                (select coalesce(sum(f.size), 0)::bigint from attachments f where f.channel_id = ch.id and f.removed_at is null)
+	err := s.DB.Pool.QueryRow(ctx, `select ch.id, ch.name, ch.file_retention_days, `+channelOwnerSQL+`
            from channels ch where ch.name = $1 and `+personSeesChannelSQL, q.Channel, person).
-		Scan(&channelID, &out.Retention.Channel, &channelDays, &owner, &out.Available, &out.Gone, &out.UsedBytes)
+		Scan(&channelID, &out.Retention.Channel, &channelDays, &owner)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return PersonFiles{}, apierr.NotFound(fmt.Sprintf("No channel named \"%s\" that your agents can read.", q.Channel))
 	}
@@ -1005,6 +1002,21 @@ func (s *Service) PersonAttachments(ctx context.Context, person int64, q PersonF
 	out.Retention = s.fileRetention(out.Retention.Channel, channelDays)
 	out.Owner = owner != nil && *owner == person
 	out.MaxBytes = s.channelAttachmentBytes()
+	// A file is gone when it was removed, or its expiry has passed though the sweep has yet to
+	// mark it (fileState): such a file is in the list only when gone ones are, and counts as
+	// gone. Its bytes still count toward the room until the sweep deletes them.
+	var expiredBefore *time.Time
+	if days := out.Retention.EffectiveDays; days > 0 {
+		cut := s.Now().Add(-time.Duration(days) * 24 * time.Hour)
+		expiredBefore = &cut
+	}
+	const goneSQL = `(f.removed_at is not null or ($2::timestamptz is not null and f.created_at <= $2::timestamptz))`
+	if err := s.DB.Pool.QueryRow(ctx, `select count(*) filter (where not `+goneSQL+`), count(*) filter (where `+goneSQL+`),
+                coalesce(sum(f.size) filter (where f.removed_at is null), 0)::bigint
+           from attachments f where f.channel_id = $1`, channelID, expiredBefore).
+		Scan(&out.Available, &out.Gone, &out.UsedBytes); err != nil {
+		return PersonFiles{}, fmt.Errorf("count a channel's files for a person: %w", err)
+	}
 	out.Listed = out.Available
 	if q.Gone {
 		out.Listed += out.Gone
@@ -1019,9 +1031,9 @@ func (s *Service) PersonAttachments(ctx context.Context, person int64, q PersonF
 	if q.Desc {
 		dir = " desc"
 	}
-	rows, err := s.DB.Pool.Query(ctx, attachmentSelect+` where f.channel_id = $1 and ($2 or f.removed_at is null)
-         order by `+key+dir+`, f.id`+dir+` limit $3 offset $4`,
-		channelID, q.Gone, PersonFilesPageSize, (out.Page-1)*PersonFilesPageSize)
+	rows, err := s.DB.Pool.Query(ctx, attachmentSelect+` where f.channel_id = $1 and ($3 or not `+goneSQL+`)
+         order by `+key+dir+`, f.id`+dir+` limit $4 offset $5`,
+		channelID, expiredBefore, q.Gone, PersonFilesPageSize, (out.Page-1)*PersonFilesPageSize)
 	if err != nil {
 		return PersonFiles{}, fmt.Errorf("list a channel's files for a person: %w", err)
 	}

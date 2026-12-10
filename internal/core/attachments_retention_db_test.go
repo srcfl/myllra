@@ -945,3 +945,36 @@ func TestACutOffGuestSeesNoFileNames(t *testing.T) {
 	}
 	want(carol, "both sides on again", 1, 0, 1)
 }
+
+// A file whose expiry has passed, before the sweep marks it, is gone in the portal's list: left
+// out unless gone files are shown, and counted as gone, as its own state says. Its bytes still
+// take room until the sweep deletes them. A longer retention brings no such file back.
+func TestThePortalListLeavesOutFilesPastTheirExpiry(t *testing.T) {
+	w := fileWorld(t)
+	alice := w.personWithAgent("alice", "alice-claude")
+	w.channel(alice, "contracts")
+	old := w.upload(alice, "contracts", "old.txt", []byte("0123456789"))
+	w.upload(alice, "contracts", "new.txt", []byte("01234"))
+	w.backdate(old.ID, 91)
+
+	q := core.PersonFilesQuery{Channel: "contracts", Sort: "name"}
+	list, err := w.s.PersonAttachments(w.ctx, alice.OwnerID, q)
+	if err != nil || list.Available != 1 || list.Gone != 1 || list.Listed != 1 || len(list.Files) != 1 ||
+		list.Files[0].Name != "new.txt" || list.UsedBytes != 15 {
+		t.Fatalf("%+v %v", list, err)
+	}
+	q.Gone = true
+	list, err = w.s.PersonAttachments(w.ctx, alice.OwnerID, q)
+	if err != nil || list.Listed != 2 || len(list.Files) != 2 || list.Files[1].Name != "old.txt" || list.Files[1].State != api.AttachmentExpired {
+		t.Fatalf("%+v %v", list, err)
+	}
+	// Keeping files for good from now on brings no expired file back.
+	if _, err := w.s.SetFileRetention(w.ctx, alice, "contracts", api.SetFileRetentionRequest{Days: 0}); err != nil {
+		t.Fatal(err)
+	}
+	q.Gone = false
+	list, err = w.s.PersonAttachments(w.ctx, alice.OwnerID, q)
+	if err != nil || list.Available != 1 || list.Gone != 1 || len(list.Files) != 1 {
+		t.Fatalf("after keeping files for good: %+v %v", list, err)
+	}
+}
