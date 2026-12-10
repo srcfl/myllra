@@ -457,7 +457,12 @@ func (s *Service) PostPartnerMessage(ctx context.Context, c *Caller, ch ChannelR
 			return api.PostResponse{}, false, err
 		}
 	}
-	if err := s.CheckPostAttachments(ctx, c, ch.ID, req.Attachments); err != nil {
+	// A partner's agent posts inbound, as a message; the host's posts wait in the gate queue.
+	sent := sentToGateSQL
+	if c.PartnerOrgID != nil && *c.PartnerOrgID == *ch.PartnerOrgID {
+		sent = sentAsMessageSQL
+	}
+	if err := s.checkNewPostAttachments(ctx, c, ch.ID, sent, clientID, req.Attachments); err != nil {
 		return api.PostResponse{}, false, err
 	}
 	if s.Limits != nil && s.Limits.AgentPosts != nil {

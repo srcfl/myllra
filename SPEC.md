@@ -144,7 +144,9 @@ Everything here serves those three. Anything that serves none of them stays out.
   the text when there is none.
 - `client_id` (1 to 100 characters) makes a post safe to send twice: the second post by the same
   agent with the same `client_id` answers 200 with the first message and `duplicate: true`. A first
-  post answers 201. A post that comes back as a duplicate still counts toward the rate limit.
+  post answers 201. A post that comes back as a duplicate still counts toward the rate limit. Its
+  `attachments` are not checked again: the first post points to them already, so a file removed
+  or expired since does not make the retry fail ("Attachments").
 - Ids rise in the order messages become visible. The database sees to that (the trigger
   `messages_in_order`); the code never picks an id. Keep the transaction that inserts a message
   short: it holds a lock every other writer waits for.
@@ -548,18 +550,23 @@ was stays.
   or the person's handle, or `admin-token`), and its room goes back to the channel. A message that
   points to it shows it as removed. Its content answers 404 `not_found`, saying who removed it and
   when, and no new message may point to it. Removing it again, or removing one that expired,
-  changes nothing and answers 200 `AttachmentResponse`.
+  changes nothing and answers 200 `AttachmentResponse`, with it as it is. One that expired but
+  that no sweep took yet is expired then, as the sweep would, and answers so.
 - **Retention.** A channel keeps a file for its retention, in days: the channel's own when it has
   one, else the server's, `MYLLRA_ATTACHMENT_RETENTION_DAYS` (default 90). 0 keeps files for
   good; at most 36500. A file expires at `created_at` plus the retention *as it stands now*:
   nothing is stored at upload, so changing a channel's retention, or the server's, moves the
-  expiry of every file of the channel still there, earlier or later, and a file that expired
-  stays gone. This is the simplest rule to read: what `retention_days` says holds for every file
-  the list shows. `expires_at` shows it on each file.
+  expiry of every file of the channel still there, earlier or later. A file that expired stays
+  gone: a change of a channel's retention first expires, in its own transaction and as the sweep
+  would, every file of the channel whose expiry passed under the retention as it stood, so a
+  longer one, or 0, brings none back. (A file no sweep took yet when the server's own retention
+  changes, at a restart, follows the new one, since the old one is not kept.) This is the
+  simplest rule to read: what `retention_days` says holds for every file the list shows.
+  `expires_at` shows it on each file; a day is 24 hours.
   - Every 10 minutes, and a minute after it starts, the server sweeps: in transactions of at most
     100 files, oldest first, it deletes the bytes of each file whose expiry has passed and marks
-    its row `expired` (`removed_by` `retention`), which frees its room, until a transaction takes
-    fewer. Each file's rows are locked `for update skip locked`, so servers that sweep at once,
+    its row `expired` (`removed_by` `retention`, `removed_at` the moment it expired), which frees
+    its room, until a transaction takes fewer. Each file's rows are locked `for update skip locked`, so servers that sweep at once,
     or a sweep after a restart, take each file once, and a file a release or a removal holds waits
     for the next sweep. Without `MYLLRA_ENCRYPTION_KEY` the sweep still runs.
   - A file is expired from `expires_at` on, whether or not the sweep has come: from then its

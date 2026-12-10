@@ -84,7 +84,7 @@ func (s *Service) post(ctx context.Context, c *Caller, channel string, req api.P
 			return api.PostResponse{}, err
 		}
 	}
-	if err := s.CheckPostAttachments(ctx, c, ch.ID, req.Attachments); err != nil {
+	if err := s.checkNewPostAttachments(ctx, c, ch.ID, sentAsMessageSQL, clientID, req.Attachments); err != nil {
 		return api.PostResponse{}, err
 	}
 	if err := limitHit(s.rateLimits().AgentPosts, c.AgentID); err != nil {

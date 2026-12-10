@@ -69,6 +69,9 @@ const attachmentVisibleSQL = `agent_can_see_channel($2, $3, ch.id, ch.kind, ch.o
 type attachmentRow struct {
 	api.Attachment
 	ownerID int64
+	// due is whether the file expired while its row still says it is there: the sweep, or
+	// expireDue, has yet to take it.
+	due bool
 }
 
 // scanAttachment reads a row of attachmentSelect, with the file's state (fileState), and when
@@ -93,7 +96,7 @@ func (s *Service) scanAttachment(row pgx.Row) (attachmentRow, error) {
 		r.ExpiresAt = at
 	case reason == nil:
 		by := api.RetentionRemover
-		r.RemovedAt, r.RemovedBy = at, &by
+		r.RemovedAt, r.RemovedBy, r.due = at, &by, true
 	}
 	return r, nil
 }
@@ -512,9 +515,17 @@ func (s *Service) removeAttachment(ctx context.Context, id int64, by string, act
 		if err != nil {
 			return fmt.Errorf("lock an attachment to remove: %w", err)
 		}
-		if r.State != api.AttachmentAvailable {
+		if r.due {
+			// It expired, though no sweep took it yet: it is expired now, as it answered, so that
+			// a longer retention later does not bring it back.
+			if _, err := s.expireDue(ctx, tx, s.Now(), expiryScope{file: &id}); err != nil {
+				return err
+			}
+			r, err = s.scanAttachment(tx.QueryRow(ctx, attachmentSelect+" where f.id = $1", id))
+		}
+		if err != nil || r.State != api.AttachmentAvailable {
 			gone = r.Attachment
-			return nil
+			return err
 		}
 		if _, err := tx.Exec(ctx, `update attachments set removed_at = now(), removed_by = $2, removed_reason = 'removed'
                   where id = $1`, id, by); err != nil {
@@ -597,6 +608,33 @@ func (s *Service) CheckPostAttachments(ctx context.Context, c *Caller, channelID
 		}
 	}
 	return nil
+}
+
+// sentAsMessageSQL is whether agent $1 posted a message with client_id $2: a post sent again
+// with it writes nothing and answers with that one. sentToGateSQL is the same for a post the
+// partner gate took (repeatedOutbound).
+const (
+	sentAsMessageSQL = "select exists (select 1 from messages where agent_id = $1 and client_id = $2)"
+	sentToGateSQL    = "select exists (select 1 from partner_gate_queue where author_agent_id = $1 and client_id = $2)"
+)
+
+// checkNewPostAttachments is CheckPostAttachments for a post that is not a retry: one whose
+// client_id sent finds (sentAsMessageSQL, sentToGateSQL) answers with the post sent first, as
+// it was, and points to nothing new, so its files are not checked again. One may have been
+// removed or expired since, and the retry must still hear that its post is there.
+func (s *Service) checkNewPostAttachments(ctx context.Context, c *Caller, channelID int64, sent string, clientID *string,
+	ids []int64,
+) error {
+	if len(ids) > 0 && clientID != nil {
+		var again bool
+		if err := s.DB.Pool.QueryRow(ctx, sent, c.AgentID, *clientID).Scan(&again); err != nil {
+			return fmt.Errorf("find a post sent before: %w", err)
+		}
+		if again {
+			return nil
+		}
+	}
+	return s.CheckPostAttachments(ctx, c, channelID, ids)
 }
 
 // insertAttachmentLinksSQL writes, for $1, one row per id of $2, in its order. %s is the table

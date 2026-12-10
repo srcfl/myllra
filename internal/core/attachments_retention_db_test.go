@@ -105,13 +105,6 @@ func TestAFilePastItsExpiryIsGoneBeforeTheSweep(t *testing.T) {
 	wantError(t, err, http.StatusNotFound, api.CodeNotFound, gone)
 	_, err = w.s.Post(w.ctx, alice, "contracts", api.PostRequest{Text: "the old terms", Attachments: []int64{old.ID}})
 	wantErrorStart(t, err, http.StatusBadRequest, fmt.Sprintf("File %d expired, so a new message cannot point to it", old.ID))
-	// Removing it changes nothing: it is gone already.
-	if r, err := w.s.RemoveAttachment(w.ctx, alice, old.ID); err != nil || r.State != api.AttachmentExpired {
-		t.Fatalf("%+v %v", r, err)
-	}
-	if n := w.id("select count(*) from audit_log where action = 'attachment.remove'"); n != 0 {
-		t.Errorf("%d removals audited", n)
-	}
 	// No sweep ran: the bytes are still stored, only no longer handed out.
 	if w.blobs(old.ID) != 1 {
 		t.Fatal("the bytes went before the sweep")
@@ -120,12 +113,124 @@ func TestAFilePastItsExpiryIsGoneBeforeTheSweep(t *testing.T) {
 		t.Fatalf("%q %v", body, err)
 	}
 
-	// The sweep then deletes the bytes and keeps the file as it read.
+	// The sweep then deletes the bytes and keeps the file as it read, to the second.
 	if n := w.expire(time.Now(), 100); n != 1 {
 		t.Fatalf("expired %d", n)
 	}
-	if f := w.info(alice, old.ID); f.State != api.AttachmentExpired || w.blobs(old.ID) != 0 {
-		t.Fatalf("%+v", f)
+	if swept := w.info(alice, old.ID); swept.State != api.AttachmentExpired || !swept.RemovedAt.Equal(*f.RemovedAt) ||
+		w.blobs(old.ID) != 0 {
+		t.Fatalf("%+v", swept)
+	}
+}
+
+// A file that expired stays expired, though no sweep took it yet: a longer retention, or 0, does
+// not bring it back, and a removal that answered it expired made it so.
+func TestAnExpiredFileStaysExpired(t *testing.T) {
+	w := fileWorld(t)
+	alice := w.personWithAgent("alice", "alice-claude")
+	files := map[string]api.Attachment{}
+	for _, channel := range []string{"longer", "forever", "removed"} {
+		w.channel(alice, channel)
+		files[channel] = w.upload(alice, channel, channel+".txt", []byte("Clause 1."))
+		w.backdate(files[channel].ID, 91)
+		if f := w.info(alice, files[channel].ID); f.State != api.AttachmentExpired {
+			t.Fatalf("%+v", f)
+		}
+	}
+	fresh := w.upload(alice, "longer", "fresh.txt", []byte("Clause 2."))
+	stays := func(f api.Attachment) {
+		t.Helper()
+		got := w.info(alice, f.ID)
+		if got.State != api.AttachmentExpired || got.RemovedAt == nil || !got.RemovedAt.Equal(f.CreatedAt.Add(90*24*time.Hour)) {
+			t.Errorf("%+v", got)
+		}
+		if w.blobs(f.ID) != 0 {
+			t.Errorf("the bytes of %s are still stored", f.Name)
+		}
+		if reason := w.id("select count(*) from attachments where id = $1 and removed_reason = 'expired'", f.ID); reason != 1 {
+			t.Errorf("%s is not marked expired", f.Name)
+		}
+		_, _, err := w.s.AttachmentContent(w.ctx, alice, f.ID)
+		wantErrorStart(t, err, http.StatusNotFound, fmt.Sprintf("File %d (%s) expired at ", f.ID, f.Name))
+	}
+
+	for channel, n := range map[string]uint32{"longer": 365, "forever": 0} {
+		if _, err := w.s.SetFileRetention(w.ctx, alice, channel, api.SetFileRetentionRequest{Days: n}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if r, err := w.s.RemoveAttachment(w.ctx, alice, files["removed"].ID); err != nil || r.State != api.AttachmentExpired {
+		t.Fatalf("%+v %v", r, err)
+	}
+	if _, err := w.s.SetFileRetention(w.ctx, alice, "removed", api.SetFileRetentionRequest{Days: 0}); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		f.CreatedAt = w.info(alice, f.ID).CreatedAt
+		stays(f)
+	}
+	if n := len(w.auditDetails("attachment.expire")); n != 3 {
+		t.Errorf("%d expiries audited", n)
+	}
+	if n := w.id("select count(*) from audit_log where action = 'attachment.remove'"); n != 0 {
+		t.Errorf("%d removals audited", n)
+	}
+	if f := w.info(alice, fresh.ID); f.State != api.AttachmentAvailable || !f.ExpiresAt.Equal(f.CreatedAt.Add(365*24*time.Hour)) {
+		t.Errorf("%+v", f)
+	}
+	if n := w.expire(time.Now(), 100); n != 0 {
+		t.Errorf("the sweep found %d more", n)
+	}
+}
+
+// A post sent again with its client_id answers with the first one, as a duplicate, though a file
+// it points to was removed or expired since: in a team channel, from a partner's agent, and
+// from the host, whose post waits at the gate.
+func TestARetriedPostAnswersWithTheFirstOne(t *testing.T) {
+	w := fileWorld(t)
+	alice := w.personWithAgent("alice", "alice-claude")
+	w.channel(alice, "contracts")
+	owner := "alice"
+	admin := core.NewAdmin(nil)
+	if _, err := w.s.AdminCreatePartner(w.ctx, admin, api.CreatePartnerRequest{Org: "acme", Name: "Acme", Owner: &owner, Restricted: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.s.AdminSetChannelMember(w.ctx, admin, "partner:acme", "alice-claude", true); err != nil {
+		t.Fatal(err)
+	}
+	org := w.id("select id from partner_orgs where slug = 'acme'")
+	carol := w.agent("carol-agent", w.person("carol", &org))
+	if err := w.s.AdminSetChannelMember(w.ctx, admin, "partner:acme", "carol-agent", true); err != nil {
+		t.Fatal(err)
+	}
+
+	gone := map[string]func(api.Attachment){
+		"removed": func(f api.Attachment) {
+			if _, err := w.s.AdminRemoveAttachment(w.ctx, admin, f.ID); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"expired": func(f api.Attachment) { w.backdate(f.ID, 91) },
+	}
+	for _, tc := range []struct {
+		who     *core.Caller
+		channel string
+	}{{alice, "contracts"}, {carol, "partner:acme"}, {alice, "partner:acme"}} {
+		for how, take := range gone {
+			clientID := fmt.Sprintf("%s-%s-%s", tc.who.Handle, tc.channel, how)
+			f := w.upload(tc.who, tc.channel, how+".txt", []byte("Clause 1."))
+			req := api.PostRequest{Text: "The terms.", ClientID: &clientID, Attachments: []int64{f.ID}}
+			first := w.post(tc.who, tc.channel, req)
+			take(f)
+			again, err := w.s.Post(w.ctx, tc.who, tc.channel, req)
+			if err != nil || !again.Duplicate || again.Message.ID != first.Message.ID {
+				t.Errorf("%s in %s, the file %s: %+v %v", tc.who.Handle, tc.channel, how, again, err)
+			}
+			// A new post may not point to it.
+			other := clientID + "-new"
+			_, err = w.s.Post(w.ctx, tc.who, tc.channel, api.PostRequest{Text: "Again.", ClientID: &other, Attachments: []int64{f.ID}})
+			wantErrorStart(t, err, http.StatusBadRequest, fmt.Sprintf("File %d ", f.ID))
+		}
 	}
 }
 
