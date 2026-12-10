@@ -180,13 +180,12 @@ func (s *Service) Claim(ctx context.Context, c *Caller, id int64, req api.ClaimR
 		if err != nil {
 			return api.ClaimResponse{}, err
 		}
-		if won {
-			if current == nil {
-				return api.ClaimResponse{}, fmt.Errorf("the claim on ask %d, which the server just made, is gone", id)
-			}
+		if won && current != nil {
 			return api.ClaimResponse{Claim: *current}, nil
 		}
 		if current == nil {
+			// A person's ack that lands between the claim and this read closes the ask and
+			// removes the claim: the same 409 as when the ack came first.
 			person, err := ackedBy(ctx, s.DB.Pool, id)
 			if err != nil {
 				return api.ClaimResponse{}, err
