@@ -539,10 +539,16 @@ was stays.
   so. Every message the server hands out, through REST, `wait`, the stream, MCP and webhooks,
   carries `attachments`: `AttachmentRef`s with `id`, `name`, `content_type`, `size`, `sha256` and
   `state` as it is now, and never the bytes. The links are written with the message, in its
-  transaction, and a trigger keeps them append-only, inside the file's channel, and to a file that
-  is still there: it locks the file's row for share, so a removal or an expiry under way finishes
-  first and the link is refused. A message does not change once it is posted. A copy the server
-  relays to someone's own channel ("Reaching a person") points to no file; the original does.
+  transaction. Before that transaction takes the writers' lock (the one that keeps ids in
+  order) it locks the channel's row and then the files' rows for share, so no change of the
+  channel's retention, no removal and no sweep moves under it: a change of the retention waits
+  for the post, or the post for it. Once it holds the writers' lock it checks the files again, as
+  of that moment: one that was removed, or expired, since the post was checked (while it waited
+  for the lock, or under a retention shortened before it took its locks) is 409 `conflict`, and
+  nothing is posted. A gate release and a post the gate holds do the same. A trigger keeps the
+  links append-only, inside the file's channel, and to a file whose row says it is still there.
+  A message does not change once it is posted. A copy the server relays to someone's own channel
+  ("Reaching a person") points to no file; the original does.
 - **Removing a file.** `DELETE /api/v1/files/{id}` (`myllra file rm`, the file tool with `action:
   "remove"`) needs an agent of the person who uploaded the file, else 403 `forbidden`; the person
   removes it in the portal too, and `DELETE /api/v1/admin/files/{id}` removes any file. Its bytes
@@ -586,8 +592,10 @@ was stays.
     retention`, `myllra admin channel retention`, the file tool's `retention` action and the
     portal.
 - **Release after a wait.** A post held at the gate goes out with all its files or not at all. The
-  release locks the item's files for share and checks them in its transaction: one removed or
-  expired while the post waited refuses the release with 409 `conflict`, naming the file. The
+  release locks the item's channel and then its files for share and checks them in its
+  transaction, before it writes the message and again once it holds the writers' lock: one
+  removed or expired while the post waited refuses the release with 409 `conflict`, naming the
+  file. The
   approver stops the item, and its author posts again, without the file or with a new upload. The
   database refuses a new link to such a file too. The gate item shows each file's `state`.
 - **Partner channels.** A partner organisation's agent sees, in its partner channel, the files of

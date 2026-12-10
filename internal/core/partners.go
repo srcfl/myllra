@@ -680,7 +680,7 @@ func (s *Service) blockOutbound(ctx context.Context, c *Caller, p *partnerPost, 
 			p.replyTo, p.ask, p.clientID, preview, eval.Classifier, reasons).Scan(&gateID); err != nil {
 			return fmt.Errorf("partners: record the blocked post: %w", err)
 		}
-		if err := linkAttachments(ctx, tx, "gate_queue_attachments", "gate_id", gateID, p.attachments); err != nil {
+		if err := s.linkFiles(ctx, tx, "gate_queue_attachments", "gate_id", gateID, p.channel.ID, p.attachments); err != nil {
 			return err
 		}
 		return WriteAudit(ctx, tx, AgentActor(c), "gate.blocked", p.channel.Name, p.gateAuditDetail(c, gateID, "red", eval))
@@ -762,7 +762,7 @@ func (s *Service) holdOutbound(ctx context.Context, c *Caller, p *partnerPost, e
 			p.replyTo, p.ask, p.clientID, p.text, eval.SuggestedMaskedText, verdict, eval.Classifier, reasons).Scan(&gateID); err != nil {
 			return fmt.Errorf("partners: hold the post: %w", err)
 		}
-		if err := linkAttachments(ctx, tx, "gate_queue_attachments", "gate_id", gateID, p.attachments); err != nil {
+		if err := s.linkFiles(ctx, tx, "gate_queue_attachments", "gate_id", gateID, p.channel.ID, p.attachments); err != nil {
 			return err
 		}
 		if err := WriteAudit(ctx, tx, AgentActor(c), "gate.pending", p.channel.Name, p.gateAuditDetail(c, gateID, verdict, eval)); err != nil {
@@ -849,9 +849,16 @@ func (s *Service) CheckPartnerDoneReply(ctx context.Context, c *Caller, channelI
 // heldFiles are the files gate item id carries, in their order, each still there: a release
 // publishes the post as the person saw it, with all its files, or not at all. A file that was
 // removed or expired while the post waited refuses the release with 409 conflict; the item can
-// still be stopped, and its author post again. The files are locked for share, so none is
-// removed or expires until the message that points to it is written.
+// still be stopped, and its author post again. The item's channel and then its files are locked
+// for share, as lockFilesToLink does, so no retention change, removal or sweep moves under them
+// until the message is written; Publish checks them again once it holds the writers' lock.
 func (s *Service) heldFiles(ctx context.Context, tx pgx.Tx, id int64) ([]int64, error) {
+	if _, err := tx.Exec(ctx, `select 1 from channels
+             where id = (select channel_id from partner_gate_queue where id = $1)
+               and exists (select 1 from gate_queue_attachments where gate_id = $1)
+               for share`, id); err != nil {
+		return nil, fmt.Errorf("partners: lock the channel of a gate item: %w", err)
+	}
 	type held struct {
 		id          int64
 		name        string

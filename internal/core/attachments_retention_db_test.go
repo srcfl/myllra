@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -723,5 +725,145 @@ func TestThePortalListPagesTheWholeChannel(t *testing.T) {
 	got, err := w.s.PersonAttachments(w.ctx, bob.OwnerID, core.PersonFilesQuery{Channel: "contracts", Sort: "drop table", Desc: true})
 	if err != nil || got.Files[0].ID != all[total-1].ID {
 		t.Fatalf("an unknown sort: %v", err)
+	}
+}
+
+// holdWritersLock takes the lock every message writer takes (messages_in_order) and holds it
+// until the function it returns is called, or the test ends.
+func (w *msgWorld) holdWritersLock() func() {
+	w.t.Helper()
+	tx, err := w.db.Pool.Begin(w.ctx)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	if _, err := tx.Exec(w.ctx, "select pg_advisory_xact_lock(7586001)"); err != nil {
+		w.t.Fatal(err)
+	}
+	var once sync.Once
+	release := func() { once.Do(func() { _ = tx.Rollback(w.ctx) }) }
+	w.t.Cleanup(release)
+	return release
+}
+
+// lockWaiters is how many sessions of this test's database wait for a lock of one of kinds:
+// "advisory" for the writers' lock, "transactionid" or "tuple" for a row.
+func (w *msgWorld) lockWaiters(kinds ...string) int64 {
+	return w.id(`select count(*) from pg_stat_activity
+	              where datname = current_database() and wait_event_type = 'Lock' and wait_event = any($1::text[])`, kinds)
+}
+
+// eventually waits up to 10 seconds for done to hold.
+func eventually(t *testing.T, what string, done func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); !done(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("waited 10 seconds for %s", what)
+		}
+	}
+}
+
+// A file that expires while a post that points to it waits for the writers' lock is not pointed
+// to: the post, and a gate release, check it again once they hold the lock, as of then.
+func TestAFileThatExpiresWhileAPostWaitsIsNotPointedTo(t *testing.T) {
+	var ahead atomic.Int64
+	w := fileWorld(t, func(d *core.Deps) {
+		d.Now = func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) }
+	})
+	alice := w.personWithAgent("alice", "alice-claude")
+	bob := w.personWithAgent("bob", "bob-claude")
+	w.channel(alice, "contracts")
+	owner := "alice"
+	admin := core.NewAdmin(nil)
+	if _, err := w.s.AdminCreatePartner(w.ctx, admin, api.CreatePartnerRequest{Org: "acme", Name: "Acme", Owner: &owner, Restricted: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.s.AdminSetChannelMember(w.ctx, admin, "partner:acme", "bob-claude", true); err != nil {
+		t.Fatal(err)
+	}
+	terms := w.upload(alice, "contracts", "terms.txt", []byte("Clause 1."))
+	prices := w.upload(bob, "partner:acme", "prices.txt", []byte("Prices."))
+	held, err := w.s.Post(w.ctx, bob, "partner:acme", api.PostRequest{Text: "Our prices.", Attachments: []int64{prices.ID}})
+	if err != nil || held.Gate == nil || held.Gate.Status != api.GatePending {
+		t.Fatalf("%+v %v", held, err)
+	}
+
+	release := w.holdWritersLock()
+	posted, decided := make(chan error, 1), make(chan error, 1)
+	go func() {
+		_, err := w.s.Post(w.ctx, alice, "contracts", api.PostRequest{Text: "The terms.", Attachments: []int64{terms.ID}})
+		posted <- err
+	}()
+	go func() {
+		_, err := w.s.Decide(w.ctx, core.AgentApprover(alice), held.Gate.ID, core.GateAction{Kind: core.GateActionRelease})
+		decided <- err
+	}()
+	eventually(t, "the post and the release to wait for the writers' lock", func() bool { return w.lockWaiters("advisory") >= 2 })
+	// Both were checked and found the files there; now the files expire, before either writes.
+	ahead.Store(int64(91 * 24 * time.Hour))
+	release()
+
+	gone := "File %d (%s) expired while this was being written, so nothing new may point to it. Nothing was posted."
+	wantError(t, <-posted, http.StatusConflict, api.CodeConflict, fmt.Sprintf(gone, terms.ID, "terms.txt"))
+	wantError(t, <-decided, http.StatusConflict, api.CodeConflict, fmt.Sprintf(gone, prices.ID, "prices.txt"))
+	if n := w.id("select count(*) from message_attachments"); n != 0 {
+		t.Errorf("%d new links to expired files", n)
+	}
+	if n := w.id("select count(*) from messages where text = 'The terms.'"); n != 0 {
+		t.Error("the post went out without its file")
+	}
+	if item, err := w.s.GateItem(w.ctx, alice, held.Gate.ID); err != nil || item.Item.Status != api.GatePending {
+		t.Fatalf("%+v %v", item, err)
+	}
+}
+
+// A change of a channel's retention waits for a post that points to one of its files: the post
+// holds the channel and the file locked from before it waits for the writers' lock, so it points
+// to the file as it was, and only then does the change, and the expiry it brings, come. Were it
+// the other way round, the post would point to a file the change had already expired.
+func TestARetentionChangeWaitsForAPostThatPointsToItsFiles(t *testing.T) {
+	w := fileWorld(t)
+	alice := w.personWithAgent("alice", "alice-claude")
+	w.channel(alice, "contracts")
+	f := w.upload(alice, "contracts", "terms.txt", []byte("Clause 1."))
+	w.backdate(f.ID, 10)
+
+	release := w.holdWritersLock()
+	posted, changed := make(chan error, 1), make(chan error, 1)
+	go func() {
+		_, err := w.s.Post(w.ctx, alice, "contracts", api.PostRequest{Text: "The terms.", Attachments: []int64{f.ID}})
+		posted <- err
+	}()
+	eventually(t, "the post to wait for the writers' lock", func() bool { return w.lockWaiters("advisory") >= 1 })
+	go func() {
+		_, err := w.s.SetFileRetention(w.ctx, alice, "contracts", api.SetFileRetentionRequest{Days: 5})
+		changed <- err
+	}()
+	var early bool
+	var earlyErr error
+	eventually(t, "the retention change to wait for the post", func() bool {
+		select {
+		case earlyErr = <-changed:
+			early = true
+			return true
+		default:
+		}
+		return w.lockWaiters("transactionid", "tuple") >= 1
+	})
+	if early {
+		t.Fatalf("the retention changed while a post that points to its file waited to be written (%v)", earlyErr)
+	}
+	release()
+	if err := <-posted; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-changed; err != nil {
+		t.Fatal(err)
+	}
+	if n := w.id("select count(*) from message_attachments where attachment_id = $1", f.ID); n != 1 {
+		t.Errorf("%d links", n)
+	}
+	// The change came after: under it the file has expired, and nothing new points to it.
+	if got := w.info(alice, f.ID); got.State != api.AttachmentExpired {
+		t.Errorf("%+v", got)
 	}
 }

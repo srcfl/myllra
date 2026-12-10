@@ -642,7 +642,78 @@ func (s *Service) checkNewPostAttachments(ctx context.Context, c *Caller, channe
 const insertAttachmentLinksSQL = `insert into %s (%s, attachment_id, position)
 select $1, x.id, x.ord - 1 from unnest($2::bigint[]) with ordinality as x(id, ord)`
 
-// linkAttachments points message (or gate item) id to the files ids, in their order.
+// fileToLink is what decides whether a file a new message or gate item points to is still there.
+type fileToLink struct {
+	id          int64
+	name        string
+	reason      *string
+	created     time.Time
+	channelDays *int32
+}
+
+// lockFilesToLink locks, in q's transaction, the row of channel channelID for share and then the
+// files ids for share, and reads what decides whether each is still there. Until the transaction
+// ends, no change of the channel's retention, no removal and no sweep moves under them, so
+// checkFilesToLink needs only the time. A message takes the locks before the writers' lock
+// (messages_in_order), so that it never waits for a row while it holds that one; the channel
+// comes before its files, as in every transaction that locks both.
+func lockFilesToLink(ctx context.Context, q db.Querier, channelID int64, ids []int64) ([]fileToLink, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	if _, err := q.Exec(ctx, "select 1 from channels where id = $1 for share", channelID); err != nil {
+		return nil, fmt.Errorf("lock the channel of the files to point to: %w", err)
+	}
+	files, err := selectAll(ctx, q, func(row pgx.CollectableRow) (fileToLink, error) {
+		var f fileToLink
+		err := row.Scan(&f.id, &f.name, &f.reason, &f.created, &f.channelDays)
+		return f, err
+	}, `select f.id, f.name, f.removed_reason, f.created_at, ch.file_retention_days
+           from attachments f join channels ch on ch.id = f.channel_id
+          where f.id = any($1)
+          order by f.id
+            for share of f`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("lock the files to point to: %w", err)
+	}
+	return files, nil
+}
+
+// checkFilesToLink refuses, as of now, to point to a file of files that is no longer there: one
+// removed, or expired, since the post was checked, as when it expired while the post waited
+// for the writers' lock, or its channel's retention was shortened meanwhile. 409, and nothing
+// is written.
+func (s *Service) checkFilesToLink(files []fileToLink) error {
+	for _, f := range files {
+		state, _ := s.fileState(f.reason, f.created, f.channelDays)
+		if state == api.AttachmentAvailable {
+			continue
+		}
+		how := "was removed"
+		if state == api.AttachmentExpired {
+			how = "expired"
+		}
+		return apierr.Conflict(fmt.Sprintf("File %d (%s) %s while this was being written, so nothing new may point to "+
+			"it. Nothing was posted.", f.id, f.name, how))
+	}
+	return nil
+}
+
+// linkFiles points gate item id, of channel channelID, to the files ids, once they are locked
+// and found still there (lockFilesToLink, checkFilesToLink).
+func (s *Service) linkFiles(ctx context.Context, tx db.Querier, table, column string, id, channelID int64, ids []int64) error {
+	files, err := lockFilesToLink(ctx, tx, channelID, ids)
+	if err != nil {
+		return err
+	}
+	if err := s.checkFilesToLink(files); err != nil {
+		return err
+	}
+	return linkAttachments(ctx, tx, table, column, id, ids)
+}
+
+// linkAttachments points message (or gate item) id to the files ids, in their order. Lock and
+// check them first (lockFilesToLink, checkFilesToLink).
 func linkAttachments(ctx context.Context, q db.Querier, table, column string, id int64, ids []int64) error {
 	if len(ids) == 0 {
 		return nil
