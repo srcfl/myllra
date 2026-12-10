@@ -841,6 +841,45 @@ func (s *Service) CheckPartnerDoneReply(ctx context.Context, c *Caller, channelI
 
 // ---- the approval queue ----
 
+// heldFiles are the files gate item id carries, in their order, each still there: a release
+// publishes the post as the person saw it, with all its files, or not at all. A file that was
+// removed or expired while the post waited refuses the release with 409 conflict; the item can
+// still be stopped, and its author post again. The files are locked for share, so none is
+// removed or expires until the message that points to it is written.
+func heldFiles(ctx context.Context, tx pgx.Tx, id int64) ([]int64, error) {
+	type held struct {
+		id     int64
+		name   string
+		reason *string
+	}
+	files, err := selectAll(ctx, tx, func(row pgx.CollectableRow) (held, error) {
+		var h held
+		err := row.Scan(&h.id, &h.name, &h.reason)
+		return h, err
+	}, `select f.id, f.name, f.removed_reason
+           from gate_queue_attachments l join attachments f on f.id = l.attachment_id
+          where l.gate_id = $1
+          order by l.position
+            for share of f`, id)
+	if err != nil {
+		return nil, fmt.Errorf("partners: read the files of a gate item: %w", err)
+	}
+	ids := make([]int64, 0, len(files))
+	for _, f := range files {
+		if state := attachmentState(f.reason); state != api.AttachmentAvailable {
+			how := "was removed"
+			if state == api.AttachmentExpired {
+				how = "expired"
+			}
+			return nil, apierr.Conflict(fmt.Sprintf("File %d (%s) %s while this post waited, so it cannot go out as it "+
+				"was written. Stop it (gate action stop), and let its author post again without the file or with a "+
+				"new upload.", f.id, f.name, how))
+		}
+		ids = append(ids, f.id)
+	}
+	return ids, nil
+}
+
 // AttachmentsNeedReview is the reason the gate gives for holding a host post that would have
 // passed but carries files: the gate reads text, so a person looks at the files.
 const AttachmentsNeedReview = "carries attachments, which a person reviews"
@@ -1354,10 +1393,9 @@ func (s *Service) publishGateItem(ctx context.Context, tx pgx.Tx, d *gateDecisio
 	if err != nil {
 		return api.GateActionResponse{}, err
 	}
-	files, err := selectAll(ctx, tx, pgx.RowTo[int64],
-		"select attachment_id from gate_queue_attachments where gate_id = $1 order by position", locked.id)
+	files, err := heldFiles(ctx, tx, locked.id)
 	if err != nil {
-		return api.GateActionResponse{}, fmt.Errorf("partners: read the files of a gate item: %w", err)
+		return api.GateActionResponse{}, err
 	}
 	msg := &NewMessage{
 		ChannelID: locked.channelID,

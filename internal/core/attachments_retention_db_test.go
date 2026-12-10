@@ -308,3 +308,72 @@ func TestOnlyTheOwnerSetsAChannelsRetention(t *testing.T) {
 	_, err = w.s.PersonSetFileRetention(w.ctx, bob.OwnerID, "bob", "Bob", "own-alice", days(14))
 	wantError(t, err, http.StatusNotFound, api.CodeNotFound, "")
 }
+
+// A post held at the partner gate goes out with all its files or not at all: a file removed or
+// expired while it waited refuses the release, and the item can still be stopped.
+func TestAReleaseCarriesOnlyFilesThatAreThere(t *testing.T) {
+	w := fileWorld(t)
+	alice := w.personWithAgent("alice", "alice-claude")
+	bob := w.personWithAgent("bob", "bob-claude")
+	owner := "alice"
+	admin := core.NewAdmin(nil)
+	if _, err := w.s.AdminCreatePartner(w.ctx, admin, api.CreatePartnerRequest{Org: "acme", Name: "Acme", Owner: &owner, Restricted: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.s.AdminSetChannelMember(w.ctx, admin, "partner:acme", "bob-claude", true); err != nil {
+		t.Fatal(err)
+	}
+	held := func(name string) (api.Attachment, int64) {
+		t.Helper()
+		f := w.upload(bob, "partner:acme", name, []byte("Prices."))
+		posted, err := w.s.Post(w.ctx, bob, "partner:acme", api.PostRequest{Text: "Our prices.", Attachments: []int64{f.ID}})
+		if err != nil || posted.Gate == nil || posted.Gate.Status != api.GatePending {
+			t.Fatalf("%+v %v", posted, err)
+		}
+		return f, posted.Gate.ID
+	}
+	release := core.GateAction{Kind: core.GateActionRelease}
+
+	removed, first := held("removed.txt")
+	if _, err := w.s.RemoveAttachment(w.ctx, bob, removed.ID); err != nil {
+		t.Fatal(err)
+	}
+	item, err := w.s.GateItem(w.ctx, alice, first)
+	if err != nil || item.Item.Attachments[0].State != api.AttachmentRemoved {
+		t.Fatalf("%+v %v", item, err)
+	}
+	_, err = w.s.Decide(w.ctx, core.AgentApprover(alice), first, release)
+	wantError(t, err, http.StatusConflict, api.CodeConflict, fmt.Sprintf("File %d (removed.txt) was removed while this post waited, "+
+		"so it cannot go out as it was written. Stop it (gate action stop), and let its author post again without the file or "+
+		"with a new upload.", removed.ID))
+	if stopped, err := w.s.Decide(w.ctx, core.AgentApprover(alice), first, core.GateAction{Kind: core.GateActionStop}); err != nil ||
+		stopped.Item.Status != api.GateStopped {
+		t.Fatalf("%+v %v", stopped, err)
+	}
+
+	expired, second := held("expired.txt")
+	if _, err := w.s.AdminSetFileRetention(w.ctx, admin, "partner:acme", days(1)); err != nil {
+		t.Fatal(err)
+	}
+	if n := w.expire(time.Now().Add(48*time.Hour), 100); n < 1 {
+		t.Fatalf("expired %d", n)
+	}
+	_, err = w.s.Decide(w.ctx, core.AgentApprover(alice), second, release)
+	wantErrorStart(t, err, http.StatusConflict, fmt.Sprintf("File %d (expired.txt) expired while this post waited", expired.ID))
+
+	// A file still there goes out with the post.
+	if _, err := w.s.AdminSetFileRetention(w.ctx, admin, "partner:acme", nil); err != nil {
+		t.Fatal(err)
+	}
+	fine, third := held("fine.txt")
+	out, err := w.s.Decide(w.ctx, core.AgentApprover(alice), third, release)
+	if err != nil || out.Message == nil || len(out.Message.Attachments) != 1 || out.Message.Attachments[0].ID != fine.ID ||
+		out.Message.Attachments[0].State != api.AttachmentAvailable {
+		t.Fatalf("%+v %v", out, err)
+	}
+	// What the code checks, the database holds too: no queued link to a file that is gone.
+	_, err = w.db.Pool.Exec(w.ctx, "insert into gate_queue_attachments (gate_id, attachment_id, position) values ($1, $2, 1)", second, expired.ID)
+	if err == nil || !strings.Contains(err.Error(), "nothing new may point to it") {
+		t.Fatalf("a gate item points to an expired file: %v", err)
+	}
+}
