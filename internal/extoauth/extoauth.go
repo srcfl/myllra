@@ -242,7 +242,7 @@ func (v *Validator) jwksFailure(err error) error {
 
 // checkClaims checks a verified JWT's claims, in the Rust build's order since each check has its
 // own text: iss, aud, exp, nbf, the lifetime, email_verified, email and its domain. Then it reads
-// the scopes (scope, else scp) and myllra_agent.
+// the scopes (scope, else scp, see claimScopes) and myllra_agent.
 func (v *Validator) checkClaims(payload jsonx.Value) (*claims, error) {
 	obj, ok := payload.AsObject()
 	if !ok {
@@ -292,20 +292,9 @@ func (v *Validator) checkClaims(payload jsonx.Value) (*claims, error) {
 		return nil, err
 	}
 
-	var scopes []string
-	if scope, ok := obj["scope"].AsString(); ok {
-		scopes = parseScopes(scope)
-	}
+	scopes := claimScopes(obj["scope"])
 	if scopes == nil {
-		if items, ok := obj["scp"].AsArray(); ok {
-			var names []string
-			for _, item := range items {
-				if s, ok := item.AsString(); ok {
-					names = append(names, s)
-				}
-			}
-			scopes = parseScopes(strings.Join(names, " "))
-		}
+		scopes = claimScopes(obj["scp"])
 	}
 	c := &claims{email: email, scopes: scopes}
 	if agent, ok := obj["myllra_agent"].AsString(); ok {
@@ -315,6 +304,33 @@ func (v *Validator) checkClaims(payload jsonx.Value) (*claims, error) {
 }
 
 const notVerified = "OAuth account e-mail is not verified."
+
+// claimScopes reads a scope or scp claim: a space-separated string (RFC 9068 scope; Entra ID's
+// scp) or an array of strings (scp at other issuers), through parseScopes. A claim that is
+// missing or null is nil, as is one that names no myllra scope, so the agent's own scopes apply.
+// Any other shape (a number, an object, an array holding a non-string) fails closed: an empty,
+// non-nil list, so the token holds no scope at all rather than all of the agent's.
+func claimScopes(value jsonx.Value) []string {
+	if value.IsNull() {
+		return nil
+	}
+	if s, ok := value.AsString(); ok {
+		return parseScopes(s)
+	}
+	items, ok := value.AsArray()
+	if !ok {
+		return []string{}
+	}
+	names := make([]string, 0, len(items))
+	for _, item := range items {
+		s, ok := item.AsString()
+		if !ok {
+			return []string{}
+		}
+		names = append(names, s)
+	}
+	return parseScopes(strings.Join(names, " "))
+}
 
 // audienceMatches takes an aud that is, or is an array holding, the configured audience or this
 // server's /mcp address, trailing slashes aside.
