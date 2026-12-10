@@ -671,3 +671,17 @@ func TestAFileShowsItsState(t *testing.T) {
 		t.Errorf("%s", info)
 	}
 }
+
+func TestAChannelsFileRetentionReads(t *testing.T) {
+	for want, r := range map[string]api.FileRetention{
+		"#legal keeps a file 90 days after its upload, as the server does\n": {Channel: "legal", DefaultDays: 90, EffectiveDays: 90},
+		"#legal keeps files for good (its own retention; the server's is 90 days)\n": {Channel: "legal", Days: ptr(uint32(0)),
+			DefaultDays: 90},
+		"#legal keeps a file 7 days after its upload (its own retention; the server's is for good)\n": {Channel: "legal",
+			Days: ptr(uint32(7)), EffectiveDays: 7},
+	} {
+		if got := FileRetention(&r); got != want {
+			t.Errorf("%q, want %q", got, want)
+		}
+	}
+}

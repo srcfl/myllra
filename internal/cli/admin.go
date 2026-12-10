@@ -109,6 +109,18 @@ func Admin(ctx context.Context, r *cmdenv.Run, a AdminArgs) (cmdenv.Outcome, err
 		return showDone(r, c.AdminRevokeKey(ctx, a.ID), fmt.Sprintf("revoked key %d\n", a.ID))
 	case "channel rm":
 		return showDone(r, c.AdminRemoveChannel(ctx, a.Channel), "removed #"+render.CleanLine(a.Channel)+"\n")
+	case "channel retention":
+		var reply client.Reply[api.FileRetentionResponse]
+		var err error
+		switch {
+		case a.Default:
+			reply, err = c.AdminResetFileRetention(ctx, a.Channel)
+		case a.Days != nil:
+			reply, err = c.AdminSetFileRetention(ctx, a.Channel, &api.SetFileRetentionRequest{Days: *a.Days})
+		default:
+			return cmdenv.Done, cmdenv.Failf("give DAYS (0 keeps files for good), or --default for the server's retention")
+		}
+		return ShowReply(r, reply, err, func(v *api.FileRetentionResponse) string { return render.FileRetention(&v.Retention) })
 	case "file rm":
 		reply, err := c.AdminRemoveFile(ctx, a.ID)
 		return ShowReply(r, reply, err, func(v *api.AttachmentResponse) string {

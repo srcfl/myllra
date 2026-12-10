@@ -73,3 +73,30 @@ func (c *Client) FileContent(ctx context.Context, fileID int64) (File, error) {
 	}
 	return f, nil
 }
+
+// FileRetention is GET channels/{channel}/file-retention.
+func (c *Client) FileRetention(ctx context.Context, channel string) (Reply[api.FileRetentionResponse], error) {
+	return call[api.FileRetentionResponse](ctx, c, get("channels", channel, "file-retention"), nil)
+}
+
+// SetFileRetention is PUT channels/{channel}/file-retention.
+func (c *Client) SetFileRetention(ctx context.Context, channel string, req *api.SetFileRetentionRequest) (Reply[api.FileRetentionResponse], error) {
+	r, err := withBody(http.MethodPut, req, "channels", channel, "file-retention")
+	return call[api.FileRetentionResponse](ctx, c, r, err)
+}
+
+// ResetFileRetention is DELETE channels/{channel}/file-retention.
+func (c *Client) ResetFileRetention(ctx context.Context, channel string) (Reply[api.FileRetentionResponse], error) {
+	return call[api.FileRetentionResponse](ctx, c, del("channels", channel, "file-retention"), nil)
+}
+
+// AdminSetFileRetention is PUT admin/channels/{channel}/file-retention.
+func (c *Client) AdminSetFileRetention(ctx context.Context, channel string, req *api.SetFileRetentionRequest) (Reply[api.FileRetentionResponse], error) {
+	r, err := withBody(http.MethodPut, req, "admin", "channels", channel, "file-retention")
+	return call[api.FileRetentionResponse](ctx, c, r, err)
+}
+
+// AdminResetFileRetention is DELETE admin/channels/{channel}/file-retention.
+func (c *Client) AdminResetFileRetention(ctx context.Context, channel string) (Reply[api.FileRetentionResponse], error) {
+	return call[api.FileRetentionResponse](ctx, c, del("admin", "channels", channel, "file-retention"), nil)
+}

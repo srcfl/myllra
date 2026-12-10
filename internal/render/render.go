@@ -448,6 +448,22 @@ func Files(r *api.AttachmentsResponse) string {
 			Size(r.MaxBytes), keeps)
 }
 
+// FileRetention is what `myllra channel retention` prints.
+func FileRetention(r *api.FileRetention) string {
+	keeps := "keeps files for good"
+	if r.EffectiveDays > 0 {
+		keeps = fmt.Sprintf("keeps a file %d days after its upload", r.EffectiveDays)
+	}
+	if r.Days == nil {
+		return fmt.Sprintf("#%s %s, as the server does\n", CleanLine(r.Channel), keeps)
+	}
+	server := "for good"
+	if r.DefaultDays > 0 {
+		server = fmt.Sprintf("%d days", r.DefaultDays)
+	}
+	return fmt.Sprintf("#%s %s (its own retention; the server's is %s)\n", CleanLine(r.Channel), keeps, server)
+}
+
 // FileInfo is what `myllra file info` prints.
 func FileInfo(f *api.Attachment) string {
 	var out strings.Builder

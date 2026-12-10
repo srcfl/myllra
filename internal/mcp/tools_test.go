@@ -135,6 +135,8 @@ var examples = map[string][]string{
 		`{"action": "info", "file_id": 12}`,
 		`{"action": "fetch", "file_id": 12}`,
 		`{"action": "remove", "file_id": 12}`,
+		`{"action": "retention", "channel": "legal", "days": 30}`,
+		`{"action": "retention", "channel": "legal", "use_default": true}`,
 	},
 }
 
@@ -728,6 +730,8 @@ func describe(t *testing.T, call Call) string {
 		d = map[string]any{"op": "FileFetch", "id": k.id}
 	case fileRemoveCall:
 		d = map[string]any{"op": "FileRemove", "id": k.id}
+	case fileRetentionCall:
+		d = map[string]any{"op": "FileRetention", "channel": k.channel, "days": k.days, "reset": k.reset}
 	default:
 		t.Fatalf("a call of type %T", call)
 	}

@@ -144,6 +144,8 @@ func channel(ctx context.Context, r *cmdenv.Run, m *argv.Matches) (cmdenv.Outcom
 		return Channels(ctx, r)
 	case "rm":
 		return ChannelRemove(ctx, r, str(m, "channel"))
+	case "retention":
+		return ChannelRetention(ctx, r, str(m, "channel"), argv.Opt[uint32](m, "days"), m.Flag("default"))
 	}
 	return ChannelAdd(ctx, r, channelAddArgs(m))
 }
@@ -331,6 +333,8 @@ func adminArgs(m *argv.Matches) AdminArgs {
 		Actor:        optStr(m, "actor"),
 		Limit:        argv.Opt[uint32](m, "limit"),
 		Channel:      str(m, "channel"),
+		Days:         argv.Opt[uint32](m, "days"),
+		Default:      m.Flag("default"),
 	}
 	// admin sessions takes the agent as an optional filter; the others take one agent.
 	if m.Path[1] == "sessions" {
