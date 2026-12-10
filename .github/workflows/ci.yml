@@ -70,8 +70,8 @@ jobs:
       - run: GOOS=darwin GOARCH=arm64 go vet ./...
       - run: go build ./...
       - run: go test ./...
-      # The scripts that run the instances on the launcher (standard library only).
-      - run: python3 -m unittest deploy/instance_test.py deploy/fleet_redeploy_test.py
+      # The scripts that run the instances on the launcher and on the Myllra host (standard library only).
+      - run: python3 -m unittest deploy/instance_test.py deploy/fleet_redeploy_test.py deploy/host_test.py deploy/myllra_host_test.py
 
   image:
     runs-on: ubuntu-24.04
@@ -255,6 +255,65 @@ jobs:
           )
           print(json.dumps({"text": text[:15500], "key": f"deploy-{short_sha}"}))
           PY
+
+  # The Myllra host in AWS (docs/HOSTING.md): builds the image on arm64, as the host runs, pushes it
+  # to ECR and rolls every organisation on the host to it without an outage, the canary first. It
+  # signs in with a short-lived OIDC token to the role in the repository variable
+  # MYLLRA_AWS_DEPLOY_ROLE, which may only push this image and run the SSM document myllra-deploy.
+  host:
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.MYLLRA_AWS_DEPLOY_ROLE != ''
+    needs: [go, image]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      IMAGE: 976075258475.dkr.ecr.eu-north-1.amazonaws.com/myllra/server
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.MYLLRA_AWS_DEPLOY_ROLE }}
+          aws-region: eu-north-1
+          role-session-name: myllra-ci-${{ github.run_id }}
+      - name: Build and push the image
+        run: |
+          set -euo pipefail
+          aws --version
+          # Tags are immutable: a rerun of the same commit finds its image there.
+          if aws ecr describe-images --repository-name myllra/server --image-ids imageTag="$GITHUB_SHA" >/dev/null 2>&1; then
+            echo "$IMAGE:$GITHUB_SHA is already there"
+            exit 0
+          fi
+          aws ecr get-login-password | docker login --username AWS --password-stdin "${IMAGE%%/*}"
+          docker build --tag "$IMAGE:$GITHUB_SHA" .
+          docker push "$IMAGE:$GITHUB_SHA"
+      - name: Roll the host to it
+        run: |
+          set -euo pipefail
+          cid=$(aws ssm send-command --document-name myllra-deploy \
+            --targets Key=tag:Role,Values=myllra-host --parameters "sha=$GITHUB_SHA" \
+            --query Command.CommandId --output text)
+          deadline=$(( $(date +%s) + 1800 ))
+          while :; do
+            sleep 10
+            st=$(aws ssm list-command-invocations --command-id "$cid" --query 'CommandInvocations[0].Status' --output text)
+            case "$st" in
+              Success|Failed|Cancelled|TimedOut) break ;;
+            esac
+            [ "$(date +%s)" -lt "$deadline" ] || { echo "::error::the host did not finish in time"; exit 1; }
+          done
+          iid=$(aws ssm list-command-invocations --command-id "$cid" --query 'CommandInvocations[0].InstanceId' --output text)
+          aws ssm get-command-invocation --command-id "$cid" --instance-id "$iid" \
+            --query '[StandardOutputContent,StandardErrorContent]' --output text
+          if [ "$st" != Success ]; then
+            echo "::error::the host deploy ended $st"
+            exit 1
+          fi
 
   # The other instances on the launcher, one after another, once the first is healthy: the first
   # instance is the canary, and a build that breaks it stops here. Their redeploy URLs are in the

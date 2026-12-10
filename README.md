@@ -664,6 +664,14 @@ An instance chooses how its people sign in by its own settings, as any server do
 [SPEC.md](SPEC.md)), and `sync` pushes them. A secret, such as an OAuth client secret, goes in through the
 launcher's `set_secret`, which gives a one-time link.
 
+## The Myllra host in AWS
+
+Sourceful is moving its Myllra servers off the launcher to a machine of their own in AWS: one EC2
+instance with Caddy in front, one container and one database for each organisation on an RDS
+Postgres, and deploys that never stop a server. [docs/HOSTING.md](docs/HOSTING.md) says what it is
+and how it was made, and [deploy/host.py](deploy/host.py) adds an organisation with one command
+(`deploy/host.py add NAME`). The CI job `host` rolls every organisation there after each push.
+
 ## License
 
 Copyright (C) 2026 Sourceful Labs AB
