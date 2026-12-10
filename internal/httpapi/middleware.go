@@ -38,8 +38,11 @@ func (s *surface) serve(w http.ResponseWriter, r *http.Request) {
 		if f.route != nil {
 			ep, stream = f.route.handle, f.route.stream
 			setPathValues(r, f.params)
-			if f.route.upload {
+			switch {
+			case f.route.upload:
 				limit = s.svc.AttachmentMaxBytes()
+			case f.route.uploadForm:
+				limit = s.svc.AttachmentMaxBytes() + httpx.MaxBodyBytes
 			}
 		}
 	}

@@ -256,8 +256,17 @@ func TestAPersonSeesTheFilesTheirAgentsMayRead(t *testing.T) {
 		}
 	}
 
-	list, err := w.s.PersonAttachments(w.ctx, bob.OwnerID, "contracts")
-	if err != nil || len(list) != 2 || list[0].ID != gone.ID || list[0].RemovedAt == nil || list[1].ID != terms.ID {
+	newest := core.PersonFilesQuery{Channel: "contracts", Sort: "time", Desc: true}
+	list, err := w.s.PersonAttachments(w.ctx, bob.OwnerID, newest)
+	if err != nil || len(list.Files) != 1 || list.Files[0].ID != terms.ID || list.Files[0].Mine || list.Available != 1 || list.Gone != 1 ||
+		list.UsedBytes != 9 || list.Owner {
+		t.Fatalf("%+v, %v", list, err)
+	}
+	withGone := newest
+	withGone.Gone = true
+	list, err = w.s.PersonAttachments(w.ctx, alice.OwnerID, withGone)
+	if err != nil || len(list.Files) != 2 || list.Files[0].ID != gone.ID || list.Files[0].State != api.AttachmentRemoved ||
+		!list.Files[0].Mine || list.Files[1].ID != terms.ID || !list.Owner || list.Listed != 2 {
 		t.Fatalf("%+v, %v", list, err)
 	}
 	_, body, err := w.s.PersonAttachmentContent(w.ctx, bob.OwnerID, terms.ID)
@@ -268,12 +277,12 @@ func TestAPersonSeesTheFilesTheirAgentsMayRead(t *testing.T) {
 	wantErrorStart(t, err, http.StatusNotFound, "File "+strconv.FormatInt(gone.ID, 10)+" (draft.txt) was removed by alice-claude at ")
 
 	// What is not theirs to see answers as what does not exist.
-	_, err = w.s.PersonAttachments(w.ctx, bob.OwnerID, "own-alice")
+	_, err = w.s.PersonAttachments(w.ctx, bob.OwnerID, core.PersonFilesQuery{Channel: "own-alice"})
 	wantError(t, err, http.StatusNotFound, api.CodeNotFound, `No channel named "own-alice" that your agents can read.`)
-	_, err = w.s.PersonAttachments(w.ctx, bob.OwnerID, "nope")
+	_, err = w.s.PersonAttachments(w.ctx, bob.OwnerID, core.PersonFilesQuery{Channel: "nope"})
 	wantError(t, err, http.StatusNotFound, api.CodeNotFound, `No channel named "nope" that your agents can read.`)
 	for _, c := range []*core.Caller{carol, guest} {
-		_, err = w.s.PersonAttachments(w.ctx, c.OwnerID, "contracts")
+		_, err = w.s.PersonAttachments(w.ctx, c.OwnerID, core.PersonFilesQuery{Channel: "contracts"})
 		wantError(t, err, http.StatusNotFound, api.CodeNotFound, `No channel named "contracts" that your agents can read.`)
 	}
 	for _, c := range []struct {
@@ -285,7 +294,8 @@ func TestAPersonSeesTheFilesTheirAgentsMayRead(t *testing.T) {
 	}
 	// A channel with no file yet, which the person may read, is there and empty.
 	w.channel(bob, "empty")
-	if list, err := w.s.PersonAttachments(w.ctx, alice.OwnerID, "empty"); err != nil || len(list) != 0 {
+	if list, err := w.s.PersonAttachments(w.ctx, alice.OwnerID, core.PersonFilesQuery{Channel: "empty"}); err != nil ||
+		len(list.Files) != 0 || list.Pages != 1 || list.Page != 1 {
 		t.Errorf("%+v, %v", list, err)
 	}
 }

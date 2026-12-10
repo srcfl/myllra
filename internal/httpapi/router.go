@@ -28,9 +28,11 @@ type route struct {
 	// and it is not cut off after 35 seconds.
 	stream bool
 	// upload marks a route whose body is a file: it may be up to MYLLRA_ATTACHMENT_MAX_BYTES,
-	// not 64 KiB.
-	upload bool
-	handle endpoint
+	// not 64 KiB. uploadForm marks one whose body is a form with a file in it: it may be that
+	// and 64 KiB more, for the form's other fields.
+	upload     bool
+	uploadForm bool
+	handle     endpoint
 }
 
 // resource is everything the table has for one pattern.

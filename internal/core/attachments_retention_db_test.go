@@ -14,7 +14,7 @@ import (
 	"github.com/srcfl/myllra/internal/core"
 )
 
-// How long files stay, and removing a channel with its files (srcfl/myllra#31).
+// How long files stay, removing a channel with its files, and the portal's paths (srcfl/myllra#31).
 
 // auditDetails are the details of the audit entries for action, oldest first.
 func (w *msgWorld) auditDetails(action string) []map[string]any {
@@ -430,5 +430,120 @@ func TestRemovingAChannelTakesItsFiles(t *testing.T) {
 	// Deleting a row of a channel that is there is refused by the database.
 	if _, err := w.db.Pool.Exec(w.ctx, "delete from attachments where id = $1", f.ID); err == nil {
 		t.Fatal("a file's row was deleted")
+	}
+}
+
+// A person uploads from the portal through an agent of theirs, which may write and read the
+// channel, and removes a file they uploaded; the audit log names the person.
+func TestAPersonUploadsAndRemovesFromThePortal(t *testing.T) {
+	w := fileWorld(t)
+	alice := w.personWithAgent("alice", "alice-claude")
+	second := w.agent("alice-second", alice.OwnerID)
+	bob := w.personWithAgent("bob", "bob-claude")
+	w.channel(alice, "contracts")
+	names, err := w.s.PersonUploadChannels(w.ctx, bob.OwnerID)
+	if err != nil || strings.Join(names, " ") != "contracts own-bob" {
+		t.Fatalf("%q %v", names, err)
+	}
+
+	f, err := w.s.PersonUploadAttachment(w.ctx, alice.OwnerID, "alice", "Alice", "contracts", "terms.txt", []byte("Clause 1."))
+	if err != nil || f.Agent != "alice-claude" || f.Session != core.PortalSession || f.Owner != "alice" || f.State != api.AttachmentAvailable {
+		t.Fatalf("%+v %v", f, err)
+	}
+	if n := w.id(`select count(*) from audit_log where action = 'attachment.upload' and actor_type = 'person' and actor_id = 'alice'`); n != 1 {
+		t.Errorf("%d uploads audited as alice", n)
+	}
+	// Without the default agent's write scope, it goes through another agent of theirs.
+	w.exec(`update agents set scopes = '{read}' where id = $1`, alice.AgentID)
+	if f2, err := w.s.PersonUploadAttachment(w.ctx, alice.OwnerID, "alice", "Alice", "contracts", "b.txt", []byte("b")); err != nil ||
+		f2.Agent != second.Handle {
+		t.Fatalf("%+v %v", f2, err)
+	}
+	w.exec(`update agents set scopes = '{read}' where owner_id = $1`, alice.OwnerID)
+	_, err = w.s.PersonUploadAttachment(w.ctx, alice.OwnerID, "alice", "Alice", "contracts", "c.txt", []byte("c"))
+	wantErrorStart(t, err, http.StatusNotFound, `No channel named "contracts" that one of your agents can write to;`)
+	// The upload's own checks hold too.
+	_, err = w.s.PersonUploadAttachment(w.ctx, bob.OwnerID, "bob", "Bob", "contracts", "", []byte("x"))
+	wantError(t, err, http.StatusBadRequest, api.CodeInvalid, "")
+	_, err = w.s.PersonUploadAttachment(w.ctx, bob.OwnerID, "bob", "Bob", "own-alice", "x.txt", []byte("x"))
+	wantError(t, err, http.StatusNotFound, api.CodeNotFound, "")
+
+	// Only the uploader's person removes it.
+	_, err = w.s.PersonRemoveAttachment(w.ctx, bob.OwnerID, "bob", "Bob", f.ID)
+	wantError(t, err, http.StatusForbidden, api.CodeForbidden, fmt.Sprintf("Only the person whose agent uploaded file %d can "+
+		"remove it, and alice's alice-claude did; ask them, or an admin.", f.ID))
+	gone, err := w.s.PersonRemoveAttachment(w.ctx, alice.OwnerID, "alice", "Alice", f.ID)
+	if err != nil || gone.State != api.AttachmentRemoved || gone.RemovedBy == nil || *gone.RemovedBy != "alice" || w.blobs(f.ID) != 0 {
+		t.Fatalf("%+v %v", gone, err)
+	}
+	if n := w.id(`select count(*) from audit_log where action = 'attachment.remove' and actor_type = 'person' and actor_id = 'alice'`); n != 1 {
+		t.Errorf("%d removals audited as alice", n)
+	}
+	_, _, err = w.s.PersonAttachmentContent(w.ctx, bob.OwnerID, f.ID)
+	wantErrorStart(t, err, http.StatusNotFound, fmt.Sprintf("File %d (terms.txt) was removed by alice at ", f.ID))
+	_, err = w.s.PersonRemoveAttachment(w.ctx, bob.OwnerID, "bob", "Bob", f.ID+1000)
+	wantError(t, err, http.StatusNotFound, api.CodeNotFound, "")
+}
+
+// The portal's list is sorted and paged by the server, in a stable order, and what the channel
+// holds is counted whatever the page shows.
+func TestThePortalListPagesTheWholeChannel(t *testing.T) {
+	w := fileWorld(t)
+	alice := w.personWithAgent("alice", "alice-claude")
+	bob := w.personWithAgent("bob", "bob-claude")
+	w.channel(alice, "contracts")
+	total := core.PersonFilesPageSize + 5
+	var all []api.Attachment
+	for i := range total {
+		by := alice
+		if i%2 == 1 {
+			by = bob
+		}
+		all = append(all, w.upload(by, "contracts", fmt.Sprintf("f%03d.txt", total-i), make([]byte, i+1)))
+	}
+	if _, err := w.s.RemoveAttachment(w.ctx, alice, all[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	q := core.PersonFilesQuery{Channel: "contracts", Sort: "name", Page: 1}
+	page, err := w.s.PersonAttachments(w.ctx, bob.OwnerID, q)
+	if err != nil || page.Pages != 2 || page.Listed != int64(total-1) || page.Available != int64(total-1) || page.Gone != 1 ||
+		len(page.Files) != core.PersonFilesPageSize || page.Files[0].Name != "f001.txt" {
+		t.Fatalf("%d files, page %d of %d, %v", len(page.Files), page.Page, page.Pages, err)
+	}
+	var want int64
+	for _, f := range all[1:] {
+		want += f.Size
+	}
+	if page.UsedBytes != want {
+		t.Errorf("used %d, want %d", page.UsedBytes, want)
+	}
+	q.Page = 2
+	next, err := w.s.PersonAttachments(w.ctx, bob.OwnerID, q)
+	if err != nil || len(next.Files) != total-1-core.PersonFilesPageSize || next.UsedBytes != want {
+		t.Fatalf("%d files %v", len(next.Files), err)
+	}
+	seen := map[int64]bool{}
+	for _, f := range append(page.Files, next.Files...) {
+		if seen[f.ID] || f.State != api.AttachmentAvailable {
+			t.Fatalf("file %d twice, or gone", f.ID)
+		}
+		seen[f.ID] = true
+	}
+	// Past the last page is the last page; with the gone ones, the removed file is there too.
+	q.Page, q.Gone = 99, true
+	last, err := w.s.PersonAttachments(w.ctx, bob.OwnerID, q)
+	if err != nil || last.Page != 2 || last.Listed != int64(total) || last.Files[len(last.Files)-1].ID != all[0].ID {
+		t.Fatalf("page %d, %d listed, %v", last.Page, last.Listed, err)
+	}
+	// Each column sorts; a tie keeps the id's order.
+	for sort, first := range map[string]int64{"size": all[1].ID, "time": all[1].ID, "by": all[2].ID, "type": all[1].ID} {
+		got, err := w.s.PersonAttachments(w.ctx, bob.OwnerID, core.PersonFilesQuery{Channel: "contracts", Sort: sort})
+		if err != nil || got.Files[0].ID != first {
+			t.Errorf("%s: first %d, want %d (%v)", sort, got.Files[0].ID, first, err)
+		}
+	}
+	got, err := w.s.PersonAttachments(w.ctx, bob.OwnerID, core.PersonFilesQuery{Channel: "contracts", Sort: "drop table", Desc: true})
+	if err != nil || got.Files[0].ID != all[total-1].ID {
+		t.Fatalf("an unknown sort: %v", err)
 	}
 }

@@ -121,7 +121,11 @@ var table = []route{
 	{method: http.MethodPost, pattern: "/portal/asks/{id}/ack", handle: portalRoute((*portal.Portal).AckAsk)},
 	{method: http.MethodPost, pattern: "/portal/notify", handle: portalRoute((*portal.Portal).SetNotify)},
 	{method: http.MethodGet, pattern: "/portal/files", handle: portalRoute((*portal.Portal).Files)},
+	{method: http.MethodPost, pattern: "/portal/files/upload", uploadForm: true, handle: portalRoute((*portal.Portal).UploadFile)},
+	{method: http.MethodPost, pattern: "/portal/files/retention", handle: portalRoute((*portal.Portal).SetFileRetention)},
 	{method: http.MethodGet, pattern: "/portal/files/{id}", handle: portalRoute((*portal.Portal).DownloadFile)},
+	{method: http.MethodGet, pattern: "/portal/files/{id}/remove", handle: portalRoute((*portal.Portal).ConfirmRemoveFile)},
+	{method: http.MethodPost, pattern: "/portal/files/{id}/remove", handle: portalRoute((*portal.Portal).RemoveFile)},
 
 	// The agent's own view.
 	{method: http.MethodGet, pattern: v1 + "/me", handle: op0(asAgent, ok, (*core.Service).Me)},

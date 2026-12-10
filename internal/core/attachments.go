@@ -8,7 +8,7 @@ package core
 //   - in a partner channel, an agent of the partner organisation sees the files its own side
 //     uploaded, and the host's only once a message the gate let out points to them;
 //   - a file never changes; it may be removed, once, by its uploader's person (an agent of
-//     theirs) or an admin, or expire under its channel's retention, and
+//     theirs, or they in the portal) or an admin, or expire under its channel's retention, and
 //     then its bytes are gone while what it was stays;
 //   - its bytes are sealed with AES-256-GCM, bound to its id and SHA-256, before they are stored;
 //     without MYLLRA_ENCRYPTION_KEY the server takes and gives out no file.
@@ -202,6 +202,12 @@ func (s *Service) visibleAttachment(ctx context.Context, q db.Querier, c *Caller
 // are, q its name and, when the caller gives one, the SHA-256 it expects. It answers what was
 // stored.
 func (s *Service) UploadAttachment(ctx context.Context, c *Caller, channel string, q api.UploadQuery, body []byte) (api.Attachment, error) {
+	return s.uploadAttachment(ctx, c, AgentActor(c), channel, q, body)
+}
+
+// uploadAttachment is UploadAttachment for c, with actor in the audit entry: c itself, or the
+// person who uploaded through the portal by way of c.
+func (s *Service) uploadAttachment(ctx context.Context, c *Caller, actor Actor, channel string, q api.UploadQuery, body []byte) (api.Attachment, error) {
 	if err := c.RequireScope("write"); err != nil {
 		return api.Attachment{}, err
 	}
@@ -290,7 +296,7 @@ func (s *Service) UploadAttachment(ctx context.Context, c *Caller, channel strin
 		if err := s.blobs().Put(ctx, tx, id, s.Cipher.SealBlob(body, attachmentAAD(id, sum))); err != nil {
 			return err
 		}
-		if err := WriteAudit(ctx, tx, AgentActor(c), "attachment.upload", ch.Name, map[string]any{
+		if err := WriteAudit(ctx, tx, actor, "attachment.upload", ch.Name, map[string]any{
 			"attachment_id":      id,
 			"name":               name,
 			"content_type":       contentType,
@@ -752,35 +758,194 @@ func (s *Service) PersonFileChannels(ctx context.Context, person int64) ([]strin
 	return names, nil
 }
 
-// PersonAttachments are the files of channel, newest first and at most 500, when person may read
-// it through a live agent: 404 otherwise, as for a channel that does not exist.
-func (s *Service) PersonAttachments(ctx context.Context, person int64, channel string) ([]api.Attachment, error) {
-	if err := rules.NoNul(channel, "The channel name"); err != nil {
-		return nil, err
+// PersonFilesPageSize is how many files one page of the portal's list shows.
+const PersonFilesPageSize = 50
+
+// PortalSession is the session of a file a person uploads from the portal.
+const PortalSession = "portal"
+
+// personFileSorts are the orders of the portal's list, by key: the column it sorts by. The file's
+// id breaks a tie, in the same direction, so a page always holds the same files.
+var personFileSorts = map[string]string{
+	"time": "f.id",
+	"name": "lower(f.name)",
+	"size": "f.size",
+	"type": "f.content_type",
+	"by":   "a.handle",
+}
+
+// PersonFilesQuery is what the portal's list asks of one channel.
+type PersonFilesQuery struct {
+	Channel string
+	// Sort is time, name, size, type or by (another word is time), and Desc turns it around.
+	Sort string
+	Desc bool
+	// Page counts from 1; one past the last shows the last.
+	Page int
+	// Gone lists removed and expired files too; without it, only available ones.
+	Gone bool
+}
+
+// PersonFiles is one page of a channel's files, for a person.
+type PersonFiles struct {
+	Files []PersonFile
+	// Page is the page shown, of Pages; Listed how many files the list holds on all its pages.
+	Page, Pages int
+	Listed      int64
+	// Available and Gone count the channel's files, whatever the page shows; UsedBytes is what
+	// the available ones take together, and MaxBytes what they may.
+	Available, Gone     int64
+	UsedBytes, MaxBytes int64
+	Retention           api.FileRetention
+	// Owner: the person owns the channel, so may change its retention.
+	Owner bool
+}
+
+// PersonFile is a file of the portal's list.
+type PersonFile struct {
+	api.Attachment
+	// Mine: an agent of the person uploaded it, or they did, so they may remove it.
+	Mine bool
+}
+
+// PersonAttachments is a page of the files of channel, sorted as q says, when person may read it
+// through a live agent: 404 otherwise, as for a channel that does not exist. What the channel
+// holds in all is counted apart from the page.
+func (s *Service) PersonAttachments(ctx context.Context, person int64, q PersonFilesQuery) (PersonFiles, error) {
+	if err := rules.NoNul(q.Channel, "The channel name"); err != nil {
+		return PersonFiles{}, err
 	}
-	rows, err := s.DB.Pool.Query(ctx, attachmentSelect+` where ch.name = $1 and `+personSeesChannelSQL+`
-         order by f.id desc limit 500`, channel, person)
+	var out PersonFiles
+	var channelID int64
+	var channelDays *int32
+	var owner *int64
+	err := s.DB.Pool.QueryRow(ctx, `select ch.id, ch.name, ch.file_retention_days, `+channelOwnerSQL+`,
+                (select count(*) from attachments f where f.channel_id = ch.id and f.removed_at is null),
+                (select count(*) from attachments f where f.channel_id = ch.id and f.removed_at is not null),
+                (select coalesce(sum(f.size), 0)::bigint from attachments f where f.channel_id = ch.id and f.removed_at is null)
+           from channels ch where ch.name = $1 and `+personSeesChannelSQL, q.Channel, person).
+		Scan(&channelID, &out.Retention.Channel, &channelDays, &owner, &out.Available, &out.Gone, &out.UsedBytes)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return PersonFiles{}, apierr.NotFound(fmt.Sprintf("No channel named \"%s\" that your agents can read.", q.Channel))
+	}
 	if err != nil {
-		return nil, fmt.Errorf("list a channel's files for a person: %w", err)
+		return PersonFiles{}, fmt.Errorf("find a channel for a person: %w", err)
 	}
-	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (api.Attachment, error) {
+	out.Retention = s.fileRetention(out.Retention.Channel, channelDays)
+	out.Owner = owner != nil && *owner == person
+	out.MaxBytes = s.channelAttachmentBytes()
+	out.Listed = out.Available
+	if q.Gone {
+		out.Listed += out.Gone
+	}
+	out.Pages = max(1, int((out.Listed+PersonFilesPageSize-1)/PersonFilesPageSize))
+	out.Page = min(max(q.Page, 1), out.Pages)
+	key, ok := personFileSorts[q.Sort]
+	if !ok {
+		key = personFileSorts["time"]
+	}
+	dir := " asc"
+	if q.Desc {
+		dir = " desc"
+	}
+	rows, err := s.DB.Pool.Query(ctx, attachmentSelect+` where f.channel_id = $1 and ($2 or f.removed_at is null)
+         order by `+key+dir+`, f.id`+dir+` limit $3 offset $4`,
+		channelID, q.Gone, PersonFilesPageSize, (out.Page-1)*PersonFilesPageSize)
+	if err != nil {
+		return PersonFiles{}, fmt.Errorf("list a channel's files for a person: %w", err)
+	}
+	out.Files, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (PersonFile, error) {
 		r, err := s.scanAttachment(row)
-		return r.Attachment, err
+		return PersonFile{Attachment: r.Attachment, Mine: r.ownerID == person}, err
 	})
 	if err != nil {
-		return nil, fmt.Errorf("list a channel's files for a person: %w", err)
+		return PersonFiles{}, fmt.Errorf("list a channel's files for a person: %w", err)
 	}
-	if len(list) == 0 {
-		var visible bool
-		if err := s.DB.Pool.QueryRow(ctx, `select exists (select 1 from channels ch where ch.name = $1 and `+
-			personSeesChannelSQL+`)`, channel, person).Scan(&visible); err != nil {
-			return nil, fmt.Errorf("find a channel for a person: %w", err)
-		}
-		if !visible {
-			return nil, apierr.NotFound(fmt.Sprintf("No channel named \"%s\" that your agents can read.", channel))
-		}
+	return out, nil
+}
+
+// PersonAttachment is a file person may read through a live agent: 404, the same as for one
+// that does not exist, otherwise.
+func (s *Service) PersonAttachment(ctx context.Context, person, id int64) (PersonFile, error) {
+	r, err := s.scanAttachment(s.DB.Pool.QueryRow(ctx, attachmentSelect+" where f.id = $1 and "+personSeesChannelSQL, id, person))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return PersonFile{}, noAttachment(id)
 	}
-	return list, nil
+	if err != nil {
+		return PersonFile{}, fmt.Errorf("find an attachment for a person: %w", err)
+	}
+	return PersonFile{Attachment: r.Attachment, Mine: r.ownerID == person}, nil
+}
+
+// PersonRemoveAttachment removes, from the portal, a file person may read whose uploader they
+// are: an agent of theirs uploaded it, or they did. It is RemoveAttachment, with the person's
+// handle as removed_by and the person in the audit entry.
+func (s *Service) PersonRemoveAttachment(ctx context.Context, person int64, handle, name string, id int64) (api.Attachment, error) {
+	f, err := s.PersonAttachment(ctx, person, id)
+	if err != nil {
+		return api.Attachment{}, err
+	}
+	if !f.Mine {
+		return api.Attachment{}, apierr.Forbidden(fmt.Sprintf("Only the person whose agent uploaded file %d can remove it, "+
+			"and %s's %s did; ask them, or an admin.", id, f.Owner, f.Agent))
+	}
+	return s.removeAttachment(ctx, id, handle, PersonActor(handle, name), true)
+}
+
+// PersonUploadChannels are the channels person may upload into from the portal, by name: those a
+// live agent of theirs with the write scope may read (portalUploaderSQL).
+func (s *Service) PersonUploadChannels(ctx context.Context, person int64) ([]string, error) {
+	names, err := selectAll(ctx, s.DB.Pool, pgx.RowTo[string], `select ch.name from channels ch
+          where exists (select 1 from agents pa join persons pp on pp.id = pa.owner_id
+                where pa.owner_id = $1 and pp.partner_org_id is null and pp.removed_at is null
+                  and pa.removed_at is null and (pa.expires_at is null or pa.expires_at > now())
+                  and 'write' = any(pa.scopes)
+                  and agent_can_see_channel(pa.id, pa.owner_id, ch.id, ch.kind, ch.owner_id, ch.restricted))
+          order by ch.name`, person)
+	if err != nil {
+		return nil, fmt.Errorf("list the channels a person may upload into: %w", err)
+	}
+	return names, nil
+}
+
+// portalUploaderSQL picks the agent through which person $2 uploads into channel $1 from the
+// portal: a live agent of theirs that may write and read the channel, their default agent when
+// it may, else their oldest.
+const portalUploaderSQL = `select pa.id
+           from channels ch
+           join agents pa on pa.owner_id = $2
+           join persons pp on pp.id = pa.owner_id
+          where ch.name = $1 and pp.partner_org_id is null and pp.removed_at is null
+            and pa.removed_at is null and (pa.expires_at is null or pa.expires_at > now())
+            and 'write' = any(pa.scopes)
+            and agent_can_see_channel(pa.id, pa.owner_id, ch.id, ch.kind, ch.owner_id, ch.restricted)
+          order by pa.id = pp.default_agent_id desc nulls last, pa.id
+          limit 1`
+
+// PersonUploadAttachment uploads a file from the portal into channel, through one of person's
+// agents (portalUploaderSQL), with the same limits and checks as UploadAttachment. The file's
+// agent is that agent and its session PortalSession; the audit entry names the person.
+func (s *Service) PersonUploadAttachment(ctx context.Context, person int64, handle, name, channel, fileName string, body []byte) (api.Attachment, error) {
+	if err := rules.NoNul(channel, "The channel name"); err != nil {
+		return api.Attachment{}, err
+	}
+	if err := s.attachmentsOn(); err != nil {
+		return api.Attachment{}, err
+	}
+	var agent int64
+	err := s.DB.Pool.QueryRow(ctx, portalUploaderSQL, channel, person).Scan(&agent)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return api.Attachment{}, apierr.NotFound(fmt.Sprintf("No channel named \"%s\" that one of your agents can "+
+			"write to; a file goes in through an agent of yours with the write scope.", channel))
+	}
+	if err != nil {
+		return api.Attachment{}, fmt.Errorf("find an agent to upload through: %w", err)
+	}
+	c, err := s.CallerForAgent(ctx, agent, PortalSession, nil)
+	if err != nil {
+		return api.Attachment{}, err
+	}
+	return s.uploadAttachment(ctx, c, PersonActor(handle, name), channel, api.UploadQuery{Name: fileName}, body)
 }
 
 // PersonAttachmentContent is a file person may read through a live agent, with its bytes: 404,

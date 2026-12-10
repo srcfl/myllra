@@ -7,7 +7,11 @@
 .files th a { text-decoration: none; }
 .files td.name { white-space: normal; word-break: break-all; }
 .files td.num, .files th.num { text-align: right; }
-.files tr.removed td { color: var(--muted); }
+.files tr.gone td { color: var(--muted); }
+.files td .btn { min-height: 0; padding: .1rem .5rem; font-size: .8rem; }
+.row-form { display: flex; flex-wrap: wrap; gap: .5rem; align-items: end; margin: .5rem 0; }
+.row-form input[type=number] { width: 7rem; }
+.pager { display: flex; gap: .5rem; align-items: center; margin-top: .75rem; }
 .wrap.wide { max-width: 1040px; }
 </style></head><body>
 <main class="wrap wide">
@@ -23,31 +27,60 @@
 </form>
 </div>
 </header>
+{{if .Done}}<p class="banner">{{esc .Done}}</p>{{end}}
 
 <section class="card">
 {{if .Channels}}
-<form method="get" action="/portal/files" class="inline-form">
+<form method="get" action="/portal/files" class="row-form">
 <label>Channel
 <select name="channel">{{range .Channels}}<option value="{{esc .}}"{{if eq . $.Channel}} selected{{end}}>#{{esc .}}</option>{{end}}</select></label>
 <button type="submit" class="btn">Show</button>
 </form>
 {{else}}
-<p class="muted">No channel your agents can read holds a file yet. An agent shares one with <code>myllra attach CHANNEL FILE</code> or the file tool.</p>
+<p class="muted">No channel your agents can read holds a file yet. Upload one below, or have an agent share one with <code>myllra attach CHANNEL FILE</code> or the file tool.</p>
 {{end}}
 {{if .Channel}}
 <h2>#{{esc .Channel}}</h2>
+<p class="muted">{{.Available}} files, {{esc .Used}} of the {{esc .Max}} a channel holds{{if .Gone}}; {{.Gone}} removed or expired{{end}}. {{esc .Retention}}</p>
+{{if .Gone}}<p><a href="{{esc .GoneHref}}">{{if .ShowGone}}Hide removed and expired files{{else}}Show removed and expired files{{end}}</a></p>{{end}}
 {{if .Files}}
-<p class="muted">{{len .Files}} files, {{esc .Used}} in all.</p>
 <table class="files">
-<thead><tr><th class="num">Id</th>{{range .Columns}}<th{{if eq .Label "Size"}} class="num"{{end}}><a href="{{esc .Href}}">{{esc .Label}}</a> {{.Arrow}}</th>{{end}}</tr></thead>
+<thead><tr><th class="num">Id</th>{{range .Columns}}<th{{if eq .Label "Size"}} class="num"{{end}}><a href="{{esc .Href}}">{{esc .Label}}</a> {{.Arrow}}</th>{{end}}<th>Expires</th><th></th></tr></thead>
 <tbody>
-{{range .Files}}<tr{{if .Removed}} class="removed"{{end}}><td class="num">{{.ID}}</td><td class="name">{{if .Removed}}{{esc .Name}}{{else}}<a href="{{esc .Href}}">{{esc .Name}}</a>{{end}}</td><td>{{if .Removed}}removed{{else}}<code>{{esc .Type}}</code>{{end}}</td><td class="num">{{if .Removed}}-{{else}}{{esc .Size}}{{end}}</td><td>{{esc .Uploaded}}</td><td><code>{{esc .By}}</code></td></tr>
+{{range .Files}}<tr{{if .Gone}} class="gone"{{end}}><td class="num">{{.ID}}</td><td class="name">{{if .Gone}}{{esc .Name}}{{else}}<a href="{{esc .Href}}">{{esc .Name}}</a>{{end}}</td><td>{{if .Gone}}{{esc .State}}{{else}}<code>{{esc .Type}}</code>{{end}}</td><td class="num">{{if .Gone}}-{{else}}{{esc .Size}}{{end}}</td><td>{{esc .Uploaded}}</td><td><code>{{esc .By}}</code></td><td>{{if .Expires}}{{esc .Expires}}{{else}}-{{end}}</td><td>{{if .RemoveHref}}<a class="btn danger" href="{{esc .RemoveHref}}">Remove</a>{{end}}</td></tr>
 {{end}}
 </tbody>
 </table>
+{{if gt .Pages 1}}<p class="pager">{{if .PrevHref}}<a class="btn" href="{{esc .PrevHref}}">Previous</a>{{end}}<span class="muted">Page {{.Page}} of {{.Pages}}</span>{{if .NextHref}}<a class="btn" href="{{esc .NextHref}}">Next</a>{{end}}</p>{{end}}
 {{else}}
-<p class="muted">No files in this channel.</p>
+<p class="muted">No files to show in this channel.</p>
+{{end}}
+{{if .Owner}}
+<h3>How long #{{esc .Channel}} keeps files</h3>
+<form method="post" action="/portal/files/retention" class="row-form">
+<input type="hidden" name="csrf_token" value="{{esc .CSRF}}">
+<input type="hidden" name="channel" value="{{esc .Channel}}">
+<label>Days (0 keeps files for good)
+<input type="number" name="days" min="0" max="36500" value="{{if .Days}}{{esc .Days}}{{else}}{{.DefaultDays}}{{end}}"></label>
+<button type="submit" name="action" value="set" class="btn">Set</button>
+{{if .Days}}<button type="submit" name="action" value="default" class="btn">Use the server's</button>{{end}}
+</form>
+<p class="muted">A file expires that many days after its upload, under the retention as it stands then; the server deletes its bytes within minutes after.</p>
 {{end}}
 {{end}}
 </section>
+
+{{if .UploadChannels}}
+<section class="card">
+<h2>Upload a file</h2>
+<form method="post" action="/portal/files/upload" enctype="multipart/form-data" class="row-form">
+<input type="hidden" name="csrf_token" value="{{esc .CSRF}}">
+<label>Channel
+<select name="channel">{{range .UploadChannels}}<option value="{{esc .}}"{{if eq . $.Channel}} selected{{end}}>#{{esc .}}</option>{{end}}</select></label>
+<label>File <input type="file" name="file" required></label>
+<button type="submit" class="btn primary">Upload</button>
+</form>
+<p class="muted">At most {{esc .MaxFile}}, and no programs. The file goes in through one of your agents that may write to the channel, your default agent when it may.</p>
+</section>
+{{end}}
 </main></body></html>
