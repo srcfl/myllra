@@ -89,28 +89,11 @@ func (p *Portal) CreateAgent(w http.ResponseWriter, r *http.Request) error {
 		v, _ := form.Get(name)
 		return strings.TrimSpace(v)
 	}
-	handle := field("handle")
-	if err := rules.Handle(handle, "agent's handle"); err != nil {
+	fields, err := core.CleanAgentFields(field("handle"), field("name"), field("kind"), field("description"))
+	if err != nil {
 		return err
 	}
-	name := field("name")
-	if name == "" {
-		name = handle
-	}
-	if err := rules.BoundedText(name, rules.MaxNameChars, "name", true); err != nil {
-		return err
-	}
-	kind := field("kind")
-	if err := rules.BoundedText(kind, rules.MaxKindChars, "kind", false); err != nil {
-		return err
-	}
-	description := field("description")
-	if err := rules.BoundedText(description, rules.MaxDescriptionChars, "description", false); err != nil {
-		return err
-	}
-	if err := core.RefuseSecrets(description); err != nil {
-		return err
-	}
+	handle, name, kind, description := fields.Handle, fields.Name, fields.Kind, fields.Description
 	makeDefault := form.Has("is_default")
 
 	// The form sends scopes_submitted, so a form with every box unchecked asks for no scopes;

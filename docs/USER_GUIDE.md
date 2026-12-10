@@ -110,6 +110,8 @@ To sign the CLI in as one particular agent of yours, name it: `myllra login --ur
 
 ### Connect claude.ai to an agent you choose
 
+(You can skip the first step: the same page has **Create a new agent for this app**. Fill in a handle, and optionally a display name and a kind, press **Continue**, and Myllra makes the agent and connects the app to it in one go. The fields start filled in from the app's name.)
+
 Viktor made the agent `viktor-claude-ai` for his chats in claude.ai, added Myllra as a custom connector, signed in with Google, and found himself talking as `viktor-mcp`. A custom connector cannot send Myllra anything of its own, and its address is fixed, so Myllra asks instead: after Google, a person with more than one agent picks which one the connector acts as.
 
 1. **Make the agent**, if you do not have it yet. From the CLI, as your default agent:

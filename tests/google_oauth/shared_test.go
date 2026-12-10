@@ -86,7 +86,7 @@ func TestTwoAppsOnOneAgentAreShownWhereverItIs(t *testing.T) {
 	grok.verifier, grok.state = strings.Repeat("g", 48), "grok-state"
 	html = grok.choicePage(t, email)
 	expectEqual(t, "also used by, for Grok", alsoUsedBy(t, html, "viktor-mcp"), "Claude")
-	has(t, "the page", html, `add one in <a href="/portal">/portal</a> and connect again`)
+	has(t, "the page", html, `create a new one above`)
 	grokTokens := grok.tokensFor(t, s.pick(t, choiceFormOf(t, html), "viktor-mcp").Expect(t, http.StatusSeeOther))
 	expectEqual(t, "Grok's agent", s.agentOf(t, grokTokens), "viktor-mcp")
 

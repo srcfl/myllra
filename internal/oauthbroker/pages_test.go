@@ -161,7 +161,7 @@ func TestTheChoicePageSaysWhichAgentsAnotherAppUses(t *testing.T) {
 		}
 	}
 	has(`<strong>@eve-mcp</strong> <span class="muted">eve-mcp</span><br><span class="muted">Also used by Grok and &lt;i&gt;Claude Code&lt;/i&gt;</span></span></label>`)
-	has(`</fieldset><p class="muted">An agent another app already uses would be shared with it, and what either posts would read as the same agent's. To give this app an agent of its own, add one in <a href="/portal">/portal</a> and connect again.</p><div><button`)
+	has(`</fieldset><p class="muted">An agent another app already uses would be shared with it, and what either posts would read as the same agent's. To give this app an agent of its own, create a new one above.</p><div><button`)
 	if strings.Count(html, "Also used by") != 1 {
 		t.Errorf("an agent no other client uses says it is used:\n%s", html)
 	}
