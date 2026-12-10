@@ -185,12 +185,14 @@ type choiceView struct {
 	CSRF      string
 	ChoiceCSS string
 	Options   []choiceOption
-	TTL       int
+	// Shared: another client already uses one of the agents (AlsoUsedBy).
+	Shared bool
+	TTL    int
 }
 
 // preselected is the agent the page picks to begin with: the one the client named, else the
-// person's <handle>-mcp, which a sign-in got before there were picks, else their default agent,
-// else the oldest. Empty when there is none.
+// person's <handle>-mcp (by the handle it goes by now, when it was renamed), which a sign-in got
+// before there were picks, else their default agent, else the oldest. Empty when there is none.
 func preselected(personHandle string, named *string, agents []choiceAgent) string {
 	find := func(handle string) bool {
 		for _, a := range agents {
@@ -205,6 +207,11 @@ func preselected(personHandle string, named *string, agents []choiceAgent) strin
 	}
 	if mcp := mcpHandle(personHandle); find(mcp) {
 		return mcp
+	}
+	for _, a := range agents {
+		if a.IsMCP {
+			return a.Handle
+		}
 	}
 	for _, a := range agents {
 		if a.IsDefault {
@@ -233,8 +240,10 @@ func choiceCSP(redirectURI string) string {
 func writeChoicePage(w http.ResponseWriter, p *choicePage) error {
 	picked := preselected(p.PersonHandle, p.Named, p.Agents)
 	options := make([]choiceOption, len(p.Agents))
+	shared := false
 	for i, a := range p.Agents {
 		options[i] = choiceOption{choiceAgent: a, Checked: a.Handle == picked && picked != ""}
+		shared = shared || a.AlsoUsedBy != ""
 	}
 	var returnsTo string
 	if u, ok := parseWebURL(p.RedirectURI); ok {
@@ -254,6 +263,7 @@ func writeChoicePage(w http.ResponseWriter, p *choicePage) error {
 		CSRF:         p.CSRFToken,
 		ChoiceCSS:    choiceCSS,
 		Options:      options,
+		Shared:       shared,
 		TTL:          choiceTTLMinutes,
 	})
 }

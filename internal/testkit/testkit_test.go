@@ -79,7 +79,7 @@ func TestNewDBIsAFreshMigratedDatabaseOfItsOwn(t *testing.T) {
 			t.Fatal(err)
 		}
 		var migrations int
-		if err := d.Pool.QueryRow(context.Background(), "select count(*) from _sqlx_migrations").Scan(&migrations); err != nil || migrations != 21 {
+		if err := d.Pool.QueryRow(context.Background(), "select count(*) from _sqlx_migrations").Scan(&migrations); err != nil || migrations != 23 {
 			t.Fatalf("%d migrations: %v", migrations, err)
 		}
 		if !strings.HasPrefix(names[i], "myllra_") || !strings.HasSuffix(names[i], "_test") || len(names[i]) != len("myllra_0123456789abcdef_test") {

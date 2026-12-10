@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -39,6 +41,7 @@ type messageRow struct {
 	parentAsk          *int64
 	hop                int16
 	mentionHandles     []string
+	mentionRenamed     []string
 	claimMessageID     *int64
 	claimAgent         *string
 	claimOwner         *string
@@ -69,6 +72,7 @@ func scanMessage(row pgx.Row) (api.Message, error) {
 		&r.text, &r.replyTo, &r.ask, &r.createdAt, &r.redacted,
 		&r.untrustedExternal, &r.parentAsk, &r.hop,
 		&r.mentionHandles,
+		&r.mentionRenamed,
 		&r.claimMessageID, &r.claimAgent, &r.claimOwner,
 		&r.claimSession,
 		&r.claimState,
@@ -93,7 +97,7 @@ func (r *messageRow) message() api.Message {
 		Ask:     r.ask,
 		// The database keeps mentions as two id lists and a list of skills; the text gives their
 		// order, and a name that is both a handle and a skill comes once.
-		Mentions:          mentions.InTextOrder(r.text, r.mentionHandles),
+		Mentions:          mentionsNow(r.text, r.mentionHandles, r.mentionRenamed),
 		CreatedAt:         r.createdAt.UTC(),
 		Redacted:          r.redacted,
 		UntrustedExternal: r.untrustedExternal,
@@ -170,6 +174,34 @@ func timeInUTC(t *time.Time) *time.Time {
 	}
 	u := t.UTC()
 	return &u
+}
+
+// mentionsNow is who a message names, in the order its text names them, each by the handle it
+// has now: an agent the text names by a handle it gave up in a rename (renamed holds "old new"
+// for each) is named by its new handle, once.
+func mentionsNow(text string, handles, renamed []string) []string {
+	if len(renamed) == 0 {
+		return mentions.InTextOrder(text, handles)
+	}
+	names := slices.Clone(handles)
+	now := map[string]string{}
+	for _, pair := range renamed {
+		old, current, ok := strings.Cut(pair, " ")
+		if ok && !slices.Contains(handles, old) {
+			now[old] = current
+			names = append(names, old)
+		}
+	}
+	out := []string{}
+	for _, name := range mentions.InTextOrder(text, names) {
+		if current, ok := now[name]; ok {
+			name = current
+		}
+		if !slices.Contains(out, name) {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 // QueryMessages runs sql, a MessageSelect with its where and order by, and renders each row in

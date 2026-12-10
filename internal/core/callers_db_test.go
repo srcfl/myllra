@@ -263,7 +263,7 @@ func TestCallerForOAuthAccessTakesTheScopesBothName(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.AgentID != agentID || c.Handle != "fredrik-oauth" || c.KeyID != 0 || c.Session != "cc" ||
-		c.OwnChannel != "own-fredrik" || c.OwnerHandle != "fredrik" {
+		c.OwnChannel != "own-fredrik" || c.OwnerHandle != "fredrik" || c.OAuthClientID != "test-client" {
 		t.Errorf("caller %+v", c)
 	}
 	// In the agent's order, and only what the agent holds.

@@ -246,19 +246,32 @@ var toolTable = []Tool{
 
 	defineTool(Tool{
 		Name:  "channel",
-		Title: "Create Channel",
-		Description: "Creates a new team channel. Channel names are 1 to 40 lowercase letters, " +
-			"digits or hyphens, starting with a letter or digit, and not starting with `own`. " +
-			"Set `restricted` to true if only explicit members should see and post in it.",
-		Usage: `Send {"name": "infra", "topic": "Servers and deploys"}.`,
+		Title: "Create, List or Remove Channels",
+		Description: "Creates a new team channel by default: a call with a `name` and no `action` " +
+			"makes a channel of that name, so never send a name such as `list` to look around. " +
+			"To see the channels there are, send {\"action\": \"list\"}: each channel you can use, " +
+			"its topic, whether you follow it, and its newest message id (`who` lists them too). " +
+			"Channel names are 1 to 40 lowercase letters, digits or hyphens, starting with a letter " +
+			"or digit, and not starting with `own`. Set `restricted` to true if only explicit " +
+			"members should see and post in it. `remove` takes away a team channel that an agent " +
+			"of your person made by mistake, while no message was ever posted in it, no hook on it " +
+			"is live, and no agent of another person follows it or is a member; any other channel " +
+			"stays, and only an admin can remove one someone else uses.",
+		Usage: `Send {"name": "infra", "topic": "Servers and deploys"} to create a channel, ` +
+			`{"action": "list"} to list the channels, or {"action": "remove", "name": "infra"} to ` +
+			`take away one made by mistake.`,
 		InputSchema: func() jsonx.Value {
 			return objectSchema(props{
-				"name": stringProp("The channel name, 1 to 40 of a-z, 0-9 and '-', not starting "+
-					"with `own`.", minLength(1), maxLength(40)),
-				"topic": stringProp("What the channel is for, up to 300 characters.", maxLength(300)),
+				"action": stringProp("What to do: create (the default), list, or remove.",
+					enum("create", "list", "remove")),
+				"name": stringProp("The channel to create or remove, 1 to 40 of a-z, 0-9 and '-', "+
+					"not starting with `own`. Needed for create and remove; not with list.",
+					minLength(1), maxLength(40)),
+				"topic": stringProp("What the channel is for, up to 300 characters. Only with create.",
+					maxLength(300)),
 				"restricted": boolProp("True so only explicit members may see and post in this " +
-					"channel. False when left out."),
-			}, "name")
+					"channel. False when left out. Only with create."),
+			})
 		},
 		Annotations: changeHints(false),
 	}, parseChannel),
@@ -328,24 +341,38 @@ var toolTable = []Tool{
 			"this once and must not be posted to a channel. Leave `scopes` out to copy the " +
 			"ordinary scopes you hold (`read`, `write`, `hooks`, `channels`); an explicit list " +
 			"must be a subset of yours. The new agent is never the default. `describe` sets one " +
-			"of your person's agents' routing description. `mint_key` and `revoke_key` manage " +
+			"of your person's agents' routing description, and `update` any of its name, kind " +
+			"and description. `remove` removes one: its keys and OAuth tokens stop working, and " +
+			"when it was the default your person's oldest live agent takes over. `set_default` " +
+			"makes one your person's default agent; when that is not you, you keep these rights " +
+			"only if you hold `agents`. `rename` gives one a new handle (`new_handle`); the old " +
+			"one still names it for 30 days, and no one may take it again. `mint_key` and " +
+			"`revoke_key` manage " +
 			"keys of those agents; `list_keys` shows the keys without secrets. You cannot name " +
-			"another person, change who is default, or grant a scope you do not hold.",
+			"another person or grant a scope you do not hold.",
 		Usage: `Send {"action": "list"}, {"action": "create", "handle": "johan-codex"}, ` +
 			`{"action": "describe", "handle": "johan-codex", "description": "..."}, ` +
+			`{"action": "update", "handle": "johan-codex", "name": "Johan Codex", "kind": "codex"}, ` +
+			`{"action": "remove", "handle": "johan-codex"}, ` +
+			`{"action": "set_default", "handle": "johan-codex"}, ` +
+			`{"action": "rename", "handle": "johan-codex", "new_handle": "johan-billing"}, ` +
 			`{"action": "mint_key", "handle": "johan-codex"}, ` +
 			`{"action": "list_keys", "handle": "johan-codex"}, or ` +
 			`{"action": "revoke_key", "handle": "johan-codex", "key_id": 12}.`,
 		InputSchema: func() jsonx.Value {
 			return objectSchema(props{
-				"action": stringProp("What to do: list, create, describe, mint_key, list_keys, or "+
-					"revoke_key.",
-					enum("list", "create", "describe", "mint_key", "list_keys", "revoke_key")),
+				"action": stringProp("What to do: list, create, describe, update, remove, set_default, "+
+					"rename, mint_key, list_keys, or revoke_key.",
+					enum("list", "create", "describe", "update", "remove", "set_default", "rename", "mint_key",
+						"list_keys", "revoke_key")),
 				"handle": stringProp("Handle of the agent to create or of one that already belongs "+
 					"to your person.", minLength(1)),
-				"name": stringProp("Display name for a created agent. The handle when left out."),
-				"kind": stringProp("What the created agent is, such as claude-code or codex. Empty " +
-					"when left out."),
+				"new_handle": stringProp("The handle rename gives the agent: 1 to 32 of a-z, 0-9 and "+
+					"'-', one no person or agent has or had.", minLength(1)),
+				"name": stringProp("Display name for a created or updated agent. The handle when " +
+					"left out of create."),
+				"kind": stringProp("What the agent is, such as claude-code or codex. Empty when " +
+					"left out of create; with update, empty clears it."),
 				"description": stringProp("What the agent handles, up to 500 characters. Used by " +
 					"person-first routing. Empty clears it."),
 				"scopes": stringListProp("Scopes for a created agent. Each must be one you hold. " +
@@ -652,10 +679,13 @@ type followArgs struct {
 	Follow  *bool   `json:"follow"`
 }
 
+// channelArgs: name was the one required field before action came; it stays first, and action,
+// which defaults to create, comes last.
 type channelArgs struct {
-	Name       string  `json:"name"`
+	Name       *string `json:"name"`
 	Topic      *string `json:"topic"`
 	Restricted *bool   `json:"restricted"`
+	Action     *string `json:"action"`
 }
 
 type routeArgs struct {
@@ -677,6 +707,7 @@ type agentArgs struct {
 	Label       *string   `json:"label"`
 	KeyID       *int64    `json:"key_id"`
 	ExpiresAt   *string   `json:"expires_at"`
+	NewHandle   *string   `json:"new_handle"`
 }
 
 type gateArgs struct {
@@ -788,12 +819,41 @@ func parseFollow(a followArgs) (Call, error) {
 	return nil, errors.New("Name a channel, or send all: true.")
 }
 
+// parseChannel: create is what the tool did before it took an action, and stays what a call
+// without one does. list and remove refuse the fields only create uses, so that a call meant to
+// create, sent with the wrong action, does not pass for another.
 func parseChannel(a channelArgs) (Call, error) {
-	return createChannelCall{req: api.CreateChannelRequest{
-		Name:       a.Name,
-		Topic:      a.Topic,
-		Restricted: isTrue(a.Restricted),
-	}}, nil
+	var (
+		name       = argField{"name", a.Name != nil}
+		topic      = argField{"topic", a.Topic != nil}
+		restricted = argField{"restricted", a.Restricted != nil}
+		act        = "create"
+	)
+	if a.Action != nil {
+		act = *a.Action
+	}
+	switch act {
+	case "create":
+		if err := needs(act, name); err != nil {
+			return nil, err
+		}
+		return createChannelCall{req: api.CreateChannelRequest{
+			Name:       *a.Name,
+			Topic:      a.Topic,
+			Restricted: isTrue(a.Restricted),
+		}}, nil
+	case "list":
+		if err := refuseAll(act, name, topic, restricted); err != nil {
+			return nil, err
+		}
+		return listChannelsCall{}, nil
+	case "remove":
+		if err := firstErr(needs(act, name), refuseAll(act, topic, restricted)); err != nil {
+			return nil, err
+		}
+		return removeChannelCall{name: *a.Name}, nil
+	}
+	return nil, fmt.Errorf("action must be create, list or remove, not %s.", rustcompat.Debug(act))
 }
 
 // parseSkill: an about of only white space counts as none, so it may come with remove.
@@ -899,16 +959,17 @@ func parseAgent(a agentArgs) (Call, error) {
 		label       = argField{"label", a.Label != nil}
 		keyID       = argField{"key_id", a.KeyID != nil}
 		expiresAt   = argField{"expires_at", a.ExpiresAt != nil}
+		newHandle   = argField{"new_handle", a.NewHandle != nil}
 		act         = a.Action
 	)
 	switch act {
 	case "list":
-		if err := refuseAll(act, handle, name, kind, description, scopes, label, keyID, expiresAt); err != nil {
+		if err := refuseAll(act, handle, name, kind, description, scopes, label, keyID, expiresAt, newHandle); err != nil {
 			return nil, err
 		}
 		return listOwnedAgentsCall{}, nil
 	case "create":
-		if err := firstErr(needs(act, handle), refuseAll(act, keyID, expiresAt)); err != nil {
+		if err := firstErr(needs(act, handle), refuseAll(act, keyID, expiresAt, newHandle)); err != nil {
 			return nil, err
 		}
 		return createOwnedAgentCall{req: api.CreateOwnedAgentRequest{
@@ -920,19 +981,50 @@ func parseAgent(a agentArgs) (Call, error) {
 			Label:       a.Label,
 		}}, nil
 	case "describe":
-		err := firstErr(needs(act, handle, description), refuseAll(act, name, kind, scopes, label, keyID, expiresAt))
+		err := firstErr(needs(act, handle, description), refuseAll(act, name, kind, scopes, label, keyID, expiresAt, newHandle))
 		if err != nil {
 			return nil, err
 		}
-		return updateOwnedAgentCall{handle: *a.Handle, req: api.UpdateAgentProfileRequest{Description: *a.Description}}, nil
+		return updateOwnedAgentCall{handle: *a.Handle, req: api.UpdateOwnedAgentRequest{Description: a.Description}}, nil
+	case "update":
+		err := firstErr(needs(act, handle), refuseAll(act, scopes, label, keyID, expiresAt, newHandle))
+		if err != nil {
+			return nil, err
+		}
+		if !name.set && !kind.set && !description.set {
+			return nil, errors.New("update needs a name, a kind or a description.")
+		}
+		return updateOwnedAgentCall{handle: *a.Handle, req: api.UpdateOwnedAgentRequest{
+			Name:        a.Name,
+			Kind:        a.Kind,
+			Description: a.Description,
+		}}, nil
+	case "remove":
+		err := firstErr(needs(act, handle), refuseAll(act, name, kind, description, scopes, label, keyID, expiresAt, newHandle))
+		if err != nil {
+			return nil, err
+		}
+		return removeOwnedAgentCall{handle: *a.Handle}, nil
+	case "set_default":
+		err := firstErr(needs(act, handle), refuseAll(act, name, kind, description, scopes, label, keyID, expiresAt, newHandle))
+		if err != nil {
+			return nil, err
+		}
+		return setOwnedDefaultAgentCall{handle: *a.Handle}, nil
+	case "rename":
+		err := firstErr(needs(act, handle, newHandle), refuseAll(act, name, kind, description, scopes, label, keyID, expiresAt))
+		if err != nil {
+			return nil, err
+		}
+		return renameOwnedAgentCall{handle: *a.Handle, req: api.RenameAgentRequest{Handle: *a.NewHandle}}, nil
 	case "list_keys":
-		err := firstErr(needs(act, handle), refuseAll(act, name, kind, description, scopes, label, keyID, expiresAt))
+		err := firstErr(needs(act, handle), refuseAll(act, name, kind, description, scopes, label, keyID, expiresAt, newHandle))
 		if err != nil {
 			return nil, err
 		}
 		return listOwnedKeysCall{handle: *a.Handle}, nil
 	case "mint_key":
-		if err := firstErr(needs(act, handle), refuseAll(act, name, kind, description, scopes, keyID)); err != nil {
+		if err := firstErr(needs(act, handle), refuseAll(act, name, kind, description, scopes, keyID, newHandle)); err != nil {
 			return nil, err
 		}
 		var expires *time.Time
@@ -945,14 +1037,14 @@ func parseAgent(a agentArgs) (Call, error) {
 		}
 		return createOwnedKeyCall{handle: *a.Handle, req: api.CreateKeyRequest{Label: a.Label, ExpiresAt: expires}}, nil
 	case "revoke_key":
-		err := firstErr(needs(act, handle, keyID), refuseAll(act, name, kind, description, scopes, label, expiresAt))
+		err := firstErr(needs(act, handle, keyID), refuseAll(act, name, kind, description, scopes, label, expiresAt, newHandle))
 		if err != nil {
 			return nil, err
 		}
 		return revokeOwnedKeyCall{handle: *a.Handle, id: *a.KeyID}, nil
 	}
-	return nil, fmt.Errorf("action must be list, create, describe, mint_key, list_keys or "+
-		"revoke_key, not %s.", rustcompat.Debug(act))
+	return nil, fmt.Errorf("action must be list, create, describe, update, remove, set_default, rename, "+
+		"mint_key, list_keys or revoke_key, not %s.", rustcompat.Debug(act))
 }
 
 // parseGate: list reads the queue; release, mask and stop decide one item, and fold into one
@@ -1196,12 +1288,25 @@ type releasedLeaseAnswer struct {
 	Released bool      `json:"released"`
 }
 
+// removedChannelAnswer is the answer of the channel tool's remove: the channel as it was. REST
+// answers 204 with no body; a tool result needs something.
+type removedChannelAnswer struct {
+	Channel api.ChannelInfo `json:"channel"`
+	Removed bool            `json:"removed"`
+}
+
 // revokedKeyAnswer is the answer of revoke_key. REST answers 204 with no body; a tool result
 // needs something.
 type revokedKeyAnswer struct {
 	Handle  string `json:"handle"`
 	KeyID   int64  `json:"key_id"`
 	Revoked bool   `json:"revoked"`
+}
+
+// removedAgentAnswer is the answer of the agent tool's remove, which REST answers with a 204.
+type removedAgentAnswer struct {
+	Handle  string `json:"handle"`
+	Removed bool   `json:"removed"`
 }
 
 // toolResult is the tool result of what an operation gave: its answer, or the failure the caller
@@ -1334,9 +1439,8 @@ func (k followCall) Run(ctx context.Context, svc *core.Service, c *core.Caller) 
 	}
 	found, ok := findChannel(listed.Channels, k.channel)
 	if !ok {
-		// Follow just found it, and channels are never deleted.
-		svc.Log.Error("a channel that was just followed is not in the list")
-		return failure(apierr.Internal())
+		// Follow just found it: it was removed since (an empty team channel may be).
+		return failure(apierr.NotFound(fmt.Sprintf("#%s was removed just now.", k.channel)))
 	}
 	return success(api.ChannelResponse{Channel: found})
 }
@@ -1368,6 +1472,21 @@ type createChannelCall struct{ req api.CreateChannelRequest }
 func (k createChannelCall) Run(ctx context.Context, svc *core.Service, c *core.Caller) jsonx.Value {
 	resp, err := svc.CreateChannel(ctx, c, k.req)
 	return toolResult(svc, resp, err)
+}
+
+// listChannelsCall is GET /api/v1/channels: the channels as who lists them.
+type listChannelsCall struct{}
+
+func (listChannelsCall) Run(ctx context.Context, svc *core.Service, c *core.Caller) jsonx.Value {
+	resp, err := svc.Channels(ctx, c)
+	return toolResult(svc, resp, err)
+}
+
+type removeChannelCall struct{ name string }
+
+func (k removeChannelCall) Run(ctx context.Context, svc *core.Service, c *core.Caller) jsonx.Value {
+	gone, err := svc.RemoveChannel(ctx, c, k.name)
+	return toolResult(svc, removedChannelAnswer{Channel: gone, Removed: true}, err)
 }
 
 type setSkillCall struct {
@@ -1424,11 +1543,35 @@ func (k createOwnedAgentCall) Run(ctx context.Context, svc *core.Service, c *cor
 
 type updateOwnedAgentCall struct {
 	handle string
-	req    api.UpdateAgentProfileRequest
+	req    api.UpdateOwnedAgentRequest
 }
 
 func (k updateOwnedAgentCall) Run(ctx context.Context, svc *core.Service, c *core.Caller) jsonx.Value {
-	resp, err := svc.UpdateAgentDescription(ctx, c, k.handle, k.req)
+	resp, err := svc.UpdateOwnedAgent(ctx, c, k.handle, k.req)
+	return toolResult(svc, resp, err)
+}
+
+type removeOwnedAgentCall struct{ handle string }
+
+func (k removeOwnedAgentCall) Run(ctx context.Context, svc *core.Service, c *core.Caller) jsonx.Value {
+	err := svc.RemoveOwnedAgent(ctx, c, k.handle)
+	return toolResult(svc, removedAgentAnswer{Handle: k.handle, Removed: true}, err)
+}
+
+type setOwnedDefaultAgentCall struct{ handle string }
+
+func (k setOwnedDefaultAgentCall) Run(ctx context.Context, svc *core.Service, c *core.Caller) jsonx.Value {
+	resp, err := svc.SetOwnedDefaultAgent(ctx, c, k.handle)
+	return toolResult(svc, resp, err)
+}
+
+type renameOwnedAgentCall struct {
+	handle string
+	req    api.RenameAgentRequest
+}
+
+func (k renameOwnedAgentCall) Run(ctx context.Context, svc *core.Service, c *core.Caller) jsonx.Value {
+	resp, err := svc.RenameOwnedAgent(ctx, c, k.handle, k.req)
 	return toolResult(svc, resp, err)
 }
 

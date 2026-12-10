@@ -35,10 +35,10 @@ type deniedSeries struct {
 	count          uint64
 }
 
-// metricChanges and metricDenials are every change and every reason, in the Rust enums' order, which
-// is the order the series are printed in.
+// metricChanges and metricDenials are every change and every reason, in the Rust enums' order
+// (changes added since come after), which is the order the series are printed in.
 var (
-	metricChanges = []limits.AgentChange{limits.ChangeCreate, limits.ChangeDescribe, limits.ChangeMintKey, limits.ChangeRevokeKey}
+	metricChanges = limits.AgentChanges[:]
 	metricDenials = []limits.Denial{limits.DenialForbidden, limits.DenialRateLimited}
 )
 

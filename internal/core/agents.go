@@ -20,9 +20,10 @@ import (
 )
 
 // The owner API (ops/agents.rs): a person's default agent, or an agent that holds the agents
-// scope, managing that person's own agents: create, list, describe, mint a key, revoke a key.
-// The admin API and the portal stay the ways to change who is default, remove an agent, or
-// reach another person. REST (/api/v1/agents) and the MCP agent tool call the same methods.
+// scope, managing that person's own agents: create, list, describe or update (name, kind,
+// description), rename, remove, make the default, mint a key, revoke a key.
+// The admin API stays the way to reach another person. REST (/api/v1/agents) and the MCP agent
+// tool call the same methods.
 //
 // Every change runs in one order: the right to make it (403), what is wrong with the request
 // (400, 422, or 403 for a scope the caller lacks), the person's budget for the minute (429), and
@@ -150,23 +151,64 @@ func (s *Service) refused(ctx context.Context, c *Caller, change limits.AgentCha
 	return e
 }
 
-// ownedAgentID finds a live agent of the person ownerID, or is 404. Another person's agent
-// answers the same 404.
-func ownedAgentID(ctx context.Context, q db.Querier, handle string, ownerID int64) (int64, error) {
+// OwnedAgent is one of a person's live agents: its id, and the handle it goes by now, which is
+// not the one asked for when that was an alias.
+type OwnedAgent struct {
+	ID     int64
+	Handle string
+}
+
+// ownedAgent finds a live agent of the person ownerID by its handle, or by an alias it has from
+// a rename (agent_handle), or is 404. Another person's agent answers the same 404.
+func ownedAgent(ctx context.Context, q db.Querier, handle string, ownerID int64) (OwnedAgent, error) {
+	return findOwnedAgent(ctx, q, handle, ownerID, false)
+}
+
+// findOwnedAgent is ownedAgent, and with lock it holds the agent's row until the transaction
+// ends, so that two changes to one agent take turns.
+func findOwnedAgent(ctx context.Context, q db.Querier, handle string, ownerID int64, lock bool) (OwnedAgent, error) {
 	if err := rules.NoNul(handle, "agent handle"); err != nil {
-		return 0, err
+		return OwnedAgent{}, err
 	}
-	var id int64
-	err := q.QueryRow(ctx,
-		`select id from agents
-          where handle = $1 and owner_id = $2 and removed_at is null`, handle, ownerID).Scan(&id)
+	sql := `select id, handle from agents
+          where handle = agent_handle($1) and owner_id = $2 and removed_at is null`
+	if lock {
+		sql += " for update"
+	}
+	var a OwnedAgent
+	err := q.QueryRow(ctx, sql, handle, ownerID).Scan(&a.ID, &a.Handle)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, apierr.NotFound(fmt.Sprintf("No live agent named \"%s\" belongs to you.", handle))
+		return OwnedAgent{}, notYours(handle)
 	}
 	if err != nil {
-		return 0, fmt.Errorf("find an agent of the caller's person: %w", err)
+		return OwnedAgent{}, fmt.Errorf("find an agent of the caller's person: %w", err)
 	}
-	return id, nil
+	return a, nil
+}
+
+// notYours is the same 404 whether no agent has the handle, another person's has it, or it was
+// removed. The portal answers with it too.
+func notYours(handle string) error {
+	return apierr.NotFound(fmt.Sprintf("No live agent named \"%s\" belongs to you.", handle))
+}
+
+// RemovePersonsAgent removes the person's live agent named handle, as the portal and the owner
+// API both do (RemoveAgent): its keys and OAuth tokens stop working, its open claims are let
+// go, and when it was the default the person's oldest live agent takes over. Any of the
+// person's agents may go, the default and the last one too. 404 (notYours) when the person has
+// no live agent of that name.
+func RemovePersonsAgent(ctx context.Context, tx db.Querier, personID int64, handle string) (OwnedAgent, error) {
+	agent, err := findOwnedAgent(ctx, tx, handle, personID, true)
+	if err != nil {
+		return OwnedAgent{}, err
+	}
+	if _, err := RemoveAgent(ctx, tx, agent.ID, Removal{RevokeOAuthTokens: true}); err != nil {
+		if errors.Is(err, ErrAgentNotLive) {
+			return OwnedAgent{}, notYours(handle)
+		}
+		return OwnedAgent{}, err
+	}
+	return agent, nil
 }
 
 // scopesForNewAgent is the scopes a new agent of c's person may have. An omitted list copies
@@ -363,42 +405,72 @@ func (s *Service) CreateOwnedAgent(ctx context.Context, c *Caller, req api.Creat
 	return resp, nil
 }
 
-// UpdateAgentDescription is PATCH /api/v1/agents/{handle}: the routing description of one of
-// c's person's agents.
-func (s *Service) UpdateAgentDescription(ctx context.Context, c *Caller, handle string, req api.UpdateAgentProfileRequest) (api.AgentResponse, error) {
-	change := limits.ChangeDescribe
+// UpdateOwnedAgent is PATCH /api/v1/agents/{handle}: the name, kind or routing description of
+// one of c's person's agents, as free as when it was made: the same bounds, and no text that
+// looks like a secret. A field left out stays as it is. A request that sets the description
+// alone is the change describe (agent.delegate_description), as the route was before it took a
+// name or a kind; any other is the change update (agent.delegate_update).
+func (s *Service) UpdateOwnedAgent(ctx context.Context, c *Caller, handle string, req api.UpdateOwnedAgentRequest) (api.AgentResponse, error) {
+	change, action := limits.ChangeDescribe, "agent.delegate_description"
+	if req.Name != nil || req.Kind != nil {
+		change, action = limits.ChangeUpdate, "agent.delegate_update"
+	}
 	if err := s.requireManagerFor(ctx, c, change, handle); err != nil {
 		return api.AgentResponse{}, err
 	}
-	description := strings.TrimSpace(req.Description)
-	if err := rules.BoundedText(description, rules.MaxDescriptionChars, "description", false); err != nil {
-		return api.AgentResponse{}, err
+	if req.Name == nil && req.Kind == nil && req.Description == nil {
+		return api.AgentResponse{}, apierr.Invalid("Say what to change: name, kind or description.")
 	}
-	if err := RefuseSecrets(description); err != nil {
+	var set []string
+	var args []any
+	detail := map[string]any{"actor": c.Handle, "owner": c.OwnerHandle}
+	field := func(column string, value *string, max int, required bool) error {
+		if value == nil {
+			return nil
+		}
+		text := strings.TrimSpace(*value)
+		if err := rules.BoundedText(text, max, column, required); err != nil {
+			return err
+		}
+		if err := RefuseSecrets(text); err != nil {
+			return err
+		}
+		args = append(args, text)
+		set = append(set, fmt.Sprintf("%s = $%d", column, len(args)))
+		detail[column] = text
+		return nil
+	}
+	if err := firstError(
+		field("name", req.Name, rules.MaxNameChars, true),
+		field("kind", req.Kind, rules.MaxKindChars, false),
+		field("description", req.Description, rules.MaxDescriptionChars, false),
+	); err != nil {
 		return api.AgentResponse{}, err
 	}
 	if err := s.charge(ctx, c, change, handle); err != nil {
 		return api.AgentResponse{}, err
 	}
 
-	var agentID int64
+	var agent OwnedAgent
 	err := s.DB.InTx(ctx, func(tx pgx.Tx) error {
 		var err error
-		if agentID, err = ownedAgentID(ctx, tx, handle, c.OwnerID); err != nil {
+		if agent, err = ownedAgent(ctx, tx, handle, c.OwnerID); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, "update agents set description = $1 where id = $2", description, agentID); err != nil {
-			return fmt.Errorf("set an agent's description: %w", err)
+		sql := fmt.Sprintf("update agents set %s where id = $%d", strings.Join(set, ", "), len(args)+1)
+		if _, err := tx.Exec(ctx, sql, append(args, agent.ID)...); err != nil {
+			return fmt.Errorf("update an agent: %w", err)
 		}
-		return WriteAudit(ctx, tx, AgentActor(c), "agent.delegate_description", handle, map[string]any{
-			"actor":       c.Handle,
-			"owner":       c.OwnerHandle,
-			"description": description,
-		})
+		return WriteAudit(ctx, tx, AgentActor(c), action, agent.Handle, detail)
 	})
 	if err != nil {
 		return api.AgentResponse{}, err
 	}
+	return s.agentResponse(ctx, agent.ID)
+}
+
+// agentResponse is the agent with this id as the owner API answers with it.
+func (s *Service) agentResponse(ctx context.Context, agentID int64) (api.AgentResponse, error) {
 	agent, err := AgentInfoByID(ctx, s.DB.Pool, agentID)
 	if err != nil {
 		return api.AgentResponse{}, err
@@ -406,16 +478,26 @@ func (s *Service) UpdateAgentDescription(ctx context.Context, c *Caller, handle 
 	return api.AgentResponse{Agent: agent}, nil
 }
 
+// firstError is the first of errs that is not nil.
+func firstError(errs ...error) error {
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // OwnedKeys is GET /api/v1/agents/{handle}/keys. Revoked keys stay in the list. No secret.
 func (s *Service) OwnedKeys(ctx context.Context, c *Caller, handle string) (api.KeysResponse, error) {
 	if err := s.requireManager(ctx, c); err != nil {
 		return api.KeysResponse{}, err
 	}
-	agentID, err := ownedAgentID(ctx, s.DB.Pool, handle, c.OwnerID)
+	agent, err := ownedAgent(ctx, s.DB.Pool, handle, c.OwnerID)
 	if err != nil {
 		return api.KeysResponse{}, err
 	}
-	keys, err := agentKeys(ctx, s.DB.Pool, agentID, handle)
+	keys, err := agentKeys(ctx, s.DB.Pool, agent.ID, agent.Handle)
 	if err != nil {
 		return api.KeysResponse{}, err
 	}
@@ -447,7 +529,7 @@ func (s *Service) CreateOwnedKey(ctx context.Context, c *Caller, handle string, 
 
 	var resp api.KeyResponse
 	err := s.DB.InTx(ctx, func(tx pgx.Tx) error {
-		agentID, err := ownedAgentID(ctx, tx, handle, c.OwnerID)
+		agent, err := ownedAgent(ctx, tx, handle, c.OwnerID)
 		if err != nil {
 			return err
 		}
@@ -457,19 +539,19 @@ func (s *Service) CreateOwnedKey(ctx context.Context, c *Caller, handle string, 
 			`select a.expires_at, p.partner_org_id
                from agents a
                join persons p on p.id = a.owner_id
-              where a.id = $1`, agentID).Scan(&agentExpiresAt, &partnerOrgID); err != nil {
+              where a.id = $1`, agent.ID).Scan(&agentExpiresAt, &partnerOrgID); err != nil {
 			return fmt.Errorf("read an agent's expiry: %w", err)
 		}
 		expiresAt, err := newKeyExpiry(s.Now(), agentExpiresAt, partnerOrgID != nil, req.ExpiresAt)
 		if err != nil {
 			return err
 		}
-		key, secret, err := MintKey(ctx, tx, NewKey{AgentID: agentID, Label: label, ExpiresAt: expiresAt})
+		key, secret, err := MintKey(ctx, tx, NewKey{AgentID: agent.ID, Label: label, ExpiresAt: expiresAt})
 		if err != nil {
 			return err
 		}
 		resp = api.KeyResponse{Key: key, Secret: &secret.Value}
-		return WriteAudit(ctx, tx, AgentActor(c), "key.delegate_create", handle, map[string]any{
+		return WriteAudit(ctx, tx, AgentActor(c), "key.delegate_create", agent.Handle, map[string]any{
 			"actor":      c.Handle,
 			"owner":      c.OwnerHandle,
 			"key_id":     key.ID,
@@ -482,6 +564,152 @@ func (s *Service) CreateOwnedKey(ctx context.Context, c *Caller, handle string, 
 		return api.KeyResponse{}, err
 	}
 	return resp, nil
+}
+
+// SetPersonsDefaultAgent makes the person's live agent named handle their default, as the
+// portal and the owner API both do, and gives its id. 404 (notYours) when the person has no
+// live agent of that name.
+func SetPersonsDefaultAgent(ctx context.Context, tx db.Querier, personID int64, handle string) (OwnedAgent, error) {
+	agent, err := ownedAgent(ctx, tx, handle, personID)
+	if err != nil {
+		return OwnedAgent{}, err
+	}
+	if _, err := tx.Exec(ctx, "update persons set default_agent_id = $1 where id = $2", agent.ID, personID); err != nil {
+		return OwnedAgent{}, fmt.Errorf("set a person's default agent: %w", err)
+	}
+	return agent, nil
+}
+
+// SetOwnedDefaultAgent is PUT /api/v1/agents/{handle}/default: makes one of c's person's agents
+// the default, as the portal's "Set as default" does (SetPersonsDefaultAgent). Again is fine. A
+// default agent that hands the default to another keeps managing its person's agents only when
+// it holds the agents scope.
+func (s *Service) SetOwnedDefaultAgent(ctx context.Context, c *Caller, handle string) (api.AgentResponse, error) {
+	change := limits.ChangeSetDefault
+	if err := s.requireManagerFor(ctx, c, change, handle); err != nil {
+		return api.AgentResponse{}, err
+	}
+	if err := rules.NoNul(handle, "agent handle"); err != nil {
+		return api.AgentResponse{}, err
+	}
+	if err := s.charge(ctx, c, change, handle); err != nil {
+		return api.AgentResponse{}, err
+	}
+	var agent OwnedAgent
+	err := s.DB.InTx(ctx, func(tx pgx.Tx) error {
+		var err error
+		if agent, err = SetPersonsDefaultAgent(ctx, tx, c.OwnerID, handle); err != nil {
+			return err
+		}
+		return WriteAudit(ctx, tx, AgentActor(c), "person.delegate_set_default_agent", c.OwnerHandle, map[string]any{
+			"actor":         c.Handle,
+			"default_agent": agent.Handle,
+		})
+	})
+	if err != nil {
+		return api.AgentResponse{}, err
+	}
+	return s.agentResponse(ctx, agent.ID)
+}
+
+// AliasDays is how long a handle an agent gave up in a rename still names it.
+const AliasDays = 30
+
+// IsAliasOf reports whether name is a handle the agent agentID gave up in a rename that still
+// names it. Myllra-Agent may say it.
+func (s *Service) IsAliasOf(ctx context.Context, name string, agentID int64) (bool, error) {
+	if !mentions.IsHandle(name) {
+		return false, nil
+	}
+	var alias bool
+	err := s.DB.Pool.QueryRow(ctx,
+		`select exists (select 1 from agent_handle_history
+                         where handle = $1 and agent_id = $2 and alias_until > now())`, name, agentID).Scan(&alias)
+	if err != nil {
+		return false, fmt.Errorf("check an agent's alias: %w", err)
+	}
+	return alias, nil
+}
+
+// RenameOwnedAgent is POST /api/v1/agents/{handle}/rename: gives one of c's person's agents a new
+// handle. The new one follows the rules of a new agent's handle and must be free: no person or
+// agent, live or removed, has it, and no agent ever had it (409). The old one is kept for good in
+// agent_handle_history, so no one may take it again, and for AliasDays it is an alias that still
+// names the agent wherever a request names one (agent_handle). Keys, OAuth tokens, sessions,
+// follows, skills, claims, leases and messages hang on the agent's id and stay with it.
+func (s *Service) RenameOwnedAgent(ctx context.Context, c *Caller, handle string, req api.RenameAgentRequest) (api.AgentResponse, error) {
+	change := limits.ChangeRename
+	if err := s.requireManagerFor(ctx, c, change, handle); err != nil {
+		return api.AgentResponse{}, err
+	}
+	if err := firstError(rules.NoNul(handle, "agent handle"), rules.Handle(req.Handle, "new handle")); err != nil {
+		return api.AgentResponse{}, err
+	}
+	if err := s.charge(ctx, c, change, handle); err != nil {
+		return api.AgentResponse{}, err
+	}
+	var agent OwnedAgent
+	err := s.DB.InTx(ctx, func(tx pgx.Tx) error {
+		// The handles lock first, as every other change of handles takes it, then the agent.
+		if err := db.XactLock(ctx, tx, db.HandlesLock); err != nil {
+			return fmt.Errorf("take the handles lock: %w", err)
+		}
+		var err error
+		if agent, err = findOwnedAgent(ctx, tx, handle, c.OwnerID, true); err != nil {
+			return err
+		}
+		if err := ClaimHandle(ctx, tx, req.Handle, fmt.Sprintf(handleTakenText, req.Handle)); err != nil {
+			return err
+		}
+		var until time.Time
+		err = tx.QueryRow(ctx,
+			`insert into agent_handle_history (handle, agent_id, alias_until)
+             values ($1, $2, now() + make_interval(days => $3))
+          returning alias_until`, agent.Handle, agent.ID, AliasDays).Scan(&until)
+		if err != nil {
+			return fmt.Errorf("keep an agent's old handle: %w", err)
+		}
+		if _, err := tx.Exec(ctx, "update agents set handle = $1 where id = $2", req.Handle, agent.ID); err != nil {
+			return fmt.Errorf("rename an agent: %w", err)
+		}
+		return WriteAudit(ctx, tx, AgentActor(c), "agent.renamed", agent.Handle, map[string]any{
+			"actor":       c.Handle,
+			"owner":       c.OwnerHandle,
+			"old_handle":  agent.Handle,
+			"new_handle":  req.Handle,
+			"alias_until": auditTime(&until),
+		})
+	})
+	if err != nil {
+		return api.AgentResponse{}, err
+	}
+	return s.agentResponse(ctx, agent.ID)
+}
+
+// RemoveOwnedAgent is DELETE /api/v1/agents/{handle}: removes one of c's person's agents, as
+// the portal's Remove button does (RemovePersonsAgent). c may remove itself: its own key stops
+// working with this answer.
+func (s *Service) RemoveOwnedAgent(ctx context.Context, c *Caller, handle string) error {
+	change := limits.ChangeRemove
+	if err := s.requireManagerFor(ctx, c, change, handle); err != nil {
+		return err
+	}
+	if err := rules.NoNul(handle, "agent handle"); err != nil {
+		return err
+	}
+	if err := s.charge(ctx, c, change, handle); err != nil {
+		return err
+	}
+	return s.DB.InTx(ctx, func(tx pgx.Tx) error {
+		agent, err := RemovePersonsAgent(ctx, tx, c.OwnerID, handle)
+		if err != nil {
+			return err
+		}
+		return WriteAudit(ctx, tx, AgentActor(c), "agent.delegate_remove", agent.Handle, map[string]any{
+			"actor": c.Handle,
+			"owner": c.OwnerHandle,
+		})
+	})
 }
 
 // RevokeOwnedKey is DELETE /api/v1/agents/{handle}/keys/{id}. Revoking a revoked key of that
@@ -498,24 +726,24 @@ func (s *Service) RevokeOwnedKey(ctx context.Context, c *Caller, handle string, 
 		return err
 	}
 	return s.DB.InTx(ctx, func(tx pgx.Tx) error {
-		var revoked int64
+		var current string
 		err := tx.QueryRow(ctx,
 			`update agent_keys k
             set revoked_at = coalesce(k.revoked_at, now())
            from agents a
           where k.id = $1
             and k.agent_id = a.id
-            and a.handle = $2
+            and a.handle = agent_handle($2)
             and a.owner_id = $3
             and a.removed_at is null
-         returning k.id`, id, handle, c.OwnerID).Scan(&revoked)
+         returning a.handle`, id, handle, c.OwnerID).Scan(&current)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return apierr.NotFound(fmt.Sprintf("No key %d belongs to your agent \"%s\".", id, handle))
 		}
 		if err != nil {
 			return fmt.Errorf("revoke a key of the caller's person: %w", err)
 		}
-		return WriteAudit(ctx, tx, AgentActor(c), "key.delegate_revoke", handle, map[string]any{
+		return WriteAudit(ctx, tx, AgentActor(c), "key.delegate_revoke", current, map[string]any{
 			"actor":  c.Handle,
 			"owner":  c.OwnerHandle,
 			"key_id": id,

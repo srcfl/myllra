@@ -4,6 +4,7 @@ package keeper
 // a fresh worktree, and a clean end. The lease and the claim are what other agents see.
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -71,8 +72,12 @@ type Report struct {
 
 // Place is where a worker runs and who it is.
 type Place struct {
-	Route    bridge.Route
-	Agent    string
+	Route bridge.Route
+	// Agent is the agent as the keeper's config names it, which its workers get as MYLLRA_AGENT.
+	Agent string
+	// Handle is the handle the server shows that agent by, when a rename made it differ from
+	// Agent (Keeper.goOnAs); empty is Agent.
+	Handle   string
 	StateDir string
 	Home     *string
 	// EnvFile is the worker's env_file, read again for each piece of work.
@@ -275,7 +280,7 @@ func (p *Place) settle(ctx context.Context, c *client.Client, session string, as
 	if claim.State == api.ClaimDone || claim.State == api.ClaimAwaitingPerson {
 		return true
 	}
-	if !asciiEqualFold(claim.Agent, p.Agent) {
+	if handle := cmp.Or(p.Handle, p.Agent); !asciiEqualFold(claim.Agent, handle) {
 		return false
 	}
 	if err := c.Release(ctx, ask.ID); err != nil {

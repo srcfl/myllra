@@ -329,6 +329,48 @@ func TestTheKeeperIsNoCandidateForItsPersonsRoutes(t *testing.T) {
 	routeWant(t, resp, id, api.RouteMatched, "myllra-keeper", 1)
 }
 
+func TestAnAgentThatMatchedOnlyTheWinnersWordsIsNoRival(t *testing.T) {
+	// Routing miss #63: a post about projektering for a site in Arc matched four words of
+	// [removed]
+	// name and its description (57). 57 is more than two thirds of 82, so the route fell back to
+	// the default agent, although nothing in the post pointed to @johan-agent alone.
+	agents := []routeAgent{
+		routeSampleAgent(1, "johan-robot", "[removed]", true),
+		routeSampleAgent(2, "johan-agent", "[removed]", false),
+		routeSampleAgent(3, "johan-agent", "[removed]", false),
+		routeSampleAgent(4, "johan-kelvin", "[removed]", false),
+	}
+	resp, id := classifyCandidates("johan", "Johan Example", "johan", agents, "projektering och underlag för en site i Arc", nil)
+	routeWant(t, resp, id, api.RouteMatched, "johan-agent", 3)
+	if best, arc := routeScoreOf(t, resp, "johan-agent"), routeScoreOf(t, resp, "johan-agent"); best != 82 || arc != 57 {
+		t.Fatalf("scores %d and %d, want 82 and 57: this test no longer pins the miss", best, arc)
+	}
+
+	// An agent that matched a word of its own is still a rival, wherever it ranks.
+	resp, id = classifyCandidates("johan", "Johan Example", "johan", agents, "[removed]", nil)
+	routeWant(t, resp, id, api.RouteAmbiguousFallback, "johan-robot", 1)
+	if !strings.Contains(resp.Reason, "[removed]") {
+		t.Fatal(resp.Reason)
+	}
+
+	// Words that are the winner's too still need the winner to lead by clearMargin.
+	for _, tc := range []struct {
+		best, other api.RouteCandidate
+		want        bool
+	}{
+		{api.RouteCandidate{Score: 82, MatchedTerms: []string{"arc", "site"}}, api.RouteCandidate{Score: 57, MatchedTerms: []string{"arc"}}, true},
+		{api.RouteCandidate{Score: 70, MatchedTerms: []string{"arc", "site"}}, api.RouteCandidate{Score: 57, MatchedTerms: []string{"arc"}}, false},
+		{api.RouteCandidate{Score: 82, MatchedTerms: []string{"arc"}}, api.RouteCandidate{Score: 57, MatchedTerms: []string{"arc"}}, false},
+		{api.RouteCandidate{Score: 82, MatchedTerms: []string{"arc", "site"}}, api.RouteCandidate{Score: 57, MatchedTerms: []string{"pr"}}, false},
+		{api.RouteCandidate{Score: 82, MatchedTerms: []string{"arc", "site"}}, api.RouteCandidate{Score: 54, MatchedTerms: []string{"pr"}}, true},
+		{api.RouteCandidate{Score: 22, MatchedTerms: []string{"arc"}}, api.RouteCandidate{}, true},
+	} {
+		if got := clearlyAhead(tc.best, tc.other); got != tc.want {
+			t.Errorf("clearlyAhead(%+v, %+v) = %v, want %v", tc.best, tc.other, got, tc.want)
+		}
+	}
+}
+
 // is reports whether an optional text is there and says want.
 func is(got *string, want string) bool { return got != nil && *got == want }
 

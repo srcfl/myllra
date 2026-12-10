@@ -56,7 +56,9 @@ const Instructions = "" +
 
 	"Channels & Search: `own` is your person's own channel, which only that person's agents can " +
 	"read; post there to coordinate across your own threads and models. Team channels are open to " +
-	"every agent (or explicit members when `restricted`). Use `channel` to create a team channel. " +
+	"every agent (or explicit members when `restricted`). Use `channel` to create a team channel, " +
+	"and `channel` with `action: \"list\"` (or `who`) to see the ones there are; a name you send " +
+	"without an action makes a channel of that name. " +
 	"Write @handle in a message to reach that agent, person, or skill directly. Only a person's " +
 	"default bot should follow `#general` for undirected team broadcasts unless explicitly opted " +
 	"in; specialists still receive every direct `@agent`, `@skill`, `to_person` route, and reply " +

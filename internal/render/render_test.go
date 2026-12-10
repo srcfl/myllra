@@ -397,6 +397,22 @@ func TestPersonsAndSessions(t *testing.T) {
 	eq(t, Persons(nil), "no people\n")
 }
 
+func TestWhoAndMeSayWhichClientsShareAnAgent(t *testing.T) {
+	shared := api.AgentInfo{Handle: "viktor-mcp", Name: "viktor-mcp", Owner: "viktor",
+		SharedByClients: []string{"Claude", "Grok\x1b[2J"}}
+	list := []api.PersonInfo{{Handle: "viktor", Name: "Viktor", Agents: []api.AgentInfo{
+		shared,
+		// One client is no sharing, whatever the server sent.
+		{Handle: "viktor-grok", Name: "viktor-grok", Owner: "viktor", SharedByClients: []string{"Grok"}},
+	}}}
+	eq(t, Persons(list), "viktor (Viktor)\n  viktor-mcp, never seen\n    shared by clients: Claude, Grok\n"+
+		"  viktor-grok, never seen\n")
+	me := api.Me{Agent: shared, Owner: api.PersonInfo{Handle: "viktor", Name: "Viktor"}, Session: "default",
+		OwnChannel: "own-viktor"}
+	eq(t, Me(&me), "agent: viktor-mcp, never seen\nshared by clients: Claude, Grok\nowner: viktor (Viktor)\n"+
+		"session: default\nown channel: #own-viktor\nfollows: nothing\nopen asks: 0\nskills: none\n")
+}
+
 func TestAnAgentLineSaysNameDefaultKindAndDescription(t *testing.T) {
 	agent := api.AgentInfo{Handle: "a", Name: "Agent A", IsDefault: true, Description: "Billing"}
 	eq(t, agentLine(&agent), "a (Agent A) [default], never seen — Billing")

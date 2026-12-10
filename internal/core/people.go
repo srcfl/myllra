@@ -1,8 +1,8 @@
 package core
 
-// me and who: persons, their agents, and the sessions seen in the last day with their skills; a
-// person's agents as a sender chooses among them; and an agent's own routing description
-// (ops/people.rs).
+// me and who: persons, their agents (with the clients that share one, shared.go), and the
+// sessions seen in the last day with their skills; a person's agents as a sender chooses among
+// them; and an agent's own routing description (ops/people.rs).
 //
 // Each answer is put together from a few plain selects run one after another on one Querier, and
 // joined in Go by id. That takes one connection per request, where the Rust build took up to
@@ -147,6 +147,14 @@ func listPersons(ctx context.Context, q db.Querier, f personFilter) ([]api.Perso
 	if err != nil {
 		return nil, err
 	}
+	clients, err := AgentClients(ctx, q, agentIDs)
+	if err != nil {
+		return nil, err
+	}
+	aliases, err := liveAliases(ctx, q, agentIDs)
+	if err != nil {
+		return nil, err
+	}
 
 	personIDs := make([]int64, len(people))
 	for i, p := range people {
@@ -169,10 +177,12 @@ func listPersons(ctx context.Context, q db.Querier, f personFilter) ([]api.Perso
 		person := p.info
 		for _, a := range agentsOf[p.id] {
 			agent := a.info
+			agent.Aliases = aliases[a.id]
 			agent.IsDefault = p.defaultAgentID != nil && *p.defaultAgentID == a.id
 			if agent.IsDefault {
 				person.DefaultAgent = &agent.Handle
 			}
+			agent.SharedByClients = SharedBy(clients[a.id])
 			for _, s := range sessions[a.id] {
 				if wanted(s) {
 					agent.Sessions = append(agent.Sessions, s)

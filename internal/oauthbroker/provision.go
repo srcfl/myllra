@@ -304,19 +304,25 @@ func (b *Broker) provisionPerson(ctx context.Context, tx pgx.Tx, id *googleIdent
 	return nil
 }
 
-// requestedAgent is the agent a client named with requested_agent. The person's own
-// <handle>-mcp is made first, as a sign-in without a choice would make it, when that is the one
-// named and it is missing. Anything else the person does not have is refused, never swapped for
-// another agent, and the refusal goes back to the client before any page is shown.
+// requestedAgent is the agent a client named with requested_agent, by its handle or by an alias
+// it has from a rename. The person's own <handle>-mcp is found even after a rename, and made
+// first, as a sign-in without a choice would make it, when that is the one named and it is
+// missing. Anything else the person does not have is refused, never swapped for another agent,
+// and the refusal goes back to the client before any page is shown.
 func (b *Broker) requestedAgent(ctx context.Context, tx pgx.Tx, actor core.Actor, in *signedIn, requested string) (*agentRef, error) {
 	found, err := ownedLiveAgent(ctx, tx, in.personID, requested)
 	if err != nil || found != nil {
 		return found, err
 	}
-	if b.cfg.AutoProvision && requested == mcpHandle(in.personHandle) {
-		made, err := provisionMCPAgent(ctx, tx, actor, in.personID, in.personHandle)
-		if err != nil || made != nil {
-			return made, err
+	if requested == mcpHandle(in.personHandle) {
+		if found, err := ownedMCPAgent(ctx, tx, in.personID, requested); err != nil || found != nil {
+			return found, err
+		}
+		if b.cfg.AutoProvision {
+			made, err := provisionMCPAgent(ctx, tx, actor, in.personID, in.personHandle)
+			if err != nil || made != nil {
+				return made, err
+			}
 		}
 	}
 	return nil, noSuchAgent(requested).forClient()
@@ -324,11 +330,11 @@ func (b *Broker) requestedAgent(ctx context.Context, tx pgx.Tx, actor core.Actor
 
 // mcpOrOldestAgent is the agent a sign-in gets when it names none and there is nothing to pick:
 // the person's <handle>-mcp, made when it is missing and auto-provisioning is on, else their
-// oldest live agent. A -mcp that was removed or has run out keeps its handle, so it is not made
-// again: the sign-in then gets the oldest live agent, as it did for a removed one before there
-// were picks.
+// oldest live agent. A -mcp that was renamed is found by the handle it had. A -mcp that was
+// removed or has run out keeps its handle, so it is not made again: the sign-in then gets the
+// oldest live agent, as it did for a removed one before there were picks.
 func (b *Broker) mcpOrOldestAgent(ctx context.Context, tx pgx.Tx, actor core.Actor, in *signedIn) (*agentRef, error) {
-	found, err := ownedLiveAgent(ctx, tx, in.personID, mcpHandle(in.personHandle))
+	found, err := ownedMCPAgent(ctx, tx, in.personID, mcpHandle(in.personHandle))
 	if err != nil || found != nil {
 		return found, err
 	}
@@ -349,7 +355,7 @@ func (b *Broker) mcpOrOldestAgent(ctx context.Context, tx pgx.Tx, actor core.Act
 }
 
 // provisionMCPAgent makes the person's <handle>-mcp agent, when that handle fits and no one has
-// it; nil otherwise.
+// it or had it; nil otherwise. So a -mcp that was renamed is never made again.
 func provisionMCPAgent(ctx context.Context, tx pgx.Tx, actor core.Actor, personID int64, personHandle string) (*agentRef, error) {
 	handle := mcpHandle(personHandle)
 	if !mentions.IsHandle(handle) {

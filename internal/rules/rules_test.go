@@ -204,6 +204,23 @@ func TestTeamChannelNames(t *testing.T) {
 	}
 }
 
+// A name that reads as a command is no new channel's (srcfl/myllra#19), and the refusal says how
+// to list the channels instead; a name that only holds such a word is fine.
+func TestTeamChannelNamesThatReadAsACommandAreKeptBack(t *testing.T) {
+	for _, name := range ReservedChannelNames {
+		err := TeamChannelName(name)
+		bad(t, err)
+		for _, hint := range []string{`{"action": "list"}`, "myllra channels", "GET /api/v1/channels"} {
+			if !strings.Contains(err.Error(), hint) {
+				t.Errorf("%s: %q lacks %s", name, err, hint)
+			}
+		}
+	}
+	for _, name := range []string{"general", "listings", "list-2", "rm-team", "help-desk", "nullable", "allhands"} {
+		ok(t, TeamChannelName(name))
+	}
+}
+
 func TestBoundedTextRules(t *testing.T) {
 	bad(t, BoundedText("", 10, "name", true))
 	ok(t, BoundedText("", 10, "topic", false))

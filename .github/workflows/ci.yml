@@ -70,6 +70,8 @@ jobs:
       - run: GOOS=darwin GOARCH=arm64 go vet ./...
       - run: go build ./...
       - run: go test ./...
+      # The scripts that run the instances on the launcher (standard library only).
+      - run: python3 -m unittest deploy/instance_test.py deploy/fleet_redeploy_test.py
 
   image:
     runs-on: ubuntu-24.04
@@ -253,3 +255,24 @@ jobs:
           )
           print(json.dumps({"text": text[:15500], "key": f"deploy-{short_sha}"}))
           PY
+
+  # The other instances on the launcher, one after another, once the first is healthy: the first
+  # instance is the canary, and a build that breaks it stops here. Their redeploy URLs are in the
+  # secret LAUNCHER_FLEET_DEPLOY_URLS, never in this file, and the job prints none of them.
+  fleet:
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    needs: [deploy]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Redeploy the other instances
+        env:
+          LAUNCHER_FLEET_DEPLOY_URLS: ${{ secrets.LAUNCHER_FLEET_DEPLOY_URLS }}
+          LAUNCHER_OIDC_AUDIENCE: ${{ vars.LAUNCHER_OIDC_AUDIENCE }}
+        run: python3 deploy/fleet_redeploy.py

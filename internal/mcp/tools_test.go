@@ -86,7 +86,8 @@ var examples = map[string][]string{
 		`{"all": true}`,
 		`{"all": true, "follow": false}`,
 	},
-	"channel": {`{"name": "infra"}`, `{"name": "sec-ops", "topic": "Security incidents", "restricted": true}`},
+	"channel": {`{"name": "infra"}`, `{"name": "sec-ops", "topic": "Security incidents", "restricted": true}`,
+		`{"action": "create", "name": "infra"}`, `{"action": "list"}`, `{"action": "remove", "name": "infra"}`},
 	"skill": {
 		`{"name": "printer"}`,
 		`{"name": "printer", "about": "HP LaserJet, floor 2", "remove": false}`,
@@ -101,6 +102,10 @@ var examples = map[string][]string{
 		`{"action": "list"}`,
 		`{"action": "create", "handle": "johan-codex", "name": "Johan Codex", "kind": "codex", "description": "Billing and invoices", "scopes": ["read", "write"], "label": "onboarding"}`,
 		`{"action": "describe", "handle": "johan-codex", "description": "Invoices only"}`,
+		`{"action": "update", "handle": "johan-codex", "name": "Johan's Codex", "kind": "codex"}`,
+		`{"action": "remove", "handle": "johan-codex"}`,
+		`{"action": "set_default", "handle": "johan-codex"}`,
+		`{"action": "rename", "handle": "johan-codex", "new_handle": "johan-billing"}`,
 		`{"action": "list_keys", "handle": "johan-codex"}`,
 		`{"action": "mint_key", "handle": "johan-codex", "label": "spare", "expires_at": "2030-01-01T00:00:00Z"}`,
 		`{"action": "revoke_key", "handle": "johan-codex", "key_id": 12}`,
@@ -557,7 +562,9 @@ func TestTheToolsOwnAnswersKeepTheirFieldOrder(t *testing.T) {
 
 // rustGolden is testdata/rust_tools.json: what the Rust build (v0.11.1, src/server/mcp/tools.rs)
 // lists in tools/list and makes of 330 argument sets. testdata/rust_tools_dump.rs at the tag
-// go-port-rust-oracle, run as a test inside tools.rs, wrote it.
+// go-port-rust-oracle, run as a test inside tools.rs, wrote it. A text changed on purpose since
+// is changed there too, and the channel tool's action (srcfl/myllra#19) brought cases of its own,
+// written from this build.
 type rustGolden struct {
 	Note      string            `json:"note"`
 	ToolsList string            `json:"tools_list"`
@@ -627,6 +634,10 @@ func describe(t *testing.T, call Call) string {
 		d = map[string]any{"op": "FollowAll", "on": k.on}
 	case createChannelCall:
 		d = map[string]any{"op": "CreateChannel", "req": k.req}
+	case listChannelsCall:
+		d = map[string]any{"op": "ListChannels"}
+	case removeChannelCall:
+		d = map[string]any{"op": "RemoveChannel", "name": k.name}
 	case setSkillCall:
 		d = map[string]any{"op": "SetSkill", "name": k.name, "req": k.req}
 	case removeSkillCall:
@@ -643,6 +654,12 @@ func describe(t *testing.T, call Call) string {
 		d = map[string]any{"op": "CreateOwnedAgent", "req": k.req}
 	case updateOwnedAgentCall:
 		d = map[string]any{"op": "UpdateOwnedAgent", "handle": k.handle, "req": k.req}
+	case removeOwnedAgentCall:
+		d = map[string]any{"op": "RemoveOwnedAgent", "handle": k.handle}
+	case setOwnedDefaultAgentCall:
+		d = map[string]any{"op": "SetOwnedDefaultAgent", "handle": k.handle}
+	case renameOwnedAgentCall:
+		d = map[string]any{"op": "RenameOwnedAgent", "handle": k.handle, "req": k.req}
 	case listOwnedKeysCall:
 		d = map[string]any{"op": "ListOwnedKeys", "handle": k.handle}
 	case createOwnedKeyCall:

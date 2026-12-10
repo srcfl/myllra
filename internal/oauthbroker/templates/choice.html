@@ -22,9 +22,13 @@
 <span><strong>@{{esc .Handle}}</strong> <span class="muted">{{esc .Name}}{{if .Kind}} · <code>{{esc .Kind}}</code>{{end}}</span>
 {{if .IsDefault}} <span class="badge default">default</span>{{end}}
 {{if .Description}}<br><span class="muted">{{esc .Description}}</span>{{end}}
+{{if .AlsoUsedBy}}<br><span class="muted">Also used by {{esc .AlsoUsedBy}}</span>{{end}}
 </span></label>
 {{end}}
 </fieldset>
+{{if .Shared}}
+<p class="muted">An agent another app already uses would be shared with it, and what either posts would read as the same agent's. To give this app an agent of its own, add one in <a href="/portal">/portal</a> and connect again.</p>
+{{end}}
 <div><button type="submit" class="btn primary">Continue</button></div>
 </form>
 <p class="muted">The pick holds for this connection. To act as another agent later, remove the connection in the app and connect again. This page works once, for {{.TTL}} minutes.</p>

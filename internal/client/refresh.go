@@ -99,8 +99,8 @@ func deref(p *int64) int64 {
 
 // LockConfig takes the lock on <config>.lock beside the config file at configPath, waiting for
 // it as long as ctx lets; unlock lets it go. Whatever rewrites the config file holds it from
-// reading the file to writing it: a renewal (Renew) and myllra login. Its failure is ctx's
-// error, or a *cmdenv.Fail worded for the user.
+// reading the file to writing it: a renewal (Renew), myllra login and myllra agent rename. Its
+// failure is ctx's error, or a *cmdenv.Fail worded for the user.
 func LockConfig(ctx context.Context, configPath string) (unlock func(), err error) {
 	unlock, err = lockFile(ctx, lockPathFor(configPath))
 	if err != nil {

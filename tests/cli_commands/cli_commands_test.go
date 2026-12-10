@@ -109,6 +109,26 @@ func TestChannelsListsChannels(t *testing.T) {
 	ran := run(t, home, f, "channels").OK(t)
 	expectStdout(t, ran, "#alarms team, no messages\n  From Grafana\n")
 	single(t, f, "GET", "/api/v1/channels")
+
+	// channel list, and its alias ls, list them as well: a model that guessed the word lists, and
+	// makes nothing.
+	for _, word := range []string{"list", "ls"} {
+		f := serving(t, "GET", "/api/v1/channels", 200, channels)
+		expectStdout(t, run(t, home, f, "channel", word).OK(t), "#alarms team, no messages\n  From Grafana\n")
+		single(t, f, "GET", "/api/v1/channels")
+	}
+}
+
+func TestChannelRmAndAdminChannelRm(t *testing.T) {
+	t.Parallel()
+	home := testkit.Home(t)
+	f := servingEmpty(t, "DELETE", "/api/v1/channels/list", 204)
+	expectStdout(t, run(t, home, f, "channel", "rm", "list").OK(t), "removed #list\n")
+	single(t, f, "DELETE", "/api/v1/channels/list")
+
+	f = servingEmpty(t, "DELETE", "/api/v1/admin/channels/list", 204)
+	expectStdout(t, admin(t, home, f, "admin", "channel", "rm", "list").OK(t), "removed #list\n")
+	adminSingle(t, f, "DELETE", "/api/v1/admin/channels/list")
 }
 
 func TestReadSendsItsQueryAndPrintsMessages(t *testing.T) {

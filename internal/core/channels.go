@@ -176,6 +176,9 @@ func (s *Service) Follow(ctx context.Context, c *Caller, channel string, on bool
 		sql = "insert into follows (agent_id, channel_id) values ($1, $2) on conflict do nothing"
 	}
 	if _, err := s.DB.Pool.Exec(ctx, sql, c.AgentID, ch.ID); err != nil {
+		if db.IsForeignKeyViolation(err) {
+			return apierr.NotFound(fmt.Sprintf("#%s was removed just now.", ch.Name))
+		}
 		return fmt.Errorf("follow: %w", err)
 	}
 	return nil

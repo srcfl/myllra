@@ -22,7 +22,9 @@ const claimStateSQL = `case when cl.done_at is not null then 'done'
 // MessageSelect is the select every message read starts with (ops/render.rs MESSAGE_SELECT). It
 // joins in the author, the mentions and the claim as it stands now, so a message looks the same
 // whichever route returns it. Callers add where and order by; m is the message and ch its
-// channel. Read its rows with QueryMessages.
+// channel. Read its rows with QueryMessages. mention_renamed, which the Rust build did not have,
+// is "old new" for each handle a mentioned agent gave up in a rename: a message written before
+// it names the agent by the old handle in its text.
 const MessageSelect = `
 select m.id, ch.name as channel,
        a.handle as agent_handle, a.name as agent_name, ap.handle as agent_owner,
@@ -35,6 +37,9 @@ select m.id, ch.name as channel,
              select y.handle from persons y where y.id = any(m.mention_persons)
              union all
              select unnest(m.mention_skills)) as mention_handles,
+       array(select hh.handle || ' ' || hx.handle from agent_handle_history hh
+               join agents hx on hx.id = hh.agent_id
+              where hh.agent_id = any(m.mention_agents)) as mention_renamed,
        cl.message_id as claim_message_id, ca.handle as claim_agent, cp.handle as claim_owner,
        cl.session as claim_session,
        ` + claimStateSQL + ` as claim_state,

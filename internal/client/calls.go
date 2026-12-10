@@ -51,8 +51,24 @@ func (c *Client) CreateOwnedAgent(ctx context.Context, req *api.CreateOwnedAgent
 }
 
 // UpdateOwnedAgent is PATCH agents/{handle}.
-func (c *Client) UpdateOwnedAgent(ctx context.Context, handle string, req *api.UpdateAgentProfileRequest) (Reply[api.AgentResponse], error) {
+func (c *Client) UpdateOwnedAgent(ctx context.Context, handle string, req *api.UpdateOwnedAgentRequest) (Reply[api.AgentResponse], error) {
 	r, err := withBody(http.MethodPatch, req, "agents", handle)
+	return call[api.AgentResponse](ctx, c, r, err)
+}
+
+// RemoveOwnedAgent is DELETE agents/{handle}.
+func (c *Client) RemoveOwnedAgent(ctx context.Context, handle string) error {
+	return c.callEmpty(ctx, del("agents", handle), nil)
+}
+
+// SetOwnedDefaultAgent is PUT agents/{handle}/default.
+func (c *Client) SetOwnedDefaultAgent(ctx context.Context, handle string) (Reply[api.AgentResponse], error) {
+	return call[api.AgentResponse](ctx, c, noBody(http.MethodPut, "agents", handle, "default"), nil)
+}
+
+// RenameOwnedAgent is POST agents/{handle}/rename.
+func (c *Client) RenameOwnedAgent(ctx context.Context, handle string, req *api.RenameAgentRequest) (Reply[api.AgentResponse], error) {
+	r, err := withBody(http.MethodPost, req, "agents", handle, "rename")
 	return call[api.AgentResponse](ctx, c, r, err)
 }
 
@@ -116,6 +132,11 @@ func (c *Client) CreateChannel(ctx context.Context, req *api.CreateChannelReques
 func (c *Client) UpdateChannelTopic(ctx context.Context, channel, topic string) (Reply[api.ChannelResponse], error) {
 	r, err := withBody(http.MethodPatch, &api.UpdateChannelRequest{Topic: topic}, "channels", channel)
 	return call[api.ChannelResponse](ctx, c, r, err)
+}
+
+// RemoveChannel is DELETE channels/{channel}.
+func (c *Client) RemoveChannel(ctx context.Context, channel string) error {
+	return c.callEmpty(ctx, del("channels", channel), nil)
 }
 
 // FollowChannel is PUT channels/{channel}/follow.
@@ -298,6 +319,11 @@ func (c *Client) AdminCreateKey(ctx context.Context, handle string, req *api.Cre
 // AdminRevokeKey is DELETE admin/keys/{id}.
 func (c *Client) AdminRevokeKey(ctx context.Context, keyID int64) error {
 	return c.callEmpty(ctx, del("admin", "keys", id(keyID)), nil)
+}
+
+// AdminRemoveChannel is DELETE admin/channels/{channel}.
+func (c *Client) AdminRemoveChannel(ctx context.Context, channel string) error {
+	return c.callEmpty(ctx, del("admin", "channels", channel), nil)
 }
 
 // AdminRedact is POST admin/messages/{id}/redact.
