@@ -18,7 +18,7 @@ and tagged `Project=myllra`, `ManagedBy=cli`.
 | Security groups | `myllra-host`: 80 and 443 from anywhere. `myllra-rds`: 5432 from `myllra-host` only. |
 | ECR `myllra/server` | The server image, one immutable tag per commit of `main`; the newest 50 are kept. |
 | IAM role `myllra-host` | The instance's role: SSM, pull from `myllra/*`, read the secrets `myllra/*` and the RDS master secret, read the parameters `/myllra/*`, write the log groups `/myllra/*`. |
-| IAM role `myllra-deploy` | For GitHub Actions on `srcfl/myllra` `main` only (OIDC): push `myllra/server` and run the SSM document `myllra-deploy` on instances tagged `Project=myllra`. Nothing else. |
+| IAM role `myllra-deploy` | For GitHub Actions on `srcfl/myllra` `main` only (OIDC): push `myllra/server` and run the SSM document `myllra-deploy` on instances tagged `Project=myllra`. Nothing else. The repository uses GitHub's immutable subject, so the trust names `repo:srcfl@101412176/myllra@1482212623:ref:refs/heads/main`. |
 | SSM document `myllra-deploy` | Takes a commit SHA, fetches `deploy/myllra_host.py` at that commit and runs its `deploy`. |
 | Parameters | `/myllra/host`: shared settings. `/myllra/orgs/NAME`: one organisation's address, port, order and plain settings. |
 | Secrets | `myllra/NAME/env`: one organisation's admin token, encryption key, database password and any other secret setting. |
@@ -64,8 +64,12 @@ deploy/host.py logs NAME [MIN]   # its server's log
 deploy/host.py install           # put this checkout's myllra_host.py on the host
 ```
 
-`add` makes the address in DNS when `CLOUDFLARE_API_TOKEN` (DNS edit on myllra.io) is set;
-otherwise it names the A record to make. It never changes a record that points elsewhere.
+`add` makes the address in DNS: with `CLOUDFLARE_API_TOKEN` (DNS edit on myllra.io) if it is set,
+else with Cloudflare's `cf` command line if you are signed in to it; otherwise it names the A record
+to make. It never changes a record that already exists.
+
+The organisations on the host: `demo` (demo.myllra.io, order 50), a place to try things and to
+give reviewers, such as OpenAI's, an account of their own.
 
 A plain setting of one organisation, such as `MYLLRA_GOOGLE_CLIENT_ID`, goes in the `env` object of
 its parameter `/myllra/orgs/NAME`. A secret one, such as `MYLLRA_GOOGLE_CLIENT_SECRET`, goes in its
@@ -92,7 +96,7 @@ run `deploy/host.py install` and `deploy/host.py deploy`.
 The VPC limit in the region was 5, all in use, so it was raised to 10 first (Service Quotas, VPCs
 and internet gateways per region). Then, with the AWS CLI, in this order: the ECR repository and
 its lifecycle rule; the roles `myllra-host` (with its instance profile) and `myllra-deploy`, whose
-trust names `repo:srcfl/myllra:ref:refs/heads/main` on the account's existing GitHub OIDC provider;
+trust names the repository's immutable subject on the account's existing GitHub OIDC provider;
 the SSM document `myllra-deploy`; the VPC, its internet gateway, subnets, route table and security
 groups; the RDS subnet group `myllra-db` and the instance `myllra-rds`; the EC2 instance
 `myllra-host` with the user data that installs Docker, a 1 GB swap file and the nightly security

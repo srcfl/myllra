@@ -77,9 +77,30 @@ class Dns(unittest.TestCase):
             with self.assertRaises(host.Failed):
                 host.ensure_dns("sourceful.myllra.io", "1.2.3.4")
 
-    def test_missing_without_token_names_the_record(self):
-        with mock.patch.object(host, "doh", return_value=[]), mock.patch.dict(os.environ, {"CLOUDFLARE_API_TOKEN": ""}):
+    def test_missing_without_token_or_cf_names_the_record(self):
+        with mock.patch.object(host, "doh", return_value=[]), mock.patch.dict(os.environ, {"CLOUDFLARE_API_TOKEN": ""}), \
+                mock.patch.object(host.shutil, "which", return_value=None):
             self.assertFalse(host.ensure_dns("demo.myllra.io", "1.2.3.4"))
+
+    def test_cf_makes_the_record(self):
+        calls = []
+
+        def run(args, **kw):
+            calls.append(args)
+            out = "[]" if args[3] == "list" else "{}"
+            return mock.Mock(returncode=0, stdout=out, stderr="")
+
+        rec = {"type": "A", "name": "demo.myllra.io", "content": "1.2.3.4", "ttl": 300, "proxied": False}
+        self.assertTrue(host.dns_with_cf(rec, run=run))
+        self.assertEqual(calls[1][:6], ["cf", "dns", "records", "create", "-z", "myllra.io"])
+        self.assertEqual(json.loads(calls[1][-1])["proxied"], False)
+
+    def test_cf_never_changes_a_record(self):
+        def run(args, **kw):
+            return mock.Mock(returncode=0, stdout='[{"type":"A"}]', stderr="")
+
+        with self.assertRaises(host.Failed):
+            host.dns_with_cf({"name": "demo.myllra.io", "content": "1.2.3.4"}, run=run)
 
 
 class FirstAdmin(unittest.TestCase):

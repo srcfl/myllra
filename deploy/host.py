@@ -20,8 +20,9 @@ nobody needs SSH and no secret passes through a chat or a screen.
      an instance that moves here: stored secrets only open with the key they were sealed with;
   3. the log group /myllra/NAME;
   4. on the host: the database and role, the container, the address in Caddy;
-  5. DNS: an A record for the address to the host's Elastic IP, DNS only, if CLOUDFLARE_API_TOKEN
-     is set (DNS edit on myllra.io); else it names the record to make, and you run `add` again;
+  5. DNS: an A record for the address to the host's Elastic IP, DNS only, through
+     CLOUDFLARE_API_TOKEN (DNS edit on myllra.io) if set, else through Cloudflare's `cf` command
+     line if it is installed and signed in; else it names the record to make, and you run `add` again;
   6. it waits for /healthz over HTTPS (the certificate comes on the first request);
   7. the first person, agent and key, if there is none: the key goes to a file, never to a screen.
 
@@ -222,10 +223,14 @@ def ensure_dns(host: str, ip: str) -> bool:
         if have == [ip]:
             return True
         raise Failed(f"dns: {host} points at {', '.join(have)}, not {ip}; not changing it")
+    record = {"type": "A", "name": host, "content": ip, "ttl": 300, "proxied": False,
+              "comment": "Myllra host in AWS (docs/HOSTING.md)"}
     token = os.environ.get("CLOUDFLARE_API_TOKEN", "").strip()
     if not token:
+        if shutil.which("cf"):
+            return dns_with_cf(record)
         print(f"dns: make this record in Cloudflare (zone {ZONE}), DNS only (grey cloud), TTL 300, "
-              f"then run this again, or set CLOUDFLARE_API_TOKEN:\n  A  {host}  ->  {ip}")
+              f"then run this again, or set CLOUDFLARE_API_TOKEN, or sign in with `cf`:\n  A  {host}  ->  {ip}")
         return False
     zone = cloudflare(token, "GET", f"/zones?name={ZONE}")["result"]
     if not zone:
@@ -233,9 +238,22 @@ def ensure_dns(host: str, ip: str) -> bool:
     zid = zone[0]["id"]
     if cloudflare(token, "GET", f"/zones/{zid}/dns_records?name={host}")["result"]:
         raise Failed(f"dns: {host} already has a record in Cloudflare; not changing it")
-    cloudflare(token, "POST", f"/zones/{zid}/dns_records",
-               {"type": "A", "name": host, "content": ip, "ttl": 300, "proxied": False})
+    cloudflare(token, "POST", f"/zones/{zid}/dns_records", record)
     print(f"dns: made A {host} -> {ip} (DNS only)")
+    return True
+
+
+def dns_with_cf(record: dict, run=subprocess.run) -> bool:
+    """The same record through Cloudflare's own command line, signed in as the person running this."""
+    def cf(*args: str) -> str:
+        done = run(["cf", *args], capture_output=True, text=True, timeout=60)
+        if done.returncode != 0:
+            raise Failed(f"cf {' '.join(args[:3])}: {(done.stderr or done.stdout).strip()[-300:]}")
+        return done.stdout
+    if json.loads(cf("dns", "records", "list", "-z", ZONE, "--name", record["name"]) or "[]"):
+        raise Failed(f"dns: {record['name']} already has a record in Cloudflare; not changing it")
+    cf("dns", "records", "create", "-z", ZONE, "--body", json.dumps(record))
+    print(f"dns: made A {record['name']} -> {record['content']} (DNS only, with cf)")
     return True
 
 
