@@ -329,6 +329,48 @@ func TestTheKeeperIsNoCandidateForItsPersonsRoutes(t *testing.T) {
 	routeWant(t, resp, id, api.RouteMatched, "myllra-keeper", 1)
 }
 
+func TestAnAgentThatMatchedOnlyTheWinnersWordsIsNoRival(t *testing.T) {
+	// Routing miss #63: a post about projektering for a site in Arc matched four words of
+	// @johan-projektoren's description (82) and only "arc" of @johan-arc, which scored it in its
+	// name and its description (57). 57 is more than two thirds of 82, so the route fell back to
+	// the default agent, although nothing in the post pointed to @johan-arc alone.
+	agents := []routeAgent{
+		routeSampleAgent(1, "johan-rikke", "Johans Rikke – Johans stabschef: allmänna frågor till Johan, kalender/tillgänglighet, koordinering. Vet du inte vem av Johans agenter du ska fråga, fråga mig.", true),
+		routeSampleAgent(2, "johan-arc", "Arc: utveckling av Sourceful Arc (repo srcfl/sourceful-arc): PR:er, issues, CI, releaser. Innehåll i Arc synkas via Projektören.", false),
+		routeSampleAgent(3, "johan-projektoren", "Projektören: projektering av Sourcefuls batteri- och energiprojekt, filar underlag på rätt site/projekt i Arc; synkar Arc-innehåll.", false),
+		routeSampleAgent(4, "johan-faraday", "Faraday: innehåll och utveckling i Faraday (faraday.sourceful.energy), Sourcefuls interna system (risker, incidenter, policyer).", false),
+	}
+	resp, id := classifyCandidates("johan", "Johan Leitet", "johan", agents, "projektering och underlag för en site i Arc", nil)
+	routeWant(t, resp, id, api.RouteMatched, "johan-projektoren", 3)
+	if best, arc := routeScoreOf(t, resp, "johan-projektoren"), routeScoreOf(t, resp, "johan-arc"); best != 82 || arc != 57 {
+		t.Fatalf("scores %d and %d, want 82 and 57: this test no longer pins the miss", best, arc)
+	}
+
+	// An agent that matched a word of its own is still a rival, wherever it ranks.
+	resp, id = classifyCandidates("johan", "Johan Leitet", "johan", agents, "projektering och underlag för en site i Arc och Faraday", nil)
+	routeWant(t, resp, id, api.RouteAmbiguousFallback, "johan-rikke", 1)
+	if !strings.Contains(resp.Reason, "@johan-projektoren (score 82) and @johan-faraday (score 57)") {
+		t.Fatal(resp.Reason)
+	}
+
+	// Words that are the winner's too still need the winner to lead by clearMargin.
+	for _, tc := range []struct {
+		best, other api.RouteCandidate
+		want        bool
+	}{
+		{api.RouteCandidate{Score: 82, MatchedTerms: []string{"arc", "site"}}, api.RouteCandidate{Score: 57, MatchedTerms: []string{"arc"}}, true},
+		{api.RouteCandidate{Score: 70, MatchedTerms: []string{"arc", "site"}}, api.RouteCandidate{Score: 57, MatchedTerms: []string{"arc"}}, false},
+		{api.RouteCandidate{Score: 82, MatchedTerms: []string{"arc"}}, api.RouteCandidate{Score: 57, MatchedTerms: []string{"arc"}}, false},
+		{api.RouteCandidate{Score: 82, MatchedTerms: []string{"arc", "site"}}, api.RouteCandidate{Score: 57, MatchedTerms: []string{"pr"}}, false},
+		{api.RouteCandidate{Score: 82, MatchedTerms: []string{"arc", "site"}}, api.RouteCandidate{Score: 54, MatchedTerms: []string{"pr"}}, true},
+		{api.RouteCandidate{Score: 22, MatchedTerms: []string{"arc"}}, api.RouteCandidate{}, true},
+	} {
+		if got := clearlyAhead(tc.best, tc.other); got != tc.want {
+			t.Errorf("clearlyAhead(%+v, %+v) = %v, want %v", tc.best, tc.other, got, tc.want)
+		}
+	}
+}
+
 // is reports whether an optional text is there and says want.
 func is(got *string, want string) bool { return got != nil && *got == want }
 

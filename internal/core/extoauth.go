@@ -24,11 +24,21 @@ const oauthPersonSQL = `select p.id, p.handle, p.partner_org_id
            join channels c on c.owner_id = p.id and c.kind = 'own'
           where lower(p.email) = lower($1) and p.removed_at is null`
 
-// oauthLiveAgentSQL finds a person's live agent by its handle: not removed and not run out, and
-// for a person of a partner organisation one that has an end at all, as keyCallerSQL has it.
+// oauthLiveAgentSQL finds a person's live agent by its handle, or by an alias it has from a
+// rename (agent_handle): not removed and not run out, and for a person of a partner organisation
+// one that has an end at all, as keyCallerSQL has it.
 const oauthLiveAgentSQL = `select a.id from agents a
            join persons p on p.id = a.owner_id
-          where a.handle = $1 and a.owner_id = $2 and a.removed_at is null
+          where a.handle = agent_handle($1) and a.owner_id = $2 and a.removed_at is null
+            and (a.expires_at is null or a.expires_at > now())
+            and (p.partner_org_id is null or a.expires_at is not null)`
+
+// oauthOwnAgentSQL finds the person's live <handle>-oauth agent, live as oauthLiveAgentSQL has
+// it, by that handle or, after a rename, by the handle it had then, which stays its own for good.
+const oauthOwnAgentSQL = `select a.id from agents a
+           join persons p on p.id = a.owner_id
+          where (a.handle = $1 or a.id = (select agent_id from agent_handle_history where handle = $1))
+            and a.owner_id = $2 and a.removed_at is null
             and (a.expires_at is null or a.expires_at > now())
             and (p.partner_org_id is null or a.expires_at is not null)`
 
@@ -91,14 +101,16 @@ func (s *Service) CallerForExternalOAuth(ctx context.Context, email string, scop
 
 // oauthAgentOf is the live agent of a person who named none: their <handle>-oauth agent, made
 // with the default scopes when the handle is free, else their oldest live agent. A
+// <handle>-oauth that was renamed is found by the handle it had (oauthOwnAgentSQL). A
 // <handle>-oauth of their own that was removed or ran out keeps its handle, so it is not made
-// again, and the oldest live agent is taken instead. Nothing is made for a person of a partner
+// again, and the oldest live agent is taken instead; so does one renamed, since a handle given
+// up is never free again. Nothing is made for a person of a partner
 // organisation: their agents must have an end, which only an admin gives one. With no live
 // agent the answer is 403.
 func (s *Service) oauthAgentOf(ctx context.Context, p *oauthPerson) (int64, error) {
 	handle := p.handle + "-oauth"
 	if len(handle) <= mentions.MaxHandleChars {
-		id, err := oauthAgentID(ctx, s.DB.Pool, oauthLiveAgentSQL, handle, p.id)
+		id, err := oauthAgentID(ctx, s.DB.Pool, oauthOwnAgentSQL, handle, p.id)
 		if err != nil || id != 0 {
 			return id, err
 		}
@@ -132,7 +144,7 @@ func (s *Service) makeOAuthAgent(ctx context.Context, owner int64, handle string
 			return fmt.Errorf("take the handles lock: %w", err)
 		}
 		// Another request may have made it since the first look.
-		found, err := oauthAgentID(ctx, tx, oauthLiveAgentSQL, handle, owner)
+		found, err := oauthAgentID(ctx, tx, oauthOwnAgentSQL, handle, owner)
 		if err != nil || found != 0 {
 			id = found
 			return err

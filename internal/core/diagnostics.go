@@ -219,13 +219,27 @@ func CLIVersion(userAgent, bridgeVersion *string) *string {
 }
 
 // ClientSeen remembers what each session last said, so a session's row is written at most
-// once a minute unless what it says changes. Per process, like the other "seen" throttles, and
-// kept small the same way (limits.Keys): a session it has no room for is due, as if new. Safe for
-// concurrent use; make one with NewClientSeen.
+// once a minute unless what it says changes, and likewise each MCP client name an agent's
+// clients give (agent_clients, SPEC.md "Shared agents"). Per process, like the other "seen"
+// throttles, and kept small the same way (limits.Keys): a session or name it has no room for is
+// due, as if new. Safe for concurrent use; make one with NewClientSeen.
 type ClientSeen struct {
 	every time.Duration
 	mu    sync.Mutex
 	last  limits.Keys[clientSession, clientSaid]
+	names limits.Keys[agentClient, agentClientSaid]
+}
+
+// agentClient is one MCP client name of an agent, as names are compared (ClientKey).
+type agentClient struct {
+	agentID int64
+	client  string
+}
+
+// agentClientSaid is when a name was last written, and the Google sign-in app it came through.
+type agentClientSaid struct {
+	at  time.Time
+	app string
 }
 
 type clientSession struct {
@@ -241,7 +255,12 @@ type clientSaid struct {
 // NewClientSeen makes the record, with every as the longest a session goes unwritten.
 func NewClientSeen(every time.Duration) *ClientSeen {
 	stale := func(said clientSaid, now time.Time) bool { return since(now, said.at) >= every }
-	return &ClientSeen{every: every, last: limits.NewKeys[clientSession](every, stale)}
+	staleName := func(said agentClientSaid, now time.Time) bool { return since(now, said.at) >= every }
+	return &ClientSeen{
+		every: every,
+		last:  limits.NewKeys[clientSession](every, stale),
+		names: limits.NewKeys[agentClient](every, staleName),
+	}
 }
 
 // DueAt reports whether the session's row should be written now: never written by this
@@ -261,6 +280,21 @@ func (s *ClientSeen) DueAt(agentID int64, session string, info ClientInfo, now t
 		return false
 	}
 	s.last.Put(key, clientSaid{at: now, info: merged})
+	return true
+}
+
+// NameDueAt reports whether an agent's row for the MCP client name compared as client should be
+// written now: never written by this process, written every or longer ago, or the client came
+// through another Google sign-in app (app, "" for none) than last time. It marks the row
+// written when it says so.
+func (s *ClientSeen) NameDueAt(agentID int64, client, app string, now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := agentClient{agentID: agentID, client: client}
+	if old, ok := s.names.Get(key, now); ok && since(now, old.at) < s.every && old.app == app {
+		return false
+	}
+	s.names.Put(key, agentClientSaid{at: now, app: app})
 	return true
 }
 
@@ -285,15 +319,15 @@ const recordClientSQL = `insert into client_sessions
              last_seen_at = now()`
 
 // RecordClient writes what c's request said about its client to client_sessions, at most once
-// a minute per session unless it changed (Limits.ClientSeen; without one every call writes). A
-// failure only goes to the log: it must not fail the request.
+// a minute per session unless it changed (Limits.ClientSeen; without one every call writes). An
+// MCP client name also goes to agent_clients (recordAgentClient). A failure only goes to the
+// log: it must not fail the request.
 func (s *Service) RecordClient(ctx context.Context, c *Caller, info ClientInfo) {
-	now := time.Now
-	if s.Now != nil {
-		now = s.Now
+	if info.MCPName != nil {
+		s.recordAgentClient(ctx, c, *info.MCPName)
 	}
 	if s.Limits != nil && s.Limits.ClientSeen != nil &&
-		!s.Limits.ClientSeen.DueAt(c.AgentID, c.Session, info, now()) {
+		!s.Limits.ClientSeen.DueAt(c.AgentID, c.Session, info, s.clock()) {
 		return
 	}
 	var keyID *int64
@@ -305,6 +339,44 @@ func (s *Service) RecordClient(ctx context.Context, c *Caller, info ClientInfo) 
 		info.MCPName, info.MCPVersion, info.BridgeVersion, info.BridgeAdapter)
 	if err != nil && ctx.Err() == nil {
 		s.Log.Warn("could not record what the client says about itself", "error", err.Error())
+	}
+}
+
+// clock is the time now: Now, else time.Now.
+func (s *Service) clock() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+
+// recordAgentClientSQL keeps one MCP client name of an agent: the name as last given, and the
+// Google sign-in app it last came through (null for none).
+const recordAgentClientSQL = `insert into agent_clients (agent_id, client, name, oauth_client_id)
+         values ($1, $2, $3, $4)
+         on conflict (agent_id, client) do update set
+             name = excluded.name,
+             oauth_client_id = excluded.oauth_client_id,
+             last_seen_at = now()`
+
+// recordAgentClient writes the MCP client name c's initialize gave (cleaned already) to
+// agent_clients, where each name an agent's clients give keeps a row of its own, however many
+// clients share a session: at most once a minute per agent and name, or at once when it came
+// through another app (Limits.ClientSeen; without one every call writes).
+func (s *Service) recordAgentClient(ctx context.Context, c *Caller, name string) {
+	client := ClientKey(name)
+	if s.Limits != nil && s.Limits.ClientSeen != nil &&
+		!s.Limits.ClientSeen.NameDueAt(c.AgentID, client, c.OAuthClientID, s.clock()) {
+		return
+	}
+	var app *string
+	if c.OAuthClientID != "" {
+		id := c.OAuthClientID
+		app = &id
+	}
+	_, err := s.DB.Pool.Exec(ctx, recordAgentClientSQL, c.AgentID, client, name, app)
+	if err != nil && ctx.Err() == nil {
+		s.Log.Warn("could not record which client uses an agent", "error", err.Error())
 	}
 }
 

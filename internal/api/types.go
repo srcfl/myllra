@@ -124,6 +124,12 @@ type PostResponse struct {
 	Relayed []Relayed `json:"relayed,omitempty" serde:"default"`
 	// Recipients are, for each person the post is addressed to, their agents.
 	Recipients []PersonAgents `json:"recipients,omitempty" serde:"default"`
+	// SharedByClients is the posting agent's shared_by_clients (AgentInfo): the clients that
+	// used it in the last day, when there is more than one. Left out otherwise.
+	SharedByClients []string `json:"shared_by_clients,omitempty" serde:"default"`
+	// Warning says in a sentence that the agent is shared and what to do; left out with
+	// SharedByClients.
+	Warning *string `json:"warning,omitempty"`
 }
 
 // Unreachable is one name a post could not reach.
@@ -317,6 +323,18 @@ type AgentInfo struct {
 	Scopes []string `json:"scopes" serde:"default"`
 	// ExpiresAt is required for partner organisation agents.
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	// SharedByClients names the clients that used this agent in the last day when there is more
+	// than one, such as ["Claude", "Grok"]: each tool should have an agent of its own. Left out
+	// otherwise. SPEC.md, "Shared agents".
+	SharedByClients []string `json:"shared_by_clients,omitempty" serde:"default"`
+	// Aliases are the handles the agent had before a rename that still name it, newest first.
+	Aliases []AgentAlias `json:"aliases,omitempty" serde:"default"`
+}
+
+// AgentAlias is a handle an agent gave up in a rename, which names it still until Until.
+type AgentAlias struct {
+	Handle string    `json:"handle"`
+	Until  time.Time `json:"until"`
 }
 
 // PersonInfo describes a person.
@@ -837,6 +855,23 @@ type RoutingFeedbackResponse struct {
 // UpdateAgentProfileRequest is the body of PATCH /api/v1/me/profile.
 type UpdateAgentProfileRequest struct {
 	Description string `json:"description"`
+}
+
+// UpdateOwnedAgentRequest is the body of PATCH /api/v1/agents/{handle}: what to change about one
+// of the caller's person's agents. A field left out stays as it is; at least one must be there.
+// {"description": ...} alone is the body the route took before, and still sets only that.
+type UpdateOwnedAgentRequest struct {
+	// Name is the name people read: trimmed, 1 to 100 characters.
+	Name *string `json:"name,omitempty"`
+	// Kind is free text such as "claude-code": trimmed, at most 40 characters; empty clears it.
+	Kind *string `json:"kind,omitempty"`
+	// Description says what the agent handles: trimmed, at most 500 characters; empty clears it.
+	Description *string `json:"description,omitempty"`
+}
+
+// RenameAgentRequest is the body of POST /api/v1/agents/{handle}/rename: the agent's new handle.
+type RenameAgentRequest struct {
+	Handle string `json:"handle"`
 }
 
 // SetDefaultAgentRequest is the body of PUT /api/v1/admin/persons/{handle}/default-agent.

@@ -59,7 +59,7 @@ func TestTheDefaultAgentCreatesListsDescribesAndManagesKeys(t *testing.T) {
 		t.Fatalf("got %v", handles)
 	}
 
-	updated, err := e.s.UpdateAgentDescription(e.ctx, def, "johan-codex", api.UpdateAgentProfileRequest{Description: " Invoices only "})
+	updated, err := e.s.UpdateOwnedAgent(e.ctx, def, "johan-codex", api.UpdateOwnedAgentRequest{Description: new(" Invoices only ")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +137,7 @@ func TestANonDefaultAgentIsForbiddenAndDoesNotBurnTheBudget(t *testing.T) {
 	}
 	_, err := e.s.Agents(e.ctx, other)
 	wantRefusal(t, err, 403, "forbidden")
-	_, err = e.s.UpdateAgentDescription(e.ctx, other, "johan-rikke", api.UpdateAgentProfileRequest{Description: "nope"})
+	_, err = e.s.UpdateOwnedAgent(e.ctx, other, "johan-rikke", api.UpdateOwnedAgentRequest{Description: new("nope")})
 	wantRefusal(t, err, 403, "forbidden")
 	_, err = e.s.CreateOwnedKey(e.ctx, other, "johan-rikke", api.CreateKeyRequest{})
 	wantRefusal(t, err, 403, "forbidden")
@@ -163,7 +163,7 @@ func TestAnotherPersonsAgentsAreNotFoundAndHandlesCollide(t *testing.T) {
 	keyID := e.count(t, "select k.id from agent_keys k join agents a on a.id = k.agent_id where a.handle = 'fredrik-bot'")
 	johan := e.caller(t, "johan-rikke")
 
-	_, err := e.s.UpdateAgentDescription(e.ctx, johan, "fredrik-bot", api.UpdateAgentProfileRequest{Description: "stolen"})
+	_, err := e.s.UpdateOwnedAgent(e.ctx, johan, "fredrik-bot", api.UpdateOwnedAgentRequest{Description: new("stolen")})
 	if wantRefusal(t, err, 404, "not_found").Message != `No live agent named "fredrik-bot" belongs to you.` {
 		t.Fatalf("got %v", err)
 	}
@@ -244,14 +244,14 @@ func TestBadHandlesDefaultsAndSecretsAreRefused(t *testing.T) {
 	_, err = e.s.CreateOwnedAgent(e.ctx, def, api.CreateOwnedAgentRequest{Handle: "johan-leak",
 		Description: optional("leak myllra_sk_" + strings.Repeat("a", 20))})
 	wantRefusal(t, err, 422, "secret_in_text")
-	_, err = e.s.UpdateAgentDescription(e.ctx, def, "johan-rikke", api.UpdateAgentProfileRequest{Description: strings.Repeat("x", 501)})
+	_, err = e.s.UpdateOwnedAgent(e.ctx, def, "johan-rikke", api.UpdateOwnedAgentRequest{Description: new(strings.Repeat("x", 501))})
 	wantRefusal(t, err, 400, "invalid")
 	if n := e.count(t, "select count(*) from agents"); n != 1 {
 		t.Fatalf("agents: %d", n)
 	}
 	// None of those spent the budget: ten changes still pass.
 	for range 10 {
-		if _, err := e.s.UpdateAgentDescription(e.ctx, def, "johan-rikke", api.UpdateAgentProfileRequest{Description: "watch"}); err != nil {
+		if _, err := e.s.UpdateOwnedAgent(e.ctx, def, "johan-rikke", api.UpdateOwnedAgentRequest{Description: new("watch")}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -263,13 +263,13 @@ func TestTheEleventhChangeInAMinuteIsLimitedAndAuditedOncePerPerson(t *testing.T
 	e.agent(t, "johan-rikke", "johan")
 	def := e.caller(t, "johan-rikke")
 	for range 10 {
-		if _, err := e.s.UpdateAgentDescription(e.ctx, def, "johan-rikke", api.UpdateAgentProfileRequest{Description: "watch"}); err != nil {
+		if _, err := e.s.UpdateOwnedAgent(e.ctx, def, "johan-rikke", api.UpdateOwnedAgentRequest{Description: new("watch")}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	keysBefore := e.count(t, "select count(*) from agent_keys")
 	for range 3 {
-		_, err := e.s.UpdateAgentDescription(e.ctx, def, "johan-rikke", api.UpdateAgentProfileRequest{Description: "again"})
+		_, err := e.s.UpdateOwnedAgent(e.ctx, def, "johan-rikke", api.UpdateOwnedAgentRequest{Description: new("again")})
 		if limited := wantRefusal(t, err, 429, "rate_limited"); limited.RetryAfter == nil {
 			t.Fatal("no Retry-After")
 		}
@@ -328,7 +328,7 @@ func TestAForbiddenChangeIsAuditedOnceAMinuteAndCountedEveryTime(t *testing.T) {
 		wantRefusal(t, err, 403, "forbidden")
 	}
 	wantRefusal(t, e.s.RevokeOwnedKey(e.ctx, other, "johan-rikke", 1), 403, "forbidden")
-	_, err := e.s.UpdateAgentDescription(e.ctx, other, "johan-rikke", api.UpdateAgentProfileRequest{Description: "taken over"})
+	_, err := e.s.UpdateOwnedAgent(e.ctx, other, "johan-rikke", api.UpdateOwnedAgentRequest{Description: new("taken over")})
 	wantRefusal(t, err, 403, "forbidden")
 	// What is no handle never reaches the log as it was sent.
 	_, err = e.s.CreateOwnedAgent(e.ctx, stray, api.CreateOwnedAgentRequest{Handle: "Not <a> handle"})

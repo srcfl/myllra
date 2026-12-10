@@ -256,7 +256,27 @@ func (k *Keeper) Start(ctx context.Context) error {
 		return err
 	}
 	k.me = &me.Value
+	k.goOnAs(me.Value.Agent.Handle)
 	return nil
+}
+
+// goOnAs takes the handle the server shows the keeper's agent by when the config names it by
+// another: an old handle the agent gave up in a rename, which still names it for 30 days. The
+// server shows authors, mentions and claims by the handle the agent has now, so that is what the
+// keeper compares with from then on, or it would take its own asks and lose track of its claims.
+// Its requests and its workers keep the configured name, under which the key is kept, while it
+// works.
+func (k *Keeper) goOnAs(handle string) {
+	if handle == "" || asciiEqualFold(handle, k.cfg.Agent) {
+		return
+	}
+	k.note("myllra keeper: %s is now %s, and the keeper goes on as %s; the old handle stops working 30 days "+
+		"after the rename: set agent = %q in the keeper's config, and move its key with myllra agent rename or "+
+		"myllra login", k.cfg.Agent, render.CleanLine(handle), render.CleanLine(handle), render.CleanLine(handle))
+	k.cfg.Agent = handle
+	if k.place != nil {
+		k.place.Handle = handle
+	}
 }
 
 // Save forgets what was handled long ago and writes the state. A state that cannot be written

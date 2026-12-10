@@ -151,3 +151,23 @@ func TestTextStaysOutOfLogs(t *testing.T) {
 		}
 	}
 }
+
+// A message that names an agent by a handle it gave up names it by its handle now, once; a
+// name that is still a handle or a skill of its own stays as it is.
+func TestMentionsAreShownByTheHandleTheyHaveNow(t *testing.T) {
+	for _, c := range []struct {
+		text             string
+		handles, renamed []string
+		want             string
+	}{
+		{"@ann and @bob-a", []string{"bob-a", "ann"}, nil, "ann,bob-a"},
+		{"@bob-old, then @ann", []string{"bob-a", "ann"}, []string{"bob-old bob-a"}, "bob-a,ann"},
+		{"@bob-old and @bob-a", []string{"bob-a"}, []string{"bob-old bob-a", "bob-older bob-a"}, "bob-a"},
+		{"@printer", []string{"printer", "bob-a"}, []string{"printer bob-a"}, "printer"},
+		{"", []string{"bob-a"}, []string{"bob-old bob-a"}, ""},
+	} {
+		if got := strings.Join(mentionsNow(c.text, c.handles, c.renamed), ","); got != c.want {
+			t.Errorf("%q %v %v: got %q, want %q", c.text, c.handles, c.renamed, got, c.want)
+		}
+	}
+}

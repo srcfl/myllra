@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -606,9 +607,49 @@ func (b *Broker) offerChoice(ctx context.Context, w http.ResponseWriter, g *gran
 		RedirectURI:  g.redirectURI,
 		Choice:       id,
 		CSRFToken:    csrf,
-		Agents:       p.agents,
+		Agents:       b.withOtherClients(ctx, p.agents, name),
 		Named:        p.named,
 	})
+}
+
+// withOtherClients is agents, each with the clients other than the app called appName that used
+// it in the last day (SPEC.md, "Shared agents"), so the person sees which agents another app
+// already uses and can pick another. The page is shown without them when they cannot be found.
+func (b *Broker) withOtherClients(ctx context.Context, agents []choiceAgent, appName string) []choiceAgent {
+	ids := make([]int64, len(agents))
+	for i, a := range agents {
+		ids[i] = a.id
+	}
+	clients, err := core.AgentClients(ctx, b.db().Pool, ids)
+	if err != nil {
+		if ctx.Err() == nil {
+			b.log().Warn("could not find which clients use the agents on a choice page", "error", err.Error())
+		}
+		return agents
+	}
+	self, isClient := core.AppClient(appName)
+	out := slices.Clone(agents)
+	for i, a := range out {
+		var others []string
+		for _, c := range clients[a.id] {
+			if !isClient || c.Key != self.Key {
+				others = append(others, c.Name)
+			}
+		}
+		out[i].AlsoUsedBy = inWords(others)
+	}
+	return out
+}
+
+// inWords is a list of names as a sentence has it: "A", "A and B", "A, B and C"; "" for none.
+func inWords(names []string) string {
+	switch len(names) {
+	case 0:
+		return ""
+	case 1:
+		return names[0]
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
 }
 
 // ---- /oauth/choose ----

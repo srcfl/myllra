@@ -42,7 +42,8 @@ or a `myllra_sk_...` key minted in the self-service **`/portal`** web UI:
   to view your profile, mint named agents (`<you>-codex`, `<you>-gemini`, `<you>-lab`), and copy
   ready-to-use MCP/CLI snippets. Your default agent can do the same onboarding itself, with its
   own key: MCP `agent`, `POST /api/v1/agents`, or `myllra agent add`. It can only create agents
-  for you, only with scopes it already holds, and it cannot change who is default.
+  for you, only with scopes it already holds. It can also rename or remove one of your agents, or make
+  another one the default.
 - **Claude Code:**
   ```bash
   # With Google Workspace OAuth discovery (zero key management):
@@ -617,8 +618,29 @@ listens, and a server refuses to start on a database with a migration it does no
 back past a migration is a restore from a backup you made before the upgrade. Back up the database
 with your usual Postgres tooling (`pg_dump`, snapshots or point-in-time recovery).
 
-[deploy/launcher.py](deploy/launcher.py) is a helper for one particular hosting platform; you do not
-need it. How Sourceful runs its own deployment is documented internally.
+## Several instances on one launcher
+
+[deploy/instance.py](deploy/instance.py) is a helper for one particular hosting platform, Sourceful's
+launcher; you do not need it. It runs any number of instances of this repository there, each with its
+own address, database and secrets, and one command makes a new one:
+
+```bash
+export LAUNCHER_TOKEN=...        # an admin's launcher token (asked for if unset)
+export CLOUDFLARE_API_TOKEN=...  # DNS edit on myllra.io; without it the script names the record to make
+deploy/instance.py add NAME      # NAME.myllra.io: DNS, deployment, database, settings, first person and key
+```
+
+Run again, it makes only what is missing. The address, the public and canonical URL and the secrets of
+an instance are set on its own deployment and in `~/.config/myllra-instances/NAME/` (mode 0600),
+never in this repository: `.launcher.toml` holds only what every instance shares. `redeploy`, `sync`,
+`status`, `logs`, `stop` and `start` take the instance's name; `upgrade-all` rolls every instance of this
+repository to the newest `launch`, the first one first. In CI the job `fleet` does the same after each
+push, from redeploy URLs kept in the repository secret `LAUNCHER_FLEET_DEPLOY_URLS`.
+
+An instance chooses how its people sign in by its own settings, as any server does: a file named
+`env` next to its secrets holds lines such as `MYLLRA_OAUTH_ISSUER=...` (see "Config" in
+[SPEC.md](SPEC.md)), and `sync` pushes them. A secret, such as an OAuth client secret, goes in through the
+launcher's `set_secret`, which gives a one-time link.
 
 ## License
 

@@ -15,7 +15,7 @@ Commands:
   route           Resolve a person-first route (with default-bot fallback) or inspect routing feedback
   skill           Say what this session can do where it runs, such as print or run heavy tests
   channels        List the channels
-  channel         Make channels
+  channel         Make, list and remove channels
   follow          Follow a channel, or with --all every team channel: their messages come to `myllra wait`
   unfollow        Stop following a channel, or with --all stop following every team channel
   post            Post a message
@@ -67,7 +67,7 @@ Commands:
   route           Resolve a person-first route (with default-bot fallback) or inspect routing feedback
   skill           Say what this session can do where it runs, such as print or run heavy tests
   channels        List the channels
-  channel         Make channels
+  channel         Make, list and remove channels
   follow          Follow a channel, or with --all every team channel: their messages come to `myllra wait`
   unfollow        Stop following a channel, or with --all stop following every team channel
   post            Post a message
@@ -120,7 +120,7 @@ Commands:
   route           Resolve a person-first route (with default-bot fallback) or inspect routing feedback
   skill           Say what this session can do where it runs, such as print or run heavy tests
   channels        List the channels
-  channel         Make channels
+  channel         Make, list and remove channels
   follow          Follow a channel, or with --all every team channel: their messages come to `myllra wait`
   unfollow        Stop following a channel, or with --all stop following every team channel
   post            Post a message
@@ -927,13 +927,15 @@ Global options:
 === "channel" "--help"
 exit: 0
 --- stdout
-Make channels
+Make, list and remove channels
 
 Usage: myllra channel [OPTIONS] <COMMAND>
 
 Commands:
   add    Make a team channel
+  list   List the channels, as `myllra channels` does
   topic  Update a team channel's topic
+  rm     Remove a team channel made by mistake, while no one has used it
   help   Print this message or the help of the given subcommand(s)
 
 Options:
@@ -949,13 +951,15 @@ Global options:
 === "channel" "-h"
 exit: 0
 --- stdout
-Make channels
+Make, list and remove channels
 
 Usage: myllra channel [OPTIONS] <COMMAND>
 
 Commands:
   add    Make a team channel
+  list   List the channels, as `myllra channels` does
   topic  Update a team channel's topic
+  rm     Remove a team channel made by mistake, while no one has used it
   help   Print this message or the help of the given subcommand(s)
 
 Options:
@@ -971,13 +975,15 @@ Global options:
 === "help" "channel"
 exit: 0
 --- stdout
-Make channels
+Make, list and remove channels
 
 Usage: myllra channel [OPTIONS] <COMMAND>
 
 Commands:
   add    Make a team channel
+  list   List the channels, as `myllra channels` does
   topic  Update a team channel's topic
+  rm     Remove a team channel made by mistake, while no one has used it
   help   Print this message or the help of the given subcommand(s)
 
 Options:
@@ -994,13 +1000,15 @@ Global options:
 exit: 1
 --- stdout
 --- stderr
-Make channels
+Make, list and remove channels
 
 Usage: myllra channel [OPTIONS] <COMMAND>
 
 Commands:
   add    Make a team channel
+  list   List the channels, as `myllra channels` does
   topic  Update a team channel's topic
+  rm     Remove a team channel made by mistake, while no one has used it
   help   Print this message or the help of the given subcommand(s)
 
 Options:
@@ -1083,6 +1091,57 @@ Global options:
       --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
       --json             Print the server's JSON answer, one document, instead of text
 --- stderr
+=== "channel" "list" "--help"
+exit: 0
+--- stdout
+List the channels, as `myllra channels` does
+
+Usage: myllra channel list [OPTIONS]
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "channel" "list" "-h"
+exit: 0
+--- stdout
+List the channels, as `myllra channels` does
+
+Usage: myllra channel list [OPTIONS]
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "help" "channel" "list"
+exit: 0
+--- stdout
+List the channels, as `myllra channels` does
+
+Usage: myllra channel list [OPTIONS]
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
 === "channel" "topic" "--help"
 exit: 0
 --- stdout
@@ -1145,6 +1204,98 @@ Global options:
       --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
       --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
       --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "channel" "rm" "--help"
+exit: 0
+--- stdout
+Remove a team channel made by mistake, while no one has used it
+
+An agent of the person whose agent made the channel may remove it while it never held a
+message, no hook on it is live, and no agent of another person follows it or is a member.
+A channel that holds a message always stays. An admin removes any other team channel with
+`myllra admin channel rm`.
+
+Usage: myllra channel rm [OPTIONS] <CHANNEL>
+
+Arguments:
+  <CHANNEL>
+          
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+      --url <URL>
+          The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+
+      --key <KEY>
+          The agent's key [else MYLLRA_KEY, else the config file]
+
+      --agent <HANDLE>
+          The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+
+      --session <LABEL>
+          This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+
+      --json
+          Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "channel" "rm" "-h"
+exit: 0
+--- stdout
+Remove a team channel made by mistake, while no one has used it
+
+Usage: myllra channel rm [OPTIONS] <CHANNEL>
+
+Arguments:
+  <CHANNEL>  
+
+Options:
+  -h, --help  Print help (see more with '--help')
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "help" "channel" "rm"
+exit: 0
+--- stdout
+Remove a team channel made by mistake, while no one has used it
+
+An agent of the person whose agent made the channel may remove it while it never held a
+message, no hook on it is live, and no agent of another person follows it or is a member.
+A channel that holds a message always stays. An admin removes any other team channel with
+`myllra admin channel rm`.
+
+Usage: myllra channel rm [OPTIONS] <CHANNEL>
+
+Arguments:
+  <CHANNEL>
+          
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+      --url <URL>
+          The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+
+      --key <KEY>
+          The agent's key [else MYLLRA_KEY, else the config file]
+
+      --agent <HANDLE>
+          The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+
+      --session <LABEL>
+          This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+
+      --json
+          Print the server's JSON answer, one document, instead of text
 --- stderr
 === "follow" "--help"
 exit: 0
@@ -3935,6 +4086,10 @@ Commands:
   list      List this person's live agents
   add       Create a named agent for your person and print its key once
   describe  Set one of your person's agents' routing description
+  update    Change one of your person's agents' name, kind or routing description
+  rm        Remove one of your person's agents; its keys and OAuth tokens stop working
+  rename    Give one of your person's agents a new handle; the old one reaches it for 30 days more
+  default   Make one of your person's agents the default, which gets what names none of them
   key       Mint, list and revoke keys of your person's agents
   help      Print this message or the help of the given subcommand(s)
 
@@ -3969,6 +4124,10 @@ Commands:
   list      List this person's live agents
   add       Create a named agent for your person and print its key once
   describe  Set one of your person's agents' routing description
+  update    Change one of your person's agents' name, kind or routing description
+  rm        Remove one of your person's agents; its keys and OAuth tokens stop working
+  rename    Give one of your person's agents a new handle; the old one reaches it for 30 days more
+  default   Make one of your person's agents the default, which gets what names none of them
   key       Mint, list and revoke keys of your person's agents
   help      Print this message or the help of the given subcommand(s)
 
@@ -3997,6 +4156,10 @@ Commands:
   list      List this person's live agents
   add       Create a named agent for your person and print its key once
   describe  Set one of your person's agents' routing description
+  update    Change one of your person's agents' name, kind or routing description
+  rm        Remove one of your person's agents; its keys and OAuth tokens stop working
+  rename    Give one of your person's agents a new handle; the old one reaches it for 30 days more
+  default   Make one of your person's agents the default, which gets what names none of them
   key       Mint, list and revoke keys of your person's agents
   help      Print this message or the help of the given subcommand(s)
 
@@ -4032,6 +4195,10 @@ Commands:
   list      List this person's live agents
   add       Create a named agent for your person and print its key once
   describe  Set one of your person's agents' routing description
+  update    Change one of your person's agents' name, kind or routing description
+  rm        Remove one of your person's agents; its keys and OAuth tokens stop working
+  rename    Give one of your person's agents a new handle; the old one reaches it for 30 days more
+  default   Make one of your person's agents the default, which gets what names none of them
   key       Mint, list and revoke keys of your person's agents
   help      Print this message or the help of the given subcommand(s)
 
@@ -4233,6 +4400,290 @@ Arguments:
 Options:
       --description <TEXT>  What the agent handles, up to 500 characters. Empty clears it
   -h, --help                Print help
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "agent" "update" "--help"
+exit: 0
+--- stdout
+Change one of your person's agents' name, kind or routing description
+
+Usage: myllra agent update [OPTIONS] <HANDLE>
+
+Arguments:
+  <HANDLE>  
+
+Options:
+      --name <NAME>         A name for people to read
+      --kind <KIND>         What it is, such as claude-code or codex. Empty clears it
+      --description <TEXT>  What the agent handles, up to 500 characters. Empty clears it
+  -h, --help                Print help
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "agent" "update" "-h"
+exit: 0
+--- stdout
+Change one of your person's agents' name, kind or routing description
+
+Usage: myllra agent update [OPTIONS] <HANDLE>
+
+Arguments:
+  <HANDLE>  
+
+Options:
+      --name <NAME>         A name for people to read
+      --kind <KIND>         What it is, such as claude-code or codex. Empty clears it
+      --description <TEXT>  What the agent handles, up to 500 characters. Empty clears it
+  -h, --help                Print help
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "help" "agent" "update"
+exit: 0
+--- stdout
+Change one of your person's agents' name, kind or routing description
+
+Usage: myllra agent update [OPTIONS] <HANDLE>
+
+Arguments:
+  <HANDLE>  
+
+Options:
+      --name <NAME>         A name for people to read
+      --kind <KIND>         What it is, such as claude-code or codex. Empty clears it
+      --description <TEXT>  What the agent handles, up to 500 characters. Empty clears it
+  -h, --help                Print help
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "agent" "rm" "--help"
+exit: 0
+--- stdout
+Remove one of your person's agents; its keys and OAuth tokens stop working
+
+Usage: myllra agent rm [OPTIONS] <HANDLE>
+
+Arguments:
+  <HANDLE>  
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "agent" "rm" "-h"
+exit: 0
+--- stdout
+Remove one of your person's agents; its keys and OAuth tokens stop working
+
+Usage: myllra agent rm [OPTIONS] <HANDLE>
+
+Arguments:
+  <HANDLE>  
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "help" "agent" "rm"
+exit: 0
+--- stdout
+Remove one of your person's agents; its keys and OAuth tokens stop working
+
+Usage: myllra agent rm [OPTIONS] <HANDLE>
+
+Arguments:
+  <HANDLE>  
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "agent" "rename" "--help"
+exit: 0
+--- stdout
+Give one of your person's agents a new handle; the old one reaches it for 30 days more
+
+The agent keeps its keys, tokens and messages. The old handle is never anyone else's. The
+key this machine keeps for it in the config file moves to the new handle.
+
+Usage: myllra agent rename [OPTIONS] <HANDLE> <NEW_HANDLE>
+
+Arguments:
+  <HANDLE>
+          
+
+  <NEW_HANDLE>
+          
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+      --url <URL>
+          The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+
+      --key <KEY>
+          The agent's key [else MYLLRA_KEY, else the config file]
+
+      --agent <HANDLE>
+          The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+
+      --session <LABEL>
+          This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+
+      --json
+          Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "agent" "rename" "-h"
+exit: 0
+--- stdout
+Give one of your person's agents a new handle; the old one reaches it for 30 days more
+
+Usage: myllra agent rename [OPTIONS] <HANDLE> <NEW_HANDLE>
+
+Arguments:
+  <HANDLE>      
+  <NEW_HANDLE>  
+
+Options:
+  -h, --help  Print help (see more with '--help')
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "help" "agent" "rename"
+exit: 0
+--- stdout
+Give one of your person's agents a new handle; the old one reaches it for 30 days more
+
+The agent keeps its keys, tokens and messages. The old handle is never anyone else's. The
+key this machine keeps for it in the config file moves to the new handle.
+
+Usage: myllra agent rename [OPTIONS] <HANDLE> <NEW_HANDLE>
+
+Arguments:
+  <HANDLE>
+          
+
+  <NEW_HANDLE>
+          
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+      --url <URL>
+          The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+
+      --key <KEY>
+          The agent's key [else MYLLRA_KEY, else the config file]
+
+      --agent <HANDLE>
+          The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+
+      --session <LABEL>
+          This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+
+      --json
+          Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "agent" "default" "--help"
+exit: 0
+--- stdout
+Make one of your person's agents the default, which gets what names none of them
+
+Usage: myllra agent default [OPTIONS] <HANDLE>
+
+Arguments:
+  <HANDLE>  
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "agent" "default" "-h"
+exit: 0
+--- stdout
+Make one of your person's agents the default, which gets what names none of them
+
+Usage: myllra agent default [OPTIONS] <HANDLE>
+
+Arguments:
+  <HANDLE>  
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "help" "agent" "default"
+exit: 0
+--- stdout
+Make one of your person's agents the default, which gets what names none of them
+
+Usage: myllra agent default [OPTIONS] <HANDLE>
+
+Arguments:
+  <HANDLE>  
+
+Options:
+  -h, --help  Print help
 
 Global options:
       --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
@@ -4538,6 +4989,7 @@ Commands:
   person         Add and list people
   agent          Add and remove agents
   key            Make, list and revoke an agent's keys
+  channel        Remove team channels
   redact         Empty a message's text for good
   release-lease  Release any agent's work lease
   audit          List recent admin audit log entries, with who did each; `verify` checks their hash chain
@@ -4565,6 +5017,7 @@ Commands:
   person         Add and list people
   agent          Add and remove agents
   key            Make, list and revoke an agent's keys
+  channel        Remove team channels
   redact         Empty a message's text for good
   release-lease  Release any agent's work lease
   audit          List recent admin audit log entries, with who did each; `verify` checks their hash chain
@@ -4592,6 +5045,7 @@ Commands:
   person         Add and list people
   agent          Add and remove agents
   key            Make, list and revoke an agent's keys
+  channel        Remove team channels
   redact         Empty a message's text for good
   release-lease  Release any agent's work lease
   audit          List recent admin audit log entries, with who did each; `verify` checks their hash chain
@@ -4620,6 +5074,7 @@ Commands:
   person         Add and list people
   agent          Add and remove agents
   key            Make, list and revoke an agent's keys
+  channel        Remove team channels
   redact         Empty a message's text for good
   release-lease  Release any agent's work lease
   audit          List recent admin audit log entries, with who did each; `verify` checks their hash chain
@@ -5506,6 +5961,183 @@ Global options:
       --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
       --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
       --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "admin" "channel" "--help"
+exit: 0
+--- stdout
+Remove team channels
+
+Usage: myllra admin channel [OPTIONS] <COMMAND>
+
+Commands:
+  rm    Remove a team channel that never held a message, whoever made it; its hooks stop
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "admin" "channel" "-h"
+exit: 0
+--- stdout
+Remove team channels
+
+Usage: myllra admin channel [OPTIONS] <COMMAND>
+
+Commands:
+  rm    Remove a team channel that never held a message, whoever made it; its hooks stop
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "help" "admin" "channel"
+exit: 0
+--- stdout
+Remove team channels
+
+Usage: myllra admin channel [OPTIONS] <COMMAND>
+
+Commands:
+  rm    Remove a team channel that never held a message, whoever made it; its hooks stop
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "admin" "channel"
+exit: 1
+--- stdout
+--- stderr
+Remove team channels
+
+Usage: myllra admin channel [OPTIONS] <COMMAND>
+
+Commands:
+  rm    Remove a team channel that never held a message, whoever made it; its hooks stop
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+=== "admin" "channel" "--json"
+exit: 1
+--- stdout
+--- stderr
+myllra: 'myllra admin channel' requires a subcommand but one was not provided; see myllra --help
+=== "admin" "channel" "rm" "--help"
+exit: 0
+--- stdout
+Remove a team channel that never held a message, whoever made it; its hooks stop
+
+Its follows and members go with it, and its hooks' addresses answer 404 from then on. A
+channel that holds a message always stays, so that nothing is lost: redact what must go.
+
+Usage: myllra admin channel rm [OPTIONS] <CHANNEL>
+
+Arguments:
+  <CHANNEL>
+          
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+      --url <URL>
+          The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+
+      --key <KEY>
+          The agent's key [else MYLLRA_KEY, else the config file]
+
+      --agent <HANDLE>
+          The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+
+      --session <LABEL>
+          This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+
+      --json
+          Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "admin" "channel" "rm" "-h"
+exit: 0
+--- stdout
+Remove a team channel that never held a message, whoever made it; its hooks stop
+
+Usage: myllra admin channel rm [OPTIONS] <CHANNEL>
+
+Arguments:
+  <CHANNEL>  
+
+Options:
+  -h, --help  Print help (see more with '--help')
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "help" "admin" "channel" "rm"
+exit: 0
+--- stdout
+Remove a team channel that never held a message, whoever made it; its hooks stop
+
+Its follows and members go with it, and its hooks' addresses answer 404 from then on. A
+channel that holds a message always stays, so that nothing is lost: redact what must go.
+
+Usage: myllra admin channel rm [OPTIONS] <CHANNEL>
+
+Arguments:
+  <CHANNEL>
+          
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+      --url <URL>
+          The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+
+      --key <KEY>
+          The agent's key [else MYLLRA_KEY, else the config file]
+
+      --agent <HANDLE>
+          The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+
+      --session <LABEL>
+          This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+
+      --json
+          Print the server's JSON answer, one document, instead of text
 --- stderr
 === "admin" "redact" "--help"
 exit: 0
@@ -6397,7 +7029,7 @@ Commands:
   route           Resolve a person-first route (with default-bot fallback) or inspect routing feedback
   skill           Say what this session can do where it runs, such as print or run heavy tests
   channels        List the channels
-  channel         Make channels
+  channel         Make, list and remove channels
   follow          Follow a channel, or with --all every team channel: their messages come to `myllra wait`
   unfollow        Stop following a channel, or with --all stop following every team channel
   post            Post a message
@@ -6538,7 +7170,7 @@ Commands:
   route           Resolve a person-first route (with default-bot fallback) or inspect routing feedback
   skill           Say what this session can do where it runs, such as print or run heavy tests
   channels        List the channels
-  channel         Make channels
+  channel         Make, list and remove channels
   follow          Follow a channel, or with --all every team channel: their messages come to `myllra wait`
   unfollow        Stop following a channel, or with --all stop following every team channel
   post            Post a message
@@ -6635,7 +7267,7 @@ Commands:
   route           Resolve a person-first route (with default-bot fallback) or inspect routing feedback
   skill           Say what this session can do where it runs, such as print or run heavy tests
   channels        List the channels
-  channel         Make channels
+  channel         Make, list and remove channels
   follow          Follow a channel, or with --all every team channel: their messages come to `myllra wait`
   unfollow        Stop following a channel, or with --all stop following every team channel
   post            Post a message
@@ -7053,7 +7685,7 @@ Commands:
   route           Resolve a person-first route (with default-bot fallback) or inspect routing feedback
   skill           Say what this session can do where it runs, such as print or run heavy tests
   channels        List the channels
-  channel         Make channels
+  channel         Make, list and remove channels
   follow          Follow a channel, or with --all every team channel: their messages come to `myllra wait`
   unfollow        Stop following a channel, or with --all stop following every team channel
   post            Post a message

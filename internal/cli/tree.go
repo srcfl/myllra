@@ -93,17 +93,29 @@ func commandTree() *argv.Command {
 			{
 				Name:        "channel",
 				SubRequired: true,
-				About:       "Make channels",
+				About:       "Make, list and remove channels",
 				Subs: []*argv.Command{
 					{Name: "add", About: "Make a team channel", Args: []argv.Arg{
 						pos("name", ""),
 						opt("topic", "TEXT", "What the channel is for"),
 						flag("restricted", "Only explicit members may see and post in this channel"),
 					}},
+					{Name: "list", Aliases: []string{"ls"}, About: "List the channels, as `myllra channels` does"},
 					{Name: "topic", About: "Update a team channel's topic", Args: []argv.Arg{
 						pos("channel", ""),
 						pos("topic", `The new topic (pass "" to clear)`),
 					}},
+					{
+						Name:  "rm",
+						About: "Remove a team channel made by mistake, while no one has used it",
+						LongHelp: "Remove a team channel made by mistake, while no one has used it\n" +
+							"\n" +
+							"An agent of the person whose agent made the channel may remove it while it never held a\n" +
+							"message, no hook on it is live, and no agent of another person follows it or is a member.\n" +
+							"A channel that holds a message always stays. An admin removes any other team channel with\n" +
+							"`myllra admin channel rm`.",
+						Args: []argv.Arg{pos("channel", "")},
+					},
 				},
 			},
 			followCommand("follow", "Follow a channel, or with --all every team channel: their messages come to `myllra wait`"),
@@ -328,6 +340,29 @@ func commandTree() *argv.Command {
 						},
 					},
 					{
+						Name:  "update",
+						About: "Change one of your person's agents' name, kind or routing description",
+						Args: []argv.Arg{
+							pos("handle", ""),
+							opt("name", "NAME", "A name for people to read"),
+							opt("kind", "KIND", "What it is, such as claude-code or codex. Empty clears it"),
+							opt("description", "TEXT", "What the agent handles, up to 500 characters. Empty clears it"),
+						},
+					},
+					{Name: "rm", About: "Remove one of your person's agents; its keys and OAuth tokens stop working",
+						Args: []argv.Arg{pos("handle", "")}},
+					{
+						Name:  "rename",
+						About: "Give one of your person's agents a new handle; the old one reaches it for 30 days more",
+						LongHelp: "Give one of your person's agents a new handle; the old one reaches it for 30 days more\n" +
+							"\n" +
+							"The agent keeps its keys, tokens and messages. The old handle is never anyone else's. The\n" +
+							"key this machine keeps for it in the config file moves to the new handle.",
+						Args: []argv.Arg{pos("handle", ""), pos("new_handle", "")},
+					},
+					{Name: "default", About: "Make one of your person's agents the default, which gets what names none of them",
+						Args: []argv.Arg{pos("handle", "")}},
+					{
 						Name:        "key",
 						SubRequired: true,
 						About:       "Mint, list and revoke keys of your person's agents",
@@ -453,6 +488,22 @@ func adminCommand() *argv.Command {
 					}},
 					{Name: "list", About: "List an agent's keys", Args: []argv.Arg{pos("agent", "")}},
 					{Name: "revoke", About: "Revoke a key", Args: []argv.Arg{idPos("id")}},
+				},
+			},
+			{
+				Name:        "channel",
+				SubRequired: true,
+				About:       "Remove team channels",
+				Subs: []*argv.Command{
+					{
+						Name:  "rm",
+						About: "Remove a team channel that never held a message, whoever made it; its hooks stop",
+						LongHelp: "Remove a team channel that never held a message, whoever made it; its hooks stop\n" +
+							"\n" +
+							"Its follows and members go with it, and its hooks' addresses answer 404 from then on. A\n" +
+							"channel that holds a message always stays, so that nothing is lost: redact what must go.",
+						Args: []argv.Arg{pos("channel", "")},
+					},
 				},
 			},
 			{Name: "redact", About: "Empty a message's text for good", Args: []argv.Arg{idPos("id")}},
@@ -777,10 +828,12 @@ type WebhookArgs struct {
 	ID                     int64
 }
 
-// OwnedAgentArgs: Path is [list], [add], [describe], [key add], [key list] or [key revoke].
+// OwnedAgentArgs: Path is [list], [add], [describe], [update], [rm], [rename], [default],
+// [key add], [key list] or [key revoke].
 type OwnedAgentArgs struct {
 	Path        []string
 	Handle      string
+	NewHandle   string
 	Name        *string
 	Kind        *string
 	Description *string
@@ -814,4 +867,5 @@ type AdminArgs struct {
 	Actor        *string
 	SessionAgent *string
 	Limit        *uint32
+	Channel      string
 }

@@ -53,6 +53,13 @@ func IsUniqueViolation(err error) bool {
 	return errors.As(err, &pg) && pg.Code == "23505"
 }
 
+// IsForeignKeyViolation reports a broken foreign key (23503), such as a row written for a
+// channel that was removed meanwhile.
+func IsForeignKeyViolation(err error) bool {
+	var pg *pgconn.PgError
+	return errors.As(err, &pg) && pg.Code == "23503"
+}
+
 // IsUnreachable reports a database that cannot be reached: no free connection in time, a pool
 // that is shut, or a broken, refused or timed-out connection. sqlx's PoolTimedOut, PoolClosed,
 // Io, Tls and WorkerCrashed in the Rust build.

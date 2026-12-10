@@ -48,7 +48,7 @@ const keyCallerSQL = `select k.id as key_id, a.id as agent_id, a.handle, a.name,
             and p.removed_at is null`
 
 // oauthAccessCallerSQL finds the live agent of a brokered access token by its SHA-256.
-const oauthAccessCallerSQL = `select a.id as agent_id, a.handle, a.name, a.kind,
+const oauthAccessCallerSQL = `select t.client_id, a.id as agent_id, a.handle, a.name, a.kind,
                 p.id as owner_id, p.handle as owner_handle, p.name as owner_name,
                 c.id as own_channel_id, c.name as own_channel,
                 a.scopes as agent_scopes, t.scopes as token_scopes,
@@ -124,7 +124,7 @@ func (s *Service) CallerForOAuthAccess(ctx context.Context, token, session strin
 	var agentScopes []string
 	var tokenScopes []byte
 	err := s.DB.Pool.QueryRow(ctx, oauthAccessCallerSQL, hash[:]).
-		Scan(callerColumns(c, &agentScopes, &tokenScopes)...)
+		Scan(append([]any{&c.OAuthClientID}, callerColumns(c, &agentScopes, &tokenScopes)...)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, apierr.Unauthorized(unknownOAuthText)
 	}

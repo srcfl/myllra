@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/srcfl/myllra/internal/apierr"
 	"github.com/srcfl/myllra/internal/db"
 	"github.com/srcfl/myllra/internal/mentions"
 )
@@ -74,7 +75,9 @@ func (m NewMessage) String() string { return "NewMessage([text hidden])" }
 func (m NewMessage) LogValue() slog.Value { return slog.StringValue(m.String()) }
 
 // ResolveMentions looks up the names text mentions among live agents, live persons and the
-// skills of sessions seen in the last day (as who lists them).
+// skills of sessions seen in the last day (as who lists them). An agent's alias from a rename
+// (agent_handle) mentions the agent, which then counts once however many of its names the text
+// uses.
 //
 // With a partner org, resolution stays strictly within it (S1): a partner caller cannot mention
 // or find out about the host's persons, agents or skills, nor another partner organisation's.
@@ -92,11 +95,11 @@ func (s *Service) ResolveMentions(ctx context.Context, text string, callerPartne
 		var n named
 		err := row.Scan(&n.isAgent, &n.id, &n.handle)
 		return n, err
-	}, `select true as is_agent, a.id, a.handle
-           from agents a
+	}, `select true as is_agent, a.id, n.name
+           from unnest($1::text[]) as n(name)
+           join agents a on a.handle = agent_handle(n.name)
            join persons p on p.id = a.owner_id
-          where a.handle = any($1)
-            and a.removed_at is null
+          where a.removed_at is null
             and p.removed_at is null
             and (a.expires_at is null or a.expires_at > now())
             and ($2::bigint is null or p.partner_org_id = $2)
@@ -138,7 +141,9 @@ func (s *Service) ResolveMentions(ctx context.Context, text string, callerPartne
 			switch {
 			case n.handle != h:
 			case n.isAgent:
-				out.AgentIDs = append(out.AgentIDs, n.id)
+				if !slices.Contains(out.AgentIDs, n.id) {
+					out.AgentIDs = append(out.AgentIDs, n.id)
+				}
 			default:
 				out.PersonIDs = append(out.PersonIDs, n.id)
 			}
@@ -180,6 +185,11 @@ func InsertMessage(ctx context.Context, q db.Querier, msg *NewMessage) (*int64, 
 	).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
+	}
+	if db.IsForeignKeyViolation(err) {
+		// Only an empty channel is removed, with its hooks, and nothing else a message refers to
+		// is ever deleted: the channel went while this was on its way.
+		return nil, apierr.NotFound("The channel was removed while this was being written; nothing was posted.")
 	}
 	if err != nil {
 		return nil, fmt.Errorf("insert message: %w", err)

@@ -2,6 +2,7 @@ package rules
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -177,9 +178,19 @@ func valueOr[T any](p *T, def T) T {
 	return *p
 }
 
+// ReservedChannelNames are the names no new team channel gets: each reads as a command or as no
+// value at all, so a channel of that name is most likely a call that meant something else, such
+// as the MCP tool channel sent {"name": "list"} to list the channels (srcfl/myllra#19). A
+// channel made with one of them before they were kept back keeps its name, and can be removed
+// ("Removing a channel"). SPEC.md, Routes, POST /api/v1/channels.
+var ReservedChannelNames = []string{
+	"list", "ls", "help", "create", "new", "add", "delete", "remove", "rm", "archive", "all",
+	"channel", "channels", "none", "null", "undefined",
+}
+
 // TeamChannelName checks a new team channel's name: lower-case letters, digits and hyphens, 1 to
-// 40, starting with a letter or digit, and not starting with "own", which is kept for own
-// channels.
+// 40, starting with a letter or digit, not starting with "own", which is kept for own channels,
+// and none of ReservedChannelNames.
 func TeamChannelName(name string) error {
 	if !mentions.HandleShaped(name, MaxChannelChars) {
 		return invalid("A channel name is 1 to %d of a-z, 0-9 and '-', starting with a letter or digit.",
@@ -187,6 +198,12 @@ func TeamChannelName(name string) error {
 	}
 	if strings.HasPrefix(name, api.OwnAlias) {
 		return invalid(`Channel names that start with "own" are kept for own channels; pick another name.`)
+	}
+	if slices.Contains(ReservedChannelNames, name) {
+		return invalid(`"%s" is kept back as a channel name: it reads as a command, so a channel of that name `+
+			`is most likely a mistake. To list the channels, call the MCP tool channel with {"action": "list"} `+
+			`(or who), run myllra channels, or GET /api/v1/channels. To make a channel, pick a name that says `+
+			`what it is for.`, name)
 	}
 	return nil
 }

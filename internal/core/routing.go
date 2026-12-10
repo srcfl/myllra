@@ -539,16 +539,35 @@ func classifyCandidates(personHandle, personName, targetQuery string, agents []r
 			fmt.Sprintf("No specialist agent of @%s matched intent; routed to default agent @%s for internal routing.", personHandle, fallback.handle),
 			fmt.Sprintf("Have the target agent of @%s set a clear description (`PATCH /api/v1/me/profile` or `/portal`) or register a session skill.", personHandle))
 	}
-	second := ranked[1].candidate
-	if second.Score == 0 || (top.candidate.Score-second.Score >= clearMargin && top.candidate.Score*2 >= second.Score*3) {
+	rival := slices.IndexFunc(ranked[1:], func(r scored) bool { return !clearlyAhead(top.candidate, r.candidate) })
+	if rival < 0 {
 		return answer(api.RouteMatched, top.candidate.Agent, top.id,
 			fmt.Sprintf("Matched @%s for @%s on [%s] (score %d).", top.candidate.Agent, personHandle,
 				strings.Join(top.candidate.MatchedTerms, ", "), top.candidate.Score), nil)
 	}
+	second := ranked[1+rival].candidate
 	return toDefault(api.RouteAmbiguousFallback,
 		fmt.Sprintf("Ambiguous routing for @%s between @%s (score %d) and @%s (score %d); fell back to default agent @%s.",
 			personHandle, top.candidate.Agent, top.candidate.Score, second.Agent, second.Score, fallback.handle),
 		"Clarify the intent or sharpen agent descriptions (PATCH /api/v1/me/profile or /portal) so one specialist wins cleanly.")
+}
+
+// clearlyAhead reports whether the best candidate wins clearly over another: the other scores
+// nothing, or the best leads it by clearMargin and the other scores at most two thirds of the
+// best or matched only words the best matched too, fewer of them. A word two agents share says no
+// more for the one that scores it in two fields: @johan-arc scored 57 on "arc" alone, in its name
+// and in its description, against 82 for @johan-projektoren on "arc" and three words of its own,
+// and the route fell back to the default agent (routing miss #63).
+func clearlyAhead(best, other api.RouteCandidate) bool {
+	if other.Score == 0 {
+		return true
+	}
+	if best.Score-other.Score < clearMargin {
+		return false
+	}
+	return best.Score*2 >= other.Score*3 ||
+		(len(other.MatchedTerms) < len(best.MatchedTerms) &&
+			!slices.ContainsFunc(other.MatchedTerms, func(t string) bool { return !slices.Contains(best.MatchedTerms, t) }))
 }
 
 // ---- reading the person and their agents ----

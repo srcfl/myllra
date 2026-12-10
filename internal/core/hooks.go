@@ -79,6 +79,9 @@ func (s *Service) CreateHook(ctx context.Context, c *Caller, channel string, req
 		return api.HookResponse{}, apierr.Conflict(fmt.Sprintf(
 			"A live hook named \"%s\" is in this channel; pick another name or revoke that one.", req.Name))
 	}
+	if db.IsForeignKeyViolation(err) {
+		return api.HookResponse{}, apierr.NotFound(fmt.Sprintf("#%s was removed just now.", ch.Name))
+	}
 	if err != nil {
 		return api.HookResponse{}, fmt.Errorf("create hook: %w", err)
 	}

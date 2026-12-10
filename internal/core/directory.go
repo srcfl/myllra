@@ -21,7 +21,8 @@ import (
 // the writes and keeps what they all share:
 //
 //   - persons and agents share one namespace of handles, live or removed, checked and taken
-//     under db.HandlesLock, so "@name" in a message means one thing;
+//     under db.HandlesLock, so "@name" in a message means one thing; a handle an agent gave up
+//     in a rename (agent_handle_history) stays in it for good;
 //   - a person comes with their own channel, own-<handle>;
 //   - a key is shown once and the database keeps its SHA-256;
 //   - an agent that goes takes its keys and its open claims with it, and leaves its person a
@@ -30,11 +31,14 @@ import (
 // Every function here runs inside the caller's transaction, so a refusal the caller makes after
 // it leaves nothing behind.
 
-// handleTakenSQL is true when a person or an agent, live or removed, has the handle $1.
+// handleTakenSQL is true when a person or an agent, live or removed, has the handle $1, or an
+// agent had it before a rename.
 const handleTakenSQL = `select exists (select 1 from persons where handle = $1)
-             or exists (select 1 from agents where handle = $1)`
+             or exists (select 1 from agents where handle = $1)
+             or exists (select 1 from agent_handle_history where handle = $1)`
 
-// HandleTaken reports whether a person or an agent, live or removed, has handle. The answer
+// HandleTaken reports whether a person or an agent, live or removed, has handle, or an agent
+// had it before a rename. The answer
 // holds until the transaction ends only while it holds db.HandlesLock: take it first
 // (ClaimHandle does both), as Google sign-in does while it picks a free handle.
 func HandleTaken(ctx context.Context, q db.Querier, handle string) (bool, error) {
@@ -46,7 +50,7 @@ func HandleTaken(ctx context.Context, q db.Querier, handle string) (bool, error)
 }
 
 // ClaimHandle takes db.HandlesLock inside tx and is 409 conflict with the message taken when a
-// person or an agent, live or removed, has handle. The lock is held until tx ends, and taking
+// person or an agent, live or removed, has handle, or an agent had it (HandleTaken). The lock is held until tx ends, and taking
 // it again in the same transaction is free.
 func ClaimHandle(ctx context.Context, tx db.Querier, handle, taken string) error {
 	if err := db.XactLock(ctx, tx, db.HandlesLock); err != nil {
@@ -334,5 +338,40 @@ func AgentInfoByID(ctx context.Context, q db.Querier, agentID int64) (api.AgentI
 	if err := rows.Err(); err != nil {
 		return api.AgentInfo{}, fmt.Errorf("read an agent's sessions: %w", err)
 	}
+	aliases, err := liveAliases(ctx, q, []int64{agentID})
+	if err != nil {
+		return api.AgentInfo{}, err
+	}
+	a.Aliases = aliases[agentID]
 	return a, nil
+}
+
+// liveAliasesSQL is the handles these agents gave up in a rename that still name them, newest
+// first.
+const liveAliasesSQL = `select agent_id, handle, alias_until from agent_handle_history
+          where agent_id = any($1) and alias_until > now()
+          order by renamed_at desc, handle`
+
+// liveAliases gives each of these agents' aliases that still name it, newest first; an agent
+// with none is not in the map.
+func liveAliases(ctx context.Context, q db.Querier, agentIDs []int64) (map[int64][]api.AgentAlias, error) {
+	rows, err := q.Query(ctx, liveAliasesSQL, agentIDs)
+	if err != nil {
+		return nil, fmt.Errorf("read agents' aliases: %w", err)
+	}
+	out := map[int64][]api.AgentAlias{}
+	for rows.Next() {
+		var id int64
+		var alias api.AgentAlias
+		if err := rows.Scan(&id, &alias.Handle, &alias.Until); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("read an agent's alias: %w", err)
+		}
+		alias.Until = alias.Until.UTC()
+		out[id] = append(out[id], alias)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read agents' aliases: %w", err)
+	}
+	return out, nil
 }

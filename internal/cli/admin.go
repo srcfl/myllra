@@ -107,6 +107,8 @@ func Admin(ctx context.Context, r *cmdenv.Run, a AdminArgs) (cmdenv.Outcome, err
 		return ShowReply(r, reply, err, func(v *api.KeysResponse) string { return render.Keys(v.Keys) })
 	case "key revoke":
 		return showDone(r, c.AdminRevokeKey(ctx, a.ID), fmt.Sprintf("revoked key %d\n", a.ID))
+	case "channel rm":
+		return showDone(r, c.AdminRemoveChannel(ctx, a.Channel), "removed #"+render.CleanLine(a.Channel)+"\n")
 	case "redact":
 		return showDone(r, c.AdminRedact(ctx, a.ID), fmt.Sprintf("redacted %d\n", a.ID))
 	case "release-lease":
