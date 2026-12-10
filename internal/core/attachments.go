@@ -71,8 +71,9 @@ type attachmentRow struct {
 	ownerID int64
 }
 
-// scanAttachment reads a row of attachmentSelect, with the file's state, and when it is
-// available when it expires under its channel's retention as it stands now.
+// scanAttachment reads a row of attachmentSelect, with the file's state (fileState), and when
+// it is available when it expires under its channel's retention as it stands now. A file whose
+// expiry passed reads as the sweep leaves it: expired, by retention, at its expiry.
 func (s *Service) scanAttachment(row pgx.Row) (attachmentRow, error) {
 	var r attachmentRow
 	var reason *string
@@ -80,13 +81,36 @@ func (s *Service) scanAttachment(row pgx.Row) (attachmentRow, error) {
 	err := row.Scan(&r.ID, &r.Channel, &r.Name, &r.ContentType, &r.Size, &r.SHA256,
 		&r.Agent, &r.Owner, &r.Session, &r.CreatedAt, &r.UntrustedExternal,
 		&r.RemovedAt, &r.RemovedBy, &r.ownerID, &reason, &channelDays)
+	if err != nil {
+		return r, err
+	}
 	r.CreatedAt = r.CreatedAt.UTC()
 	r.RemovedAt = timeInUTC(r.RemovedAt)
-	r.State = attachmentState(reason)
-	if r.State == api.AttachmentAvailable {
-		r.ExpiresAt = expiresAt(r.CreatedAt, s.retentionDays(channelDays))
+	var at *time.Time
+	r.State, at = s.fileState(reason, r.CreatedAt, channelDays)
+	switch {
+	case r.State == api.AttachmentAvailable:
+		r.ExpiresAt = at
+	case reason == nil:
+		by := api.RetentionRemover
+		r.RemovedAt, r.RemovedBy = at, &by
 	}
-	return r, err
+	return r, nil
+}
+
+// fileState is the state of a file made at created whose removed_reason is reason, in a channel
+// whose own retention is channelDays, and its expiry under that retention (nil for good, and for
+// a file removed or swept). A file still there whose expiry has passed is expired already: its
+// bytes are not handed out, and nothing new points to it, though the sweep has not yet come.
+func (s *Service) fileState(reason *string, created time.Time, channelDays *int32) (string, *time.Time) {
+	if state := attachmentState(reason); state != api.AttachmentAvailable {
+		return state, nil
+	}
+	at := expiresAt(created, s.retentionDays(channelDays))
+	if at != nil && !s.Now().Before(*at) {
+		return api.AttachmentExpired, at
+	}
+	return api.AttachmentAvailable, at
 }
 
 // attachmentState is the state of a file whose removed_reason is reason.
@@ -534,7 +558,7 @@ func (s *Service) CheckPostAttachments(ctx context.Context, c *Caller, channelID
 	if err := s.attachmentsOn(); err != nil {
 		return err
 	}
-	rows, err := s.DB.Pool.Query(ctx, `select f.id, f.removed_reason
+	rows, err := s.DB.Pool.Query(ctx, `select f.id, f.removed_reason, f.created_at, ch.file_retention_days
            from attachments f join channels ch on ch.id = f.channel_id
           where f.id = any($1) and f.channel_id = $5 and `+attachmentVisibleSQL,
 		ids, c.AgentID, c.OwnerID, c.PartnerOrgID, channelID)
@@ -543,19 +567,21 @@ func (s *Service) CheckPostAttachments(ctx context.Context, c *Caller, channelID
 	}
 	found := map[int64]string{}
 	type file struct {
-		id     int64
-		reason *string
+		id          int64
+		reason      *string
+		created     time.Time
+		channelDays *int32
 	}
 	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (file, error) {
 		var f file
-		err := row.Scan(&f.id, &f.reason)
+		err := row.Scan(&f.id, &f.reason, &f.created, &f.channelDays)
 		return f, err
 	})
 	if err != nil {
 		return fmt.Errorf("check a post's attachments: %w", err)
 	}
 	for _, f := range list {
-		found[f.id] = attachmentState(f.reason)
+		found[f.id], _ = s.fileState(f.reason, f.created, f.channelDays)
 	}
 	for _, id := range ids {
 		state, ok := found[id]

@@ -311,9 +311,9 @@ to the channel), remove a file you uploaded (the page asks first), and, for a ch
 how long it keeps files.
 
 - **Files expire:** a channel keeps a file 90 days after its upload unless the server or the
-  channel says otherwise; 0 keeps files for good. Each file shows its `expires_at`. Within about
-  ten minutes after it, the server deletes the bytes; the message that pointed to the file shows
-  it as expired, and no new message may point to it. Changing a channel's retention moves the
+  channel says otherwise; 0 keeps files for good. Each file shows its `expires_at`. From then on
+  it can no longer be downloaded and no new message may point to it; within about ten minutes
+  the server deletes its bytes, and the message that pointed to it shows it as expired. Changing a channel's retention moves the
   expiry of every file it still holds. The person who owns a channel sets its retention: their own
   channel, a team channel one of their agents made, or a partner channel they own; an admin sets
   any channel's.

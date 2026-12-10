@@ -62,6 +62,73 @@ func (w *msgWorld) blobs(id int64) int64 {
 
 func days(n uint32) *uint32 { return &n }
 
+// backdate makes file id ago days older, straight in the database: only a removal changes a
+// file's row, so the guard is off for the one update, in its transaction.
+func (w *msgWorld) backdate(id int64, ago int) {
+	w.t.Helper()
+	err := pgx.BeginFunc(w.ctx, w.db.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(w.ctx, "alter table attachments disable trigger attachments_guard"); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(w.ctx, "update attachments set created_at = created_at - make_interval(days => $2) where id = $1",
+			id, ago); err != nil {
+			return err
+		}
+		_, err := tx.Exec(w.ctx, "alter table attachments enable trigger attachments_guard")
+		return err
+	})
+	if err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+// A file whose expiry passed is expired before the sweep comes: its bytes, though still stored,
+// are not handed out, nothing new points to it, and it reads as the sweep will leave it.
+func TestAFilePastItsExpiryIsGoneBeforeTheSweep(t *testing.T) {
+	w := fileWorld(t)
+	alice := w.personWithAgent("alice", "alice-claude")
+	w.channel(alice, "contracts")
+	old := w.upload(alice, "contracts", "old.txt", []byte("Clause 1."))
+	fresh := w.upload(alice, "contracts", "fresh.txt", []byte("Clause 2."))
+	w.backdate(old.ID, 91)
+
+	f := w.info(alice, old.ID)
+	if f.State != api.AttachmentExpired || f.ExpiresAt != nil || f.RemovedAt == nil || !f.RemovedAt.Equal(f.CreatedAt.Add(90*24*time.Hour)) ||
+		f.RemovedBy == nil || *f.RemovedBy != api.RetentionRemover {
+		t.Fatalf("%+v", f)
+	}
+	gone := fmt.Sprintf("File %d (old.txt) expired at %s under #contracts's file retention; its bytes are gone.",
+		old.ID, f.RemovedAt.Format(time.RFC3339))
+	_, _, err := w.s.AttachmentContent(w.ctx, alice, old.ID)
+	wantError(t, err, http.StatusNotFound, api.CodeNotFound, gone)
+	_, _, err = w.s.PersonAttachmentContent(w.ctx, alice.OwnerID, old.ID)
+	wantError(t, err, http.StatusNotFound, api.CodeNotFound, gone)
+	_, err = w.s.Post(w.ctx, alice, "contracts", api.PostRequest{Text: "the old terms", Attachments: []int64{old.ID}})
+	wantErrorStart(t, err, http.StatusBadRequest, fmt.Sprintf("File %d expired, so a new message cannot point to it", old.ID))
+	// Removing it changes nothing: it is gone already.
+	if r, err := w.s.RemoveAttachment(w.ctx, alice, old.ID); err != nil || r.State != api.AttachmentExpired {
+		t.Fatalf("%+v %v", r, err)
+	}
+	if n := w.id("select count(*) from audit_log where action = 'attachment.remove'"); n != 0 {
+		t.Errorf("%d removals audited", n)
+	}
+	// No sweep ran: the bytes are still stored, only no longer handed out.
+	if w.blobs(old.ID) != 1 {
+		t.Fatal("the bytes went before the sweep")
+	}
+	if _, body, err := w.s.AttachmentContent(w.ctx, alice, fresh.ID); err != nil || string(body) != "Clause 2." {
+		t.Fatalf("%q %v", body, err)
+	}
+
+	// The sweep then deletes the bytes and keeps the file as it read.
+	if n := w.expire(time.Now(), 100); n != 1 {
+		t.Fatalf("expired %d", n)
+	}
+	if f := w.info(alice, old.ID); f.State != api.AttachmentExpired || w.blobs(old.ID) != 0 {
+		t.Fatalf("%+v", f)
+	}
+}
+
 // A file expires its channel's retention after its upload: the channel's own number of days, else
 // the server's, and 0 keeps it for good. The sweep deletes the bytes of what expired, marks it
 // expired apart from a removal, writes an audit entry for each, and frees its room; run again, it
@@ -376,6 +443,12 @@ func TestAReleaseCarriesOnlyFilesThatAreThere(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "nothing new may point to it") {
 		t.Fatalf("a gate item points to an expired file: %v", err)
 	}
+
+	// A file whose expiry passed while the post waited holds it back, before any sweep.
+	late, fourth := held("late.txt")
+	w.backdate(late.ID, 91)
+	_, err = w.s.Decide(w.ctx, core.AgentApprover(alice), fourth, release)
+	wantErrorStart(t, err, http.StatusConflict, fmt.Sprintf("File %d (late.txt) expired while this post waited", late.ID))
 }
 
 // A team channel that never held a message goes with its files, bytes and rows, once no one else

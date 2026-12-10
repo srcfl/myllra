@@ -500,9 +500,10 @@ was stays.
   trigger allows only the one removal or expiry below, which sets `removed_at`, `removed_by` and
   `removed_reason` (`removed` or `expired`) together, and refuses to delete the row while its
   channel is there.
-- **State.** `state` is `available` while the bytes are there, then `removed` or `expired`. A
-  client reads a state it does not know as gone. `expires_at` is when an available file expires
-  ("Retention"); null when its channel keeps files for good, and once it is gone.
+- **State.** `state` is `available` until the file is removed or its expiry passes, then
+  `removed` or `expired`. A client reads a state it does not know as gone. `expires_at` is when
+  an available file expires ("Retention"); null when its channel keeps files for good, and once
+  it is gone.
 - **Name.** The last part of what the client sent, after the last `/` or `\`, without control or
   format characters (such as bidi overrides), trimmed, and cut to 200 characters, keeping an
   extension of up to 16 characters. Nothing left, `.` or `..`: 400 `invalid`.
@@ -560,8 +561,13 @@ was stays.
     its row `expired` (`removed_by` `retention`), which frees its room, until a transaction takes
     fewer. Each file's rows are locked `for update skip locked`, so servers that sweep at once,
     or a sweep after a restart, take each file once, and a file a release or a removal holds waits
-    for the next sweep. So a file may still be fetched for up to about 10 minutes after
-    `expires_at`. Without `MYLLRA_ENCRYPTION_KEY` the sweep still runs.
+    for the next sweep. Without `MYLLRA_ENCRYPTION_KEY` the sweep still runs.
+  - A file is expired from `expires_at` on, whether or not the sweep has come: from then its
+    info and the list show it `expired`, `removed_by` `retention` and `removed_at` its expiry;
+    its content answers 404 `not_found` over REST, MCP `fetch` and the portal, as after the
+    sweep; no new message may point to it, and a gate release that carries it is refused. Until
+    the sweep runs, its bytes are still stored but never handed out, its room is still counted,
+    and a message that points to it still shows it `available`.
   - `GET /api/v1/channels/{channel}/file-retention` (`read` scope, a channel the caller sees) is
     `FileRetentionResponse`: `channel`, `days` (the channel's own, null when it takes the
     server's), `default_days` and `effective_days`. `PUT` with `{"days": N}` sets the channel's

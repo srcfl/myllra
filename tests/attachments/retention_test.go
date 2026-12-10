@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/srcfl/myllra/internal/api"
 	"github.com/srcfl/myllra/internal/server"
 	"github.com/srcfl/myllra/internal/testkit"
@@ -32,6 +34,31 @@ func expireNow(t *testing.T, srv *testkit.Server, id int64) {
 		t.Fatal(err)
 	}
 	if _, err := srv.DB.Pool.Exec(ctx, "delete from attachment_blobs where attachment_id = $1", id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// backdate makes file id ago days older, straight in the database, with the guard that lets
+// only a removal change a file's row off for the one update.
+func backdate(t *testing.T, srv *testkit.Server, id int64, ago int) {
+	t.Helper()
+	ctx := context.Background()
+	err := pgx.BeginFunc(ctx, srv.DB.Pool, func(tx pgx.Tx) error {
+		for _, step := range []struct {
+			sql  string
+			args []any
+		}{
+			{"alter table attachments disable trigger attachments_guard", nil},
+			{"update attachments set created_at = created_at - make_interval(days => $2) where id = $1", []any{id, ago}},
+			{"alter table attachments enable trigger attachments_guard", nil},
+		} {
+			if _, err := tx.Exec(ctx, step.sql, step.args...); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 }
@@ -134,6 +161,38 @@ func TestAnExpiredFileReadsAsExpired(t *testing.T) {
 	viaMCP := bob.CallTool(t, "read", map[string]any{"channel": "contracts"}).String()
 	if !strings.Contains(viaMCP, `"state":"expired"`) && !strings.Contains(viaMCP, `\"state\":\"expired\"`) {
 		t.Errorf("%s", viaMCP)
+	}
+}
+
+// A file whose expires_at has passed is not handed out before the sweep comes, though its bytes
+// are still stored: REST, MCP and the portal answer as they do once it was swept.
+func TestAFilePastItsExpiryIsNotHandedOut(t *testing.T) {
+	srv := start(t)
+	alice := srv.PersonWithAgent(t, "alice", "alice-claude")
+	alice.CreateChannel(t, "contracts")
+	f := uploaded(t, alice, "contracts", "terms.txt", []byte("Clause 1."))
+	alice.Get(t, filePath(f.ID)+"/content").Expect(t, http.StatusOK)
+	backdate(t, srv, f.ID, 91)
+
+	var info api.AttachmentResponse
+	alice.Get(t, filePath(f.ID)).Expect(t, http.StatusOK).JSON(t, &info)
+	if info.Attachment.State != api.AttachmentExpired || info.Attachment.ExpiresAt != nil {
+		t.Fatalf("%+v", info.Attachment)
+	}
+	expired := fmt.Sprintf("File %d (terms.txt) expired at ", f.ID)
+	expectMessage(t, alice.Get(t, filePath(f.ID)+"/content"), http.StatusNotFound, api.CodeNotFound, expired)
+	if text := failed(t, alice.CallTool(t, "file", map[string]any{"action": "fetch", "file_id": f.ID})); !strings.Contains(text, expired) {
+		t.Errorf("fetch: %s", text)
+	}
+	portal := signIn(t, srv, "alice").do(t, http.MethodGet, fmt.Sprintf("/portal/files/%d", f.ID), "", nil)
+	if portal.Status != http.StatusNotFound || !strings.Contains(string(portal.Body), expired) {
+		t.Errorf("the portal: %s", portal)
+	}
+	// No sweep ran: the bytes are still stored.
+	var stored int
+	if err := srv.DB.Pool.QueryRow(context.Background(), "select count(*) from attachment_blobs where attachment_id = $1", f.ID).
+		Scan(&stored); err != nil || stored != 1 {
+		t.Fatalf("%d blobs, %v", stored, err)
 	}
 }
 

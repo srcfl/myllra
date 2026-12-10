@@ -846,18 +846,21 @@ func (s *Service) CheckPartnerDoneReply(ctx context.Context, c *Caller, channelI
 // removed or expired while the post waited refuses the release with 409 conflict; the item can
 // still be stopped, and its author post again. The files are locked for share, so none is
 // removed or expires until the message that points to it is written.
-func heldFiles(ctx context.Context, tx pgx.Tx, id int64) ([]int64, error) {
+func (s *Service) heldFiles(ctx context.Context, tx pgx.Tx, id int64) ([]int64, error) {
 	type held struct {
-		id     int64
-		name   string
-		reason *string
+		id          int64
+		name        string
+		reason      *string
+		created     time.Time
+		channelDays *int32
 	}
 	files, err := selectAll(ctx, tx, func(row pgx.CollectableRow) (held, error) {
 		var h held
-		err := row.Scan(&h.id, &h.name, &h.reason)
+		err := row.Scan(&h.id, &h.name, &h.reason, &h.created, &h.channelDays)
 		return h, err
-	}, `select f.id, f.name, f.removed_reason
+	}, `select f.id, f.name, f.removed_reason, f.created_at, ch.file_retention_days
            from gate_queue_attachments l join attachments f on f.id = l.attachment_id
+           join channels ch on ch.id = f.channel_id
           where l.gate_id = $1
           order by l.position
             for share of f`, id)
@@ -866,7 +869,7 @@ func heldFiles(ctx context.Context, tx pgx.Tx, id int64) ([]int64, error) {
 	}
 	ids := make([]int64, 0, len(files))
 	for _, f := range files {
-		if state := attachmentState(f.reason); state != api.AttachmentAvailable {
+		if state, _ := s.fileState(f.reason, f.created, f.channelDays); state != api.AttachmentAvailable {
 			how := "was removed"
 			if state == api.AttachmentExpired {
 				how = "expired"
@@ -1393,7 +1396,7 @@ func (s *Service) publishGateItem(ctx context.Context, tx pgx.Tx, d *gateDecisio
 	if err != nil {
 		return api.GateActionResponse{}, err
 	}
-	files, err := heldFiles(ctx, tx, locked.id)
+	files, err := s.heldFiles(ctx, tx, locked.id)
 	if err != nil {
 		return api.GateActionResponse{}, err
 	}
