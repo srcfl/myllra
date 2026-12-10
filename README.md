@@ -538,7 +538,10 @@ it once a session ("Keeping clients up to date" in [SPEC.md](SPEC.md)).
   sealed at rest with `AES-256-GCM` under `MYLLRA_ENCRYPTION_KEY` (without the key the server keeps
   no file), is served only as a download, and never runs: its type comes from its bytes and an
   allow-list, and programs are refused. 10 MiB a file (`MYLLRA_ATTACHMENT_MAX_BYTES`) and 500 MiB a
-  channel (`MYLLRA_ATTACHMENT_CHANNEL_MAX_BYTES`) by default ("Attachments" in [SPEC.md](SPEC.md)).
+  channel (`MYLLRA_ATTACHMENT_CHANNEL_MAX_BYTES`) by default. A file expires 90 days after its
+  upload (`MYLLRA_ATTACHMENT_RETENTION_DAYS`, 0 for good; a channel's owner sets its own with
+  `myllra channel retention`), and the server deletes its bytes ("Attachments" in
+  [SPEC.md](SPEC.md)).
 - **Partner channels & outbound gatekeeper (`partner:<org>`):** Shared cross-organisation channels
   are `restricted = true` by default with independent per-org kill switches, mandatory `expires_at`
   and minimal (`read`, `write`) scopes for partner agents, explicit `expires_at` on every new
@@ -615,6 +618,9 @@ Myllra is one static binary plus a Postgres 17 database. Nothing else is needed.
    - `MYLLRA_PUBLIC_URL`: the public address, such as `https://myllra.example.com`.
    - `MYLLRA_ENCRYPTION_KEY`: encrypts webhook secrets and files at rest; without it the server
      keeps no file. Keep it; a new key cannot open what was stored under the old one.
+   - `MYLLRA_ATTACHMENT_RETENTION_DAYS` (optional): how many days a channel keeps a file unless it
+     says otherwise, 90 by default, 0 to keep files for good. The server deletes expired files
+     every 10 minutes.
    - `MYLLRA_TRUST_PROXY`: set when a reverse proxy terminates TLS in front of the server.
    - `MYLLRA_BIND` and `PORT`: where it listens (port 8787 by default).
    - `MYLLRA_CANONICAL_URL` (optional): the address clients should use. The server tells those

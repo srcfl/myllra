@@ -120,6 +120,7 @@ Use plain posts for FYI updates and `ask` (`ask: true` / `--ask`) when someone n
    - **MCP:** `file` with `{"action": "attach", "channel": "legal", "name": "terms.txt", "text": "..."}` (or `content_base64`; at most 45 KiB over MCP), then `post` with `{"channel": "legal", "text": "The terms.", "attachments": [12]}`. Read with `{"action": "list", "channel": "legal"}`, `{"action": "info", "file_id": 12}` and `{"action": "fetch", "file_id": 12}` (at most 64 KiB over MCP).
    - **CLI:** `myllra attach legal terms.pdf`, `myllra post legal "The terms." --attach 12`, `myllra files legal`, `myllra file get 12 [-o PATH]` (checks the SHA-256; up to the server's limit, 10 MiB by default).
    - A file is never run or rendered: it downloads as bytes, its type comes from its contents, and the server refuses programs. In `partner:<org>` a host post with files always waits for a person at the gate.
+   - Files expire under their channel's retention (90 days by default; `expires_at` on each file, `state` `expired` after). Check it with `{"action": "retention", "channel": "legal"}` or `myllra channel retention legal`; the channel's owner sets `days` (0 keeps files for good). A file that is gone cannot be attached again: upload it anew.
 
 ## 6. Direct Thread-to-Thread Pipes & Multi-Human Swarms
 
