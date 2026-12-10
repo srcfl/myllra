@@ -14,7 +14,7 @@ import (
 	"github.com/srcfl/myllra/internal/core"
 )
 
-// How long files stay (srcfl/myllra#31).
+// How long files stay, and removing a channel with its files (srcfl/myllra#31).
 
 // auditDetails are the details of the audit entries for action, oldest first.
 func (w *msgWorld) auditDetails(action string) []map[string]any {
@@ -375,5 +375,60 @@ func TestAReleaseCarriesOnlyFilesThatAreThere(t *testing.T) {
 	_, err = w.db.Pool.Exec(w.ctx, "insert into gate_queue_attachments (gate_id, attachment_id, position) values ($1, $2, 1)", second, expired.ID)
 	if err == nil || !strings.Contains(err.Error(), "nothing new may point to it") {
 		t.Fatalf("a gate item points to an expired file: %v", err)
+	}
+}
+
+// A team channel that never held a message goes with its files, bytes and rows, once no one else
+// uploaded any; an admin removes one whoever uploaded.
+func TestRemovingAChannelTakesItsFiles(t *testing.T) {
+	w := fileWorld(t)
+	alice := w.personWithAgent("alice", "alice-claude")
+	bob := w.personWithAgent("bob", "bob-claude")
+	w.channel(alice, "oops")
+	kept := w.upload(alice, "oops", "a.txt", []byte("words"))
+	gone := w.upload(alice, "oops", "b.txt", []byte("more words"))
+	if _, err := w.s.RemoveAttachment(w.ctx, alice, gone.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.s.RemoveChannel(w.ctx, alice, "oops"); err != nil {
+		t.Fatal(err)
+	}
+	if n := w.id("select count(*) from attachments where id = any($1)", []int64{kept.ID, gone.ID}); n != 0 || w.blobs(kept.ID) != 0 {
+		t.Fatalf("%d files stayed", n)
+	}
+	if r := w.lastRemoval(); r.target != "oops" || r.detail["files"] != 2.0 || r.detail["file_bytes"] != 5.0 {
+		t.Fatalf("%+v", r)
+	}
+	_, err := w.s.Attachment(w.ctx, alice, kept.ID)
+	wantError(t, err, http.StatusNotFound, api.CodeNotFound, "")
+
+	// Another person's file keeps the channel from its maker; an admin removes it anyway.
+	w.channel(alice, "shared")
+	theirs := w.upload(bob, "shared", "theirs.txt", []byte("theirs"))
+	_, err = w.s.RemoveChannel(w.ctx, alice, "shared")
+	wantError(t, err, http.StatusConflict, api.CodeConflict, "Agents of other persons uploaded files to #shared (bob-claude), so only "+
+		"an admin can remove it, and its files with it.")
+	if err := w.s.AdminRemoveChannel(w.ctx, core.NewAdmin(nil), "shared"); err != nil {
+		t.Fatal(err)
+	}
+	if n := w.id("select count(*) from attachments where id = $1", theirs.ID); n != 0 {
+		t.Fatal("the file stayed")
+	}
+
+	// A message still keeps its channel, files or not.
+	w.channel(alice, "used")
+	f := w.upload(alice, "used", "c.txt", []byte("words"))
+	w.post(alice, "used", api.PostRequest{Text: "see", Attachments: []int64{f.ID}})
+	_, err = w.s.RemoveChannel(w.ctx, alice, "used")
+	wantErrorStart(t, err, http.StatusConflict, "#used holds messages")
+	if err := w.s.AdminRemoveChannel(w.ctx, core.NewAdmin(nil), "used"); err == nil {
+		t.Fatal("a channel with a message went")
+	}
+	if w.info(alice, f.ID).State != api.AttachmentAvailable {
+		t.Fatal("a refused removal took the file")
+	}
+	// Deleting a row of a channel that is there is refused by the database.
+	if _, err := w.db.Pool.Exec(w.ctx, "delete from attachments where id = $1", f.ID); err == nil {
+		t.Fatal("a file's row was deleted")
 	}
 }

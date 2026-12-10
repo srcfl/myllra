@@ -200,22 +200,6 @@ func TestAChannelsFilesTakeAtMostItsRoom(t *testing.T) {
 	w.upload(alice, "contracts", "three", ten)
 }
 
-// A channel that ever held a file stays, as one that held a message does.
-func TestAChannelThatHeldAFileIsNotRemoved(t *testing.T) {
-	w := fileWorld(t)
-	alice := w.personWithAgent("alice", "alice-claude")
-	w.channel(alice, "oops")
-	f := w.upload(alice, "oops", "a.txt", []byte("words"))
-	if _, err := w.s.RemoveAttachment(w.ctx, alice, f.ID); err != nil {
-		t.Fatal(err)
-	}
-	_, err := w.s.RemoveChannel(w.ctx, alice, "oops")
-	wantError(t, err, http.StatusConflict, api.CodeConflict, "#oops holds files (the newest is "+strconv.FormatInt(f.ID, 10)+"), so it stays: a channel "+
-		"that ever held a file is never removed, so that nothing in it is lost.")
-	err = w.s.AdminRemoveChannel(w.ctx, core.NewAdmin(nil), "oops")
-	wantError(t, err, http.StatusConflict, api.CodeConflict, "")
-}
-
 // Without a key to seal them with, the server takes and gives out no file.
 func TestWithoutAKeyThereAreNoFiles(t *testing.T) {
 	t.Parallel()
