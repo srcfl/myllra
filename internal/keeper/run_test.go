@@ -506,7 +506,7 @@ func TestAnAlertCommandThatHangsIsStopped(t *testing.T) {
 		t.Fatal(err)
 	}
 	// One that never reads what it gets is no trouble either.
-	if err := runAlert(context.Background(), []string{"/bin/true"}, strings.Repeat("x", 1<<20), time.Minute); err != nil {
+	if err := runAlert(context.Background(), []string{"/usr/bin/true"}, strings.Repeat("x", 1<<20), time.Minute); err != nil {
 		t.Fatal(err)
 	}
 }
