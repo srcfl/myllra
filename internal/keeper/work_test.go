@@ -81,6 +81,9 @@ func (f *fakeMyllra) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		answer(200, api.MessageResponse{Message: message, Replies: []api.Message{}})
 	case route == "POST /api/v1/channels/ops/messages":
 		answer(201, api.PostResponse{Message: testAsk()})
+	case route == "POST /api/v1/messages/4/done":
+		answer(200, api.DoneResponse{Message: testAsk(), Claim: api.Claim{MessageID: 4, Agent: "myllra-keeper",
+			Owner: "fredrik", Session: r.Header.Get(api.SessionHeader), State: api.ClaimDone, ClaimedAt: at, ExpiresAt: at}})
 	case route == "DELETE /api/v1/leases/9", route == "POST /api/v1/messages/4/release":
 		w.WriteHeader(http.StatusNoContent)
 	default:
@@ -271,6 +274,44 @@ func TestRunJobHandsBackAnAskTheWorkerLeftOpen(t *testing.T) {
 	}
 	if strings.Contains(notes.String(), "\x1b") {
 		t.Errorf("a control character got through: %q", notes.String())
+	}
+}
+
+// Ask #311: a routing ask whose worker timed out was released for someone else, but no one takes
+// the keeper's own asks, so it stayed open for good.
+func TestRunJobClosesItsOwnAskTheWorkerLeftOpen(t *testing.T) {
+	f, c := newFakeMyllra(t)
+	f.message.Author = api.Author{Kind: api.AuthorAgent, Handle: "myllra-keeper", Name: "myllra-keeper", Owner: "fredrik", Session: "keeper"}
+	f.message.Claim = &api.Claim{Agent: "myllra-keeper", State: api.ClaimHeld}
+	begun, place, notes := begin(t, f, c, func(context.Context, bridge.DispatchRequest) (bridge.DispatchOutcome, *bridge.DispatchFailure) {
+		return bridge.DispatchOutcome{End: bridge.WorkerEnd{Kind: "timed_out", Secs: 3600}}, nil
+	})
+	place.Escalation = "@fredrik"
+	report := RunJob(context.Background(), begun, place)
+	if report.Done || report.End.Kind != "timed_out" {
+		t.Fatalf("%+v", report)
+	}
+	want := "GET /api/v1/messages/4 keeper/ci-4|POST /api/v1/messages/4/done keeper/ci-4|DELETE /api/v1/leases/9 keeper/ci-4"
+	if calls := strings.Join(f.seen(), "|"); calls != want {
+		t.Fatal(calls)
+	}
+	text := "My worker ended (timed out after 3600 s) without closing this ask. No one else takes the keeper's own " +
+		"asks, so I close it; what the worker found is in this thread. @fredrik: take it up if it still matters."
+	if body := f.body("POST /api/v1/messages/4/done"); body != `{"text":"`+text+`"}` {
+		t.Fatal(body)
+	}
+	if notes.Len() != 0 {
+		t.Fatal(notes.String())
+	}
+}
+
+func TestAnUnfinishedOwnAskNamesTheWorktreeItKept(t *testing.T) {
+	kept := "/s/worktrees/keeper/msg-4"
+	end := exited(1)
+	text := Unfinished(&end, &kept, "keeper/routing-4", "")
+	if strings.Contains(text, "@") || strings.Contains(text, "take it up") ||
+		!strings.HasSuffix(text, "the worktree is at /s/worktrees/keeper/msg-4 for session keeper/routing-4.") {
+		t.Fatal(text)
 	}
 }
 

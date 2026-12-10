@@ -82,6 +82,9 @@ type Place struct {
 	Home     *string
 	// EnvFile is the worker's env_file, read again for each piece of work.
 	EnvFile *string
+	// Escalation is "@a @b" for escalate_to, or "": whom the keeper names when it closes one of
+	// its own asks that a worker left open.
+	Escalation string
 
 	// stderr is where notes go; nil is the process's standard error.
 	stderr io.Writer
@@ -260,7 +263,8 @@ func (p *Place) dispatchRequest(job *Job, session string, env envfile.Vars) brid
 }
 
 // settle looks at the ask after the worker: true when it is done. When this agent still holds
-// it open, it releases it and says so in a reply, so another agent or a person can take it.
+// it open, it releases it and says so in a reply, so another agent or a person can take it; an
+// ask the keeper posted itself it closes instead, since no one else would take it.
 func (p *Place) settle(ctx context.Context, c *client.Client, session string, ask *api.Message, end *bridge.WorkerEnd, kept *string) bool {
 	reply, err := c.Message(ctx, ask.ID)
 	if err != nil {
@@ -280,7 +284,18 @@ func (p *Place) settle(ctx context.Context, c *client.Client, session string, as
 	if claim.State == api.ClaimDone || claim.State == api.ClaimAwaitingPerson {
 		return true
 	}
-	if handle := cmp.Or(p.Handle, p.Agent); !asciiEqualFold(claim.Agent, handle) {
+	handle := cmp.Or(p.Handle, p.Agent)
+	if !asciiEqualFold(claim.Agent, handle) {
+		return false
+	}
+	// No one takes an ask the keeper posted itself (a red CI run, routing misses, a gate item),
+	// and the keeper never takes its own asks: released, it would stay open for good, as #311
+	// did. So the keeper closes it, and names the people it asks for help.
+	if msg.Author.Kind == api.AuthorAgent && asciiEqualFold(msg.Author.Handle, handle) {
+		text := Unfinished(end, kept, session, p.Escalation)
+		if _, err := c.Done(ctx, ask.ID, &api.DoneRequest{Text: text}); err != nil {
+			p.note("myllra keeper: could not close #%d after its worker ended: %s", ask.ID, render.CleanLine(err.Error()))
+		}
 		return false
 	}
 	if err := c.Release(ctx, ask.ID); err != nil {
@@ -294,6 +309,20 @@ func (p *Place) settle(ctx context.Context, c *client.Client, session string, as
 		p.note("myllra keeper: released #%d but could not say so: %s", ask.ID, render.CleanLine(err.Error()))
 	}
 	return false
+}
+
+// Unfinished is the reply that closes one of the keeper's own asks when its worker ended and
+// left it open. escalation is "@a @b", or "".
+func Unfinished(end *bridge.WorkerEnd, kept *string, session, escalation string) string {
+	text := fmt.Sprintf("My worker ended (%s) without closing this ask. No one else takes the keeper's own asks, "+
+		"so I close it; what the worker found is in this thread.", end.Describe())
+	if escalation != "" {
+		text += " " + escalation + ": take it up if it still matters."
+	}
+	if kept != nil {
+		text += fmt.Sprintf(" It left changes; the worktree is at %s for session %s.", *kept, session)
+	}
+	return text
 }
 
 // asciiEqualFold is Rust's eq_ignore_ascii_case.

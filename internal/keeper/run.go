@@ -226,7 +226,8 @@ func NewKeeper(r *cmdenv.Run, cfg Config) (*Keeper, error) {
 		k.note("myllra keeper: %s; no worker starts until that is fixed", err)
 	}
 	if route, ok := cfg.WorkerRoute(); ok {
-		k.place = &Place{Route: route, Agent: cfg.Agent, StateDir: stateDir, Home: home(r.Env), EnvFile: envFile}
+		k.place = &Place{Route: route, Agent: cfg.Agent, StateDir: stateDir, Home: home(r.Env), EnvFile: envFile,
+			Escalation: k.escalation}
 		k.maxWorkers = route.MaxConcurrentOrDefault()
 	}
 	k.maxWorkers = max(k.maxWorkers, 1)

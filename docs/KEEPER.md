@@ -113,7 +113,9 @@ Leave a section out to turn its watch off. Between runs the keeper keeps what it
 5. While the worker runs, the keeper renews the claim and the lease every ten minutes. At
    `timeout_seconds` it kills the worker's process group.
 6. When the worker ends, the lease goes. An ask the worker closed is done. One it left open the
-   keeper releases, with a reply that says how the worker ended, so someone else can take it. A
+   keeper releases, with a reply that says how the worker ended, so someone else can take it. An
+   ask the keeper posted itself (a red run, routing misses, a gate item) no one else takes, so
+   the keeper closes that one instead, says how the worker ended, and names `escalate_to`. A
    worktree with changes or with commits no remote holds is kept, and the reply names it.
 
 ## Rules every worker gets
