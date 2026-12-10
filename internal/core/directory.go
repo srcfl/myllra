@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -11,6 +12,7 @@ import (
 	"github.com/srcfl/myllra/internal/api"
 	"github.com/srcfl/myllra/internal/apierr"
 	"github.com/srcfl/myllra/internal/db"
+	"github.com/srcfl/myllra/internal/rules"
 	"github.com/srcfl/myllra/internal/tokens"
 )
 
@@ -374,4 +376,45 @@ func liveAliases(ctx context.Context, q db.Querier, agentIDs []int64) (map[int64
 		return nil, fmt.Errorf("read agents' aliases: %w", err)
 	}
 	return out, nil
+}
+
+// AgentFields are the words a person types to make an agent for themselves in a form, trimmed
+// and checked.
+type AgentFields struct {
+	Handle      string
+	Name        string
+	Kind        string
+	Description string
+}
+
+// CleanAgentFields checks what a person typed into an agent form (the portal's, and the
+// sign-in page's "create a new agent") with the one set of rules: a handle that fits, a name (the
+// handle when left empty) and a kind and description within bounds, the description free of
+// anything that looks like a secret. The error is the 400 for the first that fails.
+func CleanAgentFields(handle, name, kind, description string) (AgentFields, error) {
+	f := AgentFields{
+		Handle:      strings.TrimSpace(handle),
+		Name:        strings.TrimSpace(name),
+		Kind:        strings.TrimSpace(kind),
+		Description: strings.TrimSpace(description),
+	}
+	if err := rules.Handle(f.Handle, "agent's handle"); err != nil {
+		return f, err
+	}
+	if f.Name == "" {
+		f.Name = f.Handle
+	}
+	if err := rules.BoundedText(f.Name, rules.MaxNameChars, "name", true); err != nil {
+		return f, err
+	}
+	if err := rules.BoundedText(f.Kind, rules.MaxKindChars, "kind", false); err != nil {
+		return f, err
+	}
+	if err := rules.BoundedText(f.Description, rules.MaxDescriptionChars, "description", false); err != nil {
+		return f, err
+	}
+	if err := RefuseSecrets(f.Description); err != nil {
+		return f, err
+	}
+	return f, nil
 }
