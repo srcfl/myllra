@@ -226,6 +226,28 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/myllra-*
+      # Sigstore's log sometimes answers 502 for a moment (v0.22.0). A release without an
+      # attestation is one `myllra update` refuses to install, so wait and try twice more.
+      - name: Wait before attesting again
+        if: github.ref_type == 'tag' && steps.attest.outcome == 'failure'
+        run: sleep 30
+      - name: Attest build provenance (second try)
+        id: attest2
+        if: github.ref_type == 'tag' && steps.attest.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/myllra-*
+      - name: Wait longer before attesting a third time
+        if: github.ref_type == 'tag' && steps.attest2.outcome == 'failure'
+        run: sleep 90
+      - name: Attest build provenance (third try)
+        id: attest3
+        if: github.ref_type == 'tag' && steps.attest2.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/myllra-*
       # The release notes and the announcement say only what this run did. The attestation may
       # fail without failing the run, and without the Developer ID secrets the build job signs
       # the macOS binaries ad hoc, which says nothing about who built them.
@@ -233,7 +255,7 @@ jobs:
         id: checks
         if: github.ref_type == 'tag'
         env:
-          ATTESTED: ${{ steps.attest.outcome == 'success' }}
+          ATTESTED: ${{ steps.attest.outcome == 'success' || steps.attest2.outcome == 'success' || steps.attest3.outcome == 'success' }}
           DEVELOPER_ID: ${{ secrets.APPLE_CERTIFICATE_P12 != '' && secrets.APPLE_SIGNING_IDENTITY != '' }}
           NOTARIZED: ${{ secrets.APPLE_NOTARY_KEY_ID != '' && secrets.APPLE_NOTARY_ISSUER_ID != '' && secrets.APPLE_NOTARY_KEY != '' }}
         run: |
