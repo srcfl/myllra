@@ -4088,8 +4088,10 @@ Arguments:
   <NAME>     
 
 Options:
-      --no-ask  What the hook posts is a plain message, not an ask
-  -h, --help    Print help
+      --no-ask                   What the hook posts is a plain message, not an ask
+      --expect-every <DURATION>  The longest the hook goes between posts, such as 10m or 1h; when it is late the server says so in the channel
+      --quiet-text <TEXT>        What the server then writes as the hook, such as "@fredrik till 1 is quiet"; needs --expect-every
+  -h, --help                     Print help
 
 Global options:
       --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
@@ -4110,8 +4112,10 @@ Arguments:
   <NAME>     
 
 Options:
-      --no-ask  What the hook posts is a plain message, not an ask
-  -h, --help    Print help
+      --no-ask                   What the hook posts is a plain message, not an ask
+      --expect-every <DURATION>  The longest the hook goes between posts, such as 10m or 1h; when it is late the server says so in the channel
+      --quiet-text <TEXT>        What the server then writes as the hook, such as "@fredrik till 1 is quiet"; needs --expect-every
+  -h, --help                     Print help
 
 Global options:
       --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
@@ -4132,8 +4136,10 @@ Arguments:
   <NAME>     
 
 Options:
-      --no-ask  What the hook posts is a plain message, not an ask
-  -h, --help    Print help
+      --no-ask                   What the hook posts is a plain message, not an ask
+      --expect-every <DURATION>  The longest the hook goes between posts, such as 10m or 1h; when it is late the server says so in the channel
+      --quiet-text <TEXT>        What the server then writes as the hook, such as "@fredrik till 1 is quiet"; needs --expect-every
+  -h, --help                     Print help
 
 Global options:
       --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]

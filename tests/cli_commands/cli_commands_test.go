@@ -596,6 +596,49 @@ func TestHookAddPrintsTheAddressAloneOnStandardOutput(t *testing.T) {
 		t.Fatalf("the printed hook has url %v", printed.Hook.URL)
 	}
 	expectJSON(t, single(t, f, "POST", "/api/v1/channels/alarms/hooks").JSON(t), `{"name":"grafana","ask":false}`)
+
+	// A hook that expects posts: the interval goes out in seconds, with what to say when it is late.
+	expectHook := hookInfo(address)
+	every3600 := uint32(3600)
+	expectHook.ExpectEvery = &every3600
+	f = serving(t, "POST", "/api/v1/channels/alarms/hooks", 201, api.HookResponse{Hook: expectHook})
+	ran = run(t, home, f, "hook", "add", "alarms", "grafana", "--expect-every", "1h", "--quiet-text", "@fredrik till 1 is quiet")
+	expectShownOnce(t, ran, address, "myllra_in_")
+	expectJSON(t, single(t, f, "POST", "/api/v1/channels/alarms/hooks").JSON(t),
+		`{"name":"grafana","ask":true,"expect_every":3600,"quiet_text":"@fredrik till 1 is quiet"}`)
+	// An empty text goes to the server as it was given, which refuses it; it is not dropped.
+	f = serving(t, "POST", "/api/v1/channels/alarms/hooks", 201, api.HookResponse{Hook: expectHook})
+	run(t, home, f, "hook", "add", "alarms", "grafana", "--expect-every", "1h", "--quiet-text", "")
+	expectJSON(t, single(t, f, "POST", "/api/v1/channels/alarms/hooks").JSON(t),
+		`{"name":"grafana","ask":true,"expect_every":3600,"quiet_text":""}`)
+	// Against an older server that ignores expect_every, hook add revokes the plain hook and fails
+	// instead of silently leaving the dead man's switch unarmed.
+	f = fake.Start(t)
+	f.Reply("POST", "/api/v1/channels/alarms/hooks", 201, api.HookResponse{Hook: hookInfo(address)})
+	f.ReplyEmpty("DELETE", "/api/v1/hooks/7", 204)
+	ran = run(t, home, f, "hook", "add", "alarms", "grafana", "--expect-every", "1h").Failed(t)
+	if ran.Stdout != "" || !strings.Contains(ran.Stderr, "--expect-every") {
+		t.Fatalf("stdout=%q stderr=%q", ran.Stdout, ran.Stderr)
+	}
+	if seen := f.Seen(); len(seen) != 2 || seen[1].Method != "DELETE" || seen[1].Path != "/api/v1/hooks/7" {
+		t.Fatalf("expected DELETE /api/v1/hooks/7, got %+v", seen)
+	}
+	// If revoking that plain hook also fails, stderr still tells the user which id to remove.
+	f = fake.Start(t)
+	f.Reply("POST", "/api/v1/channels/alarms/hooks", 201, api.HookResponse{Hook: hookInfo(address)})
+	f.ReplyEmpty("DELETE", "/api/v1/hooks/7", 500)
+	ran = run(t, home, f, "hook", "add", "alarms", "grafana", "--expect-every", "1h").Failed(t)
+	if ran.Stdout != "" || !strings.Contains(ran.Stderr, "myllra hook rm 7") {
+		t.Fatalf("stdout=%q stderr=%q", ran.Stdout, ran.Stderr)
+	}
+	// An interval the server would refuse, or --quiet-text without --expect-every, never leaves
+	// the command line.
+	f = fake.Start(t)
+	for _, every := range []string{"30s", "8d", "soon"} {
+		run(t, home, f, "hook", "add", "alarms", "grafana", "--expect-every", every).Failed(t)
+	}
+	run(t, home, f, "hook", "add", "alarms", "grafana", "--quiet-text", "quiet").Failed(t)
+	expectNothingSent(t, f)
 }
 
 func TestHookListAndRm(t *testing.T) {

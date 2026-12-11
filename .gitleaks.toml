@@ -11,7 +11,7 @@ useDefault = true
 description = "Made-up Slack bot token in the scrubber's tests"
 condition = "AND"
 targetRules = ["slack-bot-token", "generic-api-key"]
-paths = ['''^(src/server/secrets\.rs|internal/secrets/[^/]+_test\.go|tests/hooks\.rs|tests/hooks/hooks_test\.go|internal/secrets/testdata/rust_golden\.jsonl|internal/rules/testdata/leaves-oracle/cases\.py)$''']
+paths = ['''^(src/server/secrets\.rs|internal/secrets/[^/]+_test\.go|tests/hooks\.rs|tests/hooks/hooks_test\.go|internal/core/hooks_quiet_db_test\.go|internal/secrets/testdata/rust_golden\.jsonl|internal/rules/testdata/leaves-oracle/cases\.py)$''']
 regexes = ['''xoxb-1234567890-1234567890123-AbCdEfGhIjKl[A-Za-z0-9]*''']
 
 [[allowlists]]

@@ -275,11 +275,13 @@ func leaseArgs(m *argv.Matches) LeaseArgs {
 
 func hookArgs(m *argv.Matches) HookArgs {
 	return HookArgs{
-		Name:    m.Path[1],
-		Channel: str(m, "channel"),
-		Hook:    str(m, "name"),
-		NoAsk:   m.Flag("no_ask"),
-		ID:      id(m),
+		Name:        m.Path[1],
+		Channel:     str(m, "channel"),
+		Hook:        str(m, "name"),
+		NoAsk:       m.Flag("no_ask"),
+		ExpectEvery: argv.Opt[uint32](m, "expect_every"),
+		QuietText:   argv.Opt[string](m, "quiet_text"),
+		ID:          id(m),
 	}
 }
 

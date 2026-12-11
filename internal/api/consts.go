@@ -152,6 +152,10 @@ const (
 	DefaultClaimSeconds uint32 = 30 * 60
 	MinClaimSeconds     uint32 = 60
 	MaxClaimSeconds     uint32 = 24 * 60 * 60
+	// MinHookExpectSeconds and MaxHookExpectSeconds bound how long a hook may say it goes between
+	// posts (expect_every), and the time a pulse names (next).
+	MinHookExpectSeconds uint32 = 60
+	MaxHookExpectSeconds uint32 = 7 * 24 * 60 * 60
 	// MinLeaseSeconds and MaxLeaseSeconds bound a lease; DefaultLeaseSeconds is how long one
 	// runs when the taker does not say.
 	MinLeaseSeconds     uint32 = 60

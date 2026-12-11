@@ -339,6 +339,8 @@ func commandTree() *argv.Command {
 						pos("channel", ""),
 						pos("name", ""),
 						flag("no_ask", "What the hook posts is a plain message, not an ask"),
+						hookExpect("The longest the hook goes between posts, such as 10m or 1h; when it is late the server says so in the channel"),
+						opt("quiet_text", "TEXT", "What the server then writes as the hook, such as \"@fredrik till 1 is quiet\"; needs --expect-every"),
 					}},
 					{Name: "list", About: "List a channel's hooks, without their addresses", Args: []argv.Arg{pos("channel", "")}},
 					{Name: "rm", About: "Revoke a hook", Args: []argv.Arg{idPos("id")}},
@@ -768,6 +770,13 @@ func ttl(help string) argv.Arg {
 	return a
 }
 
+// hookExpect is --expect-every DURATION for hooks.
+func hookExpect(help string) argv.Arg {
+	a := opt("expect_every", "DURATION", help)
+	a.Parse = func(s string) (any, error) { return ParseHookExpect(s) }
+	return a
+}
+
 // expiresIn is --expires-in DURATION for agents and keys.
 func expiresIn(help string) argv.Arg {
 	a := opt("expires_in", "DURATION", help)
@@ -916,7 +925,10 @@ type HookArgs struct {
 	Channel string
 	Hook    string
 	NoAsk   bool
-	ID      int64
+	// ExpectEvery is --expect-every in seconds, and QuietText is --quiet-text.
+	ExpectEvery *uint32
+	QuietText   *string
+	ID          int64
 }
 
 // WebhookArgs: Name is add, list or rm.

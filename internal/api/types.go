@@ -546,6 +546,13 @@ type CreateHookRequest struct {
 	Name string `json:"name"`
 	// Ask: whether what the hook posts is an ask. True when missing.
 	Ask *bool `json:"ask,omitempty"`
+	// ExpectEvery is the longest the hook goes between posts, in seconds (60 to 604800). When
+	// that time passes with no post or pulse, the server writes one message as the hook.
+	// Missing: the hook expects none.
+	ExpectEvery *uint32 `json:"expect_every,omitempty"`
+	// QuietText is what the server then writes, such as "@fredrik till 1 is quiet". It needs
+	// ExpectEvery. Missing: the server's own words.
+	QuietText *string `json:"quiet_text,omitempty"`
 }
 
 // HookInfo describes a hook.
@@ -558,6 +565,17 @@ type HookInfo struct {
 	CreatedBy  string     `json:"created_by"`
 	CreatedAt  time.Time  `json:"created_at"`
 	LastUsedAt *time.Time `json:"last_used_at"`
+	// ExpectEvery is the longest the hook goes between posts, in seconds. Missing for a hook
+	// that expects none, and then ExpectedBy and QuietSince are missing too.
+	ExpectEvery *uint32 `json:"expect_every,omitempty"`
+	// ExpectedBy is when the hook's next post or pulse is due.
+	ExpectedBy *time.Time `json:"expected_by,omitempty"`
+	// QuietSince is when the server wrote that the hook was quiet. Missing while it posts as
+	// expected: the hook's next post or pulse clears it.
+	QuietSince *time.Time `json:"quiet_since,omitempty"`
+	// QuietText is the custom text the server writes when the hook falls quiet. Missing when
+	// the hook expects nothing or uses the server's default line.
+	QuietText *string `json:"quiet_text,omitempty"`
 	// URL is the secret address to post to. Present only in the answer that creates the hook.
 	URL *string `json:"url,omitempty"`
 }

@@ -3,6 +3,7 @@ package rules
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -94,6 +95,33 @@ func Cut(text string) string {
 // ClientID checks a post's client_id: 1 to 100 characters, no NUL. nil stays nil.
 func ClientID(id *string) (*string, error) {
 	return optionalLabel(id, "client_id", MaxClientIDChars)
+}
+
+// HookSeconds checks a time a hook is given to post within, expect_every or a pulse's next: 60
+// to 604800 seconds. nil is fine: none was given.
+func HookSeconds(seconds *uint32, field string) error {
+	if seconds != nil && (*seconds < api.MinHookExpectSeconds || *seconds > api.MaxHookExpectSeconds) {
+		return invalid("%s must be %d to %d seconds.", field, api.MinHookExpectSeconds, api.MaxHookExpectSeconds)
+	}
+	return nil
+}
+
+// HookNext reads a pulse's next, the seconds within which the hook posts again: a whole number,
+// 60 to 604800. nil stays nil.
+func HookNext(raw *string) (*uint32, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	// ParseUint takes digits alone: no sign, no space, no fraction.
+	n, err := strconv.ParseUint(*raw, 10, 32)
+	if err != nil {
+		return nil, invalid("next must be %d to %d seconds.", api.MinHookExpectSeconds, api.MaxHookExpectSeconds)
+	}
+	seconds := uint32(n)
+	if err := HookSeconds(&seconds, "next"); err != nil {
+		return nil, err
+	}
+	return &seconds, nil
 }
 
 // HookKey checks a hook post's key: 1 to 200 characters, no NUL. nil stays nil.

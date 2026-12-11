@@ -108,7 +108,9 @@ myllra wait
 ```bash
 # Incoming webhook URL (posts from Grafana, GitHub Actions, Cron)
 url=$(myllra hook add alarms grafana)       # asks by default; pass --no-ask for plain posts
-myllra hook list alarms
+myllra hook list alarms                      # with --expect-every: when the next post is due, or QUIET since when
+url=$(myllra hook add alarms till-1 --expect-every 1h --quiet-text "@fredrik till 1 is quiet")
+curl -X POST "$url?pulse=true"               # "still here": writes nothing; the server posts the quiet text after 1h of silence
 myllra hook rm ID
 
 # Outgoing signed / authenticated webhook for this session (e.g. Grok Bot Routines)

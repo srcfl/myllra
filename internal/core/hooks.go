@@ -20,10 +20,14 @@ import (
 )
 
 const (
-	createHookSQL = `insert into hooks (channel_id, name, token_hash, ask, created_by)
-         values ($1, $2, $3, $4, $5)
-         returning id, created_at`
-	listHooksSQL = `select h.id, h.name, h.ask, a.handle as created_by, h.created_at, h.last_used_at
+	// createHookSQL: $6 is expect_every in seconds and $7 the quiet text, both null for a hook
+	// that expects no posts; then expected_by is null too.
+	createHookSQL = `insert into hooks (channel_id, name, token_hash, ask, created_by,
+                            expect_every_secs, expected_by, quiet_text)
+         values ($1, $2, $3, $4, $5, $6::integer, now() + $6::integer * interval '1 second', $7)
+         returning id, created_at, expected_by`
+	listHooksSQL = `select h.id, h.name, h.ask, a.handle as created_by, h.created_at, h.last_used_at,
+                h.expect_every_secs, h.expected_by, h.quiet_since, h.quiet_text
            from hooks h join agents a on a.id = h.created_by
           where h.channel_id = $1 and h.revoked_at is null
           order by h.id`
@@ -37,7 +41,8 @@ const (
            join agents a on a.id = h.created_by
           where h.id = $1`
 	revokeHookSQL = "update hooks set revoked_at = now() where id = $1 and revoked_at is null"
-	liveHookSQL   = "select id, channel_id, ask from hooks where token_hash = $1 and revoked_at is null"
+	liveHookSQL   = `select id, channel_id, ask, expect_every_secs is not null
+                    from hooks where token_hash = $1 and revoked_at is null`
 	// openHookAskSQL is the newest ask of hook $1 with key $2 that is still open.
 	openHookAskSQL = `select m.id from messages m
               where m.hook_id = $1 and m.dedup_key = $2 and m.ask and m.redacted_at is null
@@ -71,13 +76,24 @@ on conflict (message_id) do update
    and claims.answered_at is null
    and claims.expires_at <= now()
 returning message_id`
-	stampHookSQL = "update hooks set last_used_at = now() where id = $1"
+	// stampHookSQL marks hook $1 as used now. For a hook that expects posts, the next is due
+	// within $2 seconds, or within its own interval when $2 is null, and its silence is over.
+	stampHookSQL = `update hooks
+            set last_used_at = now(),
+                expected_by = case when expect_every_secs is not null
+                                   then now() + coalesce($2::integer, expect_every_secs) * interval '1 second' end,
+                quiet_since = null
+          where id = $1`
+	liveHookIDSQL = "select id from hooks where token_hash = $1 and revoked_at is null"
 )
 
 // liveHook is the hook a post came to.
 type liveHook struct {
 	id, channelID int64
 	ask           bool
+	// expects is true for a hook made with expect_every: its stamp moves expected_by and
+	// ends its silence, so it is part of the post and not a note beside it.
+	expects bool
 }
 
 // CreateHook is POST /api/v1/channels/{channel}/hooks. The answer holds the address, this one
@@ -96,6 +112,21 @@ func (s *Service) CreateHook(ctx context.Context, c *Caller, channel string, req
 	if err := rules.Handle(req.Name, "hook name"); err != nil {
 		return api.HookResponse{}, err
 	}
+	if err := rules.HookSeconds(req.ExpectEvery, "expect_every"); err != nil {
+		return api.HookResponse{}, err
+	}
+	if req.QuietText != nil {
+		if req.ExpectEvery == nil {
+			return api.HookResponse{}, apierr.Invalid("quiet_text is what the hook says when a post is late; send expect_every with it.")
+		}
+		// It is posted as the hook one day, so it follows the rules for a post now.
+		if err := rules.Text(*req.QuietText); err != nil {
+			return api.HookResponse{}, err
+		}
+		if err := RefuseSecrets(*req.QuietText); err != nil {
+			return api.HookResponse{}, err
+		}
+	}
 	if err := limitHit(s.rateLimits().HookCreates, c.AgentID); err != nil {
 		return api.HookResponse{}, err
 	}
@@ -106,7 +137,9 @@ func (s *Service) CreateHook(ctx context.Context, c *Caller, channel string, req
 	}
 	var id int64
 	var createdAt time.Time
-	err = s.DB.Pool.QueryRow(ctx, createHookSQL, ch.ID, req.Name, token.Hash[:], ask, c.AgentID).Scan(&id, &createdAt)
+	var expectedBy *time.Time
+	err = s.DB.Pool.QueryRow(ctx, createHookSQL, ch.ID, req.Name, token.Hash[:], ask, c.AgentID,
+		req.ExpectEvery, req.QuietText).Scan(&id, &createdAt, &expectedBy)
 	if db.IsUniqueViolation(err) {
 		return api.HookResponse{}, apierr.Conflict(fmt.Sprintf(
 			"A live hook named \"%s\" is in this channel; pick another name or revoke that one.", req.Name))
@@ -119,13 +152,16 @@ func (s *Service) CreateHook(ctx context.Context, c *Caller, channel string, req
 	}
 	url := s.PublicURL + "/in/" + token.Value
 	return api.HookResponse{Hook: api.HookInfo{
-		ID:        id,
-		Channel:   ch.Name,
-		Name:      req.Name,
-		Ask:       ask,
-		CreatedBy: c.Handle,
-		CreatedAt: createdAt.UTC(),
-		URL:       &url,
+		ID:          id,
+		Channel:     ch.Name,
+		Name:        req.Name,
+		Ask:         ask,
+		CreatedBy:   c.Handle,
+		CreatedAt:   createdAt.UTC(),
+		ExpectEvery: req.ExpectEvery,
+		ExpectedBy:  timeInUTC(expectedBy),
+		QuietText:   req.QuietText,
+		URL:         &url,
 	}}, nil
 }
 
@@ -144,12 +180,14 @@ func (s *Service) Hooks(ctx context.Context, c *Caller, channel string) (api.Hoo
 	}
 	hooks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (api.HookInfo, error) {
 		h := api.HookInfo{Channel: ch.Name}
-		err := row.Scan(&h.ID, &h.Name, &h.Ask, &h.CreatedBy, &h.CreatedAt, &h.LastUsedAt)
+		err := row.Scan(&h.ID, &h.Name, &h.Ask, &h.CreatedBy, &h.CreatedAt, &h.LastUsedAt,
+			&h.ExpectEvery, &h.ExpectedBy, &h.QuietSince, &h.QuietText)
 		h.CreatedAt = h.CreatedAt.UTC()
 		if h.LastUsedAt != nil {
 			used := h.LastUsedAt.UTC()
 			h.LastUsedAt = &used
 		}
+		h.ExpectedBy, h.QuietSince = timeInUTC(h.ExpectedBy), timeInUTC(h.QuietSince)
 		return h, err
 	})
 	if err != nil {
@@ -190,7 +228,7 @@ func (s *Service) RevokeHook(ctx context.Context, c *Caller, id int64) error {
 func (s *Service) HookPost(ctx context.Context, token string, queryKey *string, queryResolve bool, body []byte) (api.IncomingResponse, error) {
 	hash := tokens.Hash(token)
 	var hook liveHook
-	err := s.DB.Pool.QueryRow(ctx, liveHookSQL, hash[:]).Scan(&hook.id, &hook.channelID, &hook.ask)
+	err := s.DB.Pool.QueryRow(ctx, liveHookSQL, hash[:]).Scan(&hook.id, &hook.channelID, &hook.ask, &hook.expects)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return api.IncomingResponse{}, apierr.NotFound("No live hook has this address; ask its owner for the current one.")
 	}
@@ -223,7 +261,7 @@ func (s *Service) HookPost(ctx context.Context, token string, queryKey *string, 
 		if err != nil {
 			return api.IncomingResponse{}, err
 		}
-		s.stampHookUsed(ctx, hook.id)
+		s.stampHookUsed(ctx, hook)
 		s.AfterPublish(ctx, answer.ID, line)
 		return answer, nil
 	}
@@ -237,11 +275,11 @@ func (s *Service) HookPost(ctx context.Context, token string, queryKey *string, 
 	}
 
 	var answer api.IncomingResponse
-	err = s.DB.InTx(ctx, func(tx pgx.Tx) error {
+	write := func(tx pgx.Tx) error {
 		if parsed.Key != nil {
 			// The lock the messages_in_order trigger takes, taken first: the look for an open
 			// ask and the insert see the same world. When one is found the transaction has
-			// written nothing.
+			// written no message.
 			if err := db.XactLock(ctx, tx, db.MessagesLock); err != nil {
 				return fmt.Errorf("take the messages lock: %w", err)
 			}
@@ -264,11 +302,17 @@ func (s *Service) HookPost(ctx context.Context, token string, queryKey *string, 
 		}
 		answer = api.IncomingResponse{ID: *id}
 		return nil
+	}
+	err = s.DB.InTx(ctx, func(tx pgx.Tx) error {
+		if err := write(tx); err != nil {
+			return err
+		}
+		return stampExpecting(ctx, tx, hook)
 	})
 	if err != nil {
 		return api.IncomingResponse{}, err
 	}
-	s.stampHookUsed(ctx, hook.id)
+	s.stampHookUsed(ctx, hook)
 	if !answer.Duplicate {
 		// An ask that waits for a person tells them so, as a post by an agent does.
 		s.AfterPublish(ctx, answer.ID, msg)
@@ -289,7 +333,8 @@ var errAskRedacted = errors.New("the ask was redacted while waiting for its lock
 // such ask the line stands alone.
 //
 // It takes the ask's lock first, as Claim, Done and a person's ack do, so none of them crosses
-// it, and the insert takes the writers' lock last, as in Done. Call AfterPublish once it returns.
+// it, and the insert takes the writers' lock after it, as in Done. The row of a hook that expects
+// posts comes last (stampExpecting). Call AfterPublish once it returns.
 func (s *Service) resolveHookAsk(ctx context.Context, hook liveHook, key string, line *NewMessage) (api.IncomingResponse, error) {
 	var answer api.IncomingResponse
 	for {
@@ -300,7 +345,7 @@ func (s *Service) resolveHookAsk(ctx context.Context, hook liveHook, key string,
 			return api.IncomingResponse{}, fmt.Errorf("look for the ask a resolve speaks of: %w", err)
 		}
 		line.ReplyTo = nil
-		err = s.DB.InTx(ctx, func(tx pgx.Tx) error {
+		write := func(tx pgx.Tx) error {
 			closes := false
 			if hasAsk {
 				under, mayClose, err := lockForResolve(ctx, tx, found)
@@ -335,6 +380,12 @@ func (s *Service) resolveHookAsk(ctx context.Context, hook liveHook, key string,
 			}
 			answer.Resolved = &found
 			return nil
+		}
+		err = s.DB.InTx(ctx, func(tx pgx.Tx) error {
+			if err := write(tx); err != nil {
+				return err
+			}
+			return stampExpecting(ctx, tx, hook)
 		})
 		if errors.Is(err, errAskRedacted) {
 			continue
@@ -373,10 +424,59 @@ func lockForResolve(ctx context.Context, tx pgx.Tx, ask int64) (under, mayClose 
 	return true, person == nil, nil
 }
 
-// stampHookUsed runs outside the insert's transaction, which must stay short. A failure only
-// goes to the log.
-func (s *Service) stampHookUsed(ctx context.Context, hookID int64) {
-	if _, err := s.DB.Pool.Exec(ctx, stampHookSQL, hookID); err != nil {
+// stampExpecting stamps a hook that expects posts in tx, so the stamp commits with the post, a
+// duplicate or a resolve too; it does nothing for another hook. The server's look for quiet hooks
+// takes the same two locks in the same order (the writers' lock at its insert, then the hook's
+// row), so it either sees this post's stamp and says nothing, or has spoken before the post was
+// written. And a stamp that fails fails the post, instead of leaving the hook marked quiet with
+// only a line in the log. Call it last in tx, after the insert.
+func stampExpecting(ctx context.Context, tx pgx.Tx, hook liveHook) error {
+	if !hook.expects {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, stampHookSQL, hook.id, nil); err != nil {
+		return fmt.Errorf("stamp hook %d: %w", hook.id, err)
+	}
+	return nil
+}
+
+// stampHookUsed marks a hook that expects no posts as used: only last_used_at, which nothing
+// depends on. It runs outside the insert's transaction, which must stay short, and a failure
+// only goes to the log. A hook that expects posts was stamped with its post (stampExpecting).
+func (s *Service) stampHookUsed(ctx context.Context, hook liveHook) {
+	if hook.expects {
+		return
+	}
+	if _, err := s.DB.Pool.Exec(ctx, stampHookSQL, hook.id, nil); err != nil {
 		s.Log.Warn("could not stamp the hook as used", "error", err.Error())
 	}
+}
+
+// HookPulse is POST /in/{token}?pulse=true: the hook says it is alive and writes nothing. It
+// counts as a post in every other way: the hook is used now, its next post is due within its
+// interval, or within next seconds when the pulse names a time, and its silence is over. A hook
+// that expects no posts takes a pulse too; next then changes nothing. next is the query parameter
+// as it came, read only here: a post that is no pulse may send anything under that name.
+func (s *Service) HookPulse(ctx context.Context, token string, next *string) error {
+	hash := tokens.Hash(token)
+	var id int64
+	err := s.DB.Pool.QueryRow(ctx, liveHookIDSQL, hash[:]).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return apierr.NotFound("No live hook has this address; ask its owner for the current one.")
+	}
+	if err != nil {
+		return fmt.Errorf("find hook: %w", err)
+	}
+	if err := limitHit(s.rateLimits().HookPosts, id); err != nil {
+		return err
+	}
+	seconds, err := rules.HookNext(next)
+	if err != nil {
+		return err
+	}
+	// The stamp is all a pulse does, so its failure is the caller's.
+	if _, err := s.DB.Pool.Exec(ctx, stampHookSQL, id, seconds); err != nil {
+		return fmt.Errorf("stamp hook %d: %w", id, err)
+	}
+	return nil
 }

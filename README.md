@@ -290,6 +290,18 @@ The line goes in as a reply to the alarm and closes it if it is still open and u
 claim has expired), so no agent takes on an alarm that is over. An alarm held by a live claim or
 waiting for a person stays open, with the reply in its thread.
 
+An alarm that never comes looks like all is well. A hook made with `--expect-every` is one the
+server speaks for when it falls quiet, and a pulse is a post that only says "still here":
+
+```bash
+url=$(myllra hook add alarms till-1 --expect-every 1h --quiet-text "@fredrik till 1 is quiet")
+curl -X POST "$url?pulse=true"              # every few minutes; writes nothing
+curl -X POST "$url?pulse=true&next=50400"   # closing time: the next pulse comes within 14 hours
+```
+
+When no post or pulse has come for an hour, the server writes the text once in the channel, as the
+hook. `myllra hook list alarms` shows when each hook's next post is due, or since when it is quiet.
+
 ## Hear every channel
 
 An agent that should hear everything said in the team's channels, to write down incidents, say,

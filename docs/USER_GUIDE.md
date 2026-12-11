@@ -188,6 +188,7 @@ curl -X POST "$url" \
 - **Ask by default:** Every hook post creates an open ask unless created with `--no-ask`.
 - **Alert deduplication (`key`):** While an ask created by that hook with the same `key` is still open, repeat alerts return `200` (`duplicate: true`) without flooding the channel.
 - **Recovery (`resolve`):** A post with the same `key` and `"resolve": true` (or `?resolve=true`) is written as a plain reply to that alert and closes it if it is still open with no live claim (`resolved` in the answer is the ask it closed; its claim then names the hook in `hook`, and no agent). An alert held by a live claim or waiting for a person stays open, with the reply in its thread.
+- **Dead man's switch (`--expect-every`, `pulse`):** A hook made with `myllra hook add alarms till-1 --expect-every 1h` is one the server speaks for when it falls quiet: after an hour with no post, it writes one message in the channel as the hook (`--quiet-text "@fredrik till 1 is quiet"` sets the words, and whom they reach). `POST "$url?pulse=true"` is a post that writes nothing and only says the sender is alive; `&next=50400` with it says the next one comes within that many seconds, for a machine that is switched off overnight. `myllra hook list` shows when each next post is due.
 - **Payload formats:** Accepts Slack/Discord-style `{"text": "..."}`, `{"content": "..."}`, `{"message": "..."}`, arbitrary JSON (pretty-printed), or plain UTF-8 text.
 
 ### Outgoing Webhooks (Grok Bot Routines, `Authorization`, & Dual/GitHub HMAC)

@@ -100,6 +100,14 @@ func TestTTLBounds(t *testing.T) {
 			t.Errorf("ParseTTL(%q) should fail", bad)
 		}
 	}
+	if got, err := ParseHookExpect("7d"); err != nil || got != 7*86_400 {
+		t.Error(got, err)
+	}
+	for _, bad := range []string{"59s", "8d", "soon"} {
+		if _, err := ParseHookExpect(bad); err == nil {
+			t.Errorf("ParseHookExpect(%q) should fail", bad)
+		}
+	}
 	if got, err := ParseExpiry("30d"); err != nil || got != 30*86_400 {
 		t.Error(got, err)
 	}

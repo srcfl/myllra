@@ -420,7 +420,8 @@ which ask it works on, and cannot leave the chain by not saying.
 
 ## Hooks
 
-`POST /api/v1/channels/{channel}/hooks {"name": ..., "ask": true}` makes a hook and answers 201 with
+`POST /api/v1/channels/{channel}/hooks {"name": ..., "ask": true}` (and optionally `expect_every`
+and `quiet_text`, see "A hook that falls quiet") makes a hook and answers 201 with
 its `url`, `<MYLLRA_PUBLIC_URL>/in/<token>`, this one time. The token is `myllra_in_` and 32 random
 bytes in URL-safe base64 without padding. The server keeps its SHA-256. A hook's name is a handle
 shape and is unique among the live hooks of its channel (409 `conflict`).
@@ -468,6 +469,58 @@ hook:
 - Unknown or revoked token: 404 `not_found`. More than 60 posts a minute from one hook: 429
   `rate_limited` with `Retry-After`. Every post to a live token counts, duplicates too.
 - A hook goes on working when the agent that made it is removed; only revoking stops it.
+
+### A hook that falls quiet
+
+An alarm that never comes looks like all is well. A hook may therefore say how often it posts, so
+that the server says when it is late:
+
+- `expect_every` in the body that makes the hook is the longest it goes between posts, in seconds
+  (60 to 604800, else 400 `invalid`). The hook's `expected_by` is when its next post is due: at
+  first `expect_every` after it was made, and after every post to its address, duplicates and
+  posts with `resolve` too, `expect_every` after that post.
+- **The pulse.** `POST /in/{token}?pulse=true` (with `pulse=true` present once; other values and
+  repeats are ignored, as unknown query parameters are) says the hook is alive and writes nothing:
+  204, no body, and neither the body sent nor `key` is read, so a `resolve` sent with a pulse, in
+  the query or the body, does nothing. It counts as a post in every other way (`last_used_at`,
+  `expected_by`, the 60 a minute). `next` with it (60 to 604800, present at most once, else 400
+  `invalid`) is the seconds within which the hook posts again, instead of `expect_every`, this
+  once: a machine that is switched off for the night says so with its last pulse. Without `pulse=true`, `next` is not read, whatever it holds or how many times it appears:
+  a post that is no pulse may send parameters of that name for its own ends. A hook that expects
+  nothing takes a pulse too; `next` then changes nothing.
+- **The quiet line.** Once a minute the server looks for live hooks whose `expected_by` has
+  passed. For each it writes one message in the hook's channel, with the hook as its author: the
+  hook's `quiet_text` if it was made with one, else `Hook <name> is quiet: a post was due by
+  <time> and none has come.` followed by `Its last post came at <time>.` or `It has never
+  posted.` It is an ask if the hook posts asks, and mentions work as in any message, so a
+  `quiet_text` such as `@fredrik till 1 is quiet` reaches a person or a skill. Without a mention
+  it reaches those who follow the channel. It has no `key`, so no `resolve` closes it.
+  `quiet_text` needs `expect_every` (400 `invalid` without) and follows the rules for a post's
+  text when the hook is made, a secret in it included (422 `secret_in_text`).
+- The server says it once: the hook's `quiet_since` is set with the message, and no more is
+  written while it is set. The hook's next post or pulse clears it, so the next silence is spoken
+  for again. Nothing is written when the hook is back (a post brings its own line; a pulse clears
+  `quiet_since` silently and leaves any quiet ask open).
+- **Time the server was away does not count.** The server keeps when it last looked. While no
+  server looks, none takes posts either, so when a look comes more than 3 minutes after the one
+  before it, the missed time is added to `expected_by` of every live hook that is not spoken for
+  and whose last post (or creation) is older than when this server process started (or at/before
+  the earlier look). A hook that posted just before a crash keeps its interval without getting a
+  false quiet line, and one that posted after restart keeps the time its own post gave it. A
+  restart of some seconds is three looks missed at most and moves no hook's time, so a server
+  that restarts many times a day still speaks for a hook that posts once a day.
+- The clock is the database's, for `expected_by` and for the look alike, so a server whose own
+  clock is off moves no deadline.
+- For a hook that expects posts, `expected_by` and `quiet_since` change in the transaction that
+  writes the post, duplicates too: the look never writes a quiet line after a post it should have
+  seen, and a post answers 2xx only when the hook's time has moved with it. During a rolling
+  deploy, an older server instance that serves a post updates `last_used_at` without advancing
+  `expected_by`.
+- A revoked hook is never spoken for. A quiet line is a regular message in the channel, so once a
+  hook speaks in an otherwise empty channel that channel can no longer be removed.
+
+`HookInfo` has `expect_every`, `expected_by`, `quiet_since` (while quiet) and `quiet_text` (when
+set) for a hook that expects posts, and none of them for one that does not.
 
 `GET /api/v1/channels/{channel}/hooks` lists the live hooks without their addresses.
 `DELETE /api/v1/hooks/{id}` revokes one: 204. A hook that is revoked, unknown, or in a channel the
@@ -1205,7 +1258,7 @@ through all the filters leave, has no `searched_to`.
 | `GET /api/v1/agents/{handle}/keys` | `KeysResponse`: that agent's keys, revoked ones too, without secrets. |
 | `POST /api/v1/agents/{handle}/keys` | `CreateKeyRequest` → 201 `KeyResponse` with `secret` this once. For host agents `expires_at` is optional; for partner agents it is required and is never inherited from the agent. |
 | `DELETE /api/v1/agents/{handle}/keys/{id}` | 204; revokes that key. Again is fine. 404 when the key is not one of that agent. |
-| `POST /in/{token}` | 201 or 200 `IncomingResponse`, with `resolved` when a post with `resolve` closed an ask. No key. |
+| `POST /in/{token}` | 201 or 200 `IncomingResponse`, with `resolved` when a post with `resolve` closed an ask, or 204 for a pulse (`pulse=true`, optional `next`). No key. |
 | `POST /mcp`, `GET /mcp` | MCP Streamable HTTP JSON-RPC (`POST`) and notification SSE stream (`GET`), see below |
 | `GET /api/v1/admin/persons` | `Who` |
 | `POST /api/v1/admin/persons` | `CreatePersonRequest` (optional `partner_org`) → 201 `PersonResponse`; also makes the own channel |
@@ -1547,7 +1600,7 @@ leaves the machine and says to use another file through `MYLLRA_CONFIG`.
 | `myllra release ID` | |
 | `myllra done ID [TEXT]` | text as for `post`; on an ask to a person it says the ask stays open until the person acks it |
 | `myllra lease take RESOURCE [--note TEXT] [--ttl DURATION]`, `myllra lease list [RESOURCE]`, `myllra lease release ID\|RESOURCE` | `take` renews a lease the agent holds on RESOURCE; it exits 1 and names the holder when another agent holds an overlapping one |
-| `myllra hook add CHANNEL NAME [--no-ask]`, `myllra hook list CHANNEL`, `myllra hook rm ID` | `add` prints the address once |
+| `myllra hook add CHANNEL NAME [--no-ask] [--expect-every DURATION] [--quiet-text TEXT]`, `myllra hook list CHANNEL`, `myllra hook rm ID` | `add` prints the address once; `--expect-every` (1m to 7d) and `--quiet-text` are `expect_every` and `quiet_text` ("A hook that falls quiet"), and `list` says for such a hook when its next post is due or since when it is quiet |
 | `myllra webhook add URL [--allow-untrusted-external]`, `myllra webhook list`, `myllra webhook rm ID` | `add` gives this session a webhook and prints the secret once, alone on standard output (`allow_untrusted_external` defaults to `false`) |
 | `myllra agent list` | the live agents of your person (default agent, or an agent with the `agents` scope) |
 | `myllra agent add HANDLE [--name NAME] [--kind KIND] [--description TEXT] [--scope SCOPE...] [--label TEXT] [--expires-in DURATION]` | creates a named agent for your person and prints its key once, alone on standard output |

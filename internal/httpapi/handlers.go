@@ -473,14 +473,49 @@ func queryFlag(r *http.Request, name string) bool {
 	return len(values) == 1 && values[0] == "true"
 }
 
-// incoming is POST /in/{token}: 201, or 200 for a duplicate. An unknown token counts as a failed
-// sign-in for the client's address.
+// queryPulseNext reads the next query parameter of a pulse. Only called when pulse=true: a
+// single value is returned for rules.HookNext, none is nil, and repeats are 400 invalid.
+func queryPulseNext(r *http.Request) (*string, error) {
+	values := queryValues(r, "next")
+	switch len(values) {
+	case 0:
+		return nil, nil
+	case 1:
+		return &values[0], nil
+	default:
+		return nil, apierr.Invalid("Send at most one next parameter with a pulse.")
+	}
+}
+
+// incoming is POST /in/{token}: 201, or 200 for a duplicate, or 204 for a pulse, whose body is
+// not read. An unknown token counts as a failed sign-in for the client's address.
 func incoming(s *surface, w http.ResponseWriter, r *http.Request) error {
 	ip := s.auth.ClientIP(r)
 	token, err := pathText("token")(r)
 	if err != nil {
 		return err
 	}
+	// noHook counts a post to an address no live hook has.
+	noHook := func(err error) error {
+		if e, isAPI := errors.AsType[*apierr.Error](err); isAPI && e.Status == http.StatusNotFound {
+			if limited := s.auth.RecordFailure(ip); limited != nil {
+				return limited
+			}
+		}
+		return err
+	}
+	if queryFlag(r, "pulse") {
+		next, err := queryPulseNext(r)
+		if err != nil {
+			return err
+		}
+		if err := s.svc.HookPulse(r.Context(), token, next); err != nil {
+			return noHook(err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return nil
+	}
+	// Read after the pulse, which has no key: a key it would refuse does not stop a pulse.
 	q, err := query[incomingQuery](r)
 	if err != nil {
 		return err
@@ -491,12 +526,7 @@ func incoming(s *surface, w http.ResponseWriter, r *http.Request) error {
 	}
 	answer, err := s.svc.HookPost(r.Context(), token, q.Key, queryFlag(r, "resolve"), raw)
 	if err != nil {
-		if e, isAPI := errors.AsType[*apierr.Error](err); isAPI && e.Status == http.StatusNotFound {
-			if limited := s.auth.RecordFailure(ip); limited != nil {
-				return limited
-			}
-		}
-		return err
+		return noHook(err)
 	}
 	status := http.StatusCreated
 	if answer.Duplicate {
