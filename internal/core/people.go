@@ -1,8 +1,9 @@
 package core
 
 // me and who: persons, their agents (with the clients that share one, shared.go), and the
-// sessions seen in the last day with their skills; a person's agents as a sender chooses among
-// them; and an agent's own routing description (ops/people.rs).
+// sessions seen in the last day or with a live status (status.go), with their skills and status;
+// a person's agents as a sender chooses among them; and an agent's own routing description
+// (ops/people.rs).
 //
 // Each answer is put together from a few plain selects run one after another on one Querier, and
 // joined in Go by id. That takes one connection per request, where the Rust build took up to
@@ -42,17 +43,19 @@ const (
             and ($2::bigint is null or p.partner_org_id = $2)
           order by a.handle`
 
-	// personSessionsSQL is every session of these agents seen in the last day, newest first,
-	// with when its webhook woke it for an ask it has not answered.
+	// personSessionsSQL is every session of these agents seen in the last day or with a live
+	// status (recentSessionsSQL), newest first, with when its webhook woke it for an ask it has
+	// not answered, and its status.
 	personSessionsSQL  = personSessionsHead + UnansweredSQL + personSessionsTail
-	personSessionsHead = `select c.agent_id, c.session, c.last_seen_at,
+	personSessionsHead = `select c.agent_id, c.session, c.last_seen_at, c.seen,
                 case when `
 	personSessionsTail = ` then w.woke_at end as unanswered_since,
-                cs.user_agent, cs.mcp_client_name, cs.mcp_client_version, cs.bridge_version
-           from cursors c
+                cs.user_agent, cs.mcp_client_name, cs.mcp_client_version, cs.bridge_version,
+                st.text, st.since, st.expires_at
+           from ` + recentSessionsSQL + ` c
            left join webhooks w on w.agent_id = c.agent_id and w.session = c.session
-           left join client_sessions cs on cs.agent_id = c.agent_id and cs.session = c.session
-          where c.agent_id = any($1) and c.last_seen_at > now() - interval '24 hours'
+           left join client_sessions cs on cs.agent_id = c.agent_id and cs.session = c.session` +
+		sessionStatusJoinSQL + `
           order by c.last_seen_at desc, c.session`
 
 	personSkillsSQL = `select agent_id, session, name, about from skills
@@ -202,12 +205,13 @@ func listPersons(ctx context.Context, q db.Querier, f personFilter) ([]api.Perso
 	return out, nil
 }
 
-// recentSessions gives the sessions of these agents seen in the last day, newest first, each with
-// its skills by name, and what it last said about its client, with whether its myllra is older
-// than latest.
+// recentSessions gives the sessions of these agents seen in the last day or with a live status,
+// newest first, each with its skills by name, its status, and what it last said about its client,
+// with whether its myllra is older than latest.
 func recentSessions(ctx context.Context, q db.Querier, agentIDs []int64, latest string) (map[int64][]api.SessionInfo, error) {
 	type sessionRow struct {
 		agentID int64
+		seen    bool
 		info    api.SessionInfo
 	}
 	type sessionKey struct {
@@ -217,10 +221,12 @@ func recentSessions(ctx context.Context, q db.Querier, agentIDs []int64, latest 
 	rows, _ := q.Query(ctx, personSessionsSQL, agentIDs)
 	list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (sessionRow, error) {
 		var s sessionRow
-		var userAgent, mcpName, mcpVersion, bridgeVersion *string
-		err := r.Scan(&s.agentID, &s.info.Session, &s.info.LastSeenAt, &s.info.UnansweredSince,
-			&userAgent, &mcpName, &mcpVersion, &bridgeVersion)
+		var userAgent, mcpName, mcpVersion, bridgeVersion, statusText *string
+		var statusSince, statusExpires *time.Time
+		err := r.Scan(&s.agentID, &s.info.Session, &s.info.LastSeenAt, &s.seen, &s.info.UnansweredSince,
+			&userAgent, &mcpName, &mcpVersion, &bridgeVersion, &statusText, &statusSince, &statusExpires)
 		s.info.LastSeenAt, s.info.UnansweredSince = s.info.LastSeenAt.UTC(), nullableUTC(s.info.UnansweredSince)
+		s.info.Status = statusOf(statusText, statusSince, statusExpires)
 		s.info.CLIVersion = CLIVersion(userAgent, bridgeVersion)
 		// Every agent reads who: it names myllra and the MCP client, never a bare User-Agent.
 		if s.info.CLIVersion != nil || mcpName != nil {
@@ -250,7 +256,9 @@ func recentSessions(ctx context.Context, q db.Querier, agentIDs []int64, latest 
 
 	out := map[int64][]api.SessionInfo{}
 	for _, s := range list {
-		s.info.Skills = skills[sessionKey{s.agentID, s.info.Session}]
+		if s.seen {
+			s.info.Skills = skills[sessionKey{s.agentID, s.info.Session}]
+		}
 		out[s.agentID] = append(out[s.agentID], s.info)
 	}
 	return out, nil
@@ -479,6 +487,10 @@ func (s *Service) Me(ctx context.Context, c *Caller) (api.Me, error) {
 	if err != nil {
 		return api.Me{}, err
 	}
+	status, err := StatusOfSession(ctx, s.DB.Pool, c.AgentID, c.Session)
+	if err != nil {
+		return api.Me{}, err
+	}
 
 	// A person or agent removed since the caller was let in is shown as the caller knew it.
 	owner := api.PersonInfo{Handle: c.OwnerHandle, Name: c.OwnerName, PartnerOrg: c.PartnerOrg}
@@ -504,6 +516,7 @@ func (s *Service) Me(ctx context.Context, c *Caller) (api.Me, error) {
 		FollowsAll: followsAll,
 		OpenAsks:   openAsks,
 		Skills:     skills,
+		Status:     status,
 	}, nil
 }
 

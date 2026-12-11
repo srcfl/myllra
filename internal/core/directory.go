@@ -268,19 +268,21 @@ func RemoveAgent(ctx context.Context, tx db.Querier, agentID int64, r Removal) (
 // The SQL AgentInfoByID reads an agent with. It renders one agent exactly as people.go's person
 // list renders each of a person's agents (ops/people.rs persons, with only its owner): an
 // expired agent is still there, is_default is the owner's default_agent_id, and the sessions
-// are those seen in the last 24 hours, newest first, each with its skills by name and
-// unanswered_since when its webhook woke it for an ask it has not answered.
+// are those seen in the last 24 hours or with a live status, newest first, each with its skills
+// by name (when seen), unanswered_since when its webhook woke it for an ask it has not answered,
+// and its status.
 const (
 	agentInfoSQL = `select a.handle, a.name, a.kind, a.description,
                 coalesce(p.default_agent_id = a.id, false) as is_default,
                 p.handle as owner, a.last_seen_at, a.scopes, a.expires_at
            from agents a join persons p on p.id = a.owner_id
           where a.id = $1 and a.removed_at is null and p.removed_at is null`
-	agentSessionsSQL = `select c.session, c.last_seen_at,
-                case when ` + UnansweredSQL + ` then w.woke_at end as unanswered_since
-           from cursors c
-           left join webhooks w on w.agent_id = c.agent_id and w.session = c.session
-          where c.agent_id = $1 and c.last_seen_at > now() - interval '24 hours'
+	agentSessionsSQL = `select c.session, c.last_seen_at, c.seen,
+                case when ` + UnansweredSQL + ` then w.woke_at end as unanswered_since,
+                st.text, st.since, st.expires_at
+           from ` + recentSessionsSQL + ` c
+           left join webhooks w on w.agent_id = c.agent_id and w.session = c.session` +
+		sessionStatusJoinSQL + `
           order by c.last_seen_at desc, c.session`
 	agentSkillsSQL = `select session, name, about from skills
           where agent_id = $1 order by name`
@@ -320,18 +322,23 @@ func AgentInfoByID(ctx context.Context, q db.Querier, agentID int64) (api.AgentI
 		return api.AgentInfo{}, fmt.Errorf("read an agent's skills: %w", err)
 	}
 
-	rows, err = q.Query(ctx, agentSessionsSQL, agentID)
+	rows, err = q.Query(ctx, agentSessionsSQL, []int64{agentID})
 	if err != nil {
 		return api.AgentInfo{}, fmt.Errorf("read an agent's sessions: %w", err)
 	}
 	for rows.Next() {
 		s := api.SessionInfo{Skills: []api.Skill{}}
-		if err := rows.Scan(&s.Session, &s.LastSeenAt, &s.UnansweredSince); err != nil {
+		var seen bool
+		var statusText *string
+		var statusSince, statusExpires *time.Time
+		if err := rows.Scan(&s.Session, &s.LastSeenAt, &seen, &s.UnansweredSince,
+			&statusText, &statusSince, &statusExpires); err != nil {
 			rows.Close()
 			return api.AgentInfo{}, fmt.Errorf("read an agent's session: %w", err)
 		}
+		s.Status = statusOf(statusText, statusSince, statusExpires)
 		for _, k := range skills {
-			if k.session == s.Session {
+			if seen && k.session == s.Session {
 				s.Skills = append(s.Skills, k.skill)
 			}
 		}

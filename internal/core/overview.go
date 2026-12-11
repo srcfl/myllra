@@ -264,6 +264,14 @@ type PersonOverview struct {
 	// Seen are the live agents of the host organisation seen in the last 24 hours, the most
 	// recent first, as who shows them to every agent.
 	Seen []SeenAgent
+	// Statuses are what the sessions of the host organisation's live agents say they are doing,
+	// the newest first, as who shows them to every agent (SPEC.md, "Status").
+	Statuses []AgentStatus
+	// Leases are the live leases, oldest first, as GET /api/v1/leases lists them to every agent
+	// of the host organisation.
+	Leases []api.Lease
+	// Now is the time the overview was read at, which how long a status has stood counts to.
+	Now time.Time
 }
 
 // DayCount is how many messages a day held.
@@ -342,9 +350,9 @@ const (
 )
 
 // PersonOverview counts the messages and asks of the channels person may read through a live
-// agent, over the last 24 hours, 7 days, 30 days and day by day, with who wrote the most and who
-// was seen. All zero, and no one seen, for a person without a live agent or of a partner
-// organisation.
+// agent, over the last 24 hours, 7 days, 30 days and day by day, with who wrote the most, who
+// was seen, what the sessions say they are doing and the live leases. All zero, and no one seen,
+// for a person without a live agent or of a partner organisation.
 func (s *Service) PersonOverview(ctx context.Context, person int64) (PersonOverview, error) {
 	q := s.DB.Pool
 	now := s.Now().UTC()
@@ -402,5 +410,13 @@ func (s *Service) PersonOverview(ctx context.Context, person int64) (PersonOverv
 	if err != nil {
 		return PersonOverview{}, fmt.Errorf("list the agents seen lately: %w", err)
 	}
+	if out.Statuses, err = LiveStatuses(ctx, q, nil, true); err != nil {
+		return PersonOverview{}, err
+	}
+	leases, err := queryLeases(ctx, q, listLeasesSQL, nil)
+	if err != nil {
+		return PersonOverview{}, err
+	}
+	out.Leases, out.Now = leasesOf(leases), now
 	return out, nil
 }

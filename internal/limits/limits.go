@@ -19,6 +19,8 @@ const (
 	HookCreatesPerMinute = 30
 	// LeaseTakesPerMinute is how many leases one agent takes or renews at most a minute.
 	LeaseTakesPerMinute = 60
+	// StatusSetsPerMinute is how many times one agent sets a session's status at most a minute.
+	StatusSetsPerMinute = 60
 	// AttachmentUploadsPerMinute is how many files one agent uploads at most a minute.
 	AttachmentUploadsPerMinute = 30
 	// AgentManagementPerMinute is how many agent changes (create, describe, mint, revoke) one

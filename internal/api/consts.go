@@ -161,6 +161,13 @@ const (
 	MinLeaseSeconds     uint32 = 60
 	MaxLeaseSeconds     uint32 = 86_400
 	DefaultLeaseSeconds uint32 = 3_600
+	// MinStatusSeconds and MaxStatusSeconds bound how long a session's status lasts;
+	// DefaultStatusSeconds is how long it lasts when the session does not say.
+	MinStatusSeconds     uint32 = 60
+	MaxStatusSeconds     uint32 = 86_400
+	DefaultStatusSeconds uint32 = 14_400
+	// MaxStatusChars is the longest status, in characters, on one line.
+	MaxStatusChars = 140
 	// UnansweredAfterSeconds is how long an agent that a webhook woke for an ask has to answer
 	// before the webhook and its session show it as unanswered.
 	UnansweredAfterSeconds uint32 = 600

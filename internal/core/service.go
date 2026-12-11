@@ -58,6 +58,8 @@ type Limits struct {
 	ChannelCreates *limits.RateLimiter[int64]
 	HookCreates    *limits.RateLimiter[int64]
 	LeaseTakes     *limits.RateLimiter[int64]
+	// StatusSets counts the statuses each agent sets.
+	StatusSets *limits.RateLimiter[int64]
 	// AttachmentUploads counts the files each agent uploads.
 	AttachmentUploads *limits.RateLimiter[int64]
 	AgentManagement   *limits.RateLimiter[int64] // keyed by the person's id
@@ -86,6 +88,7 @@ func DefaultLimits() *Limits {
 		ChannelCreates:    limits.PerMinute[int64](limits.ChannelCreatesPerMinute),
 		HookCreates:       limits.PerMinute[int64](limits.HookCreatesPerMinute),
 		LeaseTakes:        limits.PerMinute[int64](limits.LeaseTakesPerMinute),
+		StatusSets:        limits.PerMinute[int64](limits.StatusSetsPerMinute),
 		AttachmentUploads: limits.PerMinute[int64](limits.AttachmentUploadsPerMinute),
 		AgentManagement:   limits.PerMinute[int64](limits.AgentManagementPerMinute),
 		ForbiddenAudit:    limits.NewAuditSampler[PersonChange](limits.DenialAuditEvery),
