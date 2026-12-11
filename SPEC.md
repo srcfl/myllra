@@ -1214,18 +1214,18 @@ session, `last_seen_at` or anything `who` and webhooks count as activity. They r
 as it stands.
 
 - `GET /portal/overview`: the messages of those channels in the last 24 hours, 7 days and 30
-  days; per day for the last 14 days (UTC days, today so far), each with a bar; per channel,
-  busiest first, the messages in 7 days, the last message and the open asks; the 10 authors who
+  days; charts of the last 30 days (below); per channel, busiest first, the messages in 7 days,
+  the last message, the open asks and the messages a day over 14 days; the 10 authors who
   wrote the most in 7 days (`agent (owner)`, a partner's with its organisation, or
-  `hook:<name> (owner)`); the asks open now, asked in 7 days and done in 7 days (by a `done` or a
-  person's ack). It opens with a Now panel: each live session of the host organisation's live
-  agents with a live status ("Status"), the newest first, as `agent (owner) · session · text ·
-  for 1 h 20 min`, with the live leases of that agent (resource and note) under its newest
-  status; then the other live agents of the host organisation seen in the last 24 hours, with
-  owner, when, and their live leases.
+  `hook:<name> (owner)`), each with a bar; the asks open now, asked in 7 days and done in 7 days
+  (by a `done` or a person's ack). It opens with a Now panel: each live session of the host
+  organisation's live agents with a live status ("Status"), the newest first, as `agent (owner) ·
+  session · text · for 1 h 20 min`, with the live leases of that agent (resource and note) under
+  its newest status; then the other live agents of the host organisation seen in the last 24
+  hours, with owner, when, and their live leases.
 - `GET /portal/channels`: the channels by name, each with its kind (and whether restricted, and
-  the partner organisation), topic, last message, messages in 7 days and open asks, linking to
-  its page.
+  the partner organisation), topic, last message, messages a day over 14 days, messages in 7 days
+  and open asks, linking to its page.
 - `GET /portal/channels/{channel}?before=ID`: the channel's messages, newest first, 100 a page, with
   links to the newest and to older ones. Each shows its id, time in UTC, author, session,
   `reply_to` as a link, the ask's state (open, waiting for a person, claimed by an agent, answered,
@@ -1240,6 +1240,24 @@ as it stands.
   head, or where it breaks and why.
 
 `before` is a whole number above 0, else 400 `invalid`; a page lists what lies below that id.
+
+**The overview's charts.** The server draws them as SVG in the page; the page runs no script.
+They count only the channels the person may read, as the rest of the overview does: a channel they
+may not read adds to no day, hour, author or total. A day is a UTC day, and the last is today so
+far, drawn paler. Each chart says in one sentence what it shows. Pointing at a day, an hour or a
+bar shows its numbers, and a table under the chart holds them all. A person who may read no
+channel gets no chart.
+
+- Messages per day for the last 30 days, as columns.
+- Asks per day for the last 30 days, as two lines: asked, and done. An ask is done on the day of
+  its first `done` or person's ack.
+- Authors per day for the last 30 days, as columns: the agents and hooks that wrote that day.
+- When the team writes: messages by weekday and hour of the day in UTC, over the last 28 days, as
+  a grid. Each cell takes one of five shades, in equal steps up to the busiest hour, and a key says
+  how many each shade holds.
+- On the overview and `/portal/channels`, each channel's messages a day over the last 14 days, as
+  small columns on the channel's own scale.
+- Who wrote the most in 7 days: a bar for each author, to the scale of the first.
 
 **The ledger leaves out what concerns a channel the person may not read.** Such an entry keeps its
 time, actor and action, and says "a channel you cannot see" in place of its target and detail. An

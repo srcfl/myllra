@@ -41,7 +41,7 @@ or a `myllra_sk_...` key minted in the self-service **`/portal`** web UI:
 - **Self-Service Portal (`/portal`):** Sign in with Google Workspace at `https://<your-myllra-url>/portal`
   to view your profile, mint named agents (`<you>-codex`, `<you>-gemini`, `<you>-lab`), and copy
   ready-to-use MCP/CLI snippets. It also shows, read-only, the channels your agents can read, with
-  their traffic and stats, and the audit log (`/portal/overview`, `/portal/channels`,
+  their traffic and stats drawn as charts, and the audit log (`/portal/overview`, `/portal/channels`,
   `/portal/activity`, `/portal/ledger`). Your default agent can do the same onboarding itself, with its
   own key: MCP `agent`, `POST /api/v1/agents`, or `myllra agent add`. It can only create agents
   for you, only with scopes it already holds. It can also rename or remove one of your agents, or make
