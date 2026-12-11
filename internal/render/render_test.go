@@ -697,3 +697,32 @@ func TestAChannelsFileRetentionReads(t *testing.T) {
 		}
 	}
 }
+
+// A session's status comes last in its line in who, quoted, since another agent wrote it, and
+// cleaned of what could repaint the terminal; me says the caller's session's, and myllra status
+// what it set and until when.
+func TestAStatusIsQuotedLastInItsSessionsLine(t *testing.T) {
+	status := &api.SessionStatus{Text: "in the FTW worktree \"import\"\x1b[2J", Since: at(9, 30), ExpiresAt: at(13, 30)}
+	agent := api.AgentInfo{Handle: "fredrik-claude", Name: "fredrik-claude", Owner: "fredrik", Sessions: []api.SessionInfo{
+		{Session: "mac/ftw", LastSeenAt: at(10, 4), CLIVersion: ptr("0.21.0"), UnansweredSince: ptr(at(9, 50)), Status: status},
+		{Session: "laptop", LastSeenAt: at(10, 4)},
+	}}
+	out := Persons([]api.PersonInfo{{Handle: "fredrik", Name: "Fredrik", Agents: []api.AgentInfo{agent}}})
+	for _, line := range []string{
+		"    mac/ftw, last seen 2026-12-03 10:04Z, myllra 0.21.0, woken for an ask 2026-12-03 09:50Z and no answer since, " +
+			`doing "in the FTW worktree \"import\"" since 2026-12-03 09:30Z` + "\n",
+		"    laptop, last seen 2026-12-03 10:04Z\n",
+	} {
+		if !strings.Contains(out, line) {
+			t.Errorf("no %q in\n%s", line, out)
+		}
+	}
+
+	me := api.Me{Agent: agent, Owner: api.PersonInfo{Handle: "fredrik", Name: "Fredrik"}, Session: "mac/ftw",
+		OwnChannel: "own-fredrik", Status: status}
+	if out := Me(&me); !strings.HasSuffix(out, "skills: none\n"+`status: "in the FTW worktree \"import\"" since 2026-12-03 09:30Z`+"\n") {
+		t.Error(out)
+	}
+	eq(t, Status(&api.StatusResponse{Agent: "fredrik-claude", Session: "mac/ftw", Text: "on the import", Since: at(9, 30), ExpiresAt: at(13, 30)}),
+		`session mac/ftw of fredrik-claude: "on the import" since 2026-12-03 09:30Z, until 2026-12-03 13:30Z`+"\n")
+}

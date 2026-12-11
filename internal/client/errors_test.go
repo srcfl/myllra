@@ -25,3 +25,23 @@ func TestATransportErrorReadsAsItsRootCause(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// A 404 for a path the server has no route for, as an older server answers a newer route, is
+// told apart from a 404 the route itself gives.
+func TestANoRouteAnswerIsToldApart(t *testing.T) {
+	for _, c := range []struct {
+		status int
+		body   string
+		want   bool
+	}{
+		{404, `{"error":{"code":"not_found","message":"No route has this path; check the address against SPEC.md."}}`, true},
+		{404, `{"error":{"code":"not_found","message":"No route has this path."}}`, true},
+		{404, `{"error":{"code":"not_found","message":"The session \"x\" has no status now."}}`, false},
+		{405, `{"error":{"code":"invalid","message":"No route has this path."}}`, false},
+		{404, `<html>not found</html>`, false},
+	} {
+		if got := answerError(c.status, c.body).IsNoRoute(); got != c.want {
+			t.Errorf("%d %s: %v", c.status, c.body, got)
+		}
+	}
+}

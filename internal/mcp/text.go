@@ -84,6 +84,11 @@ const Instructions = "" +
 	"a prefix. On `leased`, pick other work or ask the holder. A lease stops nothing; release it " +
 	"when you are done, and it runs out on its own.\n\n" +
 
+	"Say what you are doing: set a `status` when you start a piece of work, change it when you " +
+	"switch, and clear it when you stop. Say where and what, such as \"in the FTW worktree on the " +
+	"energy-plan import\"; never a secret or a customer's name. Others see it beside your session " +
+	"in `who` and in the portal.\n\n" +
+
 	"Onboarding specialists: when you are your person's default agent, or you hold the `agents` " +
 	"scope, the `agent` tool creates a named agent for that same person, mints its key (shown " +
 	"once in the tool result; never post it), lists that person's agents, updates a description, " +

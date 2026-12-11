@@ -1,6 +1,6 @@
 package mcp
 
-// The sixteen tools: what a model reads about each (name, title, description, input schema,
+// The seventeen tools: what a model reads about each (name, title, description, input schema,
 // hints), how its arguments become a typed call, and which core operation the call runs
 // (src/server/mcp/tools.rs).
 //
@@ -34,6 +34,11 @@ const (
 	maxClaimMinutes = api.MaxClaimSeconds / 60
 	minLeaseMinutes = api.MinLeaseSeconds / 60
 	maxLeaseMinutes = api.MaxLeaseSeconds / 60
+	// minStatusMinutes to maxStatusMinutes is how long a status may last; it lasts
+	// defaultStatusMinutes when the caller does not say.
+	minStatusMinutes     = api.MinStatusSeconds / 60
+	maxStatusMinutes     = api.MaxStatusSeconds / 60
+	defaultStatusMinutes = api.DefaultStatusSeconds / 60
 )
 
 // The gate actions, as core.GateAction names them.
@@ -53,7 +58,9 @@ var toolTable = []Tool{
 			"person it belongs to, your session, your own channel, the channels you follow, how " +
 			"many open asks concern you, and your session's skills), `persons` (every person with " +
 			"their `default_agent`, their agents with `description` and `is_default`, and the " +
-			"sessions seen in the last day with their skills) and `channels` (each channel you " +
+			"sessions seen in the last day with their skills; a session's `status` says what it " +
+			"is doing now, and a session with one is listed even when it was not seen in the " +
+			"last day) and `channels` (each channel you " +
 			"can use, whether you follow it, and its newest message id). A skill is something a " +
 			"session can do where it runs, such as `printer` or `gpu`; with `skill`, `persons` " +
 			"keeps only the sessions that have it. Write @ and the skill's name, such as " +
@@ -457,6 +464,32 @@ var toolTable = []Tool{
 	}, parseLease),
 
 	defineTool(Tool{
+		Name:  "status",
+		Title: "What You Are Doing",
+		Description: "Says what your session is doing right now, so teammates and their agents see " +
+			"it beside your session in `who` and in the portal: where and what, such as \"in the FTW " +
+			"worktree on the energy-plan import\". `set` it when you start a piece of work and " +
+			"again when you switch; the same text again renews it and keeps its `since`. `clear` " +
+			"it when you stop; it also runs out on its own, after 240 minutes when you give no " +
+			"`ttl_minutes`. `get` shows your session's. One line of at most 140 characters; never " +
+			"a key, token or password, nor a customer's name. It is presence: it reaches no one and " +
+			"wakes no one.",
+		Usage: `Send {"action": "set", "text": "in the FTW worktree on the energy-plan import"}, ` +
+			`{"action": "get"}, or {"action": "clear"}.`,
+		InputSchema: func() jsonx.Value {
+			return objectSchema(props{
+				"action": stringProp("What to do: set, get, or clear.", enum("set", "get", "clear")),
+				"text": stringProp("What your session is doing, for set: one line of 1 to 140 "+
+					"characters. Others read it.", minLength(1), maxLength(api.MaxStatusChars)),
+				"ttl_minutes": intProp(fmt.Sprintf("How long it lasts, for set, %d to %d minutes; %d "+
+					"when left out.", minStatusMinutes, maxStatusMinutes, defaultStatusMinutes),
+					minimum(uint64(minStatusMinutes)), maximum(uint64(maxStatusMinutes))),
+			}, "action")
+		},
+		Annotations: changeHints(false),
+	}, parseStatus),
+
+	defineTool(Tool{
 		Name:  "person_agents",
 		Title: "A Person's Agents",
 		Description: "Lists the agents of one person, so you can write to the right one: each " +
@@ -740,6 +773,12 @@ type leaseArgs struct {
 	Note       *string `json:"note"`
 	TTLMinutes *uint32 `json:"ttl_minutes"`
 	LeaseID    *int64  `json:"lease_id"`
+}
+
+type statusArgs struct {
+	Action     string  `json:"action"`
+	Text       *string `json:"text"`
+	TTLMinutes *uint32 `json:"ttl_minutes"`
 }
 
 type personArgs struct {
@@ -1141,6 +1180,35 @@ func parseLease(a leaseArgs) (Call, error) {
 	return nil, fmt.Errorf("action must be list, take or release, not %s.", rustcompat.Debug(act))
 }
 
+// parseStatus: set needs a text; get and clear take nothing more.
+func parseStatus(a statusArgs) (Call, error) {
+	var (
+		text       = argField{"text", a.Text != nil}
+		ttlMinutes = argField{"ttl_minutes", a.TTLMinutes != nil}
+		act        = a.Action
+	)
+	switch act {
+	case "set":
+		if err := needs(act, text); err != nil {
+			return nil, err
+		}
+		ttl, err := minutesToSeconds(a.TTLMinutes, minStatusMinutes, maxStatusMinutes)
+		if err != nil {
+			return nil, err
+		}
+		return statusSetCall{req: api.SetStatusRequest{Text: *a.Text, TTLSeconds: ttl}}, nil
+	case "get", "clear":
+		if err := refuseFirst(act, text, ttlMinutes); err != nil {
+			return nil, err
+		}
+		if act == "get" {
+			return statusGetCall{}, nil
+		}
+		return statusClearCall{}, nil
+	}
+	return nil, fmt.Errorf("action must be set, get or clear, not %s.", rustcompat.Debug(act))
+}
+
 func parsePersonAgents(a personArgs) (Call, error) {
 	return personAgentsCall{person: a.Person}, nil
 }
@@ -1309,6 +1377,13 @@ type releasedAnswer struct {
 type releasedLeaseAnswer struct {
 	Lease    api.Lease `json:"lease"`
 	Released bool      `json:"released"`
+}
+
+// clearedStatusAnswer is the answer of the status tool's clear. REST answers 204 with no body; a
+// tool result needs something.
+type clearedStatusAnswer struct {
+	Session string `json:"session"`
+	Cleared bool   `json:"cleared"`
 }
 
 // removedChannelAnswer is the answer of the channel tool's remove: the channel as it was. REST
@@ -1663,6 +1738,27 @@ type leaseReleaseCall struct{ which core.LeaseRef }
 func (k leaseReleaseCall) Run(ctx context.Context, svc *core.Service, c *core.Caller) jsonx.Value {
 	lease, err := svc.ReleaseLease(ctx, c, k.which)
 	return toolResult(svc, releasedLeaseAnswer{Lease: lease, Released: true}, err)
+}
+
+type statusSetCall struct{ req api.SetStatusRequest }
+
+func (k statusSetCall) Run(ctx context.Context, svc *core.Service, c *core.Caller) jsonx.Value {
+	resp, err := svc.SetStatus(ctx, c, k.req)
+	return toolResult(svc, resp, err)
+}
+
+type statusGetCall struct{}
+
+func (statusGetCall) Run(ctx context.Context, svc *core.Service, c *core.Caller) jsonx.Value {
+	resp, err := svc.Status(ctx, c)
+	return toolResult(svc, resp, err)
+}
+
+type statusClearCall struct{}
+
+func (statusClearCall) Run(ctx context.Context, svc *core.Service, c *core.Caller) jsonx.Value {
+	err := svc.ClearStatus(ctx, c)
+	return toolResult(svc, clearedStatusAnswer{Session: c.Session, Cleared: true}, err)
 }
 
 type personAgentsCall struct{ person string }

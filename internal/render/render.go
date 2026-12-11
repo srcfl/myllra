@@ -628,9 +628,25 @@ func Me(me *api.Me) string {
 	if names := sharedNames(&me.Agent); names != "" {
 		shared = "shared by clients: " + names + "\n"
 	}
-	return fmt.Sprintf("agent: %s\n%sowner: %s (%s)\nsession: %s\nown channel: #%s\nfollows: %s\nopen asks: %d\nskills: %s\n",
+	status := ""
+	if me.Status != nil {
+		status = "status: " + statusText(me.Status) + "\n"
+	}
+	return fmt.Sprintf("agent: %s\n%sowner: %s (%s)\nsession: %s\nown channel: #%s\nfollows: %s\nopen asks: %d\nskills: %s\n%s",
 		agentLine(&me.Agent), shared, CleanLine(me.Owner.Handle), CleanLine(me.Owner.Name), CleanLine(me.Session),
-		CleanLine(me.OwnChannel), follows, me.OpenAsks, skills)
+		CleanLine(me.OwnChannel), follows, me.OpenAsks, skills, status)
+}
+
+// statusText is a session's status: `"in the FTW worktree" since 2026-12-03 10:04Z`. Its text
+// is what an agent wrote, so it is quoted.
+func statusText(s *api.SessionStatus) string {
+	return rustcompat.Debug(CleanLine(s.Text)) + " since " + Time(s.Since)
+}
+
+// Status is a session's status after `myllra status`: what it says, since when and until when.
+func Status(r *api.StatusResponse) string {
+	return fmt.Sprintf("session %s of %s: %s, until %s\n", CleanLine(r.Session), CleanLine(r.Agent),
+		statusText(&api.SessionStatus{Text: r.Text, Since: r.Since}), Time(r.ExpiresAt))
 }
 
 // sharedNames is the clients that share an agent, `Claude, Grok`; "" when it is not shared.
@@ -703,7 +719,11 @@ func Persons(list []api.PersonInfo) string {
 				if s.UnansweredSince != nil {
 					quiet = fmt.Sprintf(", woken for an ask %s and no answer since", Time(*s.UnansweredSince))
 				}
-				fmt.Fprintf(&out, "    %s, last seen %s%s%s\n", CleanLine(s.Session), Time(s.LastSeenAt), cliText(&s), quiet)
+				doing := ""
+				if s.Status != nil {
+					doing = ", doing " + statusText(s.Status)
+				}
+				fmt.Fprintf(&out, "    %s, last seen %s%s%s%s\n", CleanLine(s.Session), Time(s.LastSeenAt), cliText(&s), quiet, doing)
 				for k := range s.Skills {
 					fmt.Fprintf(&out, "      can: %s\n", skillText(&s.Skills[k]))
 				}

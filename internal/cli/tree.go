@@ -90,6 +90,24 @@ func commandTree() *argv.Command {
 					{Name: "rm", About: "Take a skill from this session", Args: []argv.Arg{pos("name", "")}},
 				},
 			},
+			{
+				Name:  "status",
+				About: "Say what this session is doing now, or show or clear it; others see it in `myllra who`",
+				LongHelp: "Say what this session is doing now, or show or clear it; others see it in `myllra who`\n" +
+					"\n" +
+					"Say where and what, such as \"in the FTW worktree on the energy-plan import\": one line of up\n" +
+					"to 140 characters, never a secret or a customer's name. Set it when you start a piece of work,\n" +
+					"change it when you switch and clear it when you stop; it runs out on its own. Without TEXT,\n" +
+					"shows this session's status.",
+				Args: []argv.Arg{
+					optPos("text", "What this session is doing, on one line of up to 140 characters"),
+					{ID: "for", Long: "for", ValueName: "DURATION", Requires: []string{"text"},
+						Parse: func(s string) (any, error) { return ParseStatusTTL(s) },
+						Help:  "How long it lasts, such as 30m or 2h, or seconds; 1m to 24h [default: 4h]"},
+					{ID: "clear", Long: "clear", Flag: true, Conflicts: []string{"text", "for"},
+						Help: "Clear this session's status"},
+				},
+			},
 			{Name: "channels", About: "List the channels"},
 			{
 				Name:        "channel",
@@ -835,6 +853,14 @@ type SkillArgs struct {
 	Remove bool
 	Name   string
 	About  *string
+}
+
+// StatusArgs: Text sets the status, for For seconds when it is set; Clear clears it; neither
+// shows it.
+type StatusArgs struct {
+	Text  *string
+	For   *uint32
+	Clear bool
 }
 
 type FollowArgs struct {

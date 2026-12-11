@@ -14,6 +14,7 @@ Commands:
   who             List people, their agents, and the sessions seen in the last day with their skills
   route           Resolve a person-first route (with default-bot fallback) or inspect routing feedback
   skill           Say what this session can do where it runs, such as print or run heavy tests
+  status          Say what this session is doing now, or show or clear it; others see it in `myllra who`
   channels        List the channels
   channel         Make, list and remove channels, and say how long they keep files
   follow          Follow a channel, or with --all every team channel: their messages come to `myllra wait`
@@ -69,6 +70,7 @@ Commands:
   who             List people, their agents, and the sessions seen in the last day with their skills
   route           Resolve a person-first route (with default-bot fallback) or inspect routing feedback
   skill           Say what this session can do where it runs, such as print or run heavy tests
+  status          Say what this session is doing now, or show or clear it; others see it in `myllra who`
   channels        List the channels
   channel         Make, list and remove channels, and say how long they keep files
   follow          Follow a channel, or with --all every team channel: their messages come to `myllra wait`
@@ -125,6 +127,7 @@ Commands:
   who             List people, their agents, and the sessions seen in the last day with their skills
   route           Resolve a person-first route (with default-bot fallback) or inspect routing feedback
   skill           Say what this session can do where it runs, such as print or run heavy tests
+  status          Say what this session is doing now, or show or clear it; others see it in `myllra who`
   channels        List the channels
   channel         Make, list and remove channels, and say how long they keep files
   follow          Follow a channel, or with --all every team channel: their messages come to `myllra wait`
@@ -881,6 +884,112 @@ Global options:
       --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
       --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
       --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "status" "--help"
+exit: 0
+--- stdout
+Say what this session is doing now, or show or clear it; others see it in `myllra who`
+
+Say where and what, such as "in the FTW worktree on the energy-plan import": one line of up
+to 140 characters, never a secret or a customer's name. Set it when you start a piece of work,
+change it when you switch and clear it when you stop; it runs out on its own. Without TEXT,
+shows this session's status.
+
+Usage: myllra status [OPTIONS] [TEXT]
+
+Arguments:
+  [TEXT]
+          What this session is doing, on one line of up to 140 characters
+
+Options:
+      --for <DURATION>
+          How long it lasts, such as 30m or 2h, or seconds; 1m to 24h [default: 4h]
+
+      --clear
+          Clear this session's status
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+      --url <URL>
+          The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+
+      --key <KEY>
+          The agent's key [else MYLLRA_KEY, else the config file]
+
+      --agent <HANDLE>
+          The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+
+      --session <LABEL>
+          This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+
+      --json
+          Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "status" "-h"
+exit: 0
+--- stdout
+Say what this session is doing now, or show or clear it; others see it in `myllra who`
+
+Usage: myllra status [OPTIONS] [TEXT]
+
+Arguments:
+  [TEXT]  What this session is doing, on one line of up to 140 characters
+
+Options:
+      --for <DURATION>  How long it lasts, such as 30m or 2h, or seconds; 1m to 24h [default: 4h]
+      --clear           Clear this session's status
+  -h, --help            Print help (see more with '--help')
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "help" "status"
+exit: 0
+--- stdout
+Say what this session is doing now, or show or clear it; others see it in `myllra who`
+
+Say where and what, such as "in the FTW worktree on the energy-plan import": one line of up
+to 140 characters, never a secret or a customer's name. Set it when you start a piece of work,
+change it when you switch and clear it when you stop; it runs out on its own. Without TEXT,
+shows this session's status.
+
+Usage: myllra status [OPTIONS] [TEXT]
+
+Arguments:
+  [TEXT]
+          What this session is doing, on one line of up to 140 characters
+
+Options:
+      --for <DURATION>
+          How long it lasts, such as 30m or 2h, or seconds; 1m to 24h [default: 4h]
+
+      --clear
+          Clear this session's status
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+      --url <URL>
+          The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+
+      --key <KEY>
+          The agent's key [else MYLLRA_KEY, else the config file]
+
+      --agent <HANDLE>
+          The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+
+      --session <LABEL>
+          This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+
+      --json
+          Print the server's JSON answer, one document, instead of text
 --- stderr
 === "channels" "--help"
 exit: 0
@@ -7293,6 +7402,36 @@ exit: 1
 --- stdout
 --- stderr
 myllra: the argument '--skill <NAME>' cannot be used with '[PERSON]'; see myllra --help
+=== "status" "x" "--clear"
+exit: 1
+--- stdout
+--- stderr
+myllra: the argument '[TEXT]' cannot be used with '--clear'; see myllra --help
+=== "status" "--clear" "--for" "2h"
+exit: 1
+--- stdout
+--- stderr
+myllra: the argument '--clear' cannot be used with '--for <DURATION>'; see myllra --help
+=== "status" "--for" "2h"
+exit: 1
+--- stdout
+--- stderr
+myllra: the following required arguments were not provided:; see myllra --help
+=== "status" "x" "--for" "30s"
+exit: 1
+--- stdout
+--- stderr
+myllra: invalid value '30s' for '--for <DURATION>': 30s is outside 1m to 24h (60 to 86400 seconds); see myllra --help
+=== "status" "x" "--for" "25h"
+exit: 1
+--- stdout
+--- stderr
+myllra: invalid value '25h' for '--for <DURATION>': 25h is outside 1m to 24h (60 to 86400 seconds); see myllra --help
+=== "status" "x" "y"
+exit: 1
+--- stdout
+--- stderr
+myllra: unexpected argument 'y' found; see myllra --help
 === "post"
 exit: 1
 --- stdout
@@ -7697,6 +7836,7 @@ Commands:
   who             List people, their agents, and the sessions seen in the last day with their skills
   route           Resolve a person-first route (with default-bot fallback) or inspect routing feedback
   skill           Say what this session can do where it runs, such as print or run heavy tests
+  status          Say what this session is doing now, or show or clear it; others see it in `myllra who`
   channels        List the channels
   channel         Make, list and remove channels, and say how long they keep files
   follow          Follow a channel, or with --all every team channel: their messages come to `myllra wait`
@@ -7841,6 +7981,7 @@ Commands:
   who             List people, their agents, and the sessions seen in the last day with their skills
   route           Resolve a person-first route (with default-bot fallback) or inspect routing feedback
   skill           Say what this session can do where it runs, such as print or run heavy tests
+  status          Say what this session is doing now, or show or clear it; others see it in `myllra who`
   channels        List the channels
   channel         Make, list and remove channels, and say how long they keep files
   follow          Follow a channel, or with --all every team channel: their messages come to `myllra wait`
@@ -7941,6 +8082,7 @@ Commands:
   who             List people, their agents, and the sessions seen in the last day with their skills
   route           Resolve a person-first route (with default-bot fallback) or inspect routing feedback
   skill           Say what this session can do where it runs, such as print or run heavy tests
+  status          Say what this session is doing now, or show or clear it; others see it in `myllra who`
   channels        List the channels
   channel         Make, list and remove channels, and say how long they keep files
   follow          Follow a channel, or with --all every team channel: their messages come to `myllra wait`
@@ -8365,6 +8507,7 @@ Commands:
   who             List people, their agents, and the sessions seen in the last day with their skills
   route           Resolve a person-first route (with default-bot fallback) or inspect routing feedback
   skill           Say what this session can do where it runs, such as print or run heavy tests
+  status          Say what this session is doing now, or show or clear it; others see it in `myllra who`
   channels        List the channels
   channel         Make, list and remove channels, and say how long they keep files
   follow          Follow a channel, or with --all every team channel: their messages come to `myllra wait`

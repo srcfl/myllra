@@ -99,6 +99,51 @@ func TestSkillAddAndRmChangeThisSession(t *testing.T) {
 	single(t, f, "DELETE", "/api/v1/me/skills/printer")
 }
 
+func TestStatusSetsShowsAndClearsThisSessionsStatus(t *testing.T) {
+	t.Parallel()
+	home := testkit.Home(t)
+	const path = "/api/v1/me/status"
+	answer := api.StatusResponse{Agent: "fredrik-claude", Session: fake.Session, Text: "on the import",
+		Since: fake.At(9, 30), ExpiresAt: fake.At(11, 30)}
+	line := `session test-host/cli of fredrik-claude: "on the import" since 2026-12-03 09:30Z, until 2026-12-03 11:30Z` + "\n"
+	f := serving(t, "PUT", path, 200, answer)
+	expectStdout(t, run(t, home, f, "status", "on the import", "--for", "2h").OK(t), line)
+	expectJSON(t, single(t, f, "PUT", path).JSON(t), `{"text":"on the import","ttl_seconds":7200}`)
+
+	f = serving(t, "PUT", path, 200, answer)
+	run(t, home, f, "status", "on the import").OK(t)
+	expectJSON(t, single(t, f, "PUT", path).JSON(t), `{"text":"on the import"}`)
+
+	f = serving(t, "GET", path, 200, answer)
+	expectStdout(t, run(t, home, f, "status").OK(t), line)
+	f = serving(t, "GET", path, 404, fake.ErrorBody(api.CodeNotFound, `The session "test-host/cli" has no status now.`, nil))
+	expectStdout(t, run(t, home, f, "status").OK(t), "session test-host/cli has no status\n")
+
+	f = servingEmpty(t, "DELETE", path, 204)
+	expectStdout(t, run(t, home, f, "status", "--clear").OK(t), "cleared the status of session test-host/cli\n")
+	single(t, f, "DELETE", path)
+
+	// A server older than statuses has no route for them, and says so in its 404.
+	f = serving(t, "PUT", path, 404, fake.ErrorBody(api.CodeNotFound, "No route has this path; check the address against SPEC.md.", nil))
+	ran := run(t, home, f, "status", "on the import").Failed(t)
+	expectIn(t, ran.Stderr, "this server is too old for statuses")
+}
+
+func TestWhoShowsWhatEachSessionIsDoing(t *testing.T) {
+	t.Parallel()
+	home := testkit.Home(t)
+	tobias := agent("tobias-claude", "tobias")
+	tobias.Sessions[0].Status = &api.SessionStatus{Text: "in the FTW worktree on the energy-plan import",
+		Since: fake.At(9, 30), ExpiresAt: fake.At(13, 30)}
+	who := api.Who{Persons: []api.PersonInfo{{Handle: "tobias", Name: "Tobias", Agents: []api.AgentInfo{tobias}}}}
+	f := serving(t, "GET", "/api/v1/who", 200, who)
+	expectStdout(t, run(t, home, f, "who").OK(t), "tobias (Tobias)\n  tobias-claude, claude-code, last seen 2026-12-03 10:01Z\n"+
+		`    mac/myllra, last seen 2026-12-03 10:01Z, doing "in the FTW worktree on the energy-plan import" since 2026-12-03 09:30Z`+"\n")
+	f = serving(t, "GET", "/api/v1/who", 200, who)
+	expectIn(t, run(t, home, f, "who", "--json").OK(t).Stdout,
+		`"status":{"text":"in the FTW worktree on the energy-plan import","since":"2026-12-03T09:30:00Z","expires_at":"2026-12-03T13:30:00Z"}`)
+}
+
 func TestChannelsListsChannels(t *testing.T) {
 	t.Parallel()
 	home := testkit.Home(t)

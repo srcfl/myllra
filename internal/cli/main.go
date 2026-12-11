@@ -106,6 +106,7 @@ var commands = map[string]runner{
 	"who":            with(Who, whoArgs),
 	"route":          with(Route, routeArgs),
 	"skill":          with(Skill, skillArgs),
+	"status":         with(Status, statusArgs),
 	"channels":       bare(Channels),
 	"channel":        channel,
 	"follow":         with(followOn, followArgs),
@@ -184,6 +185,10 @@ func routeArgs(m *argv.Matches) RouteArgs {
 
 func skillArgs(m *argv.Matches) SkillArgs {
 	return SkillArgs{Remove: m.Path[1] == "rm", Name: str(m, "name"), About: optStr(m, "about")}
+}
+
+func statusArgs(m *argv.Matches) StatusArgs {
+	return StatusArgs{Text: optStr(m, "text"), For: argv.Opt[uint32](m, "for"), Clear: m.Flag("clear")}
 }
 
 func channelAddArgs(m *argv.Matches) ChannelAddArgs {

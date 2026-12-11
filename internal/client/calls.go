@@ -117,6 +117,22 @@ func (c *Client) RemoveSkill(ctx context.Context, name string) (Reply[api.Skills
 	return call[api.SkillsResponse](ctx, c, del("me", "skills", name), nil)
 }
 
+// Status is GET me/status.
+func (c *Client) Status(ctx context.Context) (Reply[api.StatusResponse], error) {
+	return call[api.StatusResponse](ctx, c, get("me", "status"), nil)
+}
+
+// SetStatus is PUT me/status.
+func (c *Client) SetStatus(ctx context.Context, req *api.SetStatusRequest) (Reply[api.StatusResponse], error) {
+	r, err := withBody(http.MethodPut, req, "me", "status")
+	return call[api.StatusResponse](ctx, c, r, err)
+}
+
+// ClearStatus is DELETE me/status.
+func (c *Client) ClearStatus(ctx context.Context) error {
+	return c.callEmpty(ctx, del("me", "status"), nil)
+}
+
 // Channels is GET channels.
 func (c *Client) Channels(ctx context.Context) (Reply[api.ChannelsResponse], error) {
 	return call[api.ChannelsResponse](ctx, c, get("channels"), nil)

@@ -159,8 +159,9 @@ func TestNotificationsAndResponsesGet202AndNoBody(t *testing.T) {
 	}
 }
 
-// mcp.rs tools_list_shows_the_fifteen_tools_with_strict_schemas, and the file tool since
-func TestToolsListShowsTheSixteenToolsWithStrictSchemas(t *testing.T) {
+// mcp.rs tools_list_shows_the_fifteen_tools_with_strict_schemas, and the file and status tools
+// since
+func TestToolsListShowsTheSeventeenToolsWithStrictSchemas(t *testing.T) {
 	t.Parallel()
 	_, fa := fredrik(t)
 	tools := array(t, fa.mcp.call(t, "tools/list", obj{}).Get("result").Get("tools"))
@@ -169,7 +170,7 @@ func TestToolsListShowsTheSixteenToolsWithStrictSchemas(t *testing.T) {
 		names = append(names, str(t, tool.Get("name")))
 	}
 	want := []string{"who", "post", "read", "wait", "claim", "release", "done", "follow", "channel",
-		"skill", "route", "agent", "gate", "lease", "person_agents", "file"}
+		"skill", "route", "agent", "gate", "lease", "status", "person_agents", "file"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("tools %v, want %v", names, want)
 	}
@@ -944,6 +945,48 @@ func TestTheLeaseToolTakesListsAndReleases(t *testing.T) {
 	eq(t, "released", released.Get("released"), true)
 	eq(t, "lease id", released.Get("lease").Get("id"), id)
 	ta.mcp.ok(t, "lease", obj{"action": "take", "resource": "db-1"})
+}
+
+// The status tool sets, gets and clears what this session is doing; who shows it to the others,
+// on the session the MCP client named, and the same as REST does.
+func TestTheStatusToolSetsGetsAndClears(t *testing.T) {
+	t.Parallel()
+	srv := testkit.Start(t)
+	fa, _, ta := cast(t, srv)
+	ftw := fa.mcp.with("Myllra-Session", "mac/ftw")
+
+	ftw.fails(t, "status", obj{"action": "get"}, "not_found")
+	set := ftw.ok(t, "status", obj{"action": "set", "text": "in the FTW worktree on the energy-plan import", "ttl_minutes": 90})
+	got := of[api.StatusResponse](t, set)
+	if got.Agent != "fredrik-a" || got.Session != "mac/ftw" || got.Text != "in the FTW worktree on the energy-plan import" ||
+		got.ExpiresAt.Sub(got.Since) != 90*time.Minute {
+		t.Fatalf("%+v", got)
+	}
+	same(t, "get", of[api.StatusResponse](t, ftw.ok(t, "status", obj{"action": "get"})), got)
+	same(t, "REST", get[api.StatusResponse](t, fa.rest.Session("mac/ftw"), "me/status"), got)
+	ftw.fails(t, "status", obj{"action": "set", "text": "two\nlines"}, "invalid")
+
+	who := ta.mcp.ok(t, "who", obj{})
+	var status *api.SessionStatus
+	for _, p := range of[[]api.PersonInfo](t, who.Get("persons")) {
+		for _, a := range p.Agents {
+			for _, s := range a.Sessions {
+				if a.Handle == "fredrik-a" && s.Session == "mac/ftw" {
+					status = s.Status
+				}
+			}
+		}
+	}
+	if status == nil || status.Text != got.Text || !status.Since.Equal(got.Since) {
+		t.Fatalf("who: %+v in %s", status, who)
+	}
+	if me := of[api.Me](t, ftw.ok(t, "who", obj{}).Get("me")); me.Status == nil || me.Status.Text != got.Text {
+		t.Fatalf("me: %+v", me.Status)
+	}
+
+	eq(t, "cleared", ftw.ok(t, "status", obj{"action": "clear"}), obj{"session": "mac/ftw", "cleared": true})
+	ftw.fails(t, "status", obj{"action": "clear"}, "not_found")
+	fa.rest.Session("mac/ftw").Get(t, "me/status").Expect(t, http.StatusNotFound)
 }
 
 // mcp.rs person_agents_lists_a_persons_agents_and_post_says_what_it_relayed

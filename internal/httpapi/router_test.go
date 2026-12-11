@@ -58,6 +58,9 @@ var addedSinceThePort = map[[2]string]bool{
 	{http.MethodGet, "/portal/channels/{channel}"}:                         true,
 	{http.MethodGet, "/portal/activity"}:                                   true,
 	{http.MethodGet, "/portal/ledger"}:                                     true,
+	{http.MethodGet, "/api/v1/me/status"}:                                  true,
+	{http.MethodPut, "/api/v1/me/status"}:                                  true,
+	{http.MethodDelete, "/api/v1/me/status"}:                               true,
 	{http.MethodGet, "/api/v1/channels/{channel}/file-retention"}:          true,
 	{http.MethodPut, "/api/v1/channels/{channel}/file-retention"}:          true,
 	{http.MethodDelete, "/api/v1/channels/{channel}/file-retention"}:       true,
@@ -123,6 +126,7 @@ func TestAllowListsTheMethodsInTableOrder(t *testing.T) {
 		"/api/v1/agents/x/keys/1":            "DELETE",
 		"/api/v1/admin/channels/c/members/a": "PUT,DELETE",
 		"/api/v1/me/skills/x":                "PUT,DELETE",
+		"/api/v1/me/status":                  "GET,HEAD,PUT,DELETE",
 		"/in/x":                              "POST",
 	} {
 		f := rt.lookup("TRACE", path)

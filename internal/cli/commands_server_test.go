@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -560,6 +561,83 @@ func TestLoginSettlesOnlyTheUnnamedKeyItAskedAbout(t *testing.T) {
 		unnamed, _ := file.UnnamedKey()
 		if *file.URL != "https://m.example" || unnamed != tc.unnamed || dropped != tc.dropped || !maps.Equal(file.Agents, tc.agents) {
 			t.Errorf("%s: %v %q %v", tc.name, file.Agents, unnamed, dropped)
+		}
+	}
+}
+
+// myllra status sets, shows and clears this session's status; a session that says nothing is
+// no failure; a server older than statuses is said to be too old.
+func TestStatusSetsShowsAndClears(t *testing.T) {
+	const path = "/api/v1/me/status"
+	set := api.StatusResponse{Agent: "fredrik-claude", Session: testSession, Text: "on the import", Since: at(9, 30), ExpiresAt: at(11, 30)}
+	f := fake.Start(t)
+	f.Reply("PUT", path, 200, set)
+	f.Reply("GET", path, 200, set)
+	f.ReplyEmpty("DELETE", path, 204)
+	f.ReplyError("GET", path, 404, api.CodeNotFound, `The session "x" has no status now.`)
+	f.ReplyError("DELETE", path, 404, api.CodeNotFound, `The session "x" has no status now.`)
+	r, out, _ := serverRun(t, f, nil)
+	want := "session " + testSession + ` of fredrik-claude: "on the import" since 2026-12-03 09:30Z, until 2026-12-03 11:30Z` + "\n"
+	for _, c := range []struct {
+		a    StatusArgs
+		want string
+	}{
+		{StatusArgs{Text: ptr("on the import"), For: ptr[uint32](7200)}, want},
+		{StatusArgs{}, want},
+		{StatusArgs{Clear: true}, "cleared the status of session " + testSession + "\n"},
+		{StatusArgs{}, "session " + testSession + " has no status\n"},
+		{StatusArgs{Clear: true}, "session " + testSession + " had no status\n"},
+	} {
+		out.Reset()
+		if err := command(t, func() (cmdenv.Outcome, error) { return Status(t.Context(), r, c.a) }); err != nil {
+			t.Fatal(err)
+		}
+		if out.String() != c.want {
+			t.Errorf("%+v: %q, want %q", c.a, out.String(), c.want)
+		}
+	}
+	seen := f.Seen()
+	if !seen[0].Is("PUT", path) || seen[0].Body != `{"text":"on the import","ttl_seconds":7200}` {
+		t.Errorf("%+v", seen[0])
+	}
+	fake.AssertHeaders(t, seen[0], testKey, testSession)
+
+	// --json gives the body as it came, and {} for a session with nothing to show.
+	f = fake.Start(t)
+	f.ReplyText("GET", path, 200, `{"agent":"a","session":"s","text":"t","since":"2026-12-03T09:30:00Z","expires_at":"2026-12-03T11:30:00Z","new":1}`, "application/json")
+	f.ReplyError("GET", path, 404, api.CodeNotFound, "none")
+	r, out, _ = serverRun(t, f, nil)
+	r.JSON = true
+	for _, want := range []string{`{"agent":"a","session":"s","text":"t","since":"2026-12-03T09:30:00Z","expires_at":"2026-12-03T11:30:00Z","new":1}` + "\n", "{}\n"} {
+		out.Reset()
+		if err := command(t, func() (cmdenv.Outcome, error) { return Status(t.Context(), r, StatusArgs{}) }); err != nil || out.String() != want {
+			t.Errorf("%q %v", out.String(), err)
+		}
+	}
+
+	// The server's refusals reach the reader as it said them.
+	f = fake.Start(t)
+	f.ReplyError("PUT", path, 422, api.CodeSecretInText, "The text looks like it holds a secret.")
+	r, _, _ = serverRun(t, f, nil)
+	err := command(t, func() (cmdenv.Outcome, error) { return Status(t.Context(), r, StatusArgs{Text: ptr("x")}) })
+	var ce *client.Error
+	if !errors.As(err, &ce) || ce.Code() != api.CodeSecretInText {
+		t.Errorf("%#v", err)
+	}
+}
+
+// A server older than statuses has no route for them: each form of myllra status says the
+// server is too old, rather than that the session has no status.
+func TestStatusSaysAServerIsTooOld(t *testing.T) {
+	for _, a := range []StatusArgs{{}, {Text: ptr("x")}, {Clear: true}} {
+		f := fake.Start(t)
+		for _, method := range []string{"GET", "PUT", "DELETE"} {
+			f.ReplyError(method, "/api/v1/me/status", 404, api.CodeNotFound, "No route has this path; check the address against SPEC.md.")
+		}
+		r, out, _ := serverRun(t, f, nil)
+		err := command(t, func() (cmdenv.Outcome, error) { return Status(t.Context(), r, a) })
+		if got := failText(t, err); got != "this server is too old for statuses: it has no route /api/v1/me/status; ask whoever runs it to update it" || out.Len() != 0 {
+			t.Errorf("%+v: %q %q", a, got, out.String())
 		}
 	}
 }

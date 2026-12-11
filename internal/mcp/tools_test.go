@@ -126,6 +126,12 @@ var examples = map[string][]string{
 		`{"action": "release", "lease_id": 7}`,
 		`{"action": "release", "resource": "db-1"}`,
 	},
+	"status": {
+		`{"action": "set", "text": "in the FTW worktree on the energy-plan import"}`,
+		`{"action": "set", "text": "reviewing the import", "ttl_minutes": 120}`,
+		`{"action": "get"}`,
+		`{"action": "clear"}`,
+	},
 	"person_agents": {`{"person": "fredrik"}`},
 	"file": {
 		`{"action": "list", "channel": "legal"}`,
@@ -167,14 +173,14 @@ func schemaOf(t *testing.T, tool *Tool) (properties map[string]jsonx.Value, requ
 	return properties, required
 }
 
-// there_are_the_fifteen_tools_of_spec_md, and the file tool since
-func TestThereAreTheSixteenToolsOfSpecMd(t *testing.T) {
+// there_are_the_fifteen_tools_of_spec_md, and the file and status tools since
+func TestThereAreTheSeventeenToolsOfSpecMd(t *testing.T) {
 	var names []string
 	for _, tool := range tools() {
 		names = append(names, tool.Name)
 	}
 	want := []string{"who", "post", "read", "wait", "claim", "release", "done", "follow",
-		"channel", "skill", "route", "agent", "gate", "lease", "person_agents", "file"}
+		"channel", "skill", "route", "agent", "gate", "lease", "status", "person_agents", "file"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("got %v", names)
 	}
@@ -314,7 +320,7 @@ func TestAnUnknownToolIsNotAnArgumentError(t *testing.T) {
 		t.Errorf("code %d", err.Code)
 	}
 	want := `There is no tool named "shout"; the tools are who, post, read, wait, claim, release, ` +
-		`done, follow, channel, skill, route, agent, gate, lease, person_agents, file.`
+		`done, follow, channel, skill, route, agent, gate, lease, status, person_agents, file.`
 	if err.Message != want {
 		t.Errorf("got %q", err.Message)
 	}
@@ -466,6 +472,29 @@ func TestLeaseMapsMinutesToSecondsAndNamesWhatIsWrong(t *testing.T) {
 	}
 }
 
+// The status tool takes minutes and needs a text only to set.
+func TestStatusMapsMinutesToSecondsAndNamesWhatIsWrong(t *testing.T) {
+	expectCall(t, "status", `{"action": "set", "text": "on the import"}`,
+		statusSetCall{req: api.SetStatusRequest{Text: "on the import"}})
+	expectCall(t, "status", `{"action": "set", "text": "on the import", "ttl_minutes": 2}`,
+		statusSetCall{req: api.SetStatusRequest{Text: "on the import", TTLSeconds: ptr(uint32(120))}})
+	expectCall(t, "status", `{"action": "get"}`, statusGetCall{})
+	expectCall(t, "status", `{"action": "clear"}`, statusClearCall{})
+	for _, c := range [][2]string{
+		{`{"action": "set"}`, "set needs a text."},
+		{`{"action": "set", "text": "a", "ttl_minutes": 0}`, "ttl_minutes must be 1 to 1440."},
+		{`{"action": "set", "text": "a", "ttl_minutes": 1441}`, "ttl_minutes must be 1 to 1440."},
+		{`{"action": "get", "text": "a"}`, `text does not go with action "get".`},
+		{`{"action": "clear", "ttl_minutes": 5}`, `ttl_minutes does not go with action "clear".`},
+		{`{"action": "post"}`, `action must be set, get or clear, not "post".`},
+		{`{"text": "a"}`, "missing field `action`"},
+	} {
+		if message := argsError(t, "status", c[0]); !strings.Contains(message, c[1]) || !strings.HasSuffix(message, `{"action": "clear"}.`) {
+			t.Errorf("%s: %s", c[0], message)
+		}
+	}
+}
+
 // The gate's three decisions fold into one call, as core.Decide folds them.
 func TestGateDecisionsAreOneCallEach(t *testing.T) {
 	expectCall(t, "gate", `{"action": "release", "gate_id": 7, "note": "approved"}`,
@@ -555,6 +584,7 @@ func TestTheToolsOwnAnswersKeepTheirFieldOrder(t *testing.T) {
 	}{
 		{releasedAnswer{MessageID: 412, Released: true}, `{"message_id":412,"released":true}`},
 		{revokedKeyAnswer{Handle: "johan-codex", KeyID: 12, Revoked: true}, `{"handle":"johan-codex","key_id":12,"revoked":true}`},
+		{clearedStatusAnswer{Session: "mac/ftw", Cleared: true}, `{"session":"mac/ftw","cleared":true}`},
 		{releasedLeaseAnswer{Lease: api.Lease{ID: 5, Resource: "db-*", Agent: "fredrik-a", Owner: "fredrik",
 			Session: "default", TakenAt: at, RenewedAt: at, ExpiresAt: at}, Released: true},
 			`{"lease":{"id":5,"resource":"db-*","note":"","agent":"fredrik-a","owner":"fredrik","session":"default",` +
@@ -718,6 +748,12 @@ func describe(t *testing.T, call Call) string {
 		} else {
 			d = map[string]any{"op": "LeaseRelease", "id": k.which.ID}
 		}
+	case statusSetCall:
+		d = map[string]any{"op": "StatusSet", "req": k.req}
+	case statusGetCall:
+		d = map[string]any{"op": "StatusGet"}
+	case statusClearCall:
+		d = map[string]any{"op": "StatusClear"}
 	case personAgentsCall:
 		d = map[string]any{"op": "PersonAgents", "person": k.person}
 	case fileAttachCall:
@@ -828,6 +864,7 @@ var builders = map[string]func(*testing.T, []byte) (Call, error){
 	"agent":         builder(parseAgent),
 	"gate":          builder(parseGate),
 	"lease":         builder(parseLease),
+	"status":        builder(parseStatus),
 	"person_agents": builder(parsePersonAgents),
 	"file":          builder(parseFile),
 }

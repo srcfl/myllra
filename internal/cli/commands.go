@@ -111,6 +111,19 @@ func ParseTTL(raw string) (uint32, error) {
 	return uint32(seconds), nil
 }
 
+// ParseStatusTTL reads status --for: 90s, 30m, 2h, or a bare number of seconds, within the
+// bounds the server takes.
+func ParseStatusTTL(raw string) (uint32, error) {
+	seconds, err := ParseDuration(raw)
+	if err != nil {
+		return 0, err
+	}
+	if seconds < uint64(api.MinStatusSeconds) || seconds > uint64(api.MaxStatusSeconds) {
+		return 0, fmt.Errorf("%s is outside 1m to 24h (%d to %d seconds)", raw, api.MinStatusSeconds, api.MaxStatusSeconds)
+	}
+	return uint32(seconds), nil
+}
+
 // ParseHookExpect reads --expect-every: 90s, 30m, 2h, 7d, or a bare number of seconds, within the
 // bounds the server takes.
 func ParseHookExpect(raw string) (uint32, error) {
@@ -545,6 +558,50 @@ func Skill(ctx context.Context, r *cmdenv.Run, a SkillArgs) (cmdenv.Outcome, err
 		reply, err = c.SetSkill(ctx, a.Name, &api.SetSkillRequest{About: deref(a.About)})
 	}
 	return ShowReply(r, reply, err, render.Skills)
+}
+
+// Status is myllra status: with TEXT it sets what this session is doing, with --clear it clears
+// it, and with neither it shows it. A session that says nothing is no failure: it prints so, and
+// {} with --json. A server older than statuses answers that it has no such route; that is said
+// in words of its own.
+func Status(ctx context.Context, r *cmdenv.Run, a StatusArgs) (cmdenv.Outcome, error) {
+	c, err := AgentClient(r)
+	if err != nil {
+		return cmdenv.Done, err
+	}
+	session := render.CleanLine(client.Session(r.Session, r.Env))
+	switch {
+	case a.Clear:
+		err := statusError(c.ClearStatus(ctx))
+		if noStatus(err) {
+			return r.ShowDone("session " + session + " had no status\n")
+		}
+		return showDone(r, err, "cleared the status of session "+session+"\n")
+	case a.Text != nil:
+		reply, err := c.SetStatus(ctx, &api.SetStatusRequest{Text: *a.Text, TTLSeconds: a.For})
+		return ShowReply(r, reply, statusError(err), render.Status)
+	}
+	reply, err := c.Status(ctx)
+	if err = statusError(err); noStatus(err) {
+		return r.ShowDone("session " + session + " has no status\n")
+	}
+	return ShowReply(r, reply, err, render.Status)
+}
+
+// statusError says in words of its own that the server is too old for statuses, when it has no
+// route for them.
+func statusError(err error) error {
+	var ce *client.Error
+	if errors.As(err, &ce) && ce.IsNoRoute() {
+		return cmdenv.Failf("this server is too old for statuses: it has no route /api/v1/me/status; ask whoever runs it to update it")
+	}
+	return err
+}
+
+// noStatus is the 404 of a session that says nothing now.
+func noStatus(err error) bool {
+	var ce *client.Error
+	return errors.As(err, &ce) && ce.Code() == api.CodeNotFound
 }
 
 // Channels is myllra channels.

@@ -87,6 +87,18 @@ func (e *Error) Code() string {
 	return ""
 }
 
+// noRoutePrefix starts the message of a server's 404 for a path it has no route for. Every
+// build of the server, the Rust one too, has said it.
+const noRoutePrefix = "No route has this path"
+
+// IsNoRoute reports whether the server answered 404 because it has no route for the path, as a
+// server older than this command line answers a route that came after it, rather than 404 for
+// something the route did not find.
+func (e *Error) IsNoRoute() bool {
+	return e.Kind == ErrAPI && e.Status == 404 && e.Detail != nil && e.Detail.Code == api.CodeNotFound &&
+		strings.HasPrefix(e.Detail.Message, noRoutePrefix)
+}
+
 // IsTransient reports whether trying again may help: no answer, or a 5xx.
 func (e *Error) IsTransient() bool {
 	switch e.Kind {

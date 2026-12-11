@@ -44,6 +44,8 @@ var errorCases = [][]string{
 	{"login", "--local", "--no-browser", "--oauth"}, {"login", "--remote"}, {"login", "--no-browser", "--local"},
 	{"login", "--remote=1"}, {"login", "--oauth", "--oauth"},
 	{"who", "bob", "--skill", "x"}, {"who", "--skill", "x", "bob"},
+	{"status", "x", "--clear"}, {"status", "--clear", "--for", "2h"}, {"status", "--for", "2h"},
+	{"status", "x", "--for", "30s"}, {"status", "x", "--for", "25h"}, {"status", "x", "y"},
 	{"post"}, {"post", "ch", "--intent", "x"}, {"post", "ch", "--json", "--json"}, {"post", "ch", "--reply", "abc"},
 	{"post", "ch", "--reply", "9223372036854775808"}, {"post", "ch", "--reply=-9223372036854775809"},
 	{"post", "ch", "text", "extra"}, {"post", "ch", "--to"}, {"post", "ch", "--ask", "--ask"},
