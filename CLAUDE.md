@@ -55,6 +55,10 @@ refuse a database whose name does not end in `_test`. New code needs tests.
 
 ## Working here
 
+- Start from the newest `main`, always. Run `git fetch` and fast-forward before you begin, before
+  you hand work to another agent or worktree, and again right before you push. Others push many
+  times a day. Work begun on an older `main` is rebased onto the new one, and its checks run again,
+  before it goes out.
 - Everyone on the team pushes to `main` directly. Keep each commit one change, with a message that
   says what it does and why.
 - Whoever makes a change, a person or an agent, runs the checks above on their own machine and then
