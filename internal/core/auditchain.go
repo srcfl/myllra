@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/srcfl/myllra/internal/api"
+	"github.com/srcfl/myllra/internal/db"
 	"github.com/srcfl/myllra/internal/jsonx"
 	"github.com/srcfl/myllra/internal/rules"
 )
@@ -27,10 +28,7 @@ func (s *Service) AdminAudit(ctx context.Context, _ Admin, q api.AuditQuery) (ap
 			actor = &trimmed
 		}
 	}
-	rows, err := s.DB.Pool.Query(ctx,
-		`select id, action, target, detail, created_at, seq, hash,
-                actor_type, actor_id, actor_name, actor_session, actor_client
-           from audit_log
+	entries, err := queryAudit(ctx, s.DB.Pool, auditSelect+`
           where $1::text is null
              or lower(actor_id) = lower($1)
              or lower(actor_name) = lower($1)
@@ -38,7 +36,22 @@ func (s *Service) AdminAudit(ctx context.Context, _ Admin, q api.AuditQuery) (ap
           order by seq desc
           limit 100`, actor)
 	if err != nil {
-		return api.AuditResponse{}, fmt.Errorf("read the audit log: %w", err)
+		return api.AuditResponse{}, err
+	}
+	return api.AuditResponse{Entries: entries}, nil
+}
+
+// auditSelect is the select every read of audit entries starts with; queryAudit reads its rows.
+const auditSelect = `select id, action, target, detail, created_at, seq, hash,
+                actor_type, actor_id, actor_name, actor_session, actor_client
+           from audit_log`
+
+// queryAudit runs sql, an auditSelect with its where, order by and limit, and reads each entry
+// in the order the query gives them.
+func queryAudit(ctx context.Context, q db.Querier, sql string, args ...any) ([]api.AuditEntry, error) {
+	rows, err := q.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, fmt.Errorf("read the audit log: %w", err)
 	}
 	entries := []api.AuditEntry{}
 	for rows.Next() {
@@ -48,11 +61,11 @@ func (s *Service) AdminAudit(ctx context.Context, _ Admin, q api.AuditQuery) (ap
 		if err := rows.Scan(&e.ID, &e.Action, &e.Target, &detail, &e.CreatedAt, &e.Seq, &e.Hash,
 			&actorType, &e.ActorID, &e.ActorName, &e.ActorSession, &e.ActorClient); err != nil {
 			rows.Close()
-			return api.AuditResponse{}, fmt.Errorf("read an audit entry: %w", err)
+			return nil, fmt.Errorf("read an audit entry: %w", err)
 		}
 		if e.Detail, err = jsonx.Parse(detail); err != nil {
 			rows.Close()
-			return api.AuditResponse{}, fmt.Errorf("read an audit entry's detail: %w", err)
+			return nil, fmt.Errorf("read an audit entry's detail: %w", err)
 		}
 		e.ActorType = ActorUnknown
 		if actorType != nil {
@@ -61,9 +74,9 @@ func (s *Service) AdminAudit(ctx context.Context, _ Admin, q api.AuditQuery) (ap
 		entries = append(entries, e)
 	}
 	if err := rows.Err(); err != nil {
-		return api.AuditResponse{}, fmt.Errorf("read the audit log: %w", err)
+		return nil, fmt.Errorf("read the audit log: %w", err)
 	}
-	return api.AuditResponse{Entries: entries}, nil
+	return entries, nil
 }
 
 // auditVerifySQL walks the hash chain in seq order inside the database, which computes each hash
@@ -101,9 +114,16 @@ const auditVerifySQL = `with walk as (
            left join head on true
            left join bad on true`
 
-// AdminAuditVerify is GET /api/v1/admin/audit/verify: the hash chain, walked from its start,
-// with the hash computed byte for byte as migration 0013/0016's trigger computes it.
+// AdminAuditVerify is GET /api/v1/admin/audit/verify: the hash chain, walked from its start
+// (VerifyAuditChain).
 func (s *Service) AdminAuditVerify(ctx context.Context, _ Admin) (api.AuditVerifyResponse, error) {
+	return s.VerifyAuditChain(ctx)
+}
+
+// VerifyAuditChain walks the audit log's hash chain from its start, with the hash computed byte
+// for byte as migration 0013/0016's trigger computes it. The admin route and the portal's ledger
+// (PersonLedger with verify) both answer with it.
+func (s *Service) VerifyAuditChain(ctx context.Context) (api.AuditVerifyResponse, error) {
 	var w auditWalk
 	err := s.DB.Pool.QueryRow(ctx, auditVerifySQL).Scan(&w.entries, &w.headSeq, &w.headID, &w.headHash,
 		&w.badSeq, &w.badID, &w.badReason)
