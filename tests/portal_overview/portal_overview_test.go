@@ -11,6 +11,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -212,6 +213,52 @@ func TestAPersonSeesWhatTheirAgentsMayRead(t *testing.T) {
 		}
 		for _, channel := range []string{"general", "partner:acme", "own-" + who} {
 			b.do(t, "/portal/channels/"+channel).ExpectError(t, http.StatusNotFound, api.CodeNotFound)
+		}
+	}
+}
+
+// The charts count only what the person's agents may read. Another person's own channel, a
+// restricted channel and a partner channel they are not in add nothing to any day, ask, author,
+// hour or channel of theirs, however busy; a removed agent and a partner organisation's person get
+// no chart at all.
+func TestTheChartsCountOnlyWhatOneMayRead(t *testing.T) {
+	tm := newTeam(t)
+	for i := range 5 {
+		tm.bob.Say(t, "own", fmt.Sprintf("Bob's own %d.", i))
+	}
+	ask := tm.bob.Ask(t, "own", "Bob asks himself.")
+	tm.bob.Post(t, fmt.Sprintf("messages/%d/claim", ask.ID), map[string]any{}).Expect(t, http.StatusOK)
+	tm.bob.Post(t, fmt.Sprintf("messages/%d/done", ask.ID), map[string]any{"text": "Done."}).Expect(t, http.StatusCreated)
+	tm.bob.Say(t, "ops", "More ops.")
+	tm.bob.Say(t, "ops", "Still ops.")
+	alice, bob := signIn(t, tm.srv, "alice"), signIn(t, tm.srv, "bob")
+
+	// alice reads #general and her own channel: one message in each, both hers.
+	page := alice.get(t, "/portal/overview")
+	has(t, "alice's charts", page,
+		`: 2 in all; the most, 2 messages, on `,
+		`over the last 28 days: 2 in all; the busiest hour, `,
+		`: the most, 1 author, on `,
+		`aria-label="Asks per day, asked and done, `, `: none."`,
+		`aria-label="#general, messages a day from `, `aria-label="#own-alice, messages a day from `)
+	lacks(t, "alice's charts", page, "own-bob", "#ops", "partner", ": 3 in all", ": 12 in all")
+	if n := strings.Count(page, `<svg class="viz-svg"`); n != 4 {
+		t.Errorf("alice's overview has %d charts", n)
+	}
+	page = alice.get(t, "/portal/channels")
+	has(t, "alice's channels", page, `aria-label="#general, messages a day from `, `aria-label="#own-alice, messages a day from `)
+	lacks(t, "alice's channels", page, "own-bob", "#ops")
+
+	// bob reads #general, #ops, his own channel and the partner channel.
+	page = bob.get(t, "/portal/overview")
+	has(t, "bob's charts", page, `: 12 in all; the most, 12 messages, on `, `over the last 28 days: 12 in all;`,
+		`: 1 asked and 1 done in all;`, `: the most, 3 authors, on `, `aria-label="#own-bob, messages a day from `,
+		`aria-label="#partner:acme, messages a day from `)
+	lacks(t, "bob's charts", page, "own-alice")
+
+	for _, who := range []string{"carol", "dana"} {
+		for _, path := range []string{"/portal/overview", "/portal/channels"} {
+			lacks(t, who+" "+path, signIn(t, tm.srv, who).get(t, path), `<svg class="viz-svg"`, `<svg class="spark"`, "messages a day")
 		}
 	}
 }
@@ -494,5 +541,27 @@ func TestEveryPageHasTheNavigation(t *testing.T) {
 		if path != "/portal" && path != "/portal/files" && strings.Contains(page, "<form") {
 			t.Errorf("%s holds a form", path)
 		}
+	}
+}
+
+// TestWriteAPreview writes the overview and the channel list of a busy month, as the server
+// serves them to p1, to the file MYLLRA_OVERVIEW_PREVIEW names and one beside it, to look at in a
+// browser. Without it, it does nothing.
+//
+//	MYLLRA_OVERVIEW_PREVIEW=$PWD/overview-preview.html go test ./tests/portal_overview -run Preview
+func TestWriteAPreview(t *testing.T) {
+	out := os.Getenv("MYLLRA_OVERVIEW_PREVIEW")
+	if out == "" {
+		t.Skip("MYLLRA_OVERVIEW_PREVIEW names no file to write the preview to")
+	}
+	srv := start(t)
+	testkit.SeedTraffic(t, srv.DB, 12, 20_000, 30, time.Now().UTC())
+	b := signIn(t, srv, "p1")
+	channels := strings.TrimSuffix(out, ".html") + "-channels.html"
+	for path, file := range map[string]string{"/portal/overview": out, "/portal/channels": channels} {
+		if err := os.WriteFile(file, []byte(b.get(t, path)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("%s: %s", path, file)
 	}
 }
