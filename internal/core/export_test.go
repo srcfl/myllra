@@ -12,3 +12,19 @@ var LookAboveSeekingOver = lookAbove
 
 // FirstIDsFrom is the first message id at or after each time, as the overview finds it.
 var FirstIDsFrom = firstIDsFrom
+
+// DayStarts is the start of each of the last n days in UTC, as the overview counts them.
+var DayStarts = dayStarts
+
+// The overview's queries, for the benchmark that times each on its own.
+var PersonChannelsSQL = personChannelsSQL
+
+const (
+	ChannelDaysSQL       = channelDaysSQL
+	OpenAsksByChannelSQL = openAsksByChannelSQL
+	ActivitySQL          = activitySQL
+	DoneDaysSQL          = doneDaysSQL
+	AuthorsSQL           = authorsSQL
+	AsksSQL              = asksSQL
+	SeenAgentsSQL        = seenAgentsSQL
+)

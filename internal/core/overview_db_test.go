@@ -138,7 +138,7 @@ func TestTheOverviewCountsWhatTheAgentsMayRead(t *testing.T) {
 	if got := names(o.Channels); !slices.Equal(got, []string{"general:5:0", "own-alice:2:1"}) {
 		t.Errorf("alice's channels %v", got)
 	}
-	if o.Day != 7 || o.Week != 7 || o.Month != 7 || days(o) != 7 || o.Days[12].Count+o.Days[13].Count != 7 {
+	if o.Day != 7 || o.Week != 7 || o.Month != 7 || days(o) != 7 || o.Days[28].Count+o.Days[29].Count != 7 {
 		t.Errorf("alice: %d %d %d, %+v", o.Day, o.Week, o.Month, o.Days)
 	}
 	if o.OpenAsks != 1 || o.AsksOpened != 2 || o.AsksDone != 1 {
@@ -162,7 +162,7 @@ func TestTheOverviewCountsWhatTheAgentsMayRead(t *testing.T) {
 		t.Errorf("bob's authors %v", got)
 	}
 
-	if o := overview(w.carol); len(o.Channels) != 0 || o.Month != 0 || o.Seen != nil || o.Days != nil {
+	if o := overview(w.carol); len(o.Channels) != 0 || o.Month != 0 || o.Seen != nil || o.Days != nil || o.Hours != ([7][24]int64{}) {
 		t.Errorf("carol: %+v", o)
 	}
 
@@ -170,7 +170,7 @@ func TestTheOverviewCountsWhatTheAgentsMayRead(t *testing.T) {
 	start := time.Now()
 	w.s.Now = func() time.Time { return start.Add(8 * 24 * time.Hour) }
 	o = overview(w.alice)
-	if o.Day != 0 || o.Week != 0 || o.Month != 7 || days(o) != 7 || o.Days[4].Count+o.Days[5].Count != 7 ||
+	if o.Day != 0 || o.Week != 0 || o.Month != 7 || days(o) != 7 || o.Days[20].Count+o.Days[21].Count != 7 ||
 		o.AsksOpened != 0 || o.AsksDone != 0 || o.OpenAsks != 1 || len(o.Authors) != 0 || len(o.Seen) != 0 {
 		t.Errorf("a week on: %+v", o)
 	}

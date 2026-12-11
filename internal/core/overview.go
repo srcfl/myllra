@@ -44,6 +44,9 @@ type PersonChannel struct {
 	// Week is how many messages it got in the last 7 days, and OpenAsks how many of its asks are
 	// open now (what GET /api/v1/open?channel= lists). PersonChannels fills them in.
 	Week, OpenAsks int64
+	// Days is how many messages it got on each of the last SparkDays days, in UTC, oldest first;
+	// the last is today, so far. PersonChannels fills it in.
+	Days []int64
 }
 
 // personChannelsSQL is the channels person $1 may read, with their newest message's time;
@@ -92,36 +95,108 @@ const openAsksByChannelSQL = `select m.channel_id, count(*) from messages m
             and not ` + ClosedSQL + `
           group by m.channel_id`
 
-// messagesByChannelSQL counts the messages of each of the channels $1 from id $2 on, from the
-// index messages_channel alone.
-const messagesByChannelSQL = `select m.channel_id, count(*) from messages m
-          where m.channel_id = any($1) and m.id >= $2
-          group by m.channel_id`
+// channelDaysSQL counts the messages of each of the channels $1 from id $3 on: in buckets, each
+// from one of the ids $2 (ascending) to the next (bucket 0 is what comes before the first), and
+// from ids $4 and $5 on. It reads the index messages_channel alone.
+const channelDaysSQL = `select m.channel_id, width_bucket(m.id, $2::bigint[]), count(*),
+                count(*) filter (where m.id >= $4), count(*) filter (where m.id >= $5)
+           from messages m
+          where m.channel_id = any($1) and m.id >= $3
+          group by 1, 2`
+
+// SparkDays is how many days a channel's row counts one by one.
+const SparkDays = 14
+
+// dayStarts is the start of each of the last n days in UTC, oldest first; the last is today's.
+func dayStarts(now time.Time, n int) []time.Time {
+	now = now.UTC()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	days := make([]time.Time, n)
+	for i := range days {
+		days[i] = today.AddDate(0, 0, i-(n-1))
+	}
+	return days
+}
+
+// channelCount is what channelDays counts of one channel.
+type channelCount struct {
+	// Days are its messages on each day, oldest first; All every message from the scan's first
+	// id on, the days and what comes before them.
+	Days []int64
+	All  int64
+	// Week and Day are its messages from the ids weekFrom and dayFrom on.
+	Week, Day int64
+}
+
+// channelDays counts the messages of each of the channels ids from the id from on: on each day,
+// from each of the ids dayFrom (the first of a day each, ascending) to the next, the last up to
+// now; in all; and from the ids weekFrom and dayFrom on. Every channel gets a count.
+func channelDays(ctx context.Context, q db.Querier, ids []int64, from, weekFrom, dayFrom int64, days []int64) (map[int64]*channelCount, error) {
+	counts := make(map[int64]*channelCount, len(ids))
+	for _, id := range ids {
+		counts[id] = &channelCount{Days: make([]int64, len(days))}
+	}
+	rows, err := q.Query(ctx, channelDaysSQL, ids, days, from, weekFrom, dayFrom)
+	if err != nil {
+		return nil, fmt.Errorf("count a person's channels' messages: %w", err)
+	}
+	var id, bucket, n, week, day int64
+	_, err = pgx.ForEachRow(rows, []any{&id, &bucket, &n, &week, &day}, func() error {
+		c, ok := counts[id]
+		if !ok {
+			return nil
+		}
+		c.All, c.Week, c.Day = c.All+n, c.Week+week, c.Day+day
+		if bucket >= 1 && bucket <= int64(len(c.Days)) {
+			c.Days[bucket-1] = n
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("count a person's channels' messages: %w", err)
+	}
+	return counts, nil
+}
+
+// channelNumbers fills in each of channels' messages in the last 7 days and on each of the last
+// SparkDays days, from counts, and its open asks.
+func channelNumbers(ctx context.Context, q db.Querier, channels []PersonChannel, counts map[int64]*channelCount) error {
+	open, err := countsByChannel(ctx, q, openAsksByChannelSQL, channelIDs(channels))
+	if err != nil {
+		return fmt.Errorf("count a person's channels' open asks: %w", err)
+	}
+	for i := range channels {
+		ch := &channels[i]
+		c := counts[ch.ID]
+		ch.Week, ch.OpenAsks = c.Week, open[ch.ID]
+		ch.Days = slices.Clone(c.Days[max(0, len(c.Days)-SparkDays):])
+	}
+	return nil
+}
 
 // PersonChannels are the channels person may read through a live agent, by name, each with how
-// many messages it got in the last 7 days and how many of its asks are open. None for a person
-// without a live agent or of a partner organisation.
+// many messages it got in the last 7 days and on each of the last SparkDays days, and how many of
+// its asks are open. None for a person without a live agent or of a partner organisation.
 func (s *Service) PersonChannels(ctx context.Context, person int64) ([]PersonChannel, error) {
 	q := s.DB.Pool
 	channels, err := personChannels(ctx, q, person)
 	if err != nil || len(channels) == 0 {
 		return channels, err
 	}
-	weekFrom, err := firstIDsFrom(ctx, q, s.Now().Add(-7*24*time.Hour))
+	// The last 7 days, then the start of each day; the days reach further back than the week.
+	now := s.Now().UTC()
+	from, err := firstIDsFrom(ctx, q, append([]time.Time{now.Add(-7 * 24 * time.Hour)}, dayStarts(now, SparkDays)...)...)
 	if err != nil {
 		return nil, err
 	}
-	ids := channelIDs(channels)
-	week, err := countsByChannel(ctx, q, messagesByChannelSQL, ids, weekFrom[0])
+	weekFrom, daysFrom := from[0], from[1:]
+	// The list shows no 24 hours, so the week stands in for them.
+	counts, err := channelDays(ctx, q, channelIDs(channels), daysFrom[0], weekFrom, weekFrom, daysFrom)
 	if err != nil {
-		return nil, fmt.Errorf("count a person's channels' messages: %w", err)
+		return nil, err
 	}
-	open, err := countsByChannel(ctx, q, openAsksByChannelSQL, ids)
-	if err != nil {
-		return nil, fmt.Errorf("count a person's channels' open asks: %w", err)
-	}
-	for i := range channels {
-		channels[i].Week, channels[i].OpenAsks = week[channels[i].ID], open[channels[i].ID]
+	if err := channelNumbers(ctx, q, channels, counts); err != nil {
+		return nil, err
 	}
 	return channels, nil
 }
@@ -253,9 +328,12 @@ type PersonOverview struct {
 	Channels []PersonChannel
 	// Day, Week and Month count their messages in the last 24 hours, 7 days and 30 days.
 	Day, Week, Month int64
-	// Days counts their messages on each of the last 14 days, in UTC, oldest first; the last
-	// is today, so far.
+	// Days counts their messages, asks and authors on each of the last OverviewDays days, in
+	// UTC, oldest first; the last is today, so far.
 	Days []DayCount
+	// Hours counts their messages on the last HeatmapDays of those days by weekday, Monday
+	// first, and hour of the day, in UTC.
+	Hours [7][24]int64
 	// Authors are who wrote the most of them in the last 7 days, most first.
 	Authors []AuthorCount
 	// OpenAsks are their asks open now; AsksOpened those asked, and AsksDone those closed (by
@@ -274,10 +352,15 @@ type PersonOverview struct {
 	Now time.Time
 }
 
-// DayCount is how many messages a day held.
+// DayCount is what a day held.
 type DayCount struct {
-	Day   time.Time
-	Count int64
+	Day time.Time
+	// Count is how many messages were posted that day, Asks how many of them were asks, and
+	// Authors how many agents and hooks wrote them.
+	Count, Asks, Authors int64
+	// Done is how many asks were closed that day, by a done or a person's ack, whenever they
+	// were asked.
+	Done int64
 }
 
 // AuthorCount is how many messages one author wrote.
@@ -301,18 +384,34 @@ type SeenAgent struct {
 const OverviewAuthors = 10
 
 // OverviewDays is how many days the overview counts one by one.
-const OverviewDays = 14
+const OverviewDays = 30
+
+// HeatmapDays is how many of those days the overview also counts by weekday and hour: four
+// weeks, so each weekday comes round four times, today's the last time so far.
+const HeatmapDays = 28
 
 const (
-	// windowCountsSQL counts the messages of the channels $1 from ids $2, $3 and $4 on.
-	windowCountsSQL = `select count(*) filter (where m.id >= $2), count(*) filter (where m.id >= $3), count(*)
+	// activitySQL counts the messages and asks of the channels $1 from id $2 on by the hour they
+	// were posted in and their author: an agent by its id, a hook by minus its id, so the two never
+	// meet. The hours are whole hours in UTC (date_bin counts from a Monday's midnight, the same in
+	// every time zone). It reads the messages themselves, for the time and the author.
+	activitySQL = `select date_bin('1 hour', m.created_at, timestamptz '2000-01-03 00:00:00+00'),
+                coalesce(m.agent_id, -m.hook_id), count(*), count(*) filter (where m.ask)
            from messages m
-          where m.channel_id = any($1) and m.id >= $4`
-	// dayCountsSQL counts the messages of the channels $1 from id $3 on in buckets, each from one
-	// of the ids $2 (ascending) to the next.
-	dayCountsSQL = `select width_bucket(m.id, $2::bigint[]), count(*)
-           from messages m
-          where m.channel_id = any($1) and m.id >= $3
+          where m.channel_id = any($1) and m.id >= $2
+          group by 1, 2`
+	// doneDaysSQL counts the asks of the channels $1 closed from $3 on in buckets, each from one
+	// of the times $2 (ascending) to the next. An ask is closed when its claim is done or a person
+	// acks it, whichever came first; claims and person_acks hold only asks, so are small.
+	doneDaysSQL = `select width_bucket(x.at, $2::timestamptz[]), count(*)
+           from (select k.message_id, least(d.done_at, pk.acked_at) as at
+                   from (select d.message_id from claims d where d.done_at >= $3
+                         union
+                         select pk.message_id from person_acks pk where pk.acked_at >= $3) k
+                   left join claims d on d.message_id = k.message_id
+                   left join person_acks pk on pk.message_id = k.message_id) x
+           join messages m on m.id = x.message_id
+          where m.channel_id = any($1) and x.at >= $3
           group by 1`
 	// authorsSQL is who wrote the most messages of the channels $1 from id $2 on.
 	authorsSQL = `select case when x.agent_id is not null then 'agent' else 'hook' end,
@@ -350,40 +449,55 @@ const (
 )
 
 // PersonOverview counts the messages and asks of the channels person may read through a live
-// agent, over the last 24 hours, 7 days, 30 days and day by day, with who wrote the most, who
-// was seen, what the sessions say they are doing and the live leases. All zero, and no one seen,
-// for a person without a live agent or of a partner organisation.
+// agent, over the last 24 hours, 7 days, 30 days, day by day and by weekday and hour, with who
+// wrote the most, who was seen, what the sessions say they are doing and the live leases. All
+// zero, and no one seen, for a person without a live agent or of a partner organisation.
+//
+// Every count of messages reads only the ids of its window, found by firstIDsFrom. The counts by
+// channel and by day come from the index messages_channel alone; the asks and authors by day and
+// the weekday and hour counts take one pass over the messages of the days.
 func (s *Service) PersonOverview(ctx context.Context, person int64) (PersonOverview, error) {
 	q := s.DB.Pool
 	now := s.Now().UTC()
-	channels, err := s.PersonChannels(ctx, person)
+	channels, err := personChannels(ctx, q, person)
 	if err != nil || len(channels) == 0 {
 		return PersonOverview{Channels: channels}, err
 	}
 	out := PersonOverview{Channels: channels}
 	ids := channelIDs(channels)
 
-	// The windows: 24 hours, 7 days, 30 days, then the start of each of the 14 days.
-	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
-	times := []time.Time{now.Add(-24 * time.Hour), now.Add(-7 * 24 * time.Hour), now.Add(-30 * 24 * time.Hour)}
-	for i := range OverviewDays {
-		times = append(times, today.AddDate(0, 0, i-(OverviewDays-1)))
-	}
+	// The windows: 24 hours, 7 days and 30 days, then the start of each of the days. The 30 days
+	// start before the first of the days, at this time of day.
+	days := dayStarts(now, OverviewDays)
+	times := append([]time.Time{now.Add(-24 * time.Hour), now.Add(-7 * 24 * time.Hour), now.Add(-30 * 24 * time.Hour)}, days...)
 	from, err := firstIDsFrom(ctx, q, times...)
 	if err != nil {
 		return PersonOverview{}, err
 	}
 	dayFrom, weekFrom, monthFrom, daysFrom := from[0], from[1], from[2], from[3:]
 
-	if err := q.QueryRow(ctx, windowCountsSQL, ids, dayFrom, weekFrom, monthFrom).Scan(&out.Day, &out.Week, &out.Month); err != nil {
-		return PersonOverview{}, fmt.Errorf("count a person's messages: %w", err)
-	}
-	buckets, err := countsByChannel(ctx, q, dayCountsSQL, ids, daysFrom, daysFrom[0])
+	counts, err := channelDays(ctx, q, ids, monthFrom, weekFrom, dayFrom, daysFrom)
 	if err != nil {
-		return PersonOverview{}, fmt.Errorf("count a person's messages by day: %w", err)
+		return PersonOverview{}, err
 	}
-	for i := range OverviewDays {
-		out.Days = append(out.Days, DayCount{Day: times[3+i], Count: buckets[int64(i+1)]})
+	if err := channelNumbers(ctx, q, out.Channels, counts); err != nil {
+		return PersonOverview{}, err
+	}
+	out.Days = make([]DayCount, OverviewDays)
+	for i, day := range days {
+		out.Days[i].Day = day
+	}
+	for _, c := range counts {
+		out.Day, out.Week, out.Month = out.Day+c.Day, out.Week+c.Week, out.Month+c.All
+		for i, n := range c.Days {
+			out.Days[i].Count += n
+		}
+	}
+	if out.Hours, err = activity(ctx, q, out.Days, ids, daysFrom[0]); err != nil {
+		return PersonOverview{}, err
+	}
+	if err := asksDone(ctx, q, out.Days, ids); err != nil {
+		return PersonOverview{}, err
 	}
 	out.Authors, err = selectAll(ctx, q, func(row pgx.CollectableRow) (AuthorCount, error) {
 		var a AuthorCount
@@ -419,4 +533,59 @@ func (s *Service) PersonOverview(ctx context.Context, person int64) (PersonOverv
 	}
 	out.Leases, out.Now = leasesOf(leases), now
 	return out, nil
+}
+
+// activity fills in the asks and the authors of each of days, the days in UTC that start with
+// the first and end now, from the message id from on, in the channels ids; and counts the
+// messages of the last HeatmapDays of them by weekday and hour.
+func activity(ctx context.Context, q db.Querier, days []DayCount, ids []int64, from int64) ([7][24]int64, error) {
+	var grid [7][24]int64
+	rows, err := q.Query(ctx, activitySQL, ids, from)
+	if err != nil {
+		return grid, fmt.Errorf("count a person's messages by hour and author: %w", err)
+	}
+	authors := make([]map[int64]bool, len(days))
+	var hour time.Time
+	var author, n, asks int64
+	_, err = pgx.ForEachRow(rows, []any{&hour, &author, &n, &asks}, func() error {
+		hour = hour.UTC()
+		i := int(hour.Sub(days[0].Day) / (24 * time.Hour))
+		if hour.Before(days[0].Day) || i >= len(days) {
+			return nil
+		}
+		days[i].Asks += asks
+		if authors[i] == nil {
+			authors[i] = map[int64]bool{}
+		}
+		authors[i][author] = true
+		if i >= len(days)-HeatmapDays {
+			grid[(hour.Weekday()+6)%7][hour.Hour()] += n
+		}
+		return nil
+	})
+	if err != nil {
+		return grid, fmt.Errorf("count a person's messages by hour and author: %w", err)
+	}
+	for i := range days {
+		days[i].Authors = int64(len(authors[i]))
+	}
+	return grid, nil
+}
+
+// asksDone fills in how many asks of the channels ids were closed on each of days.
+func asksDone(ctx context.Context, q db.Querier, days []DayCount, ids []int64) error {
+	starts := make([]time.Time, len(days))
+	for i, d := range days {
+		starts[i] = d.Day
+	}
+	done, err := countsByChannel(ctx, q, doneDaysSQL, ids, starts, starts[0])
+	if err != nil {
+		return fmt.Errorf("count a person's asks done by day: %w", err)
+	}
+	for bucket, n := range done {
+		if bucket >= 1 && bucket <= int64(len(days)) {
+			days[bucket-1].Done = n
+		}
+	}
+	return nil
 }
