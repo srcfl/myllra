@@ -1,0 +1,28 @@
+{{/* GET /portal/ledger with a session: a ledgerView. */}}
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Myllra Portal — ledger</title>{{headIcons}}<style>{{baseCSS}}{{pageCSS}}{{template "portal-css"}}</style></head><body>
+<main class="wrap wide">
+{{template "head" .Head}}
+{{if not .Empty}}
+{{with .Verify}}<section class="card{{if not .OK}} banner{{end}}"><p{{if not .OK}} class="warn"{{end}}>{{esc .Text}}</p></section>{{end}}
+<section class="card">
+{{if .VerifyHref}}<p class="muted">Each entry carries the hash of the one before it. <a href="{{esc .VerifyHref}}">Check the hash chain</a>.</p>{{end}}
+{{if .Entries}}
+<div class="table-scroll">
+<table class="data">
+<thead><tr><th class="num">Seq</th><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>Details</th></tr></thead>
+<tbody>
+{{range .Entries}}{{if .Hidden}}<tr class="hidden-entry"><td class="num">{{.Seq}}</td><td class="when">{{.Time}}</td><td><code>{{esc .Actor}}</code></td><td><code>{{esc .Action}}</code></td><td colspan="2">a channel you cannot see</td></tr>
+{{else}}<tr><td class="num">{{.Seq}}</td><td class="when">{{.Time}}</td><td><code>{{esc .Actor}}</code></td><td><code>{{esc .Action}}</code></td><td>{{esc .Target}}</td><td class="detail">{{esc .Detail}}</td></tr>
+{{end}}{{end}}
+</tbody>
+</table>
+</div>
+{{else}}
+<p class="muted">No entries here.</p>
+{{end}}
+{{if or .Newest .Older}}<p class="pager">{{if .Newest}}<a class="btn" href="{{esc .Newest}}">Newest</a>{{end}}{{if .Older}}<a class="btn" href="{{esc .Older}}">Older</a>{{end}}</p>{{end}}
+</section>
+{{end}}
+</main></body></html>

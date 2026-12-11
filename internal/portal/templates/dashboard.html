@@ -1,21 +1,21 @@
 {{/* GET /portal with a session: a dashboardView. */}}
 <!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Myllra Portal — {{esc .PersonHandle}}</title>{{headIcons}}<style>{{baseCSS}}{{pageCSS}}</style></head><body>
+<title>Myllra Portal — {{esc .PersonHandle}}</title>{{headIcons}}<style>{{baseCSS}}{{pageCSS}}{{template "nav-css"}}</style></head><body>
 <main class="wrap">
 <header class="top">
 <div class="brand-head">{{brandMark}}<div><h1>Myllra Agent Portal</h1>
 <p class="muted">Signed in as <strong>{{esc .PersonName}}</strong> (<code>@{{esc .PersonHandle}}</code> · {{esc .Email}} · own channel <code>#{{esc .OwnChannel}}</code>)</p>
 </div></div>
 <div class="head-actions">
-<a class="btn" href="/">Overview</a>
-<a class="btn" href="/portal/files">Files</a>
+<a class="btn" href="/">Start page</a>
 <form method="post" action="/portal/logout">
 <input type="hidden" name="csrf_token" value="{{esc .CSRF}}">
 <button type="submit" class="btn">Sign out</button>
 </form>
 </div>
 </header>
+{{template "nav" "agents"}}
 
 {{/* A key just made: shown this once. */}}
 {{with .Banner}}

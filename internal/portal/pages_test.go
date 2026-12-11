@@ -121,7 +121,8 @@ func patDashboard(t *testing.T, newKey bool) dashboardView {
 	return dashboardOf(s, agents, keys, asks, strp("ntfy.sh"), b, at("2026-12-08T13:49:16Z"))
 }
 
-// The dashboards are the Rust build's, with the link to the files page (srcfl/myllra#30) added.
+// The dashboards are the Rust build's, with the portal's navigation bar added (the files page,
+// srcfl/myllra#30, and the read-only pages over the traffic).
 func TestDashboardsMatchTheRustBuild(t *testing.T) {
 	quinn := dashboardOf(&oauthbroker.Session{PersonHandle: "quinn", PersonName: "Person quinn", OwnChannel: "own-quinn", CSRF: "c2"},
 		nil, nil, nil, nil, nil, time.Now())

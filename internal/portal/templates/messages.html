@@ -1,0 +1,25 @@
+{{/* GET /portal/channels/{channel} and GET /portal/activity with a session: a messagesView. */}}
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Myllra Portal — {{esc .Head.Title}}</title>{{headIcons}}<style>{{baseCSS}}{{pageCSS}}{{template "portal-css"}}</style></head><body>
+<main class="wrap wide">
+{{template "head" .Head}}
+{{if not .Empty}}
+<section class="card">
+{{if .Topic}}<p class="muted">Topic: {{esc .Topic}}</p>{{end}}
+{{range .Messages}}
+<article class="msg" id="{{.Anchor}}">
+{{/* One line, so the spaces between the parts stay. */}}
+<div class="msg-head"><a href="{{esc .Href}}">#{{.ID}}</a> {{if .Channel}}<a href="{{esc .ChannelHref}}">#{{esc .Channel}}</a> {{end}}<span class="muted">{{.Time}}</span> <code>{{esc .Author}}</code>{{if .Session}} <span class="muted">session {{esc .Session}}</span>{{end}}{{if .ReplyTo}} <span class="muted">reply to <a href="{{esc .ReplyHref}}">#{{.ReplyTo}}</a></span>{{end}}</div>
+{{if or .Ask .Redacted .Untrusted .Relayed .Files}}
+<div class="msg-flags">{{if .Ask}}<span class="badge ask">ask</span> <span class="muted">{{esc .Ask}}{{if .Outcome}}: <a href="{{esc .OutcomeHref}}">#{{.Outcome}}</a>{{end}}</span> {{end}}{{if .Redacted}}<span class="badge removed">redacted</span> {{end}}{{if .Untrusted}}<span class="badge warn">untrusted_external</span> {{end}}{{if .Relayed}}<span class="muted">relayed from {{if .RelayedHref}}<a href="{{esc .RelayedHref}}">{{esc .Relayed}}</a>{{else}}{{esc .Relayed}}{{end}}</span> {{end}}{{if .Files}}<span class="muted">{{.Files}} {{if eq .Files 1}}file{{else}}files{{end}}</span>{{end}}</div>
+{{end}}
+{{if not .Redacted}}<pre class="text"><code>{{esc .Text}}</code></pre>{{end}}
+</article>
+{{else}}
+<p class="muted">No messages here{{if .Newest}} before this point{{end}}.</p>
+{{end}}
+{{if or .Newest .Older}}<p class="pager">{{if .Newest}}<a class="btn" href="{{esc .Newest}}">Newest</a>{{end}}{{if .Older}}<a class="btn" href="{{esc .Older}}">Older</a>{{end}}</p>{{end}}
+</section>
+{{end}}
+</main></body></html>

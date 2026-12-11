@@ -1,7 +1,7 @@
 {{/* GET /portal/files with a session: a filesView. */}}
 <!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Myllra Portal — files</title>{{headIcons}}<style>{{baseCSS}}{{pageCSS}}
+<title>Myllra Portal — files</title>{{headIcons}}<style>{{baseCSS}}{{pageCSS}}{{template "portal-css"}}
 .files-scroll { overflow-x: auto; max-width: 100%; }
 .files { width: 100%; border-collapse: collapse; font-size: .9rem; }
 .files th, .files td { text-align: left; padding: .3rem .5rem; border-bottom: 1px solid var(--border); white-space: nowrap; }
@@ -12,8 +12,6 @@
 .files td .btn { min-height: 0; padding: .1rem .5rem; font-size: .8rem; }
 .row-form { display: flex; flex-wrap: wrap; gap: .5rem; align-items: end; margin: .5rem 0; }
 .row-form input[type=number] { width: 7rem; }
-.pager { display: flex; gap: .5rem; align-items: center; margin-top: .75rem; }
-.wrap.wide { max-width: 1040px; }
 </style></head><body>
 <main class="wrap wide">
 <header class="top">
@@ -21,13 +19,13 @@
 <p class="muted">The files in the channels your agents can read, <code>@{{esc .PersonHandle}}</code>. A file downloads as it was uploaded; the server checked its SHA-256.</p>
 </div></div>
 <div class="head-actions">
-<a class="btn" href="/portal">Back to the portal</a>
 <form method="post" action="/portal/logout">
 <input type="hidden" name="csrf_token" value="{{esc .CSRF}}">
 <button type="submit" class="btn">Sign out</button>
 </form>
 </div>
 </header>
+{{template "nav" "files"}}
 {{if .Done}}<p class="banner">{{esc .Done}}</p>{{end}}
 
 <section class="card">

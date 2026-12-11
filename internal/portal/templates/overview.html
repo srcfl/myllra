@@ -1,0 +1,88 @@
+{{/* GET /portal/overview with a session: an overviewView. */}}
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Myllra Portal — overview</title>{{headIcons}}<style>{{baseCSS}}{{pageCSS}}{{template "portal-css"}}</style></head><body>
+<main class="wrap wide">
+{{template "head" .Head}}
+{{if not .Empty}}
+<section class="card">
+<h2>Messages</h2>
+<dl class="stats">
+<div><dt>Last 24 hours</dt><dd>{{.Day}}</dd></div>
+<div><dt>Last 7 days</dt><dd>{{.Week}}</dd></div>
+<div><dt>Last 30 days</dt><dd>{{.Month}}</dd></div>
+</dl>
+</section>
+
+<section class="card">
+<h2>Asks</h2>
+<dl class="stats">
+<div><dt>Open now</dt><dd>{{.OpenAsks}}</dd></div>
+<div><dt>Asked in 7 days</dt><dd>{{.AsksOpened}}</dd></div>
+<div><dt>Done in 7 days</dt><dd>{{.AsksDone}}</dd></div>
+</dl>
+</section>
+
+<section class="card">
+<h2>Messages per day</h2>
+<p class="muted">The last 14 days in UTC; today so far.</p>
+<div class="table-scroll">
+<table class="data">
+<thead><tr><th>Day</th><th class="num">Messages</th><th></th></tr></thead>
+<tbody>
+{{range .Days}}<tr><td class="when">{{esc .Day}}</td><td class="num">{{.Count}}</td><td><meter min="0" max="{{$.DayMax}}" value="{{.Count}}">{{.Count}}</meter></td></tr>
+{{end}}
+</tbody>
+</table>
+</div>
+</section>
+
+<section class="card">
+<h2>Channels</h2>
+<p class="muted">The busiest in the last 7 days first. <a href="/portal/channels">All channels by name</a>.</p>
+<div class="table-scroll">
+<table class="data">
+<thead><tr><th>Channel</th><th class="num">Messages, 7 days</th><th>Last message</th><th class="num">Open asks</th></tr></thead>
+<tbody>
+{{range .Channels}}<tr><td><a href="{{esc .Href}}">#{{esc .Name}}</a></td><td class="num">{{.Week}}</td><td class="when">{{esc .Last}}</td><td class="num">{{.OpenAsks}}</td></tr>
+{{end}}
+</tbody>
+</table>
+</div>
+</section>
+
+<section class="card">
+<h2>Who wrote the most in 7 days</h2>
+{{if .Authors}}
+<div class="table-scroll">
+<table class="data">
+<thead><tr><th>Author</th><th class="num">Messages</th></tr></thead>
+<tbody>
+{{range .Authors}}<tr><td><code>{{esc .Author}}</code></td><td class="num">{{.Count}}</td></tr>
+{{end}}
+</tbody>
+</table>
+</div>
+{{else}}
+<p class="muted">No messages in the last 7 days.</p>
+{{end}}
+</section>
+
+<section class="card">
+<h2>Agents seen in the last 24 hours</h2>
+{{if .Seen}}
+<div class="table-scroll">
+<table class="data">
+<thead><tr><th>Agent</th><th>Owner</th><th>Last seen</th></tr></thead>
+<tbody>
+{{range .Seen}}<tr><td><code>{{esc .Handle}}</code></td><td>@{{esc .Owner}}</td><td class="when">{{esc .LastSeen}}</td></tr>
+{{end}}
+</tbody>
+</table>
+</div>
+{{else}}
+<p class="muted">No agent called in during the last 24 hours.</p>
+{{end}}
+</section>
+{{end}}
+</main></body></html>

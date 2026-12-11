@@ -1,0 +1,47 @@
+{{/* What the portal's pages share. "nav" is the navigation bar; its data is the page it is on, and "nav-css" its styles. "portal-css" is the styles of the pages that list and count, the bar's among them. "head" is the top of a read-only page, a pageHead, which holds no form. */}}
+{{define "nav"}}
+<nav class="portal-nav" aria-label="Portal">
+<a href="/portal"{{if eq . "agents"}} class="here" aria-current="page"{{end}}>Agents</a>
+<a href="/portal/overview"{{if eq . "overview"}} class="here" aria-current="page"{{end}}>Overview</a>
+<a href="/portal/channels"{{if eq . "channels"}} class="here" aria-current="page"{{end}}>Channels</a>
+<a href="/portal/activity"{{if eq . "activity"}} class="here" aria-current="page"{{end}}>Activity</a>
+<a href="/portal/ledger"{{if eq . "ledger"}} class="here" aria-current="page"{{end}}>Ledger</a>
+<a href="/portal/files"{{if eq . "files"}} class="here" aria-current="page"{{end}}>Files</a>
+</nav>
+{{end}}
+{{define "nav-css"}}
+.portal-nav { display: flex; flex-wrap: wrap; gap: .35rem 1.25rem; font-weight: 500; }
+.portal-nav a { text-decoration: none; padding: .1rem 0; border-bottom: 2px solid transparent; }
+.portal-nav a.here { border-bottom-color: var(--accent); }
+{{end}}
+{{define "portal-css"}}
+{{template "nav-css"}}
+.wrap.wide { max-width: 1040px; }
+.table-scroll { overflow-x: auto; max-width: 100%; }
+.data { width: 100%; border-collapse: collapse; font-size: .9rem; }
+.data th, .data td { text-align: left; padding: .3rem .5rem; border-bottom: 1px solid var(--border); vertical-align: top; }
+.data .num { text-align: right; white-space: nowrap; }
+.data .when { white-space: nowrap; }
+.data .detail { font-family: var(--mono); font-size: .8rem; overflow-wrap: anywhere; }
+.data tr.hidden-entry td { color: var(--muted); }
+.data meter { width: 100%; min-width: 6rem; }
+.stats { display: flex; flex-wrap: wrap; gap: 1rem 2.5rem; margin: 0; }
+.stats dt { color: var(--muted); font-size: .85rem; }
+.stats dd { margin: 0; font-size: 1.6rem; font-weight: 700; }
+.msg { border-top: 1px solid var(--border); padding: .8rem 0; }
+.msg:first-of-type { border-top: 0; padding-top: 0; }
+.msg-head { display: flex; flex-wrap: wrap; gap: .15rem .7rem; align-items: baseline; font-size: .9rem; }
+.msg-flags { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .3rem; }
+.msg pre.text { margin: .5rem 0 0; }
+.badge.ask { color: var(--accent); border-color: var(--accent); }
+.badge.warn { color: var(--danger); border-color: var(--danger); }
+.pager { display: flex; gap: .5rem; align-items: center; margin-top: .75rem; }
+{{end}}
+{{define "head"}}
+<header class="top">
+<div class="brand-head">{{brandMark}}<div><h1>{{esc .Title}}</h1>
+<p class="muted">{{esc .Lead}}</p>
+</div></div>
+</header>
+{{template "nav" .Nav}}
+{{end}}

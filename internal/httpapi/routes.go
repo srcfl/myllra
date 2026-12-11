@@ -126,6 +126,12 @@ var table = []route{
 	{method: http.MethodGet, pattern: "/portal/files/{id}", handle: portalRoute((*portal.Portal).DownloadFile)},
 	{method: http.MethodGet, pattern: "/portal/files/{id}/remove", handle: portalRoute((*portal.Portal).ConfirmRemoveFile)},
 	{method: http.MethodPost, pattern: "/portal/files/{id}/remove", handle: portalRoute((*portal.Portal).RemoveFile)},
+	// The read-only pages over the traffic a person's agents may read (SPEC.md, "The portal's overview").
+	{method: http.MethodGet, pattern: "/portal/overview", handle: portalRoute((*portal.Portal).Overview)},
+	{method: http.MethodGet, pattern: "/portal/channels", handle: portalRoute((*portal.Portal).Channels)},
+	{method: http.MethodGet, pattern: "/portal/channels/{channel}", handle: portalRoute((*portal.Portal).Channel)},
+	{method: http.MethodGet, pattern: "/portal/activity", handle: portalRoute((*portal.Portal).Activity)},
+	{method: http.MethodGet, pattern: "/portal/ledger", handle: portalRoute((*portal.Portal).Ledger)},
 
 	// The agent's own view.
 	{method: http.MethodGet, pattern: v1 + "/me", handle: op0(asAgent, ok, (*core.Service).Me)},
