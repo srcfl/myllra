@@ -1,4 +1,4 @@
-{{/* What the portal's pages share. "nav" is the navigation bar; its data is the page it is on, and "nav-css" its styles. "portal-css" is the styles of the pages that list and count, the bar's among them. "head" is the top of a read-only page, a pageHead, which holds no form. */}}
+{{/* What the portal's pages share. "nav" is the navigation bar; its data is the page it is on, and "nav-css" its styles. "portal-css" is the styles of the pages that list and count, the bar's among them. "viz-css" is the styles and colours of the charts (charts.go), light and dark. "head" is the top of a read-only page, a pageHead, which holds no form. */}}
 {{define "nav"}}
 <nav class="portal-nav" aria-label="Portal">
 <a href="/portal"{{if eq . "agents"}} class="here" aria-current="page"{{end}}>Agents</a>
@@ -36,6 +36,54 @@
 .badge.ask { color: var(--accent); border-color: var(--accent); }
 .badge.warn { color: var(--danger); border-color: var(--danger); }
 .pager { display: flex; gap: .5rem; align-items: center; margin-top: .75rem; }
+{{end}}
+{{define "viz-css"}}
+:root { --viz-1: #e85d1f; --viz-1-now: #f5a182; --viz-2: #257de0; --viz-quiet: #8c8c8c; --viz-grid: rgba(10,10,10,.08); --viz-axis: rgba(10,10,10,.32); --viz-wash: rgba(10,10,10,.05); --viz-empty: rgba(10,10,10,.06); --viz-h1: #f5a182; --viz-h2: #ec7c51; --viz-h3: #dd571b; --viz-h4: #bb4304; --viz-h5: #973502; }
+@media (prefers-color-scheme: dark) {
+:root { --viz-1-now: #8b4124; --viz-2: #338ced; --viz-quiet: #6e6e6e; --viz-grid: rgba(245,242,225,.08); --viz-axis: rgba(245,242,225,.3); --viz-wash: rgba(245,242,225,.06); --viz-empty: rgba(245,242,225,.07); --viz-h1: #8b4124; --viz-h2: #b74c1f; --viz-h3: #e05b20; --viz-h4: #f67d4f; --viz-h5: #fea686; }
+}
+.viz { margin: 1.25rem 0 0; }
+.viz h3 { font-size: 1rem; font-weight: 600; margin: 0; }
+.viz figcaption p { margin: .1rem 0 0; }
+.viz-scroll { overflow-x: auto; max-width: 100%; }
+.viz-svg { display: block; width: 100%; min-width: 680px; height: auto; margin-top: .35rem; }
+.viz-svg text { font: 12px var(--sans); fill: var(--muted); font-variant-numeric: tabular-nums; }
+.viz-svg .val { fill: var(--fg); font-weight: 600; }
+.viz-svg .grid { stroke: var(--viz-grid); stroke-width: 1; }
+.viz-svg .base, .spark .base { stroke: var(--viz-axis); stroke-width: 1; }
+.viz-svg .bar { fill: var(--viz-1); }
+.viz-svg .bar.now { fill: var(--viz-1-now); }
+.viz-svg .hit, .spark .hit { fill: transparent; }
+.viz-svg g:hover > .hit, .spark g:hover > .hit { fill: var(--viz-wash); }
+.viz-svg .line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.viz-svg .line.s1 { stroke: var(--viz-1); }
+.viz-svg .line.s2 { stroke: var(--viz-2); }
+.viz-svg .dot { stroke: var(--card); stroke-width: 2; }
+.viz-svg .dot.s1 { fill: var(--viz-1); }
+.viz-svg .dot.s2 { fill: var(--viz-2); }
+.viz-svg .xhair { stroke: transparent; stroke-width: 1; }
+.viz-svg g:hover > .xhair { stroke: var(--viz-axis); }
+.viz-svg .cell:hover { opacity: .75; }
+.heat0 { fill: var(--viz-empty); background: var(--viz-empty); }
+.heat1 { fill: var(--viz-h1); background: var(--viz-h1); }
+.heat2 { fill: var(--viz-h2); background: var(--viz-h2); }
+.heat3 { fill: var(--viz-h3); background: var(--viz-h3); }
+.heat4 { fill: var(--viz-h4); background: var(--viz-h4); }
+.heat5 { fill: var(--viz-h5); background: var(--viz-h5); }
+.viz-legend { display: flex; flex-wrap: wrap; gap: .25rem 1rem; list-style: none; margin: .35rem 0 0; padding: 0; font-size: .85rem; color: var(--muted); }
+.viz-legend .key { display: inline-block; width: 14px; height: 10px; margin-right: .4rem; border-radius: 2px; }
+.viz-legend .key.line { width: 16px; height: 2px; border-radius: 1px; vertical-align: middle; }
+.viz-legend .key.s1 { background: var(--viz-1); }
+.viz-legend .key.s2 { background: var(--viz-2); }
+.viz-table { margin-top: 1rem; }
+.viz-table summary { cursor: pointer; color: var(--muted); font-size: .9rem; }
+.data.hours th, .data.hours td { padding: .2rem .3rem; }
+.spark { display: block; }
+.spark .sbar { fill: var(--viz-quiet); }
+.spark .sbar.now { fill: var(--viz-1); }
+.hbar-cell { width: 55%; white-space: nowrap; }
+.hbar { display: inline-block; height: .7rem; min-width: 2px; vertical-align: middle; border-radius: 0 4px 4px 0; background: var(--viz-1); }
+.hval { margin-left: .45rem; font-variant-numeric: tabular-nums; }
 {{end}}
 {{define "head"}}
 <header class="top">

@@ -2,6 +2,7 @@ package portal
 
 import (
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -145,27 +146,80 @@ func TestTheLedgerPageHidesAndEscapes(t *testing.T) {
 	}
 }
 
-// The overview's channels come busiest first, and its bars never divide by nothing.
+// The overview's channels come busiest first, each with its sparkline; its charts carry their
+// numbers in summaries, titles and tables, with every name escaped; a person who may read no
+// channel gets no chart.
 func TestTheOverviewView(t *testing.T) {
 	s := sessionFor("alice")
+	days := core.DayStarts(time.Date(2026, 12, 10, 15, 30, 0, 0, time.UTC), core.OverviewDays)
 	o := core.PersonOverview{
-		Channels: []core.PersonChannel{{Name: "a", Week: 1}, {Name: "b", Week: 5}, {Name: "c", Week: 1}},
-		Days:     []core.DayCount{{Day: time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)}},
+		Channels: []core.PersonChannel{{Name: "a", Week: 1, Days: make([]int64, core.SparkDays)},
+			{Name: `b"><x>`, Week: 5, Days: append(make([]int64, core.SparkDays-1), 5)},
+			{Name: "c", Week: 1, Days: make([]int64, core.SparkDays)}},
+		Authors: []core.AuthorCount{{Kind: api.AuthorAgent, Name: "x-claude", Owner: `o<&>`, Count: 4},
+			{Kind: api.AuthorHook, Name: "grafana", Owner: "alice", Count: 2}},
+		Month: 12, Week: 7, Day: 5,
 	}
+	for i, d := range days {
+		o.Days = append(o.Days, core.DayCount{Day: d})
+		if i >= 27 {
+			o.Days[i] = core.DayCount{Day: d, Count: int64(i - 25), Asks: 1, Done: int64(i - 27), Authors: 2}
+		}
+	}
+	o.Hours[3][9] = 4
 	v := overviewOf(s, o)
-	if v.Channels[0].Name != "b" || v.Channels[1].Name != "a" || v.Channels[2].Name != "c" || v.DayMax != 1 ||
-		v.Days[0].Day != "2026-12-10 Thu" || v.Empty {
+	if v.Channels[0].Name != `b"><x>` || v.Channels[1].Name != "a" || v.Channels[2].Name != "c" || v.Empty ||
+		len(v.Charts.Days) != core.OverviewDays || v.Charts.Days[29].Day != "2026-12-10 Thu, today so far" || v.Charts.From != "2026-11-11" ||
+		v.Authors[0].Share != "1.0000" || v.Authors[1].Share != "0.5000" {
 		t.Errorf("%+v", v)
 	}
 	rec := httptest.NewRecorder()
 	if err := writePage(rec, "overview.html", v); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(rec.Body.String(), `<meter min="0" max="1" value="0">0</meter>`) {
-		t.Error(rec.Body.String())
+	body := rec.Body.String()
+	for _, want := range []string{
+		`aria-label="Messages per day, 2026-11-11 Wed to 2026-12-10 Thu: 9 in all; the most, 4 messages, on 2026-12-10 Thu; 4 messages today so far."`,
+		`aria-label="Asks per day, asked and done, 2026-11-11 Wed to 2026-12-10 Thu: 3 asked and 3 done in all; 1 asked and 2 done today so far."`,
+		`aria-label="Authors per day, 2026-11-11 Wed to 2026-12-10 Thu: the most, 2 authors, on 2026-12-10 Thu; 2 authors today so far."`,
+		`aria-label="Messages by weekday and hour of the day, in UTC, over the last 28 days: 4 in all; the busiest hour, Thu 09:00 UTC, held 4 messages."`,
+		`<li><span class="key line s1"></span>Asked</li><li><span class="key line s2"></span>Done</li>`,
+		`<li><span class="key heat0"></span>none</li><li><span class="key heat2"></span>1</li>`,
+		`<tr><td class="when">2026-12-10 Thu, today so far</td><td class="num">4</td><td class="num">1</td><td class="num">2</td><td class="num">2</td></tr>`,
+		`<tr><th>Thu</th><td class="num">0</td>`,
+		`<a href="/portal/channels/b%22%3E%3Cx%3E">#b&quot;&gt;&lt;x&gt;</a></td><td><svg class="spark"`,
+		`aria-label="#b&quot;&gt;&lt;x&gt;, messages a day from 2026-11-27 to today:`,
+		`<code>x-claude (o&lt;&amp;&gt;)</code></td><td class="hbar-cell"><span class="hbar" style="width:calc((100% - 4.5rem) * 1.0000)"></span><span class="hval">4</span>`,
+		`<span class="hbar" style="width:calc((100% - 4.5rem) * 0.5000)"></span><span class="hval">2</span>`,
+		`--viz-1: #e85d1f;`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the page lacks %s", want)
+		}
 	}
-	if v := overviewOf(s, core.PersonOverview{}); !v.Empty || v.Head.Lead != nothingToShow {
+	if strings.Contains(body, "<script") || strings.Contains(body, "<form") || strings.Contains(body, "<x>") {
+		t.Error("the page holds a script, a form or an unescaped name")
+	}
+	for _, svg := range regexp.MustCompile(`(?s)<svg class="(?:viz-svg|spark)".*?</svg>`).FindAllString(body, -1) {
+		wellFormed(t, "a chart on the page", svg)
+	}
+	if n := strings.Count(body, `<svg class="viz-svg"`); n != 4 {
+		t.Errorf("%d charts", n)
+	}
+	if n := strings.Count(body, `<svg class="spark"`); n != 3 {
+		t.Errorf("%d sparklines", n)
+	}
+
+	v = overviewOf(s, core.PersonOverview{})
+	if !v.Empty || v.Head.Lead != nothingToShow || v.Charts.Messages != "" {
 		t.Errorf("%+v", v)
+	}
+	rec = httptest.NewRecorder()
+	if err := writePage(rec, "overview.html", v); err != nil {
+		t.Fatal(err)
+	}
+	if body := rec.Body.String(); strings.Contains(body, `<svg class="viz-svg"`) || strings.Contains(body, `<svg class="spark"`) {
+		t.Error("a person who reads no channel gets a chart")
 	}
 }
 

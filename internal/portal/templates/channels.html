@@ -1,16 +1,16 @@
 {{/* GET /portal/channels with a session: a channelsView. */}}
 <!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Myllra Portal — channels</title>{{headIcons}}<style>{{baseCSS}}{{pageCSS}}{{template "portal-css"}}</style></head><body>
+<title>Myllra Portal — channels</title>{{headIcons}}<style>{{baseCSS}}{{pageCSS}}{{template "portal-css"}}{{template "viz-css"}}</style></head><body>
 <main class="wrap wide">
 {{template "head" .Head}}
 {{if not .Empty}}
 <section class="card">
 <div class="table-scroll">
 <table class="data">
-<thead><tr><th>Channel</th><th>Kind</th><th>Topic</th><th>Last message</th><th class="num">Messages, 7 days</th><th class="num">Open asks</th></tr></thead>
+<thead><tr><th>Channel</th><th>Kind</th><th>Topic</th><th>Last message</th><th>14 days</th><th class="num">Messages, 7 days</th><th class="num">Open asks</th></tr></thead>
 <tbody>
-{{range .Channels}}<tr><td><a href="{{esc .Href}}">#{{esc .Name}}</a></td><td>{{esc .Kind}}</td><td>{{esc .Topic}}</td><td class="when">{{esc .Last}}</td><td class="num">{{.Week}}</td><td class="num">{{.OpenAsks}}</td></tr>
+{{range .Channels}}<tr><td><a href="{{esc .Href}}">#{{esc .Name}}</a></td><td>{{esc .Kind}}</td><td>{{esc .Topic}}</td><td class="when">{{esc .Last}}</td><td>{{.Spark}}</td><td class="num">{{.Week}}</td><td class="num">{{.OpenAsks}}</td></tr>
 {{end}}
 </tbody>
 </table>

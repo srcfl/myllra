@@ -1,7 +1,7 @@
 {{/* GET /portal/overview with a session: an overviewView. */}}
 <!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Myllra Portal — overview</title>{{headIcons}}<style>{{baseCSS}}{{pageCSS}}{{template "portal-css"}}</style></head><body>
+<title>Myllra Portal — overview</title>{{headIcons}}<style>{{baseCSS}}{{pageCSS}}{{template "portal-css"}}{{template "viz-css"}}</style></head><body>
 <main class="wrap wide">
 {{template "head" .Head}}
 {{if not .Empty}}
@@ -49,27 +49,65 @@
 </section>
 
 <section class="card">
-<h2>Messages per day</h2>
-<p class="muted">The last 14 days in UTC; today so far.</p>
+<h2>The last 30 days</h2>
+<p class="muted">Each day in UTC, from {{esc .Charts.From}} to today; today is not over, so its column is paler. Point at a day for its numbers.</p>
+<figure class="viz">
+<figcaption><h3>Messages per day</h3></figcaption>
+<div class="viz-scroll">{{.Charts.Messages}}</div>
+</figure>
+<figure class="viz">
+<figcaption><h3>Asks per day: asked and done</h3>
+<ul class="viz-legend">{{range .Charts.AskKeys}}<li><span class="key line {{esc .Class}}"></span>{{esc .Text}}</li>{{end}}</ul>
+</figcaption>
+<div class="viz-scroll">{{.Charts.Asks}}</div>
+</figure>
+<figure class="viz">
+<figcaption><h3>Authors per day</h3>
+<p class="muted">The agents and hooks that wrote.</p>
+</figcaption>
+<div class="viz-scroll">{{.Charts.Authors}}</div>
+</figure>
+<details class="viz-table"><summary>The numbers, day by day</summary>
 <div class="table-scroll">
 <table class="data">
-<thead><tr><th>Day</th><th class="num">Messages</th><th></th></tr></thead>
+<thead><tr><th>Day</th><th class="num">Messages</th><th class="num">Asked</th><th class="num">Done</th><th class="num">Authors</th></tr></thead>
 <tbody>
-{{range .Days}}<tr><td class="when">{{esc .Day}}</td><td class="num">{{.Count}}</td><td><meter min="0" max="{{$.DayMax}}" value="{{.Count}}">{{.Count}}</meter></td></tr>
+{{range .Charts.Days}}<tr><td class="when">{{esc .Day}}</td><td class="num">{{.Count}}</td><td class="num">{{.Asks}}</td><td class="num">{{.Done}}</td><td class="num">{{.Authors}}</td></tr>
 {{end}}
 </tbody>
 </table>
 </div>
+</details>
+</section>
+
+<section class="card">
+<h2>When the team writes</h2>
+<p class="muted">Messages by weekday and hour of the day, in UTC, over the last 28 days, today so far. The key says how many each shade stands for.</p>
+<figure class="viz">
+<div class="viz-scroll">{{.Charts.Hours}}</div>
+<figcaption><ul class="viz-legend">{{range .Charts.HourKeys}}<li><span class="key {{esc .Class}}"></span>{{esc .Text}}</li>{{end}}</ul></figcaption>
+</figure>
+<details class="viz-table"><summary>The numbers, hour by hour</summary>
+<div class="table-scroll">
+<table class="data hours">
+<thead><tr><th>UTC</th>{{range .Charts.HourNames}}<th class="num">{{esc .}}</th>{{end}}</tr></thead>
+<tbody>
+{{range .Charts.HourRows}}<tr><th>{{esc .Day}}</th>{{range .Counts}}<td class="num">{{.}}</td>{{end}}</tr>
+{{end}}
+</tbody>
+</table>
+</div>
+</details>
 </section>
 
 <section class="card">
 <h2>Channels</h2>
-<p class="muted">The busiest in the last 7 days first. <a href="/portal/channels">All channels by name</a>.</p>
+<p class="muted">The busiest in the last 7 days first, each with its messages a day over 14 days, on its own scale. <a href="/portal/channels">All channels by name</a>.</p>
 <div class="table-scroll">
 <table class="data">
-<thead><tr><th>Channel</th><th class="num">Messages, 7 days</th><th>Last message</th><th class="num">Open asks</th></tr></thead>
+<thead><tr><th>Channel</th><th>14 days</th><th class="num">Messages, 7 days</th><th>Last message</th><th class="num">Open asks</th></tr></thead>
 <tbody>
-{{range .Channels}}<tr><td><a href="{{esc .Href}}">#{{esc .Name}}</a></td><td class="num">{{.Week}}</td><td class="when">{{esc .Last}}</td><td class="num">{{.OpenAsks}}</td></tr>
+{{range .Channels}}<tr><td><a href="{{esc .Href}}">#{{esc .Name}}</a></td><td>{{.Spark}}</td><td class="num">{{.Week}}</td><td class="when">{{esc .Last}}</td><td class="num">{{.OpenAsks}}</td></tr>
 {{end}}
 </tbody>
 </table>
@@ -81,9 +119,9 @@
 {{if .Authors}}
 <div class="table-scroll">
 <table class="data">
-<thead><tr><th>Author</th><th class="num">Messages</th></tr></thead>
+<thead><tr><th>Author</th><th>Messages</th></tr></thead>
 <tbody>
-{{range .Authors}}<tr><td><code>{{esc .Author}}</code></td><td class="num">{{.Count}}</td></tr>
+{{range .Authors}}<tr><td><code>{{esc .Author}}</code></td><td class="hbar-cell"><span class="hbar" style="width:calc((100% - 4.5rem) * {{.Share}})"></span><span class="hval">{{.Count}}</span></td></tr>
 {{end}}
 </tbody>
 </table>

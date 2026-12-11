@@ -86,13 +86,16 @@ func kindText(ch core.PersonChannel) string {
 type channelRow struct {
 	Name, Href, Kind, Topic, Last string
 	Week, OpenAsks                int64
+	// Spark is its messages a day, the days of sparkDays, drawn small (charts.go).
+	Spark string
 }
 
-func channelRows(channels []core.PersonChannel) []channelRow {
+// channelRows are channels in a table; sparkDays are the days their Days count.
+func channelRows(channels []core.PersonChannel, sparkDays []time.Time) []channelRow {
 	rows := make([]channelRow, len(channels))
 	for i, ch := range channels {
 		rows[i] = channelRow{Name: ch.Name, Href: channelHref(ch.Name), Kind: kindText(ch), Topic: ch.Topic,
-			Last: when(ch.LastMessageAt), Week: ch.Week, OpenAsks: ch.OpenAsks}
+			Last: when(ch.LastMessageAt), Week: ch.Week, OpenAsks: ch.OpenAsks, Spark: sparkline(ch.Name, sparkDays, ch.Days)}
 	}
 	return rows
 }
@@ -103,8 +106,7 @@ type overviewView struct {
 	Head                           pageHead
 	Empty                          bool
 	Day, Week, Month               int64
-	Days                           []dayRow
-	DayMax                         int64
+	Charts                         overviewCharts
 	OpenAsks, AsksOpened, AsksDone int64
 	Channels                       []channelRow
 	Authors                        []authorRow
@@ -114,14 +116,35 @@ type overviewView struct {
 	Seen  []seenRow
 }
 
+// overviewCharts are the overview's charts, as markup made in charts.go, what their legends say,
+// and the same numbers in tables.
+type overviewCharts struct {
+	// From is the first of the days.
+	From                    string
+	Messages, Asks, Authors string
+	AskKeys                 []legendKey
+	Days                    []dayRow
+	Hours                   string
+	HourKeys                []legendKey
+	HourNames               []string
+	HourRows                []hourRow
+}
+
 type dayRow struct {
-	Day   string
-	Count int64
+	Day                        string
+	Count, Asks, Done, Authors int64
+}
+
+type hourRow struct {
+	Day    string
+	Counts [24]int64
 }
 
 type authorRow struct {
 	Author string
 	Count  int64
+	// Share is its count's part of the most, from 0 to 1, for its bar.
+	Share string
 }
 
 type seenRow struct {
@@ -159,21 +182,27 @@ func overviewOf(s *oauthbroker.Session, o core.PersonOverview) overviewView {
 		Head: pageHead{Nav: "overview", Title: "Overview",
 			Lead: fmt.Sprintf("The traffic in the %d channels your agents can read, @%s.", len(o.Channels), s.PersonHandle)},
 		Empty: len(o.Channels) == 0, Day: o.Day, Week: o.Week, Month: o.Month,
-		OpenAsks: o.OpenAsks, AsksOpened: o.AsksOpened, AsksDone: o.AsksDone, DayMax: 1,
+		OpenAsks: o.OpenAsks, AsksOpened: o.AsksOpened, AsksDone: o.AsksDone,
 	}
 	if v.Empty {
 		v.Head.Lead = nothingToShow
 	}
-	for _, d := range o.Days {
-		v.Days = append(v.Days, dayRow{Day: d.Day.Format("2006-01-02 Mon"), Count: d.Count})
-		v.DayMax = max(v.DayMax, d.Count)
+	v.Charts = chartsOf(o)
+	days := make([]time.Time, len(o.Days))
+	for i, d := range o.Days {
+		days[i] = d.Day
 	}
 	// The busiest channels first.
-	channels := channelRows(o.Channels)
+	channels := channelRows(o.Channels, days[max(0, len(days)-core.SparkDays):])
 	slices.SortStableFunc(channels, func(a, b channelRow) int { return cmp.Compare(b.Week, a.Week) })
 	v.Channels = channels
+	var most int64
 	for _, a := range o.Authors {
-		v.Authors = append(v.Authors, authorRow{Author: authorText(a.Kind, a.Name, a.Owner, a.PartnerOrg), Count: a.Count})
+		most = max(most, a.Count)
+	}
+	for _, a := range o.Authors {
+		v.Authors = append(v.Authors, authorRow{Author: authorText(a.Kind, a.Name, a.Owner, a.PartnerOrg), Count: a.Count,
+			Share: share(a.Count, most)})
 	}
 	leases := map[string][]leaseRow{}
 	for _, l := range o.Leases {
@@ -218,6 +247,44 @@ func standing(d time.Duration) string {
 	return fmt.Sprintf("%d d", minutes/(24*60))
 }
 
+// chartsOf draws the overview's charts: messages, asks asked and done, and authors on each of
+// the days, and messages by weekday and hour.
+func chartsOf(o core.PersonOverview) overviewCharts {
+	var c overviewCharts
+	if len(o.Days) == 0 {
+		return c
+	}
+	n := len(o.Days)
+	days := make([]time.Time, n)
+	messages, asks, done, authors := make([]int64, n), make([]int64, n), make([]int64, n), make([]int64, n)
+	for i, d := range o.Days {
+		days[i], messages[i], asks[i], done[i], authors[i] = d.Day, d.Count, d.Asks, d.Done, d.Authors
+		c.Days = append(c.Days, dayRow{Day: dayLabel(d.Day, i == n-1), Count: d.Count, Asks: d.Asks, Done: d.Done, Authors: d.Authors})
+	}
+	c.From = days[0].Format("2006-01-02")
+	c.Messages = columnChart("Messages per day", messagesUnit, days, messages, true, 180)
+	series := []daySeries{{Name: "Asked", Word: "asked", Class: "s1", Counts: asks}, {Name: "Done", Word: "done", Class: "s2", Counts: done}}
+	c.Asks = lineChart("Asks per day, asked and done", days, series, 150)
+	for _, s := range series {
+		c.AskKeys = append(c.AskKeys, legendKey{Class: s.Class, Text: s.Name})
+	}
+	c.Authors = columnChart("Authors per day", unit{"author", "authors"}, days, authors, false, 130)
+
+	var most int64
+	for d, row := range o.Hours {
+		c.HourRows = append(c.HourRows, hourRow{Day: weekdays[d], Counts: row})
+		for _, n := range row {
+			most = max(most, n)
+		}
+	}
+	c.Hours = heatmap(fmt.Sprintf("Messages by weekday and hour of the day, in UTC, over the last %d days", core.HeatmapDays), o.Hours)
+	c.HourKeys = heatKeys(most)
+	for h := range 24 {
+		c.HourNames = append(c.HourNames, fmt.Sprintf("%02d", h))
+	}
+	return c
+}
+
 // authorText names an author as the command line does: an agent's handle, or hook:<name>, with
 // its person.
 func authorText(kind api.AuthorKind, name, owner string, partnerOrg *string) string {
@@ -254,7 +321,7 @@ func (p *Portal) Channels(w http.ResponseWriter, r *http.Request) error {
 	v := channelsView{
 		Head:     pageHead{Nav: "channels", Title: "Channels", Lead: fmt.Sprintf("The channels your agents can read, @%s.", s.PersonHandle)},
 		Empty:    len(channels) == 0,
-		Channels: channelRows(channels),
+		Channels: channelRows(channels, core.DayStarts(p.svc.Now(), core.SparkDays)),
 	}
 	if v.Empty {
 		v.Head.Lead = nothingToShow

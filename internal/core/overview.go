@@ -107,8 +107,8 @@ const channelDaysSQL = `select m.channel_id, width_bucket(m.id, $2::bigint[]), c
 // SparkDays is how many days a channel's row counts one by one.
 const SparkDays = 14
 
-// dayStarts is the start of each of the last n days in UTC, oldest first; the last is today's.
-func dayStarts(now time.Time, n int) []time.Time {
+// DayStarts is the start of each of the last n days in UTC, oldest first; the last is today's.
+func DayStarts(now time.Time, n int) []time.Time {
 	now = now.UTC()
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 	days := make([]time.Time, n)
@@ -185,7 +185,7 @@ func (s *Service) PersonChannels(ctx context.Context, person int64) ([]PersonCha
 	}
 	// The last 7 days, then the start of each day; the days reach further back than the week.
 	now := s.Now().UTC()
-	from, err := firstIDsFrom(ctx, q, append([]time.Time{now.Add(-7 * 24 * time.Hour)}, dayStarts(now, SparkDays)...)...)
+	from, err := firstIDsFrom(ctx, q, append([]time.Time{now.Add(-7 * 24 * time.Hour)}, DayStarts(now, SparkDays)...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -468,7 +468,7 @@ func (s *Service) PersonOverview(ctx context.Context, person int64) (PersonOverv
 
 	// The windows: 24 hours, 7 days and 30 days, then the start of each of the days. The 30 days
 	// start before the first of the days, at this time of day.
-	days := dayStarts(now, OverviewDays)
+	days := DayStarts(now, OverviewDays)
 	times := append([]time.Time{now.Add(-24 * time.Hour), now.Add(-7 * 24 * time.Hour), now.Add(-30 * 24 * time.Hour)}, days...)
 	from, err := firstIDsFrom(ctx, q, times...)
 	if err != nil {
