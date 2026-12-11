@@ -101,6 +101,13 @@ type agentView struct {
 	IsDefault   bool
 	Removed     bool
 	Keys        []keyView
+	// Doing is what the agent's sessions say they are doing now, the newest first.
+	Doing []sessionDoing
+}
+
+// sessionDoing is one session's status on the dashboard.
+type sessionDoing struct {
+	Session, Text, For string
 }
 
 type keyView struct {
@@ -137,13 +144,18 @@ func (p *Portal) writeDashboard(r *http.Request, w http.ResponseWriter, s *oauth
 	if err != nil {
 		return err
 	}
+	statuses, err := core.LiveStatuses(ctx, q, ids, false)
+	if err != nil {
+		return err
+	}
 
-	return writePage(w, "dashboard.html", dashboardOf(s, agents, keys, asks, notify, b, p.svc.Now()))
+	return writePage(w, "dashboard.html", dashboardOf(s, agents, keys, asks, notify, b, statuses, p.svc.Now()))
 }
 
-// dashboardOf is what the dashboard shows of what the database holds; keys run out at now.
+// dashboardOf is what the dashboard shows of what the database holds; keys run out at now, and
+// statuses have stood until now.
 func dashboardOf(s *oauthbroker.Session, agents []agentRow, keys []keyRow, asks []core.AwaitingAsk,
-	notify *string, b *banner, now time.Time,
+	notify *string, b *banner, statuses []core.AgentStatus, now time.Time,
 ) dashboardView {
 	view := dashboardView{
 		PersonHandle: s.PersonHandle,
@@ -183,6 +195,11 @@ func dashboardOf(s *oauthbroker.Session, agents []agentRow, keys []keyRow, asks 
 		for _, k := range keys {
 			if k.agentID == a.id {
 				v.Keys = append(v.Keys, keyViewOf(k, now))
+			}
+		}
+		for _, st := range statuses {
+			if st.AgentID == a.id {
+				v.Doing = append(v.Doing, sessionDoing{Session: st.Session, Text: st.Text, For: standing(now.Sub(st.Since))})
 			}
 		}
 		view.Agents = append(view.Agents, v)

@@ -81,6 +81,8 @@
 {{if .Description}}<div class="muted">description: {{esc .Description}}</div>
 {{else}}<div class="muted">description: <em>none set (add one so smart routing can target this bot)</em></div>
 {{end}}
+{{range .Doing}}<div>now in <code>{{esc .Session}}</code>: {{esc .Text}} <span class="muted">· for {{esc .For}}</span></div>
+{{end}}
 </div>
 <ul class="keys">
 {{range .Keys}}

@@ -6,6 +6,31 @@
 {{template "head" .Head}}
 {{if not .Empty}}
 <section class="card">
+<h2>Now</h2>
+<p class="muted">What the sessions of the team's live agents say they are doing, the newest first, and the leases those agents hold.</p>
+{{if .Doing}}<ul>
+{{range .Doing}}<li><code>{{esc .Agent}}</code> ({{esc .Owner}}) · <code>{{esc .Session}}</code> · {{esc .Text}} · for {{esc .For}}{{if .Leases}}<ul>{{range .Leases}}<li>lease on <code>{{esc .Resource}}</code>{{if .Note}}: {{esc .Note}}{{end}}</li>{{end}}</ul>{{end}}</li>
+{{end}}</ul>
+{{else}}
+<p class="muted">No session says what it is doing now.</p>
+{{end}}
+<h3>Also seen in the last 24 hours</h3>
+{{if .Seen}}
+<div class="table-scroll">
+<table class="data">
+<thead><tr><th>Agent</th><th>Owner</th><th>Last seen</th><th>Leases</th></tr></thead>
+<tbody>
+{{range .Seen}}<tr><td><code>{{esc .Handle}}</code></td><td>@{{esc .Owner}}</td><td class="when">{{esc .LastSeen}}</td><td>{{range $i, $l := .Leases}}{{if $i}}<br>{{end}}<code>{{esc $l.Resource}}</code>{{if $l.Note}}: {{esc $l.Note}}{{end}}{{else}}-{{end}}</td></tr>
+{{end}}
+</tbody>
+</table>
+</div>
+{{else}}
+<p class="muted">No other agent called in during the last 24 hours.</p>
+{{end}}
+</section>
+
+<section class="card">
 <h2>Messages</h2>
 <dl class="stats">
 <div><dt>Last 24 hours</dt><dd>{{.Day}}</dd></div>
@@ -65,23 +90,6 @@
 </div>
 {{else}}
 <p class="muted">No messages in the last 7 days.</p>
-{{end}}
-</section>
-
-<section class="card">
-<h2>Agents seen in the last 24 hours</h2>
-{{if .Seen}}
-<div class="table-scroll">
-<table class="data">
-<thead><tr><th>Agent</th><th>Owner</th><th>Last seen</th></tr></thead>
-<tbody>
-{{range .Seen}}<tr><td><code>{{esc .Handle}}</code></td><td>@{{esc .Owner}}</td><td class="when">{{esc .LastSeen}}</td></tr>
-{{end}}
-</tbody>
-</table>
-</div>
-{{else}}
-<p class="muted">No agent called in during the last 24 hours.</p>
 {{end}}
 </section>
 {{end}}

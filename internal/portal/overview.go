@@ -108,7 +108,10 @@ type overviewView struct {
 	OpenAsks, AsksOpened, AsksDone int64
 	Channels                       []channelRow
 	Authors                        []authorRow
-	Seen                           []seenRow
+	// Doing is what the sessions of the team's live agents say they are doing, the newest
+	// first; Seen the other agents seen in the last 24 hours.
+	Doing []doingRow
+	Seen  []seenRow
 }
 
 type dayRow struct {
@@ -123,6 +126,19 @@ type authorRow struct {
 
 type seenRow struct {
 	Handle, Owner, LastSeen string
+	Leases                  []leaseRow
+}
+
+// doingRow is one session's status: agent (owner) · session · text · for how long, and the
+// leases of its agent, under the agent's newest status only.
+type doingRow struct {
+	Agent, Owner, Session, Text, For string
+	Leases                           []leaseRow
+}
+
+// leaseRow is a live lease: what it is on and why.
+type leaseRow struct {
+	Resource, Note string
 }
 
 // Overview is GET /portal/overview: numbers over the channels the person may read.
@@ -159,10 +175,47 @@ func overviewOf(s *oauthbroker.Session, o core.PersonOverview) overviewView {
 	for _, a := range o.Authors {
 		v.Authors = append(v.Authors, authorRow{Author: authorText(a.Kind, a.Name, a.Owner, a.PartnerOrg), Count: a.Count})
 	}
+	leases := map[string][]leaseRow{}
+	for _, l := range o.Leases {
+		leases[l.Agent] = append(leases[l.Agent], leaseRow{Resource: l.Resource, Note: l.Note})
+	}
+	doing := map[string]bool{}
+	for _, st := range o.Statuses {
+		row := doingRow{Agent: st.Agent, Owner: st.Owner, Session: st.Session, Text: st.Text, For: standing(o.Now.Sub(st.Since))}
+		if !doing[st.Agent] {
+			row.Leases = leases[st.Agent]
+		}
+		doing[st.Agent] = true
+		v.Doing = append(v.Doing, row)
+	}
 	for _, a := range o.Seen {
-		v.Seen = append(v.Seen, seenRow{Handle: a.Handle, Owner: a.Owner, LastSeen: a.LastSeenAt.Format(minuteUTC)})
+		if !doing[a.Handle] {
+			v.Seen = append(v.Seen, seenRow{Handle: a.Handle, Owner: a.Owner, LastSeen: a.LastSeenAt.Format(minuteUTC),
+				Leases: leases[a.Handle]})
+		}
 	}
 	return v
+}
+
+// standing says how long a status has stood, as "under a minute", "40 min", "1 h 20 min" or
+// "2 d 3 h".
+func standing(d time.Duration) string {
+	minutes := int64(d / time.Minute)
+	switch {
+	case minutes < 1:
+		return "under a minute"
+	case minutes < 60:
+		return fmt.Sprintf("%d min", minutes)
+	case minutes < 24*60:
+		if minutes%60 == 0 {
+			return fmt.Sprintf("%d h", minutes/60)
+		}
+		return fmt.Sprintf("%d h %d min", minutes/60, minutes%60)
+	}
+	if hours := minutes / 60 % 24; hours != 0 {
+		return fmt.Sprintf("%d d %d h", minutes/(24*60), hours)
+	}
+	return fmt.Sprintf("%d d", minutes/(24*60))
 }
 
 // authorText names an author as the command line does: an agent's handle, or hook:<name>, with

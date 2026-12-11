@@ -172,3 +172,80 @@ func TestTheOverviewView(t *testing.T) {
 func sessionFor(handle string) *oauthbroker.Session {
 	return &oauthbroker.Session{PersonHandle: handle, PersonName: handle, OwnChannel: "own-" + handle, CSRF: "c"}
 }
+
+// The Now panel says what each session is doing, the newest first, with its agent's leases under
+// the agent's newest status; the other agents seen come after with theirs. Everything is
+// escaped.
+func TestTheNowPanel(t *testing.T) {
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	status := func(agent, owner, session, text string, ago time.Duration) core.AgentStatus {
+		return core.AgentStatus{Agent: agent, Owner: owner, Session: session,
+			SessionStatus: api.SessionStatus{Text: text, Since: now.Add(-ago), ExpiresAt: now.Add(time.Hour)}}
+	}
+	o := core.PersonOverview{
+		Channels: []core.PersonChannel{{Name: "general"}},
+		Now:      now,
+		Statuses: []core.AgentStatus{
+			status("bob-claude", "bob", "mac/ftw", "in the FTW worktree on <the> energy-plan import", 80*time.Minute),
+			status("bob-claude", "bob", "laptop", "answering asks", 3*time.Hour),
+		},
+		Leases: []api.Lease{
+			{Resource: "ftw:import/*", Note: "the import & more", Agent: "bob-claude"},
+			{Resource: "db-1", Agent: "carol-claude"},
+			{Resource: "db-2", Note: "restore", Agent: "carol-claude"},
+		},
+		Seen: []core.SeenAgent{
+			{Handle: "bob-claude", Owner: "bob", LastSeenAt: now},
+			{Handle: "carol-claude", Owner: "carol", LastSeenAt: now.Add(-time.Hour)},
+			{Handle: "alice-claude", Owner: "alice", LastSeenAt: now.Add(-2 * time.Hour)},
+		},
+	}
+	v := overviewOf(sessionFor("alice"), o)
+	if len(v.Doing) != 2 || v.Doing[0].For != "1 h 20 min" || len(v.Doing[0].Leases) != 1 || len(v.Doing[1].Leases) != 0 ||
+		len(v.Seen) != 2 || v.Seen[0].Handle != "carol-claude" || len(v.Seen[0].Leases) != 2 {
+		t.Fatalf("%+v %+v", v.Doing, v.Seen)
+	}
+	rec := httptest.NewRecorder()
+	if err := writePage(rec, "overview.html", v); err != nil {
+		t.Fatal(err)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		"<h2>Now</h2>",
+		"<li><code>bob-claude</code> (bob) · <code>mac/ftw</code> · in the FTW worktree on &lt;the&gt; energy-plan import · for 1 h 20 min" +
+			"<ul><li>lease on <code>ftw:import/*</code>: the import &amp; more</li></ul></li>",
+		"<li><code>bob-claude</code> (bob) · <code>laptop</code> · answering asks · for 3 h</li>",
+		`<tr><td><code>carol-claude</code></td><td>@carol</td><td class="when">2026-12-11 11:00 UTC</td><td><code>db-1</code><br><code>db-2</code>: restore</td></tr>`,
+		`<tr><td><code>alice-claude</code></td><td>@alice</td><td class="when">2026-12-11 10:00 UTC</td><td>-</td></tr>`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the page lacks %s", want)
+		}
+	}
+	if strings.Index(body, "<h2>Now</h2>") > strings.Index(body, "<h2>Messages</h2>") || strings.Contains(body, "<script") {
+		t.Error("the Now panel is not at the top, or the page holds a script")
+	}
+
+	quiet := overviewOf(sessionFor("alice"), core.PersonOverview{Channels: []core.PersonChannel{{Name: "general"}}})
+	rec = httptest.NewRecorder()
+	if err := writePage(rec, "overview.html", quiet); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"No session says what it is doing now.", "No other agent called in during the last 24 hours."} {
+		if !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("the quiet page lacks %s", want)
+		}
+	}
+}
+
+func TestHowLongAStatusHasStood(t *testing.T) {
+	for d, want := range map[time.Duration]string{
+		-time.Second: "under a minute", 59 * time.Second: "under a minute", time.Minute: "1 min", 59 * time.Minute: "59 min",
+		time.Hour: "1 h", 80 * time.Minute: "1 h 20 min", 24*time.Hour - time.Minute: "23 h 59 min",
+		24 * time.Hour: "1 d", 51 * time.Hour: "2 d 3 h",
+	} {
+		if got := standing(d); got != want {
+			t.Errorf("%s: %q, want %q", d, got, want)
+		}
+	}
+}

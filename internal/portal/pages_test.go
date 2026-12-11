@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/srcfl/myllra/internal/api"
 	"github.com/srcfl/myllra/internal/core"
 	"github.com/srcfl/myllra/internal/oauthbroker"
 	"github.com/srcfl/myllra/internal/tokens"
@@ -118,14 +119,14 @@ func patDashboard(t *testing.T, newKey bool) dashboardView {
 			AnswerID: int64p(1003), AnsweredBy: strp("pat-mcp"), AnswerText: strp("Answer <ok> & done")},
 		{ID: 1001, Channel: "own-pat", Author: "pat-bot", CreatedAt: created, Text: `Please approve <the> "budget" & more`},
 	}
-	return dashboardOf(s, agents, keys, asks, strp("ntfy.sh"), b, at("2026-12-08T13:49:16Z"))
+	return dashboardOf(s, agents, keys, asks, strp("ntfy.sh"), b, nil, at("2026-12-08T13:49:16Z"))
 }
 
 // The dashboards are the Rust build's, with the portal's navigation bar added (the files page,
 // srcfl/myllra#30, and the read-only pages over the traffic).
 func TestDashboardsMatchTheRustBuild(t *testing.T) {
 	quinn := dashboardOf(&oauthbroker.Session{PersonHandle: "quinn", PersonName: "Person quinn", OwnChannel: "own-quinn", CSRF: "c2"},
-		nil, nil, nil, nil, nil, time.Now())
+		nil, nil, nil, nil, nil, nil, time.Now())
 	for name, view := range map[string]dashboardView{
 		"dashboard":        patDashboard(t, false),
 		"dashboard_banner": patDashboard(t, true),
@@ -153,5 +154,27 @@ func TestKeyStates(t *testing.T) {
 		if got := keyViewOf(c.k, now).State; got != c.want {
 			t.Errorf("%+v: %s, want %s", c.k, got, c.want)
 		}
+	}
+}
+
+// The dashboard says what each of the person's agents' sessions is doing, escaped, under the
+// agent it belongs to.
+func TestTheDashboardSaysWhatEachSessionIsDoing(t *testing.T) {
+	now := at("2026-12-08T13:49:16Z")
+	statuses := []core.AgentStatus{{AgentID: 1, Agent: "pat-mcp", Owner: "pat", Session: "mac/<ftw>",
+		SessionStatus: api.SessionStatus{Text: `on the "import" & more`, Since: now.Add(-40 * time.Minute)}}}
+	s := &oauthbroker.Session{PersonHandle: "pat", PersonName: "Pat", OwnChannel: "own-pat", CSRF: "c"}
+	agents := []agentRow{{id: 1, handle: "pat-mcp", name: "Pat MCP", scopes: []string{"read"}}, {id: 2, handle: "pat-bot", name: "pat-bot"}}
+	view := dashboardOf(s, agents, nil, nil, nil, nil, statuses, now)
+	if len(view.Agents[0].Doing) != 1 || view.Agents[0].Doing[0].For != "40 min" || len(view.Agents[1].Doing) != 0 {
+		t.Fatalf("%+v", view.Agents)
+	}
+	rec := httptest.NewRecorder()
+	if err := writePage(rec, "dashboard.html", view); err != nil {
+		t.Fatal(err)
+	}
+	want := `<div>now in <code>mac/&lt;ftw&gt;</code>: on the &quot;import&quot; &amp; more <span class="muted">· for 40 min</span></div>`
+	if body := rec.Body.String(); strings.Count(body, "now in <code>") != 1 || !strings.Contains(body, want) {
+		t.Error(body)
 	}
 }

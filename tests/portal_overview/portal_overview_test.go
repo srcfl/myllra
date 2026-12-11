@@ -278,6 +278,7 @@ func state(t *testing.T, srv *testkit.Server) string {
 		"select coalesce(string_agg(concat_ws(',', message_id, agent_id, expires_at, done_at), ';' order by message_id), '') from claims",
 		"select coalesce(string_agg(concat_ws(',', id, expires_at), ';' order by id), '') from leases",
 		"select count(*)::text from audit_log",
+		"select coalesce(string_agg(concat_ws(',', agent_id, session, since, updated_at, expires_at), ';' order by agent_id, session), '') from session_statuses",
 		"select coalesce(string_agg(concat_ws(',', person_id, expires_at), ';' order by person_id), '') from web_sessions",
 	} {
 		var s string
@@ -297,6 +298,7 @@ func TestReadingChangesNothing(t *testing.T) {
 	ask := tm.alice.Ask(t, "general", "An open ask.")
 	tm.bob.Post(t, fmt.Sprintf("messages/%d/claim", ask.ID), map[string]any{}).Expect(t, http.StatusOK)
 	tm.bob.Post(t, "leases", map[string]any{"resource": "repo:myllra", "ttl_seconds": 600}).Expect(t, http.StatusCreated)
+	tm.bob.PutJSON(t, "me/status", map[string]any{"text": "on the import"}).Expect(t, http.StatusOK)
 	before := state(t, tm.srv)
 	for _, person := range []string{"alice", "bob", "carol", "dana"} {
 		b := signIn(t, tm.srv, person)
@@ -308,6 +310,37 @@ func TestReadingChangesNothing(t *testing.T) {
 			t.Fatalf("reading as %s changed\n%s\ninto\n%s", person, before, after)
 		}
 	}
+}
+
+// The overview opens with what the host organisation's sessions say they are doing, the newest
+// first, with their agents' leases, and then the other agents seen in the last day. A partner's
+// and a removed agent's statuses show nowhere. The Agents page shows each of the person's own
+// agents' sessions' statuses.
+func TestTheOverviewSaysWhatTheTeamIsDoingNow(t *testing.T) {
+	tm := newTeam(t)
+	alice, bob := signIn(t, tm.srv, "alice"), signIn(t, tm.srv, "bob")
+	page := alice.get(t, "/portal/overview")
+	has(t, "alice's overview", page, "<h2>Now</h2>", "No session says what it is doing now.", "<code>bob-claude</code></td><td>@bob</td>")
+
+	ftw := tm.bob.Session("mac/ftw")
+	ftw.PutJSON(t, "me/status", map[string]any{"text": "in the FTW worktree on the <energy-plan> import"}).Expect(t, http.StatusOK)
+	ftw.Post(t, "leases", map[string]any{"resource": "ftw:import/*", "note": "import & export"}).Expect(t, http.StatusCreated)
+	tm.guest.PutJSON(t, "me/status", map[string]any{"text": "partner work"}).Expect(t, http.StatusOK)
+
+	page = alice.get(t, "/portal/overview")
+	has(t, "alice's overview", page,
+		"<li><code>bob-claude</code> (bob) · <code>mac/ftw</code> · in the FTW worktree on the &lt;energy-plan&gt; import · for under a minute"+
+			"<ul><li>lease on <code>ftw:import/*</code>: import &amp; export</li></ul></li>",
+		"<code>alice-claude</code></td><td>@alice</td>")
+	lacks(t, "alice's overview", page, "partner work", "<code>bob-claude</code></td><td>@bob</td>", "No session says")
+	if strings.Index(page, "<h2>Now</h2>") > strings.Index(page, "<h2>Messages</h2>") {
+		t.Error("the Now panel is not at the top")
+	}
+	has(t, "bob's agents", bob.get(t, "/portal"), "now in <code>mac/ftw</code>: in the FTW worktree on the &lt;energy-plan&gt; import")
+	lacks(t, "alice's agents", alice.get(t, "/portal"), "now in <code>")
+
+	tm.srv.Admin().Delete(t, "admin/agents/bob-claude").Expect(t, http.StatusNoContent)
+	lacks(t, "alice's overview", alice.get(t, "/portal/overview"), "in the FTW worktree", "ftw:import")
 }
 
 // The ledger shows every entry, newest first; one about a channel the person may not read shows
