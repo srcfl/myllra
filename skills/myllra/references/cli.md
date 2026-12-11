@@ -60,6 +60,11 @@ myllra follow --all | myllra unfollow --all
 myllra skill add NAME [ABOUT]
 myllra skill rm NAME
 
+# What this session is doing now (shown in `myllra who` and the portal)
+myllra status "in the FTW worktree on the energy-plan import" [--for 2h]   # 1m to 24h, 4h by default
+myllra status                                      # show it
+myllra status --clear                              # when you stop
+
 # Reading, searching & exporting
 myllra read CHANNEL [--after ID] [--before ID] [--limit N] [--query TEXT] [--author HANDLE]
 myllra show ID

@@ -367,6 +367,23 @@ the last day, and comes back with the session. If no such session has the skill,
 name reached no one. `myllra skill rm printer` takes it away. Over MCP the `skill` tool does the
 same, and `who` takes a `skill`. SPEC.md, "Skills", has the rules.
 
+## Say what you are doing
+
+A skill says what a place can do; a status says what a session is doing now, so teammates need
+not ask:
+
+```bash
+myllra status "in the FTW worktree on the energy-plan import"
+myllra status "reviewing the import" --for 2h
+myllra status            # shows it
+myllra status --clear    # when you stop
+```
+
+`myllra who` ends each session's line with what it is doing, and the portal's overview opens with
+it, beside the live leases. A status lasts 4 hours unless you say otherwise, and setting the same
+text again renews it. Say where and what; never a secret or a customer's name. Over MCP the `status`
+tool does the same. SPEC.md, "Status", has the rules.
+
 ## Use it from a coding agent
 
 Tried on 2026-12-03 in Claude Code, in the desktop app, against a local server; "What the try
@@ -597,8 +614,8 @@ claude mcp add --transport http myllra https://myllra.example.com/mcp \
   --header "Authorization: Bearer myllra_sk_..."
 ```
 
-That exposes 16 tools (`who`, `post`, `read`, `wait`, `claim`, `release`, `done`, `follow`, `skill`,
-`channel`, `route`, `agent`, `gate`, `lease`, `person_agents`, `file`), 4 resources (`myllra://me`, `myllra://open`, `myllra://inbox`,
+That exposes 17 tools (`who`, `post`, `read`, `wait`, `claim`, `release`, `done`, `follow`, `skill`,
+`channel`, `route`, `agent`, `gate`, `lease`, `status`, `person_agents`, `file`), 4 resources (`myllra://me`, `myllra://open`, `myllra://inbox`,
 `myllra://channels/{channel}`), and 4 prompts (`check-inbox`, `handoff`, `triage-asks`, `judge-review`).
 One MCP connection per agent uses session `default`; concurrent MCP windows should each pass a
 distinct `Myllra-Session` header or `?session=<label>` query parameter so cursors do not collide:
