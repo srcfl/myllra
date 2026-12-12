@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
-	"math/rand/v2"
 	"os"
 	"sort"
 	"strconv"
@@ -482,46 +481,33 @@ func UnixNow() int64 { return time.Now().Unix() }
 // WritePrivateBytes writes a file only its owner can read (0600), through a temporary file and
 // a rename, creating the folder (0700). Its error prints as Rust's io::Error did.
 func WritePrivateBytes(path string, b []byte) error {
-	dir, name, _ := splitLast(path)
-	switch {
-	case !strings.Contains(strings.TrimRight(path, "/"), "/"):
+	dir, _, _ := splitLast(path)
+	if dir == "" {
 		dir = "."
-	case dir == "" && strings.HasPrefix(path, "/"):
-		dir = "/"
-	}
-	if name == "" {
-		name = "file"
+		if strings.HasPrefix(path, "/") {
+			dir = "/"
+		}
 	}
 	if err := rustcompat.CreateDirAll(dir, 0o700); err != nil {
 		return err
 	}
-	temp := rustcompat.JoinPath(dir, fmt.Sprintf(".%s.%016x.tmp", name, rand.Uint64()))
-	err := writeNewPrivate(temp, b)
-	if err == nil {
-		err = os.Rename(temp, path)
-	}
+	f, err := os.CreateTemp(dir, ".myllra-*.tmp")
 	if err != nil {
-		// Best effort: the temp file may hold keys and should not linger.
-		_ = os.Remove(temp)
 		return rustcompat.WrapIO(err)
 	}
-	return nil
-}
-
-func writeNewPrivate(path string, b []byte) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if _, err = f.Write(b); err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Rename(f.Name(), path)
+	}
 	if err != nil {
-		return err
+		_ = os.Remove(f.Name())
 	}
-	if _, err := f.Write(b); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return err
-	}
-	return f.Close()
+	return rustcompat.WrapIO(err)
 }
 
 // Session is the session label: --session, else MYLLRA_SESSION, else
