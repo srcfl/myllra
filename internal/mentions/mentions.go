@@ -18,30 +18,35 @@ const MaxHandleChars = 32
 // _ or @, or that is longer than a handle can be, is no mention at all. SPEC.md, "Messages",
 // gives the rule.
 func Parse(text string) []string {
-	chars := []rune(text)
 	found := []string{}
 	seen := map[string]bool{}
-	for i := 0; i < len(chars); {
-		if chars[i] != '@' || (i > 0 && !mayPrecede(chars[i-1])) {
-			i++
-			continue
+	// A handle is ASCII. Only the two characters beside it need UTF-8 decoding.
+	for i := 0; i < len(text); {
+		at := strings.IndexByte(text[i:], '@')
+		if at < 0 {
+			break
 		}
-		start := i + 1
-		end := start
-		for end < len(chars) && (isASCIIAlphanumeric(chars[end]) || chars[end] == '-') {
-			end++
-		}
-		// Past the run, or past the @ when there is none.
-		i = end
-		if end == start || !isASCIIAlphanumeric(chars[start]) {
-			continue
-		}
-		if end < len(chars) {
-			if next := chars[end]; isAlphanumeric(next) || next == '_' || next == '@' {
+		i += at + 1
+		if i > 1 {
+			prev, _ := utf8.DecodeLastRuneInString(text[:i-1])
+			if !mayPrecede(prev) {
 				continue
 			}
 		}
-		handle := strings.ToLower(strings.TrimRight(string(chars[start:end]), "-"))
+		start := i
+		for i < len(text) && (isASCIIAlphanumeric(rune(text[i])) || text[i] == '-') {
+			i++
+		}
+		if i == start || text[start] == '-' {
+			continue
+		}
+		if i < len(text) {
+			next, _ := utf8.DecodeRuneInString(text[i:])
+			if isAlphanumeric(next) || next == '_' || next == '@' {
+				continue
+			}
+		}
+		handle := strings.ToLower(strings.TrimRight(text[start:i], "-"))
 		if len(handle) > MaxHandleChars || seen[handle] {
 			continue
 		}
@@ -57,23 +62,12 @@ func mayPrecede(c rune) bool {
 	return unicode.IsSpace(c) || strings.ContainsRune(`([{"',;:`, c)
 }
 
-// SplitKnown splits parsed handles into those that name someone and those that do not, both in
-// text order.
-func SplitKnown(handles []string, isKnown func(string) bool) (known, unknown []string) {
-	known, unknown = []string{}, []string{}
-	for _, h := range handles {
-		if isKnown(h) {
-			known = append(known, h)
-		} else {
-			unknown = append(unknown, h)
-		}
-	}
-	return known, unknown
-}
-
 // InTextOrder puts the given handles in the order the text names them. Handles the text does not
 // name are left out, so a redacted message, whose text is empty, names no one.
 func InTextOrder(text string, handles []string) []string {
+	if len(handles) == 0 {
+		return []string{}
+	}
 	wanted := make(map[string]bool, len(handles))
 	for _, h := range handles {
 		wanted[h] = true

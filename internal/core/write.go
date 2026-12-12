@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -89,68 +88,48 @@ func (s *Service) ResolveMentions(ctx context.Context, text string, callerPartne
 	if len(handles) == 0 {
 		return Mentions{}, nil
 	}
-	type named struct {
-		isAgent bool
-		id      int64
-		handle  string
-	}
-	found, err := selectAll(ctx, s.DB.Pool, func(row pgx.CollectableRow) (named, error) {
-		var n named
-		err := row.Scan(&n.isAgent, &n.id, &n.handle)
-		return n, err
-	}, `select true as is_agent, a.id, n.name
-           from unnest($1::text[]) as n(name)
-           join agents a on a.handle = agent_handle(n.name)
-           join persons p on p.id = a.owner_id
-          where a.removed_at is null
-            and p.removed_at is null
-            and (a.expires_at is null or a.expires_at > now())
-            and ($2::bigint is null or p.partner_org_id = $2)
-         union all
-         select false as is_agent, p.id, p.handle
-           from persons p
-          where p.handle = any($1)
-            and p.removed_at is null
-            and ($2::bigint is null or p.partner_org_id = $2)`, handles, callerPartnerOrgID)
-	if err != nil {
+	// One row per parsed handle, even when several sessions offer the skill.
+	const lookup = `with people as not materialized (
+              select id, handle from persons
+               where removed_at is null and ($2::bigint is null or partner_org_id = $2)
+            ), live as not materialized (
+              select a.id, a.handle from agents a join people p on p.id = a.owner_id
+               where a.removed_at is null and (a.expires_at is null or a.expires_at > now())
+            ), offered as (
+              select distinct k.name from skills k
+                join cursors c on c.agent_id = k.agent_id and c.session = k.session
+                join live a on a.id = k.agent_id
+               where k.name = any($1) and c.last_seen_at > now() - interval '24 hours'
+            )
+            select n.name, a.id, p.id, k.name is not null
+              from unnest($1::text[]) with ordinality as n(name, pos)
+              left join live a on a.handle = agent_handle(n.name)
+              left join people p on p.handle = n.name
+              left join offered k on k.name = n.name
+             order by n.pos`
+	out := Mentions{Unknown: []string{}}
+	seen := map[int64]bool{}
+	var name string
+	var agent, person *int64
+	var skill bool
+	rows, _ := s.DB.Pool.Query(ctx, lookup, handles, callerPartnerOrgID)
+	if _, err := pgx.ForEachRow(rows, []any{&name, &agent, &person, &skill}, func() error {
+		if agent != nil && !seen[*agent] {
+			seen[*agent] = true
+			out.AgentIDs = append(out.AgentIDs, *agent)
+		}
+		if person != nil {
+			out.PersonIDs = append(out.PersonIDs, *person)
+		}
+		if skill {
+			out.Skills = append(out.Skills, name)
+		}
+		if agent == nil && person == nil && !skill {
+			out.Unknown = append(out.Unknown, name)
+		}
+		return nil
+	}); err != nil {
 		return Mentions{}, fmt.Errorf("resolve mentions: %w", err)
-	}
-	skills, err := selectAll(ctx, s.DB.Pool, pgx.RowTo[string], `select distinct k.name from skills k
-           join cursors c on c.agent_id = k.agent_id and c.session = k.session
-           join agents a on a.id = k.agent_id
-           join persons p on p.id = a.owner_id
-          where k.name = any($1) and c.last_seen_at > now() - interval '24 hours'
-            and a.removed_at is null and p.removed_at is null
-            and (a.expires_at is null or a.expires_at > now())
-            and ($2::bigint is null or p.partner_org_id = $2)`, handles, callerPartnerOrgID)
-	if err != nil {
-		return Mentions{}, fmt.Errorf("resolve skill mentions: %w", err)
-	}
-	isNamed := func(h string) bool {
-		return slices.ContainsFunc(found, func(n named) bool { return n.handle == h })
-	}
-	_, unknown := mentions.SplitKnown(handles, func(h string) bool {
-		return isNamed(h) || slices.Contains(skills, h)
-	})
-	out := Mentions{Unknown: unknown}
-	for _, h := range handles {
-		if slices.Contains(skills, h) {
-			out.Skills = append(out.Skills, h)
-		}
-	}
-	// Keep the ids in text order too; it costs nothing and reads well in the database.
-	for _, h := range handles {
-		for _, n := range found {
-			switch {
-			case n.handle != h:
-			case n.isAgent:
-				if !slices.Contains(out.AgentIDs, n.id) {
-					out.AgentIDs = append(out.AgentIDs, n.id)
-				}
-			default:
-				out.PersonIDs = append(out.PersonIDs, n.id)
-			}
-		}
 	}
 	return out, nil
 }

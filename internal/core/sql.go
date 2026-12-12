@@ -8,9 +8,7 @@ import (
 	"github.com/srcfl/myllra/internal/db"
 )
 
-// SQL that several domains share. Each text is the Rust build's, byte for byte, so the two
-// builds send the same statements; render_test.go holds them against src/server/ops/render.rs
-// while that file is there.
+// SQL shared by several domains.
 
 // claimStateSQL is where a claim stands, in the words api.ClaimState uses. The message select
 // and the claim select both say it, so a claim reads the same on a message as on its own.
@@ -26,8 +24,9 @@ const attachmentRefSQL = `json_build_object(
                 'state', case f.removed_reason when 'expired' then 'expired' when 'removed' then 'removed'
                          else 'available' end)`
 
-// messageAttachmentsSQL is the files message m points to, in their order, as JSON.
-const messageAttachmentsSQL = `(select coalesce(json_agg(` + attachmentRefSQL + ` order by l.position), '[]'::json)
+// messageAttachmentsSQL gives the files in order as JSON, or SQL null for none.
+// That lets attachmentRefs skip decoding an empty array on every fileless message.
+const messageAttachmentsSQL = `(select json_agg(` + attachmentRefSQL + ` order by l.position)
           from message_attachments l join attachments f on f.id = l.attachment_id
          where l.message_id = m.id)`
 

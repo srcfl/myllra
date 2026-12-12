@@ -4,11 +4,15 @@ package core_test
 // clients used an agent in the last day. They need TEST_DATABASE_URL.
 
 import (
+	"context"
 	"reflect"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/srcfl/myllra/internal/core"
+	"github.com/srcfl/myllra/internal/db"
 )
 
 // app registers a Google sign-in app under name and gives it a live token for the agent,
@@ -211,4 +215,42 @@ func TestAClientNameIsWrittenAtMostOnceAMinute(t *testing.T) {
 	if last, _ := seen(); last.Before(first) {
 		t.Error("not written a minute later")
 	}
+}
+
+// An unnamed app may have clients on several agents. Use only the names each
+// agent gave it, even with multiple grants or a second app with no MCP name.
+func TestClientNamesBelongToTheAgentAndAppTogether(t *testing.T) {
+	f := newFixture(t)
+	p := f.person("alice")
+	a, b := f.agent("alice-a", p), f.agent("alice-b", p)
+	for _, id := range []int64{a, b} {
+		f.app("shared", "", p, id)
+		f.app("shared", "", p, id)
+	}
+	f.app("other", "", p, b)
+	c := &core.Caller{AgentID: a, Session: "s", OAuthClientID: "shared"}
+	f.initialize(c, "Alpha")
+	f.initialize(c, "Beta")
+	q := &countClientQueries{Querier: f.db.Pool}
+	clients, err := core.AgentClients(f.ctx, q, []int64{a, b})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectShared(t, "two MCP names", core.SharedBy(clients[a]), "Alpha", "Beta")
+	if got := clients[b]; len(got) != 1 || got[0].Name != "an app with no name" {
+		t.Errorf("the other agent has clients %v", got)
+	}
+	if q.count != 1 {
+		t.Errorf("listing clients took %d queries, want one", q.count)
+	}
+}
+
+type countClientQueries struct {
+	db.Querier
+	count int
+}
+
+func (q *countClientQueries) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	q.count++
+	return q.Querier.Query(ctx, sql, args...)
 }

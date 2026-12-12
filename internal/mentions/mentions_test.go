@@ -85,13 +85,6 @@ func TestDuplicatesComeOnceInFirstOrder(t *testing.T) {
 	eq(t, p("@b @a @b @A @c"), []string{"b", "a", "c"})
 }
 
-func TestUnknownHandlesAreSplitOutInOrder(t *testing.T) {
-	handles := p("@zed @fredrik @nobody @tobias")
-	known, unknown := SplitKnown(handles, func(h string) bool { return h == "fredrik" || h == "tobias" })
-	eq(t, known, []string{"fredrik", "tobias"})
-	eq(t, unknown, []string{"zed", "nobody"})
-}
-
 func TestTextOrderKeepsOnlyNamedHandles(t *testing.T) {
 	stored := []string{"tobias", "fredrik"}
 	eq(t, InTextOrder("@fredrik then @tobias", stored), []string{"fredrik", "tobias"})
@@ -113,8 +106,7 @@ func TestHandleShape(t *testing.T) {
 
 // Lists that may reach the wire are never nil, so they write as [] and never as null.
 func TestNoMentionsIsAnEmptyList(t *testing.T) {
-	known, unknown := SplitKnown(nil, func(string) bool { return true })
-	for _, got := range [][]string{Parse(""), InTextOrder("", nil), known, unknown} {
+	for _, got := range [][]string{Parse(""), InTextOrder("", nil)} {
 		if got == nil {
 			t.Fatal("nil list")
 		}
@@ -184,4 +176,23 @@ func TestRustGolden(t *testing.T) {
 			t.Fatalf("no case %s", c.Fn)
 		}
 	}
+}
+
+func BenchmarkParse(b *testing.B) {
+	for _, tc := range []struct{ name, text string }{
+		{"Short", "ready"},
+		{"Plain", strings.Repeat("data", 4096)},
+		{"Mention", strings.Repeat("data", 4090) + " @alice @Bob"},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			for b.Loop() {
+				Parse(tc.text)
+			}
+		})
+	}
+}
+
+func TestMentionBoundariesInUTF8Text(t *testing.T) {
+	eq(t, Parse("å@one\u2003@Two… @three界 (@four) @five\u0363"), []string{"two", "four"})
+	eq(t, Parse("@@one @two@three @ @four @-five @six--"), []string{"four", "six"})
 }
