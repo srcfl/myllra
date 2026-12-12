@@ -23,13 +23,23 @@ func LastEventID(h http.Header) *int64 {
 // ServeEvents sends REST or MCP events, with a comment after 15 quiet seconds.
 // A send succeeds only once the whole message has been flushed to the client.
 func ServeEvents(ctx context.Context, w http.ResponseWriter, method string, frame func(api.Message) []byte, run func(context.Context, func(api.Message) bool)) {
+	// A context alone cannot interrupt a blocked socket write. Give each flush
+	// a fresh request interval, without extending the lifetime of a feed.
+	rc := http.NewResponseController(w)
+	boundWrite := func() {
+		deadline := time.Now().Add(35 * time.Second)
+		if end, ok := ctx.Deadline(); ok && end.Before(deadline) {
+			deadline = end
+		}
+		_ = rc.SetWriteDeadline(deadline)
+	}
+	boundWrite()
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
 	if method == http.MethodHead {
 		return
 	}
-	rc := http.NewResponseController(w)
 	if rc.Flush() != nil {
 		return
 	}
@@ -75,6 +85,7 @@ func ServeEvents(ctx context.Context, w http.ResponseWriter, method string, fram
 		if ctx.Err() != nil {
 			return
 		}
+		boundWrite()
 		if _, err := w.Write(data); err != nil || rc.Flush() != nil {
 			return
 		}
