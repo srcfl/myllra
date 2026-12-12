@@ -65,6 +65,7 @@ type Model struct {
 	rows     rowIndex
 	screen   screenCache
 	blocks   map[blockKey][]string
+	blockDay time.Time
 
 	mode   mode
 	input  textarea.Model
@@ -212,13 +213,19 @@ func (m *Model) resize(size tea.WindowSizeMsg) tea.Cmd {
 
 // refresh takes what the client says now.
 func (m *Model) refresh() tea.Cmd {
-	seq := m.state.Notice.Seq
+	seq, me := m.state.Notice.Seq, m.state.Me
 	m.keepStill(func() {
 		m.state, m.page = m.client.State(), m.client.Messages(m.at)
 		if m.newFrom == 0 && (m.away || m.scroll.to > 0) {
 			m.newFrom = m.page.FirstUnseen
 		}
 	})
+	// Relative dates, own-channel labels and highlighted mentions can change
+	// even when all the messages are unchanged. Their heights stay the same.
+	if now := m.now().In(m.zone); !sameDay(m.blockDay, now) || me != m.state.Me {
+		clear(m.blocks)
+		m.blockDay = now
+	}
 	if !slices.ContainsFunc(m.state.Conversations, func(c chat.Conversation) bool { return c.Target == m.at }) {
 		m.open(chat.Target{})
 	}

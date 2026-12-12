@@ -103,6 +103,18 @@ func (d *desk) screenCacheReset() {
 	d.rows = rowIndex{}
 }
 
+func TestDayDividerAfterMidnight(t *testing.T) {
+	d := sitDown(t, chattest.Start(t, talk(1)...), 110, 30)
+	if !strings.Contains(d.screen(), " today ") {
+		t.Fatal("missing divider before midnight")
+	}
+	d.now = func() time.Time { return chattest.Noon.AddDate(0, 0, 1) }
+	d.do(clockMsg{})
+	if !strings.Contains(d.screen(), " yesterday ") {
+		t.Fatal("the cached divider still names the previous day")
+	}
+}
+
 func TestResizeBurstKeepsOnlyTheLatestSize(t *testing.T) {
 	m := benchScreen(80)
 	var timers []tea.Msg
