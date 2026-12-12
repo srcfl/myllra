@@ -34,7 +34,7 @@ const (
 // An ask that comes only because the agent follows the channel is for someone, not necessarily
 // for it.
 func Wakes(m *api.Message) bool {
-	if !m.Ask || m.Claim != nil {
+	if !m.Ask || m.Redacted || m.AckedBy != nil || m.Claim != nil {
 		return false
 	}
 	for _, why := range m.Why {

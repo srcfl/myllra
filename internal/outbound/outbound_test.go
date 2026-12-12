@@ -30,6 +30,17 @@ func TestOnlyAnOpenAskMeantForTheAgentWakesIt(t *testing.T) {
 		t.Error("a claimed ask")
 	}
 	m.Claim = nil
+	m.Redacted = true
+	if Wakes(&m) {
+		t.Error("a redacted ask")
+	}
+	m.Redacted = false
+	person := "alice"
+	m.AckedBy = &person
+	if Wakes(&m) {
+		t.Error("an ask closed by its person without a claim")
+	}
+	m.AckedBy = nil
 	m.Ask = false
 	if Wakes(&m) {
 		t.Error("no ask")
