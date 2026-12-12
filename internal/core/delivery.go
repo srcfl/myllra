@@ -707,37 +707,33 @@ const (
 // seen is not for the holder, and it goes on waiting; one after a lost LISTEN connection
 // (math.MaxInt64) always ends the hold.
 func (w *wakeSubscription) hold(ctx context.Context, seen int64, deadline time.Time) holdEnd {
-	for {
-		pause := RecheckEvery
-		if !deadline.IsZero() {
-			left := time.Until(deadline)
-			if left <= 0 {
-				return holdTimeUp
-			}
-			pause = min(left, RecheckEvery)
+	pause := RecheckEvery
+	if !deadline.IsZero() {
+		pause = min(pause, time.Until(deadline))
+		if pause <= 0 {
+			return holdTimeUp
 		}
+	}
+	timer := time.NewTimer(pause)
+	defer timer.Stop()
+	for {
 		select {
 		case <-w.hub.Stopping():
 			return holdStopped
 		default:
 		}
-		timer := time.NewTimer(pause)
 		select {
 		case <-w.changed:
-			timer.Stop()
 			var sig db.Signal
 			sig, w.changed = w.hub.Subscribe()
-			if sig.LatestID <= seen && sig.LatestID != math.MaxInt64 {
-				continue
+			if sig.LatestID > seen || sig.LatestID == math.MaxInt64 {
+				return holdLookAgain
 			}
-			return holdLookAgain
 		case <-timer.C:
 			return holdLookAgain
 		case <-w.hub.Stopping():
-			timer.Stop()
 			return holdStopped
 		case <-ctx.Done():
-			timer.Stop()
 			return holdStopped
 		}
 	}
