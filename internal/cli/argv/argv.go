@@ -182,18 +182,14 @@ const (
 	actVersion
 )
 
-// unbounded is a maximum number of values without a limit.
-const unbounded = -1
-
 // builtinOrder is clap's display order for what it adds itself: -h and -V, the help command.
 const builtinOrder = 999
 
 type arg struct {
 	Arg
-	action   action
-	min, max int // values per occurrence
-	order    int // display order among the flags
-	index    int // place among the positionals, from 1
+	action action
+	order  int // display order among the flags
+	index  int // place among the positionals, from 1
 }
 
 type cmd struct {
@@ -234,12 +230,10 @@ func buildCmd(src *Command, inherited []*arg, binName, usageName, version string
 	}
 	order := 0
 	for _, a := range src.Args {
-		ar := &arg{Arg: a, action: actSet, min: 1, max: 1}
+		ar := &arg{Arg: a, action: actSet}
 		switch {
 		case a.Flag:
-			ar.action, ar.min, ar.max = actSetTrue, 0, 0
-		case a.Multiple && a.Positional:
-			ar.action, ar.max = actAppend, unbounded
+			ar.action = actSetTrue
 		case a.Multiple:
 			ar.action = actAppend
 		}
@@ -304,7 +298,7 @@ func buildCmd(src *Command, inherited []*arg, binName, usageName, version string
 		isHelpCmd: true,
 		args: []*arg{{Arg: Arg{ID: "subcommand", Positional: true, ValueName: "COMMAND",
 			Help: "Print help for the subcommand(s)", Multiple: true},
-			action: actAppend, min: 0, max: unbounded, index: 1}},
+			action: actAppend, index: 1}},
 	})
 	return c
 }
@@ -387,18 +381,11 @@ func (a *arg) styled(required bool) string {
 // renderValue is clap's Arg::render_arg_val for one value name.
 func (a *arg) renderValue(required bool) string {
 	name := a.valueName()
-	pastMin := a.min <= 0
-	var optional bool
-	if a.Positional {
-		optional = !required || pastMin
-	} else {
-		optional = a.min != 0 && pastMin
-	}
 	out := "<" + name + ">"
-	if optional {
+	if a.Positional && !required {
 		out = "[" + name + "]"
 	}
-	if a.max == unbounded || 1 < a.max || (a.Positional && a.action == actAppend) {
+	if a.Positional && a.Multiple {
 		out += "..."
 	}
 	return out
@@ -535,13 +522,9 @@ func parse(c *cmd, m *matcher, args []string, i int) error {
 				state = next
 				continue
 			}
-			if a := state.opt; a != nil {
+			if state.opt != nil {
 				m.pending.raw = append(m.pending.raw, raw)
-				if a.max == unbounded || len(m.pending.raw) < a.max {
-					state = parseState{opt: a}
-				} else {
-					state = parseState{}
-				}
+				state = parseState{}
 				continue
 			}
 		}
@@ -662,10 +645,10 @@ func react(c *cmd, m *matcher, a *arg, id ident, raw []string, explicit bool) er
 	if err := resolvePending(c, m); err != nil {
 		return err
 	}
-	if explicit {
-		if err := checkCount(a, raw); err != nil {
-			return err
-		}
+	// Each option takes one value per occurrence. Only a positional
+	// can collect several, and it starts with its first value.
+	if a.takesValue() && len(raw) == 0 {
+		return invalidValue(a, "")
 	}
 	switch a.action {
 	case actHelp:
@@ -689,31 +672,6 @@ func react(c *cmd, m *matcher, a *arg, id ident, raw []string, explicit bool) er
 			return err
 		}
 		ma.vals = append(ma.vals, v)
-	}
-	return nil
-}
-
-// checkCount is clap's verify_num_args.
-func checkCount(a *arg, raw []string) error {
-	n := len(raw)
-	switch {
-	case a.min > 0 && n == 0:
-		return invalidValue(a, "")
-	case a.min == a.max && n != a.min:
-		were := " was provided"
-		if n > 1 {
-			were = " were provided"
-		}
-		return usageError(fmt.Sprintf("%d values required for '%s' but %d%s", a.min, a, n, were))
-	case n < a.min:
-		were := " was provided"
-		if n > 1 {
-			were = " were provided"
-		}
-		return usageError(fmt.Sprintf("%d values required by '%s'; only %d%s", a.min, a, n, were))
-	case a.max != unbounded && a.max < n:
-		return usageError(fmt.Sprintf(
-			"unexpected value '%s' for '%s' found; no more were expected", rustcompat.LossyString(raw[n-1]), a))
 	}
 	return nil
 }
