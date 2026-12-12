@@ -304,6 +304,70 @@ func TestMyllraInstallDirPicksTheFolder(t *testing.T) {
 	}
 }
 
+func TestBrokenReleaseKeepsTheInstalledCommands(t *testing.T) {
+	t.Parallel()
+	m := newMachine(t, "Linux", "x86_64", "v0.4.0")
+	m.install().ok(t)
+	name := "myllra-0.4.0-x86_64-unknown-linux-musl"
+	broken := "#!/bin/sh\nexit 1\n"
+	m.write("releases/v0.4.0/"+name, broken)
+	m.write("releases/v0.4.0/SHA256SUMS", fmt.Sprintf("%x  %s\n", sha256.Sum256([]byte(broken)), name))
+	m.write("releases/v0.4.0/SHA512SUMS", fmt.Sprintf("%x  %s\n", sha512.Sum512([]byte(broken)), name))
+	if msg := m.install().failure(t); !strings.Contains(msg, "does not run") {
+		t.Fatal(msg)
+	}
+	dir := filepath.Dir(m.installed())
+	for _, cmd := range []string{"myllra", "myller"} {
+		out, err := exec.Command(filepath.Join(dir, cmd), "--version").Output()
+		if err != nil || string(out) != "myllra 0.4.0\n" {
+			t.Errorf("%s after failed update: %q, %v", cmd, out, err)
+		}
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 2 {
+		t.Errorf("install folder after failure: %v, %v", files, err)
+	}
+}
+
+func TestInstallLeavesUnrelatedFilesAlone(t *testing.T) {
+	t.Parallel()
+	m := newMachine(t, "Linux", "x86_64", "v0.4.0")
+	m.write("home/.local/bin/myller.new", "keep")
+	if err := os.Symlink("myller.new", m.installed()+".new"); err != nil {
+		t.Fatal(err)
+	}
+	m.install().ok(t)
+	if link, err := os.Readlink(m.installed() + ".new"); err != nil || link != "myller.new" {
+		t.Errorf("myllra.new: %q, %v", link, err)
+	}
+	if b, err := os.ReadFile(m.at("home/.local/bin/myller.new")); err != nil || string(b) != "keep" {
+		t.Errorf("myller.new: %q, %v", b, err)
+	}
+}
+
+func TestInstallRefusesDirectoryTargets(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"myllra", "myller"} {
+		m := newMachine(t, "Linux", "x86_64", "v0.4.0")
+		m.mkdir("home/.local/bin/" + name)
+		if msg := m.install().failure(t); !strings.Contains(msg, "directory") {
+			t.Fatal(msg)
+		}
+		if files, err := os.ReadDir(filepath.Dir(m.installed())); err != nil || len(files) != 1 {
+			t.Errorf("install folder after failure: %v, %v", files, err)
+		}
+	}
+}
+
+func TestInvalidVersionIsRejectedBeforeDownload(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"v", "v0.4.*", "0.4.0/subdir", "0.4.0\n"} {
+		m := newMachine(t, "Linux", "x86_64", "v0.4.0")
+		if msg := m.install("MYLLRA_VERSION=" + version).failure(t); !strings.Contains(msg, "version") || m.calls() != "" {
+			t.Errorf("version %q: %s, calls %q", version, msg, m.calls())
+		}
+	}
+}
+
 // install_script.rs the_old_name_links_to_the_new_file
 func TestTheOldNameLinksToTheNewFile(t *testing.T) {
 	t.Parallel()
