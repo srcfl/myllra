@@ -262,3 +262,45 @@ func TestWriteCopiesWithNothingToCopyWritesNothing(t *testing.T) {
 		t.Fatal("copies with no sender")
 	}
 }
+
+func BenchmarkReach(b *testing.B) {
+	for _, size := range []int{1, 50, 500} {
+		b.Run(fmt.Sprint(size), func(b *testing.B) {
+			var w reachWorld
+			var m Mentions
+			for i := range size {
+				id := int64(i + 2)
+				h := fmt.Sprintf("p%d", id)
+				w.person(id, h, nil, id)
+				w.agent(id, h+"-a", h, true)
+				m.AgentIDs = append(m.AgentIDs, id)
+				m.PersonIDs = append(m.PersonIDs, id)
+			}
+			for b.Loop() {
+				if plan := w.plan(m, nil, false); len(plan.copies)+len(plan.Unreachable) != 0 {
+					b.Fatal("everyone sees the channel")
+				}
+			}
+		})
+	}
+}
+
+func TestReachGivesRoutedAgentPriorityWithoutReorderingOtherNames(t *testing.T) {
+	var w reachWorld
+	w.person(10, "ann", nil, 2, 3)
+	w.agent(2, "ann-a", "ann", false)
+	w.agent(3, "ann-b", "ann", false)
+	w.agent(4, "bob-a", "bob", false)
+	w.agent(5, "cid-a", "cid", false)
+	routed := int64(4)
+	for _, ids := range [][]int64{{3, 5, 4, 3, 4}, {3, 5, 3}} {
+		before := slices.Clone(ids)
+		p := w.plan(Mentions{AgentIDs: ids, PersonIDs: []int64{10}}, &routed, false)
+		if got := copiesOf(p); !slices.Equal(got, []string{"own-bob:bob-a", "own-ann:ann-b,ann-a", "own-cid:cid-a"}) {
+			t.Fatalf("routed and direct mentions: %v", got)
+		}
+		if !slices.Equal(ids, before) {
+			t.Fatal("planning reordered the stored mentions")
+		}
+	}
+}

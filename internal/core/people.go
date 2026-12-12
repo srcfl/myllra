@@ -5,13 +5,11 @@ package core
 // a person's agents as a sender chooses among them; and an agent's own routing description
 // (ops/people.rs).
 //
-// Each answer is put together from a few plain selects run one after another on one Querier, and
-// joined in Go by id. That takes one connection per request, where the Rust build took up to
-// three at once, and lets Catalog run inside a caller's transaction.
+// The queries for me and who run in sequence on one Querier. Catalog reads
+// people, their live agents and recent skills in a single snapshot.
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -84,13 +82,10 @@ const (
                  or agent_can_see_channel($2, $3, ch.id, ch.kind, ch.owner_id, ch.restricted))
           group by pid`
 
-	personIDByHandleSQL = `select id from persons
-          where handle = $1 and removed_at is null
-            and ($2::bigint is null or partner_org_id = $2)`
-
-	meFollowsSQL = `select c.name from follows f join channels c on c.id = f.channel_id
-                  where f.agent_id = $1 order by c.name`
-	meFollowsAllSQL = "select follows_all from agents where id = $1"
+	meFollowsSQL = `select a.follows_all,
+            array(select c.name from follows f join channels c on c.id = f.channel_id
+                   where f.agent_id = a.id order by c.name)
+          from agents a where a.id = $1`
 
 	updateDescriptionSQL = "update agents set description = $1 where id = $2 and removed_at is null"
 )
@@ -286,21 +281,16 @@ func awaitingCounts(ctx context.Context, q db.Querier, personIDs []int64, viewer
 	return counts, nil
 }
 
-const (
-	catalogPersonsSQL = `select id, handle, name, default_agent_id from persons
-          where id = any($1) and removed_at is null`
-
-	catalogAgentsSQL = `select id, owner_id, handle, kind, description from agents
-          where owner_id = any($1) and removed_at is null
-            and (expires_at is null or expires_at > now())
-          order by handle`
-
-	catalogSkillsSQL = `select distinct k.agent_id, k.name from skills k
-           join cursors c on c.agent_id = k.agent_id and c.session = k.session
-           join agents a on a.id = k.agent_id
-          where a.owner_id = any($1) and c.last_seen_at > now() - interval '24 hours'
-          order by k.name`
-)
+// Keep people without a live agent. A skill offered by several recent
+// sessions counts once, and only its name is visible to the sender.
+const catalogSelect = `select p.handle, p.name, a.handle, coalesce(a.kind, ''), coalesce(a.description, ''),
+            coalesce(a.id = p.default_agent_id, false),
+            (select array_agg(distinct k.name order by k.name)
+               from skills k join cursors c on c.agent_id = k.agent_id and c.session = k.session
+              where k.agent_id = a.id and c.last_seen_at > now() - interval '24 hours')
+       from persons p
+       left join agents a on a.owner_id = p.id and a.removed_at is null
+                         and (a.expires_at is null or a.expires_at > now())`
 
 // Catalog lists each person's agents as a sender needs them to pick one: handle, kind,
 // description, whether it is the default, and the skills of its sessions seen in the last day.
@@ -310,68 +300,36 @@ func Catalog(ctx context.Context, q db.Querier, personIDs []int64) ([]api.Person
 	if len(personIDs) == 0 {
 		return nil, nil
 	}
-	type catalogPerson struct {
-		info           api.PersonAgents
-		defaultAgentID *int64
-	}
-	byID := map[int64]catalogPerson{}
-	var p catalogPerson
-	var id int64
-	rows, _ := q.Query(ctx, catalogPersonsSQL, personIDs)
-	if _, err := pgx.ForEachRow(rows, []any{&id, &p.info.Person, &p.info.Name, &p.defaultAgentID}, func() error {
-		byID[id] = p
-		return nil
-	}); err != nil {
-		return nil, fmt.Errorf("catalog: list persons: %w", err)
-	}
+	return catalog(ctx, q, catalogSelect+`
+       join (select id, min(pos) as first_pos
+               from unnest($1::bigint[]) with ordinality as requested(id, pos)
+              group by id) r on r.id = p.id
+      where p.removed_at is null order by r.first_pos, a.handle`, personIDs)
+}
 
-	type catalogAgent struct {
-		id, ownerID int64
-		info        api.PersonAgent
-	}
-	rows, _ = q.Query(ctx, catalogAgentsSQL, personIDs)
-	agents, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (catalogAgent, error) {
-		var a catalogAgent
-		err := r.Scan(&a.id, &a.ownerID, &a.info.Handle, &a.info.Kind, &a.info.Description)
-		return a, err
-	})
-	if err != nil {
-		return nil, fmt.Errorf("catalog: list agents: %w", err)
-	}
-
-	skills := map[int64][]string{}
-	var agentID int64
-	var skill string
-	rows, _ = q.Query(ctx, catalogSkillsSQL, personIDs)
-	if _, err := pgx.ForEachRow(rows, []any{&agentID, &skill}, func() error {
-		skills[agentID] = append(skills[agentID], skill)
-		return nil
-	}); err != nil {
-		return nil, fmt.Errorf("catalog: list skills: %w", err)
-	}
-
+// catalog groups adjacent rows for each person. A null agent handle is the
+// single row for a person without agents.
+func catalog(ctx context.Context, q db.Querier, sql string, args ...any) ([]api.PersonAgents, error) {
 	var out []api.PersonAgents
-	listed := map[int64]bool{}
-	for _, id := range personIDs {
-		p, live := byID[id]
-		if !live || listed[id] {
-			continue
+	var person, name string
+	var handle *string
+	var a api.PersonAgent
+	rows, _ := q.Query(ctx, sql, args...)
+	if _, err := pgx.ForEachRow(rows, []any{&person, &name, &handle, &a.Kind, &a.Description, &a.IsDefault, &a.Skills}, func() error {
+		if len(out) == 0 || out[len(out)-1].Person != person {
+			out = append(out, api.PersonAgents{Person: person, Name: name})
 		}
-		listed[id] = true
-		person := p.info
-		for _, a := range agents {
-			if a.ownerID != id {
-				continue
+		if handle != nil {
+			p := &out[len(out)-1]
+			a.Handle = *handle
+			if a.IsDefault {
+				p.DefaultAgent = handle
 			}
-			agent := a.info
-			agent.IsDefault = p.defaultAgentID != nil && *p.defaultAgentID == a.id
-			if agent.IsDefault {
-				person.DefaultAgent = &agent.Handle
-			}
-			agent.Skills = skills[a.id]
-			person.Agents = append(person.Agents, agent)
+			p.Agents = append(p.Agents, a)
 		}
-		out = append(out, person)
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("list agents in catalog: %w", err)
 	}
 	return out, nil
 }
@@ -386,29 +344,15 @@ func (s *Service) AgentsOf(ctx context.Context, c *Caller, person string) (api.P
 	if err := rules.NoNul(person, "The person"); err != nil {
 		return api.PersonAgents{}, err
 	}
-	// The handle as Rust's to_ascii_lowercase gives it: A to Z only.
-	handle := strings.Map(func(r rune) rune {
-		if 'A' <= r && r <= 'Z' {
-			return r + ('a' - 'A')
-		}
-		return r
-	}, strings.TrimLeft(strings.TrimSpace(person), "@"))
-	notThere := apierr.NotFound(fmt.Sprintf("No person @%s; call who to list the people and their handles.", handle))
-
-	var id int64
-	err := s.DB.Pool.QueryRow(ctx, personIDByHandleSQL, handle, c.PartnerOrgID).Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return api.PersonAgents{}, notThere
-	}
-	if err != nil {
-		return api.PersonAgents{}, fmt.Errorf("find person: %w", err)
-	}
-	list, err := Catalog(ctx, s.DB.Pool, []int64{id})
+	handle := asciiLower(strings.TrimLeft(strings.TrimSpace(person), "@"))
+	list, err := catalog(ctx, s.DB.Pool, catalogSelect+`
+      where p.handle = $1 and p.removed_at is null
+        and ($2::bigint is null or p.partner_org_id = $2) order by a.handle`, handle, c.PartnerOrgID)
 	if err != nil {
 		return api.PersonAgents{}, err
 	}
 	if len(list) == 0 {
-		return api.PersonAgents{}, notThere
+		return api.PersonAgents{}, apierr.NotFound(fmt.Sprintf("No person @%s; call who to list the people and their handles.", handle))
 	}
 	return list[0], nil
 }
@@ -470,14 +414,10 @@ func (s *Service) Me(ctx context.Context, c *Caller) (api.Me, error) {
 	if err != nil {
 		return api.Me{}, err
 	}
-	rows, _ := s.DB.Pool.Query(ctx, meFollowsSQL, c.AgentID)
-	follows, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return api.Me{}, fmt.Errorf("list follows: %w", err)
-	}
 	var followsAll bool
-	if err := s.DB.Pool.QueryRow(ctx, meFollowsAllSQL, c.AgentID).Scan(&followsAll); err != nil {
-		return api.Me{}, fmt.Errorf("read follows_all: %w", err)
+	var follows []string
+	if err := s.DB.Pool.QueryRow(ctx, meFollowsSQL, c.AgentID).Scan(&followsAll, &follows); err != nil {
+		return api.Me{}, fmt.Errorf("list follows: %w", err)
 	}
 	openAsks, err := s.OpenCount(ctx, c)
 	if err != nil {

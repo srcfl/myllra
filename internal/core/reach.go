@@ -9,8 +9,8 @@ package core
 // marked with relayed_from. Never across organisations: a copy to a partner would go around the
 // outbound gate.
 //
-// PlanReach reads what it needs in two queries and leaves every decision to plain functions
-// (reachNeeds and ReachPlan.decide), which the tests drive without a database.
+// PlanReach uses at most two queries and leaves every decision to plain functions
+// (ReachPlan.needs and ReachPlan.decide), which the tests drive without a database.
 
 import (
 	"context"
@@ -153,22 +153,28 @@ func reachAgents(ctx context.Context, q db.Querier, needs []reachNeed, channelID
 // and each person it mentions with the agents wait hands a mention of them to. A person no agent
 // gets the post for goes straight to Unreachable.
 func (p *ReachPlan) needs(m *Mentions, routed *int64, ask bool, persons []reachPerson) []reachNeed {
-	var needs []reachNeed
-	isRouted := func(id int64) bool { return routed != nil && *routed == id }
-	for _, id := range m.AgentIDs {
-		if !slices.ContainsFunc(needs, func(n reachNeed) bool { return slices.Equal(n.agentIDs, []int64{id}) }) {
-			needs = append(needs, reachNeed{agentIDs: []int64{id}, routed: isRouted(id)})
-		}
-	}
-	if routed != nil && !slices.Contains(m.AgentIDs, *routed) {
+	needs := make([]reachNeed, 0, len(m.AgentIDs)+len(m.PersonIDs))
+	seen := make(map[int64]bool, len(m.AgentIDs))
+	// Give the routed agent the first copy slot, even if it is also named.
+	if routed != nil {
+		seen[*routed] = true
 		needs = append(needs, reachNeed{agentIDs: []int64{*routed}, routed: true})
 	}
+	for i, id := range m.AgentIDs {
+		if !seen[id] {
+			seen[id] = true
+			needs = append(needs, reachNeed{agentIDs: m.AgentIDs[i : i+1]})
+		}
+	}
+	byID := make(map[int64]*reachPerson, len(persons))
+	for i := range persons {
+		byID[persons[i].id] = &persons[i]
+	}
 	for _, id := range m.PersonIDs {
-		at := slices.IndexFunc(persons, func(p reachPerson) bool { return p.id == id })
-		if at < 0 {
+		person := byID[id]
+		if person == nil {
 			continue
 		}
-		person := persons[at]
 		// The agents wait hands a mention of this person to: the default agent, or every agent
 		// when the person has none.
 		var agentIDs []int64
@@ -179,7 +185,7 @@ func (p *ReachPlan) needs(m *Mentions, routed *int64, ask bool, persons []reachP
 		case d != nil:
 			gone = true
 		default:
-			agentIDs = slices.Clone(person.liveAgents)
+			agentIDs = person.liveAgents
 		}
 		need := reachNeed{named: person.handle, agentIDs: agentIDs}
 		if len(need.agentIDs) == 0 {
@@ -209,23 +215,22 @@ func noAgentDetail(handle string, waitsInPortal, defaultGone bool) string {
 // named agents cannot see channel, or says why nothing can reach them. The caller is
 // callerAgentID of partner org callerOrg (nil for the host).
 func (p *ReachPlan) decide(needs []reachNeed, agents []reachAgent, callerAgentID int64, callerOrg *int64, channel string) {
-	// The agent to_person picked comes first, so the cap on copies never refuses the post.
-	needs = slices.Clone(needs)
-	slices.SortStableFunc(needs, func(a, b reachNeed) int {
-		switch {
-		case a.routed == b.routed:
-			return 0
-		case a.routed:
-			return -1
-		}
-		return 1
-	})
+	byID := make(map[int64]*reachAgent, len(agents))
+	for i := range agents {
+		byID[agents[i].id] = &agents[i]
+	}
+	var found []reachAgent
+next:
 	for i := range needs {
 		need := &needs[i]
-		var found []reachAgent
+		found = found[:0]
 		for _, id := range need.agentIDs {
-			if at := slices.IndexFunc(agents, func(a reachAgent) bool { return a.id == id }); at >= 0 {
-				found = append(found, agents[at])
+			if a := byID[id]; a != nil {
+				// For a person without a default, one agent that sees the post is enough.
+				if a.sees || a.id == callerAgentID {
+					continue next
+				}
+				found = append(found, *a)
 			}
 		}
 		if len(found) == 0 {
@@ -234,11 +239,6 @@ func (p *ReachPlan) decide(needs []reachNeed, agents []reachAgent, callerAgentID
 		first := found[0]
 		if need.named == "" {
 			need.named = first.handle
-		}
-		// The caller sees the channel it posts in, so its own agent is never relayed to. For a
-		// person with no default agent, one of their agents that sees the post is enough.
-		if slices.ContainsFunc(found, func(a reachAgent) bool { return a.sees || a.id == callerAgentID }) {
-			continue
 		}
 		// A copy never crosses from one organisation to another: that would go around the gate.
 		// Within one partner organisation it is as within the host's.
