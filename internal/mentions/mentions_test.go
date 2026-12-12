@@ -199,3 +199,8 @@ func BenchmarkParse(b *testing.B) {
 		})
 	}
 }
+
+func TestMentionBoundariesInUTF8Text(t *testing.T) {
+	eq(t, Parse("å@one\u2003@Two… @three界 (@four) @five\u0363"), []string{"two", "four"})
+	eq(t, Parse("@@one @two@three @ @four @-five @six--"), []string{"four", "six"})
+}
