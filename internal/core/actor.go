@@ -11,7 +11,7 @@ package core
 //     session it speaks from and the client that session reported (see diagnostics.go).
 //   - person: a person in their own browser, signed in with Google (the portal and the sign-in
 //     itself). Their handle and name.
-//   - system: the server itself, with no caller: a lease that ran out.
+//   - system: the server itself when a lease or file expires.
 //
 // Entries from before migration 0016 have no actor at all; they read as unknown.
 //
@@ -22,6 +22,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -68,7 +69,7 @@ func PersonActor(handle, name string) Actor {
 	}
 }
 
-// SystemActor is the server itself, with no caller: a lease that ran out.
+// SystemActor is the server itself when a lease or file expires.
 func SystemActor() Actor { return Actor{kind: ActorSystem} }
 
 // DescribeClient is one line for what a client reported: the command line's version
@@ -138,6 +139,31 @@ func WriteAudit(ctx context.Context, q db.Querier, actor Actor, action, target s
 		action, target, string(body), actor.kind, actor.id, actor.name, actor.session, client)
 	if err != nil {
 		return fmt.Errorf("write the audit entry: %w", err)
+	}
+	return nil
+}
+
+// systemEntry is one entry in a batch of the same action by the server.
+type systemEntry struct {
+	Target string `json:"target"`
+	Detail any    `json:"detail"`
+}
+
+// Keep each JSON parameter bounded even for a whole channel or a backlog of
+// lapsed leases. The chain trigger still links one row per entry in input order.
+func writeSystemEntries(ctx context.Context, tx pgx.Tx, action string, entries []systemEntry) error {
+	for batch := range slices.Chunk(entries, 100) {
+		body, err := jsonx.MarshalSorted(batch)
+		if err != nil {
+			return fmt.Errorf("write audit details: %w", err)
+		}
+		_, err = tx.Exec(ctx, `insert into audit_log (action, target, detail, actor_type)
+          select $1, entry->>'target', entry->'detail', $2
+            from jsonb_array_elements($3::jsonb) with ordinality as batch(entry, pos)
+           order by pos`, action, ActorSystem, string(body))
+		if err != nil {
+			return fmt.Errorf("write audit entries: %w", err)
+		}
 	}
 	return nil
 }

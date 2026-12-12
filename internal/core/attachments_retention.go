@@ -196,8 +196,8 @@ func (s *Service) setFileRetention(ctx context.Context, channel, where string, a
 // when those are set. It locks them; with " skip locked" for %s, one another transaction holds
 // (a removal, a release that points to it, or another server's sweep) is left for later. A day
 // is 24 hours, as it is to expiresAt.
-const dueFilesSQL = `select f.id, ch.name, f.name, f.size, f.sha256, a.handle,
-                coalesce(ch.file_retention_days, $1::int)
+const dueFilesSQL = `with due as (
+         select f.id, ch.name as channel, a.handle, coalesce(ch.file_retention_days, $1::int) as days
            from attachments f
            join channels ch on ch.id = f.channel_id
            join agents a on a.id = f.agent_id
@@ -208,7 +208,14 @@ const dueFilesSQL = `select f.id, ch.name, f.name, f.size, f.sha256, a.handle,
             and f.created_at <= $2::timestamptz - make_interval(hours => 24 * coalesce(ch.file_retention_days, $1::int))
           order by f.created_at, f.id
           limit $3
-            for update of f%s`
+            for update of f%s
+       ), expired as (
+         update attachments f set removed_at = f.created_at + make_interval(hours => 24 * d.days),
+                removed_by = $6, removed_reason = 'expired'
+           from due d where f.id = d.id
+          returning f.id, f.created_at, f.name, f.size, f.sha256, d.channel, d.handle, d.days
+       )
+       select id, channel, name, size, sha256, handle, days from expired order by created_at, id`
 
 // expiryScope is which files expireDue takes of those whose retention ran out.
 type expiryScope struct {
@@ -222,53 +229,46 @@ type expiryScope struct {
 // reads as it did before (scanAttachment), its bytes are deleted, and it gets the audit entry
 // attachment.expire. It says how many it took.
 func (s *Service) expireDue(ctx context.Context, tx pgx.Tx, now time.Time, scope expiryScope) (int64, error) {
-	type due struct {
-		id                 int64
-		channel, name, sha string
-		size               int64
-		uploadedBy         string
-		retentionDays      int32
-	}
 	lock := ""
 	if scope.skipLocked {
 		lock = " skip locked"
 	}
-	files, err := selectAll(ctx, tx, func(row pgx.CollectableRow) (due, error) {
-		var d due
-		err := row.Scan(&d.id, &d.channel, &d.name, &d.size, &d.sha, &d.uploadedBy, &d.retentionDays)
-		return d, err
-	}, fmt.Sprintf(dueFilesSQL, lock), int32(s.AttachmentRetentionDays()), now, scope.limit, scope.channel, scope.file)
-	if err != nil {
-		return 0, fmt.Errorf("find the files that expired: %w", err)
+	rows, _ := tx.Query(ctx, fmt.Sprintf(dueFilesSQL, lock), int32(s.AttachmentRetentionDays()), now,
+		scope.limit, scope.channel, scope.file, api.RetentionRemover)
+	var ids []int64
+	var entries []systemEntry
+	var id, size int64
+	var channel, name, sha, uploadedBy string
+	var days int32
+	if _, err := pgx.ForEachRow(rows, []any{&id, &channel, &name, &size, &sha, &uploadedBy, &days}, func() error {
+		ids = append(ids, id)
+		entries = append(entries, systemEntry{channel, map[string]any{
+			"attachment_id": id, "name": name, "size": size, "sha256": sha,
+			"uploaded_by": uploadedBy, "retention_days": days,
+		}})
+		return nil
+	}); err != nil {
+		return 0, fmt.Errorf("mark the files expired: %w", err)
 	}
-	for _, f := range files {
-		if _, err := tx.Exec(ctx, `update attachments
-               set removed_at = created_at + make_interval(hours => 24 * $3::int), removed_by = $2,
-                   removed_reason = 'expired'
-             where id = $1 and removed_at is null`, f.id, api.RetentionRemover, f.retentionDays); err != nil {
-			return 0, fmt.Errorf("mark a file expired: %w", err)
-		}
-		if err := s.blobs().Delete(ctx, tx, f.id); err != nil {
-			return 0, err
-		}
-		if err := WriteAudit(ctx, tx, SystemActor(), "attachment.expire", f.channel, map[string]any{
-			"attachment_id":  f.id,
-			"name":           f.name,
-			"size":           f.size,
-			"sha256":         f.sha,
-			"uploaded_by":    f.uploadedBy,
-			"retention_days": f.retentionDays,
-		}); err != nil {
-			return 0, err
-		}
+	if len(ids) == 0 {
+		return 0, nil
 	}
-	return int64(len(files)), nil
+	if err := s.blobs().Delete(ctx, tx, ids...); err != nil {
+		return 0, err
+	}
+	if err := writeSystemEntries(ctx, tx, "attachment.expire", entries); err != nil {
+		return 0, err
+	}
+	return int64(len(ids)), nil
 }
 
 // ExpireAttachments deletes, as of now, the bytes of every file whose retention ran out, in
 // transactions of at most batch files, until one takes fewer (expireDue). Running it again, on
 // this server or another, finds nothing more to do.
 func (s *Service) ExpireAttachments(ctx context.Context, now time.Time, batch int) (int64, error) {
+	if batch <= 0 {
+		return 0, errors.New("attachment sweep batch size must be positive")
+	}
 	var total int64
 	for {
 		var n int64
