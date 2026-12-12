@@ -57,9 +57,8 @@ func PauseAfter(failures uint32) time.Duration {
 // with its secret. SPEC.md, "Webhooks", gives the rules.
 //
 // One loop per process looks for webhooks with something to do: at start, each time a message
-// lands (the wake-up wait uses), and every 5 seconds. Each webhook then gets a goroutine of its
-// own, so a slow address holds up no other. A lease on the webhook's row keeps a second server
-// process off it while one posts.
+// lands (the wake-up wait uses), and every 5 seconds. Up to maxConcurrent webhooks run at
+// once. A lease on the webhook's row keeps a second server process off it while one posts.
 type Worker struct {
 	svc    *core.Service
 	client *http.Client
@@ -102,18 +101,21 @@ func (w *Worker) Run(ctx context.Context) {
 			if !fresh {
 				continue
 			}
+			// Keep excess work in the slice of IDs until a slot opens.
+			select {
+			case permits <- struct{}{}:
+			case <-ctx.Done():
+				return
+			case <-hub.Stopping():
+				return
+			}
 			jobs.Go(func() {
-				defer func() {
-					mu.Lock()
-					delete(busy, id)
-					mu.Unlock()
-				}()
-				select {
-				case permits <- struct{}{}:
-				case <-ctx.Done():
-					return
-				}
 				err := w.round(ctx, id)
+				// Free this webhook before signalling another look. Otherwise the
+				// loop can consume the wake-up while the webhook still looks busy.
+				mu.Lock()
+				delete(busy, id)
+				mu.Unlock()
 				<-permits
 				if err != nil && ctx.Err() == nil {
 					w.svc.Log.Warn("a webhook round failed", "webhook", id, "error", err.Error())
@@ -128,19 +130,15 @@ func (w *Worker) Run(ctx context.Context) {
 				}
 			})
 		}
-		timer := time.NewTimer(recheckEvery)
 		select {
 		case <-woke:
 		case <-again:
-		case <-timer.C:
+		case <-time.After(recheckEvery):
 		case <-ctx.Done():
-			timer.Stop()
 			return
 		case <-hub.Stopping():
-			timer.Stop()
 			return
 		}
-		timer.Stop()
 	}
 }
 

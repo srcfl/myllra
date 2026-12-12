@@ -216,11 +216,7 @@ func (s *Service) Webhooks(ctx context.Context, c *Caller) (api.WebhooksResponse
 	if err := c.RequireScope("read"); err != nil {
 		return api.WebhooksResponse{}, err
 	}
-	rows, err := s.DB.Pool.Query(ctx, webhookSelect+" where a.owner_id = $1 order by w.id", c.OwnerID)
-	if err != nil {
-		return api.WebhooksResponse{}, fmt.Errorf("list webhooks: %w", err)
-	}
-	hooks, err := pgx.CollectRows(rows, scanWebhook)
+	hooks, err := selectAll(ctx, s.DB.Pool, scanWebhook, webhookSelect+" where a.owner_id = $1 order by w.id", c.OwnerID)
 	if err != nil {
 		return api.WebhooksResponse{}, fmt.Errorf("list webhooks: %w", err)
 	}
@@ -287,7 +283,7 @@ func (h *LeasedWebhook) LogValue() slog.Value { return slog.StringValue(h.String
 // DueWebhooks are the webhooks of live agents whose pause is over, that no process holds, and
 // that either have messages above their session's cursor or need their session stamped seen.
 func (s *Service) DueWebhooks(ctx context.Context) ([]int64, error) {
-	rows, err := s.DB.Pool.Query(ctx, `select w.id from webhooks w
+	ids, err := selectAll(ctx, s.DB.Pool, pgx.RowTo[int64], `select w.id from webhooks w
            join agents a on a.id = w.agent_id
            join persons p on p.id = a.owner_id
            left join cursors c on c.agent_id = w.agent_id and c.session = w.session
@@ -299,10 +295,6 @@ func (s *Service) DueWebhooks(ctx context.Context) ([]int64, error) {
                  or c.acked_id < (select coalesce(max(id), 0) from messages)
                  or (w.failures = 0 and c.last_seen_at < now() - make_interval(secs => $1)))
           order by w.id`, webhookSeenEvery.Seconds())
-	if err != nil {
-		return nil, fmt.Errorf("list the webhooks that are due: %w", err)
-	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
 	if err != nil {
 		return nil, fmt.Errorf("list the webhooks that are due: %w", err)
 	}

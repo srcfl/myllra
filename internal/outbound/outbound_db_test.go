@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strconv"
 	"sync"
@@ -337,5 +338,75 @@ func TestTheWorkerStopsWithTheServer(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the worker went on after the server stopped")
+	}
+}
+
+// Hold every delivery slot without starting a network goroutine for the test receiver.
+type stalledPosts struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (p stalledPosts) RoundTrip(req *http.Request) (*http.Response, error) {
+	req.Body.Close()
+	p.started <- struct{}{}
+	select {
+	case <-p.release:
+		return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody}, nil
+	case <-req.Context().Done():
+		return nil, req.Context().Err()
+	}
+}
+
+func TestWorkerBoundsQueuedWorkAndStopsWhenAllSlotsAreBusy(t *testing.T) {
+	w := newWorld(t)
+	const slots = 16
+	const total = slots * core.MaxWebhooksPerAgent
+	for i := range slots {
+		c := w.agent("reader-"+strconv.Itoa(i), w.pia.OwnerID)
+		for j := range core.MaxWebhooksPerAgent {
+			c.Session = "session-" + strconv.Itoa(j)
+			if _, err := w.s.CreateWebhook(w.ctx, c, api.CreateWebhookRequest{URL: w.url}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	w.say("all sessions", false)
+	stalled := stalledPosts{make(chan struct{}, total), make(chan struct{}, 1)}
+	before := runtime.NumGoroutine()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		outbound.NewWorker(w.s, &http.Client{Transport: stalled}).Run(w.ctx)
+	}()
+	t.Cleanup(w.hub.Stop)
+	deadline := time.After(10 * time.Second)
+	for range slots {
+		select {
+		case <-stalled.started:
+		case <-deadline:
+			t.Fatal("delivery slots did not fill")
+		}
+	}
+	// Leave room for the connection pool and test harness. A goroutine per
+	// queued webhook would add at least total - slots blocked goroutines.
+	if extra := runtime.NumGoroutine() - before; extra >= total/2 {
+		t.Errorf("%d extra goroutines for %d stalled posts", extra, slots)
+	}
+	// A queued webhook should take the first slot to open.
+	stalled.release <- struct{}{}
+	select {
+	case <-stalled.started:
+	case <-deadline:
+		t.Fatal("queue stopped making progress")
+	}
+	w.hub.Stop()
+	select {
+	case <-done:
+	case <-deadline:
+		t.Fatal("worker did not cancel its posts and abandon the queue")
+	}
+	if len(stalled.started) != 0 || w.id("select count(*) from webhooks where leased_until is not null") != slots {
+		t.Error("queued webhooks started while all delivery slots were busy")
 	}
 }
