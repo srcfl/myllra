@@ -20,12 +20,18 @@ import (
 // look per wake-up and no write, and the cursor written once when the wait ends.
 
 // dlvCounter counts the statements a pool runs, and the updates among them.
-type dlvCounter struct{ all, updates atomic.Int64 }
+type dlvCounter struct {
+	all, updates atomic.Int64
+	unbounded    atomic.Bool
+}
 
 func (c *dlvCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	c.all.Add(1)
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(data.SQL)), "update") {
 		c.updates.Add(1)
+		if _, ok := ctx.Deadline(); !ok {
+			c.unbounded.Store(true)
+		}
 	}
 	return ctx
 }
@@ -121,6 +127,9 @@ func TestDlvHeldWaitsLookOncePerWakeUpAndWriteTheirCursorWhenTheyEnd(t *testing.
 			t.Errorf("a wait answered %+v %v, want no messages and the cursor at %d", r.resp, r.err, newest)
 		}
 	}
+	if counter.unbounded.Load() {
+		t.Error("a cursor write could wait forever on a locked row")
+	}
 	for _, c := range sessions {
 		if got := w.cursor(c); got != newest {
 			t.Errorf("%s: the cursor is %d after the wait, want %d", c.Session, got, newest)
@@ -178,6 +187,9 @@ func TestDlvHeldStreamsWriteTheirCursorAtMostOnceAMinute(t *testing.T) {
 		}
 	}
 	newest := w.newest()
+	if counter.unbounded.Load() {
+		t.Error("a cursor write could wait forever on a locked row")
+	}
 	for _, c := range sessions {
 		if got := w.cursor(c); got != newest {
 			t.Errorf("%s: the cursor is %d after the stream, want %d", c.Session, got, newest)
