@@ -1065,3 +1065,60 @@ func TestSweepRejectsAnEmptyBatchWithoutStartingATransaction(t *testing.T) {
 		t.Fatal("invalid batch reached the database")
 	}
 }
+
+func TestSweepBatchesTheWritesAndAuditsOldestFilesFirst(t *testing.T) {
+	w := fileWorld(t)
+	alice := w.personWithAgent("alice", "alice-a")
+	w.channel(alice, "docs")
+	probe := dlvWorld{t: t, ctx: w.ctx, db: w.db}
+	s, counter := probe.counted()
+	s.Deps.AttachmentRetentionDays = days(1)
+	var want []int64
+	for _, count := range []int{1, 8} {
+		for i := range count {
+			f := w.upload(alice, "docs", fmt.Sprintf("notes-%d.txt", i), []byte("words"))
+			want = append(want, f.ID)
+		}
+		before := counter.all.Load()
+		n, err := s.ExpireAttachments(w.ctx, time.Now().Add(48*time.Hour), 10)
+		if err != nil || n != int64(count) {
+			t.Fatalf("expired %d files: %v", n, err)
+		}
+		// BEGIN and COMMIT, marking the files, deleting the bytes and auditing.
+		if statements := counter.all.Load() - before; statements > 5 {
+			t.Errorf("%d files took %d statements in a single transaction", count, statements)
+		}
+	}
+	var got []int64
+	for _, entry := range w.auditDetails("attachment.expire") {
+		got = append(got, int64(entry["attachment_id"].(float64)))
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("expiry audit order %v, want %v", got, want)
+	}
+	if chain, err := s.VerifyAuditChain(w.ctx); err != nil || !chain.OK {
+		t.Fatalf("audit chain did not verify: %v", err)
+	}
+}
+
+func TestSweepRollsBackMetadataAndBytesWhenAuditingFails(t *testing.T) {
+	w := fileWorld(t, func(d *core.Deps) { d.AttachmentRetentionDays = days(1) })
+	alice := w.personWithAgent("alice", "alice-a")
+	w.channel(alice, "docs")
+	a := w.upload(alice, "docs", "one.txt", []byte("first"))
+	b := w.upload(alice, "docs", "two.txt", []byte("second"))
+	w.exec(`alter table audit_log add constraint reject_second_expiry
+		check (action <> 'attachment.expire' or detail->>'name' <> 'two.txt')`)
+	later := time.Now().Add(48 * time.Hour)
+	if n, err := w.s.ExpireAttachments(w.ctx, later, 10); err == nil || n != 0 {
+		t.Fatalf("expected a failed batch, got %d expired: %v", n, err)
+	}
+	if w.blobs(a.ID) != 1 || w.blobs(b.ID) != 1 || w.id("select count(*) from attachments where removed_at is not null") != 0 ||
+		len(w.auditDetails("attachment.expire")) != 0 {
+		t.Fatal("failed batch left partial state")
+	}
+	w.exec("alter table audit_log drop constraint reject_second_expiry")
+	if n := w.expire(later, 10); n != 2 {
+		t.Fatalf("retry expired %d files", n)
+	}
+}
