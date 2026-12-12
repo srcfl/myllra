@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -21,13 +20,9 @@ import (
 	"github.com/srcfl/myllra/internal/rustcompat"
 )
 
-// Attachments on the command line: myllra attach, files and file. SPEC.md, "Attachments".
-
-// Attach is myllra attach: uploads a file with the SHA-256 it has here, so the server refuses
-// one that changed on the way.
+// Attach uploads a file with its local SHA-256 so the server can check it.
 func Attach(ctx context.Context, r *cmdenv.Run, a AttachArgs) (cmdenv.Outcome, error) {
-	var body []byte
-	var name string
+	src, label := stdinOf(r), a.File
 	if a.File == "-" {
 		if a.Name == nil {
 			return cmdenv.Done, cmdenv.Failf("a file from standard input needs a name: myllra attach CHANNEL - --name NAME")
@@ -35,26 +30,30 @@ func Attach(ctx context.Context, r *cmdenv.Run, a AttachArgs) (cmdenv.Outcome, e
 		if isTerminal(r.Stdin) {
 			return cmdenv.Done, cmdenv.Failf("no file: name one, or pipe it in, as in: cat notes.txt | myllra attach CHANNEL - --name notes.txt")
 		}
-		read, err := io.ReadAll(stdinOf(r))
-		if err != nil {
-			return cmdenv.Done, cmdenv.Failf("could not read standard input: %s", rustcompat.IOError(err))
-		}
-		body = read
+		label = "standard input"
 	} else {
-		read, err := os.ReadFile(a.File)
+		f, err := os.Open(a.File)
 		if err != nil {
 			return cmdenv.Done, cmdenv.Failf("could not read %s: %s", a.File, rustcompat.IOError(err))
 		}
-		body, name = read, filepath.Base(a.File)
+		defer f.Close()
+		src = f
 	}
-	if a.Name != nil {
-		name = *a.Name
+	body, err := io.ReadAll(io.LimitReader(src, client.MaxFileBytes+1))
+	if err != nil {
+		return cmdenv.Done, cmdenv.Failf("could not read %s: %s", label, rustcompat.IOError(err))
+	}
+	if len(body) > client.MaxFileBytes {
+		return cmdenv.Done, cmdenv.Failf("the file exceeds %s", render.Size(client.MaxFileBytes))
 	}
 	if len(body) == 0 {
 		return cmdenv.Done, cmdenv.Failf("the file is empty")
 	}
-	digest := sha256.Sum256(body)
-	sum := hex.EncodeToString(digest[:])
+	name := filepath.Base(a.File)
+	if a.Name != nil {
+		name = *a.Name
+	}
+	sum := fmt.Sprintf("%x", sha256.Sum256(body))
 	c, err := AgentClient(r)
 	if err != nil {
 		return cmdenv.Done, err
@@ -102,38 +101,34 @@ func getFile(ctx context.Context, r *cmdenv.Run, c *client.Client, a FileArgs) (
 		return cmdenv.Done, err
 	}
 	body := got.Body
-	if a.Output != nil && *a.Output == "-" {
+	if deref(a.Output) == "-" {
 		if _, err := r.Stdout.Write(body); err != nil {
 			return cmdenv.Done, cmdenv.Failf("could not write to standard output: %v", err)
 		}
 		return cmdenv.Done, nil
 	}
-	path, flags := "", os.O_WRONLY|os.O_CREATE|os.O_TRUNC
+	path, flag := LocalFileName(got.Name, a.ID), os.O_EXCL
 	if a.Output != nil {
-		path = *a.Output
-	} else {
-		path, flags = LocalFileName(got.Name, a.ID), os.O_WRONLY|os.O_CREATE|os.O_EXCL
+		path, flag = *a.Output, os.O_TRUNC
 	}
-	f, err := os.OpenFile(path, flags, 0o600)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|flag, 0o600)
 	if errors.Is(err, fs.ErrExist) {
 		return cmdenv.Done, cmdenv.Failf("%s is there already; give another path with -o PATH", path)
+	}
+	if err == nil {
+		_, err = f.Write(body)
+		err = errors.Join(err, f.Close())
+		if err != nil && a.Output == nil {
+			_ = os.Remove(path)
+		}
 	}
 	if err != nil {
 		return cmdenv.Done, cmdenv.Failf("could not write %s: %s", path, rustcompat.IOError(err))
 	}
-	_, werr := f.Write(body)
-	if cerr := f.Close(); werr == nil {
-		werr = cerr
-	}
-	if werr != nil {
-		return cmdenv.Done, cmdenv.Failf("could not write %s: %s", path, rustcompat.IOError(werr))
-	}
 	if r.JSON {
-		out, err := jsonx.MarshalSorted(map[string]any{"id": a.ID, "path": path, "size": len(body), "sha256": got.SHA256})
-		if err != nil {
-			return cmdenv.Done, err
-		}
-		return cmdenv.Done, r.EmitJSON(string(out))
+		return cmdenv.Done, r.EmitJSON(jsonx.Object(map[string]jsonx.Value{
+			"id": jsonx.Int(a.ID), "path": jsonx.Str(path), "size": jsonx.Int(int64(len(body))), "sha256": jsonx.Str(got.SHA256),
+		}).String())
 	}
 	return cmdenv.Done, r.Emit(fmt.Sprintf("saved file %d to %s (%s, SHA-256 checked)\n", a.ID, path, render.Size(int64(len(body)))))
 }
@@ -143,7 +138,7 @@ func getFile(ctx context.Context, r *cmdenv.Run, c *client.Client, a FileArgs) (
 func LocalFileName(name string, id int64) string {
 	name = filepath.Base(strings.ReplaceAll(name, `\`, "/"))
 	name = strings.TrimSpace(render.CleanLine(name))
-	if name == "" || name == "/" || name == "." || name == ".." {
+	if name == "" || name == "/" || strings.HasPrefix(name, ".") {
 		return "file-" + strconv.FormatInt(id, 10)
 	}
 	return name

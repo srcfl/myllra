@@ -3,7 +3,8 @@ package client
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
+	"fmt"
+	"io"
 	"mime"
 	"net/http"
 	"time"
@@ -11,16 +12,13 @@ import (
 	"github.com/srcfl/myllra/internal/api"
 )
 
-// FileTimeout is how long an upload or a download may take: a file is larger than any other
-// body, and may come over a slow line.
+// FileTimeout allows for large transfers over a slow connection.
 const FileTimeout = 2 * time.Minute
 
-// File is a file the server sent: what its headers say of it, and its bytes.
+// File is a download with a verified SHA-256 digest.
 type File struct {
 	// Name is the file's name from Content-Disposition; empty when the server gave none.
-	Name        string
-	ContentType string
-	// SHA256 is what the server says the bytes hash to; FileContent has checked it.
+	Name   string
 	SHA256 string
 	Body   []byte
 }
@@ -53,25 +51,33 @@ func (c *Client) AdminRemoveFile(ctx context.Context, fileID int64) (Reply[api.A
 	return call[api.AttachmentResponse](ctx, c, del("admin", "files", id(fileID)), nil)
 }
 
-// FileContent is GET files/{id}/content: the file's bytes, checked against the SHA-256 the
-// server sends with them.
+// FileContent gets and verifies the bytes from GET files/{id}/content.
 func (c *Client) FileContent(ctx context.Context, fileID int64) (File, error) {
-	answer := &rawAnswer{}
+	var f File
 	r := get("files", id(fileID), "content")
-	r.raw, r.timeout = answer, FileTimeout
-	if _, _, err := c.send(ctx, r); err != nil {
-		return File{}, err
+	r.file, r.timeout = &f, FileTimeout
+	_, _, err := c.send(ctx, r)
+	return f, err
+}
+
+// MaxFileBytes is the largest file a server can accept (SPEC.md, Attachments).
+const MaxFileBytes = 100 << 20
+
+func (f *File) read(resp *http.Response) error {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxFileBytes+1))
+	if err != nil {
+		return networkError(err, "")
 	}
-	f := File{ContentType: answer.header.Get("Content-Type"), SHA256: answer.header.Get(api.FileSHA256Header), Body: answer.body}
-	if _, params, err := mime.ParseMediaType(answer.header.Get("Content-Disposition")); err == nil {
-		f.Name = params["filename"]
+	if len(body) > MaxFileBytes {
+		return &Error{Kind: ErrAnswer, Status: resp.StatusCode, Message: "the file exceeds 100 MiB"}
 	}
-	digest := sha256.Sum256(answer.body)
-	if got := hex.EncodeToString(digest[:]); f.SHA256 != "" && got != f.SHA256 {
-		return File{}, &Error{Kind: ErrAnswer, Status: http.StatusOK,
-			Message: "the file that came has the SHA-256 " + got + ", not the " + f.SHA256 + " the server sent with it; get it again"}
+	sum := fmt.Sprintf("%x", sha256.Sum256(body))
+	if sum != resp.Header.Get(api.FileSHA256Header) {
+		return &Error{Kind: ErrAnswer, Status: resp.StatusCode, Message: "the file has a missing or mismatched SHA-256. Download it again"}
 	}
-	return f, nil
+	_, params, _ := mime.ParseMediaType(resp.Header.Get("Content-Disposition"))
+	*f = File{Name: params["filename"], SHA256: sum, Body: body}
+	return nil
 }
 
 // FileRetention is GET channels/{channel}/file-retention.
