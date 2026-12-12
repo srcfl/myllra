@@ -255,3 +255,72 @@ func TestDlvAHeldWaitsSkipCountsForTheSessionsOtherRequests(t *testing.T) {
 		t.Errorf("the cursor is %d, want %d", got, noise)
 	}
 }
+
+// A feed whose HTTP writer has stalled must release the connection and stop
+// reading batches. A failed send leaves the whole backlog available on retry.
+func TestFeedBackpressureAndRetryAcrossBatches(t *testing.T) {
+	w := newDlvWorld(t)
+	person, own := w.person("alice")
+	a := w.agent("alice-a", person)
+	s, counter := w.counted()
+	ctx, cancel := context.WithTimeout(w.ctx, 10*time.Second)
+	defer cancel()
+	start, err := s.OpenFeed(ctx, a, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const count = 250
+	w.exec(`insert into messages (channel_id, agent_id, session, text)
+	          select $1, $2, 'default', 'note ' || i from generate_series(1, $3::int) i`, own, a.AgentID, count)
+	blocked, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var sent int
+	go func() {
+		defer close(done)
+		s.RunFeed(ctx, a, start, func(api.Message) bool {
+			sent++
+			if sent == 1 {
+				close(blocked)
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
+			}
+			return false
+		})
+	}()
+	select {
+	case <-blocked:
+	case <-ctx.Done():
+		t.Fatal("no feed event")
+	}
+	if n := s.DB.Pool.Stat().AcquiredConns(); n != 0 {
+		t.Errorf("held %d connections during send", n)
+	}
+	before := counter.all.Load()
+	for i := range count {
+		w.hub.Bump(start + int64(i) + 1)
+	}
+	close(release)
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("feed did not exit after send failed")
+	}
+	if sent != 1 || counter.all.Load() != before {
+		t.Fatal("read ahead past a blocked send")
+	}
+
+	var ids []int64
+	s.RunFeed(ctx, a, start, func(m api.Message) bool {
+		ids = append(ids, m.ID)
+		return len(ids) < count
+	})
+	if len(ids) != count || w.id("select count(*) from cursors") != 0 {
+		t.Fatalf("read %d messages on retry, want %d and no cursor", len(ids), count)
+	}
+	for i, id := range ids {
+		if id != start+int64(i)+1 {
+			t.Fatalf("gap in the resumed feed at %d", id)
+		}
+	}
+}
