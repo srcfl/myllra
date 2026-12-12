@@ -83,6 +83,7 @@ type rowIndex struct {
 }
 
 func (m *Model) resetRows() {
+	m.screen.body = ""
 	m.rows.ends = m.rows.ends[:0]
 	m.rows.outbox = nil
 }

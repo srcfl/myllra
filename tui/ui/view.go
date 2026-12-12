@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -54,6 +55,27 @@ func (m *Model) lay() {
 	m.input.Placeholder = ansi.Truncate(m.placeholder(), m.inputWidth(), "…")
 }
 
+// screenCache holds the parts of the screen that stay put while typing.
+// The conversation list from State is immutable. A new snapshot can still
+// have identical labels and unread counts, e.g. an incoming post we wrote.
+type screenCache struct {
+	theme         *theme
+	width, height int
+	keys          [2]string
+
+	list   []chat.Conversation
+	at     chat.Target
+	who    string
+	side   []sideRow
+	border string
+
+	// resetRows invalidates the body on every new page or theme.
+	body     string
+	selected int64
+	up, rows int
+	scrolled bool
+}
+
 // View draws the screen.
 func (m *Model) View() tea.View {
 	v := tea.NewView("")
@@ -69,24 +91,43 @@ func (m *Model) View() tea.View {
 		return v
 	}
 
-	body := m.body()
-	main := append([]string{m.title(), "  " + m.theme.rule.Render(strings.Repeat("─", m.mainWidth()-3))}, body...)
-	box, cursor := m.box()
-	main = append(main, box...)
-	rows := make([]string, 0, m.height)
-	side := m.side()
-	for i, l := range main {
-		l = fit(l, m.mainWidth())
-		if side != nil {
-			l = side[i].text + m.theme.rule.Render("│") + l
-		}
-		rows = append(rows, l)
+	cache := &m.screen
+	if cache.theme != m.theme || cache.width != m.width || cache.height != m.height {
+		*cache = screenCache{theme: m.theme, width: m.width, height: m.height, border: m.theme.rule.Render("│")}
 	}
-	rows = append(rows, m.footer())
-	v.Content = strings.Join(rows, "\n")
+	up, height, scrolled := m.scroll.lines(), m.bodyHeight(), m.scroll.to > 0
+	if cache.body == "" || cache.selected != m.selected || cache.up != up || cache.rows != height || cache.scrolled != scrolled {
+		cache.selected, cache.up, cache.rows, cache.scrolled = m.selected, up, height, scrolled
+		cache.side = m.side()
+		var body strings.Builder
+		body.Grow((height + headRows) * (m.width + len(cache.border)))
+		cache.writeRow(&body, 0, m.title())
+		cache.writeRow(&body, 1, "  "+m.theme.rule.Render(strings.Repeat("─", m.mainWidth()-3))+" ")
+		for i, line := range m.body() {
+			cache.writeRow(&body, i+headRows, fit(line, m.mainWidth()))
+		}
+		cache.body = body.String()
+	}
+	box, cursor := m.box()
+	var content strings.Builder
+	footer := m.footer()
+	size := len(cache.body) + len(footer)
+	for i, line := range box {
+		size += len(line) + 2
+		if cache.side != nil {
+			size += len(cache.side[headRows+height+i].text) + len(cache.border)
+		}
+	}
+	content.Grow(size)
+	content.WriteString(cache.body)
+	for i, line := range box {
+		cache.writeRow(&content, headRows+height+i, fit(line, m.mainWidth()))
+	}
+	content.WriteString(footer)
+	v.Content = content.String()
 	if cursor != nil {
 		cursor.X += m.sideWidth() + 3
-		cursor.Y += headRows + len(body) + 1
+		cursor.Y += headRows + height + 1
 		v.Cursor = cursor
 	}
 	switch {
@@ -96,6 +137,15 @@ func (m *Model) View() tea.View {
 		m.over(&v, m.helpBox())
 	}
 	return v
+}
+
+func (c *screenCache) writeRow(dst *strings.Builder, i int, main string) {
+	if c.side != nil {
+		dst.WriteString(c.side[i].text)
+		dst.WriteString(c.border)
+	}
+	dst.WriteString(main)
+	dst.WriteByte('\n')
 }
 
 func (m *Model) unread() int { return m.state.Conversations[0].Unread }
@@ -158,6 +208,9 @@ func (m *Model) footer() string {
 	case m.state.Link.State == chat.Offline:
 		return fit(" "+th.trouble.Render("cannot reach Myllra, still trying: "+cleanLine(m.state.Link.Problem)), m.width)
 	}
+	if keys := m.screen.keys[m.mode]; keys != "" {
+		return keys
+	}
 	keys := []string{"enter", "write", "tab", "next", "n", "next unread", "ctrl+k", "jump", "j k", "select", "r", "reply", "?", "help", "q", "quit"}
 	if m.mode == writing {
 		keys = []string{"enter", "send", "shift+enter", "new line", "tab", "next", "ctrl+k", "jump", "esc", "keys", "ctrl+c", "quit"}
@@ -170,21 +223,23 @@ func (m *Model) footer() string {
 		}
 		line += next + "   "
 	}
-	return fit(line, m.width)
+	m.screen.keys[m.mode] = fit(line, m.width)
+	return m.screen.keys[m.mode]
 }
 
 // ---- the list of conversations ----
 
 // sideRow is one row of the list: how it looks and where a click on it goes.
 type sideRow struct {
-	text string
-	to   chat.Target
-	goes bool
+	text  string
+	to    chat.Target
+	goes  bool
+	index int
 }
 
 // side draws the list, moved so that the picked conversation shows; nil when there is no room.
 func (m *Model) side() []sideRow {
-	if m.sideWidth() == 0 {
+	if m.sideWidth() == 0 || m.height < minHeight {
 		return nil
 	}
 	th, width, height := m.theme, sideCells-1, m.height-1
@@ -192,9 +247,17 @@ func (m *Model) side() []sideRow {
 	if m.state.Me != nil {
 		who = cleanLine(m.state.Me.Agent.Handle)
 	}
+	cache := &m.screen
+	if cache.who == who && cache.at == m.at && cache.height == m.height && cache.theme == m.theme {
+		list := m.state.Conversations
+		if len(cache.list) > 0 && &cache.list[0] == &list[0] || slices.Equal(cache.list, list) {
+			cache.list = list
+			return cache.side
+		}
+	}
 	head := []sideRow{{text: fit("  "+th.brand.Render("myllra")+"  "+th.dim.Render(who), width)}, {text: fit("", width)}}
 	headings := map[chat.Kind]string{chat.Channel: "CHANNELS", chat.Agent: "YOUR AGENTS", chat.Person: "PEOPLE"}
-	var rows []sideRow
+	rows := make([]sideRow, 0, len(m.state.Conversations)+6)
 	at, last := 0, chat.All
 	for i := range m.state.Conversations {
 		c := &m.state.Conversations[i]
@@ -205,14 +268,20 @@ func (m *Model) side() []sideRow {
 		if c.Target == m.at {
 			at = len(rows)
 		}
-		rows = append(rows, sideRow{text: m.sideLine(c, width), to: c.Target, goes: true})
+		rows = append(rows, sideRow{index: i, to: c.Target, goes: true})
 	}
 	room := height - len(head)
 	first := max(min(at-room/2, len(rows)-room), 0)
 	rows = append(head, rows[first:min(first+room, len(rows))]...)
+	for i := range rows {
+		if rows[i].goes {
+			rows[i].text = m.sideLine(&m.state.Conversations[rows[i].index], width)
+		}
+	}
 	for len(rows) < height {
 		rows = append(rows, sideRow{text: fit("", width)})
 	}
+	cache.who, cache.at, cache.list, cache.side = who, m.at, m.state.Conversations, rows
 	return rows
 }
 

@@ -60,6 +60,7 @@ type Model struct {
 	selected int64
 	scroll   scroll
 	rows     rowIndex
+	screen   screenCache
 	blocks   map[blockKey][]string
 
 	mode   mode

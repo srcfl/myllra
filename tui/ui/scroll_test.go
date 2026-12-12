@@ -1,11 +1,13 @@
 package ui
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/srcfl/myllra/tui/chat"
+	"github.com/srcfl/myllra/tui/chattest"
 )
 
 // Compare every possible viewport and click target to the entire conversation
@@ -68,4 +70,32 @@ func TestIndexDoesNotRenderOffscreenHistoryOnRefresh(t *testing.T) {
 	if !slices.Equal(before, m.body()) || len(m.blocks) > m.bodyHeight() {
 		t.Fatalf("refresh redrew %d blocks or changed the visible lines", len(m.blocks))
 	}
+}
+
+func TestCachedFrameMatchesAFreshDraw(t *testing.T) {
+	d := sitDown(t, chattest.Start(t, talk(40)...), 110, 30)
+	check := func() {
+		t.Helper()
+		got := d.View()
+		d.screenCacheReset()
+		if want := d.View(); got.Content != want.Content || !reflect.DeepEqual(got.Cursor, want.Cursor) {
+			t.Fatalf("using the cache changed the frame in %v", d.at)
+		}
+	}
+	check()
+	for _, key := range []string{"tab", "tab", "tab", "k", "r", "type", "shift+enter", "more", "esc", "esc", "pgup", "G", "shift+tab", "tab"} {
+		d.press(key)
+		check()
+	}
+	d.paint(false)
+	check()
+	d.srv.Say(chattest.Message(41, "random", chattest.Agent("carol-bot"), chattest.Noon, "new"))
+	d.until("the sidebar changes", func() bool { return d.unread() > 0 })
+	check()
+}
+
+func (d *desk) screenCacheReset() {
+	d.Model.screen = screenCache{}
+	clear(d.blocks)
+	d.rows = rowIndex{}
 }
