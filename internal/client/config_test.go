@@ -304,6 +304,28 @@ func TestABrokenFileIsAnErrorThatDoesNotQuoteTheKey(t *testing.T) {
 	}
 }
 
+func TestConfigDiagnosticsOmitInputEvenWhenTheParserQuotesIt(t *testing.T) {
+	for name, input := range map[string]string{
+		"duplicate field": "marker = 1\nmarker = 2",
+		"bare value":      "[agents.alice]\nkey = 123marker",
+		"wrong type":      "[agents.marker]\nkey = 42",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, path := fileEnv(t, input)
+			_, err := ReadFile(path)
+			if err == nil || strings.Contains(err.Error(), "marker") {
+				t.Fatal("expected a diagnostic without any config text")
+			}
+			if name != "wrong type" && !strings.Contains(err.Error(), "line 2") {
+				t.Fatal("missing line number for a syntax error")
+			}
+			if !strings.HasPrefix(err.Error(), path+" is not valid TOML: ") {
+				t.Fatal("missing config file location")
+			}
+		})
+	}
+}
+
 func TestAdminTokenComesOnlyFromItsVariable(t *testing.T) {
 	_, path := fileEnv(t, "url = \"http://file\"\nkey = \"agent-key\"\n")
 	env := envOf("MYLLRA_CONFIG", path, "MYLLRA_KEY", "agent-key")

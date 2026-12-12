@@ -347,14 +347,12 @@ func ReadFile(path string) (FileConfig, error) {
 	}
 	md, err := toml.Decode(string(text), &cfg)
 	if err != nil {
-		// Only the short message: a full error may quote the line, and that line may hold the
-		// key.
+		// Even a short parser error can quote input from the credentials file.
 		var perr toml.ParseError
-		message := err.Error()
-		if errors.As(err, &perr) {
-			message = perr.Message
+		if errors.As(err, &perr) && perr.Position.Line > 0 {
+			return FileConfig{}, failf("%s is not valid TOML: check line %d", path, perr.Position.Line)
 		}
-		return FileConfig{}, failf("%s is not valid TOML: %s", path, message)
+		return FileConfig{}, failf("%s is not valid TOML: check field types (url and key must be strings, expires_at an integer)", path)
 	}
 	// serde requires key in each agent's table; BurntSushi would leave it empty.
 	for handle := range cfg.Agents {
