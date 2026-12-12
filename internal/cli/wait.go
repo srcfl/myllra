@@ -127,6 +127,12 @@ func waitLoop(ctx context.Context, r *cmdenv.Run, c waitClient, a WaitArgs, cloc
 			problem *client.Error
 		)
 		switch {
+		case err == nil && reply.Value.Messages != nil && len(reply.Value.Messages) == 0:
+			pause.reset()
+			if deadline != nil && !clock.now().Before(*deadline) {
+				return cmdenv.TimedOut, nil
+			}
+			continue
 		case err == nil:
 			b = batchFrom(&reply, r.JSON)
 		case ctx.Err() != nil:
@@ -154,13 +160,10 @@ func waitLoop(ctx context.Context, r *cmdenv.Run, c waitClient, a WaitArgs, cloc
 		default:
 			return cmdenv.Done, err
 		}
-		if b != nil {
-			return deliver(ctx, r, c, b.text, b.upTo, a.NoAck)
+		if b == nil {
+			return cmdenv.Done, cmdenv.Failf("the wait response needs a messages list with an id for each message; nothing was acked")
 		}
-		pause.reset()
-		if deadline != nil && !clock.now().Before(*deadline) {
-			return cmdenv.TimedOut, nil
-		}
+		return deliver(ctx, r, c, b.text, b.upTo, a.NoAck)
 	}
 }
 
@@ -181,15 +184,18 @@ type printBatch struct {
 	upTo int64
 }
 
-// batchFrom is the batch of a wait's answer, or nil when no message came.
+// batchFrom is the batch of a wait's answer, or nil if the ids are missing.
 func batchFrom(reply *client.Reply[api.WaitResponse], json bool) *printBatch {
 	messages := reply.Value.Messages
 	if len(messages) == 0 {
 		return nil
 	}
 	upTo := messages[0].ID
-	for _, m := range messages[1:] {
-		upTo = max(upTo, m.ID)
+	for i := range messages {
+		if messages[i].ID == 0 {
+			return nil
+		}
+		upTo = max(upTo, messages[i].ID)
 	}
 	if json {
 		return &printBatch{text: trimEnd(reply.Body) + "\n", upTo: upTo}
@@ -204,15 +210,16 @@ func rawBatch(body string) *printBatch {
 		return nil
 	}
 	messages, _ := value.Get("messages").AsArray()
-	found := false
-	var upTo int64
-	for _, m := range messages {
-		if id, ok := m.Get("id").AsI64(); ok && (!found || id > upTo) {
-			upTo, found = id, true
-		}
-	}
-	if !found {
+	if len(messages) == 0 {
 		return nil
+	}
+	upTo := int64(math.MinInt64)
+	for _, m := range messages {
+		id, ok := m.Get("id").AsI64()
+		if !ok || id == 0 {
+			return nil
+		}
+		upTo = max(upTo, id)
 	}
 	return &printBatch{text: trimEnd(body) + "\n", upTo: upTo}
 }

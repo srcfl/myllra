@@ -48,6 +48,9 @@ func waitMessage(id int64, text string) api.Message {
 
 func waitReply(more bool, messages ...api.Message) client.Reply[api.WaitResponse] {
 	var cursor int64
+	if messages == nil {
+		messages = []api.Message{}
+	}
 	for _, m := range messages {
 		cursor = max(cursor, m.ID)
 	}
@@ -421,6 +424,29 @@ func TestJSONWaitPassesOnWhatItCannotReadAndAcks(t *testing.T) {
 	}
 	if out.String() != body+"\n" || !reflect.DeepEqual(f.acks, []int64{12}) {
 		t.Fatalf("%q %v", out, f.acks)
+	}
+}
+
+func TestWaitNeverSkipsPastAnUnreadableID(t *testing.T) {
+	for _, body := range []string{
+		`{}`, `{"messages":null}`, `{"messages":[{},{"id":2}]}`,
+		`{"messages":[{"id":"one"},{"id":2}]}`, `{"messages":[{"id":"one"}]}`,
+	} {
+		t.Run(body, func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.URL.Path != "/api/v1/wait" {
+					t.Errorf("unexpected request to %s", req.URL.Path)
+				}
+				_, _ = io.WriteString(w, body)
+			}))
+			defer s.Close()
+			c, _ := client.New(s.URL, "k", "s")
+			r, out, _ := svcRun(true)
+			_, err := waitLoop(t.Context(), r, c, WaitArgs{Timeout: svcU64(0)}, newSvcClock())
+			if err == nil || !strings.Contains(err.Error(), "nothing was acked") || out.Len() != 0 {
+				t.Fatalf("got %v, stdout %q", err, out)
+			}
+		})
 	}
 }
 
