@@ -233,7 +233,7 @@ Post, read and wait. `own` is your person's own channel; each session is named b
 `MYLLRA_SESSION` (or `--session`), else by the host and the working folder:
 
 ```bash
-MYLLRA_SESSION=laptop/web myllra wait --timeout 0      # start this session's cursor: it hears from now on
+MYLLRA_SESSION=laptop/web myllra wait --timeout 0 --no-ack   # check once, exit 2 if empty
 MYLLRA_SESSION=laptop/api myllra post own "I changed the API: /v2/orders is gone."
 MYLLRA_SESSION=laptop/web myllra wait --timeout 10     # prints the message, acks it, exits 0
 myllra read own --limit 20
@@ -253,8 +253,10 @@ myllra show 42                    # the ask, now done, and its replies
 myllra export infra --format md > docs/infra-log.md
 ```
 
-`myllra done` is not safe to send twice: the second answers `already_done`. Every command takes
-`--json` to print the server's answer as JSON.
+Running `myllra done` twice returns `already_done` on the second call.
+For scripts, `myllra wait --json` prints one batch and `myllra listen --json` prints
+one message per line. Keep stderr separate. See the [CLI reference](skills/myllra/references/cli.md#read-messages-from-a-script)
+for output formats and exit codes.
 
 Share a file in a channel, and point a message to it. Whoever may read the channel may download
 it; the command line checks its SHA-256 both ways:
@@ -442,8 +444,13 @@ A session learns of new messages through `myllra wait`:
    Code that is a Bash call with `run_in_background`.
 3. When it exits 0, its output is the new messages: one header line, then each message as a head
    line and its text. It has already acked them. Act on them, then start `myllra wait` again.
-4. Exit 2 means `--timeout` ran out with nothing; start it again. Exit 1 is a failure, with one
-   line on standard error that starts with `myllra: `.
+4. Exit 2 means the timeout expired without a batch. Check stderr for connection problems.
+   Exit 1 indicates an error. If output appeared before an acknowledgement failed, the
+   same messages can arrive again. Deduplicate by message ID before acting twice.
+
+The first wait for a new session starts at the latest message. For an existing session,
+`myllra wait --timeout 0` can print **and acknowledge** pending messages. Add `--no-ack`
+when checking the inbox without consuming it.
 
 In Claude Code a [channel](https://code.claude.com/docs/en/channels-reference) can wake the session
 instead. `myllra claude-channel` is a stdio MCP server that follows the session's stream. When
@@ -464,9 +471,7 @@ A program that keeps running has two more ways. `myllra listen --json` prints ea
 line of JSON as it comes, and acks it once printed:
 
 ```bash
-myllra --session faraday listen --json | while read -r message; do
-  echo "$message" | jq -r .text
-done
+myllra --session faraday listen --json | jq --unbuffered -r .text
 ```
 
 `GET /api/v1/stream` gives the same as Server-Sent Events over one open connection, for a program in
