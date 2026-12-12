@@ -5,6 +5,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
 
 	"github.com/srcfl/myllra/tui/chat"
 	"github.com/srcfl/myllra/tui/chattest"
@@ -98,4 +101,45 @@ func (d *desk) screenCacheReset() {
 	d.Model.screen = screenCache{}
 	clear(d.blocks)
 	d.rows = rowIndex{}
+}
+
+func TestResizeBurstKeepsOnlyTheLatestSize(t *testing.T) {
+	m := benchScreen(80)
+	var timers []tea.Msg
+	m.after = func(_ time.Duration, msg tea.Msg) tea.Cmd {
+		timers = append(timers, msg)
+		return func() tea.Msg { return msg }
+	}
+	m.Update(tea.WindowSizeMsg{Width: 95, Height: 30})
+	if m.width != 95 || m.height != 30 {
+		t.Fatal("first size was delayed")
+	}
+	for i := range 40 {
+		m.Update(tea.WindowSizeMsg{Width: 100 + i, Height: 30 + i})
+	}
+	if len(timers) != 1 || m.width != 95 {
+		t.Fatalf("the burst scheduled %d timers and reached width %d", len(timers), m.width)
+	}
+	m.Update(timers[0])
+	if m.width != 139 || m.height != 69 || len(timers) != 2 {
+		t.Fatal("lost the final size")
+	}
+	m.Update(timers[1])
+	m.Update(tea.WindowSizeMsg{Width: 139, Height: 69})
+	if len(timers) != 2 || m.resizing {
+		t.Fatal("resizing continued after the burst ended")
+	}
+}
+
+func TestResizeKeepsTheMessageBeingRead(t *testing.T) {
+	m := benchScreen(60)
+	for _, msg := range m.page.Messages {
+		msg.Text += strings.Repeat(" word", 15)
+	}
+	m.scroll.at, m.scroll.to = 60, 60
+	id, _ := m.bottom()
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 25})
+	if now, _ := m.bottom(); now != id {
+		t.Fatalf("resize moved from message %d to %d", id, now)
+	}
 }

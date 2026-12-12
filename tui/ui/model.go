@@ -48,6 +48,9 @@ type Model struct {
 	theme *theme
 
 	width, height int
+	// While the terminal is being dragged only the latest size in a frame matters.
+	resizing bool
+	nextSize *tea.WindowSizeMsg
 	// away: the terminal says that its window is not the one in use.
 	away bool
 
@@ -77,6 +80,7 @@ type Model struct {
 }
 
 type (
+	resizeMsg   struct{}
 	changedMsg  struct{}
 	clockMsg    struct{}
 	toastEndMsg int
@@ -138,11 +142,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case frameMsg:
 		cmd = m.onFrame()
 	case tea.WindowSizeMsg:
-		m.width, m.height = msg.Width, msg.Height
-		clear(m.blocks)
-		m.resetRows()
-		m.lay()
-		cmd = m.scrollBy(0)
+		if m.resizing {
+			m.nextSize = &msg
+		} else {
+			cmd = m.resize(msg)
+		}
+	case resizeMsg:
+		m.resizing = false
+		if m.nextSize != nil {
+			size := *m.nextSize
+			m.nextSize = nil
+			cmd = m.resize(size)
+		}
 	case tea.BackgroundColorMsg:
 		m.paint(msg.IsDark())
 	case tea.FocusMsg:
@@ -168,6 +179,35 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 	return m, cmd
+}
+
+// resize applies the first size at once, then coalesces a burst behind a
+// single frame timer. Keep the same message in view as its lines rewrap.
+func (m *Model) resize(size tea.WindowSizeMsg) tea.Cmd {
+	if m.width == size.Width && m.height == size.Height {
+		return nil
+	}
+	tick := m.after(frameEvery, resizeMsg{})
+	m.resizing = tick != nil
+	if size.Width < minWidth || size.Height < minHeight {
+		m.width, m.height = size.Width, size.Height
+		return tick
+	}
+	change := func() {
+		width := m.mainWidth()
+		m.width, m.height = size.Width, size.Height
+		if width != m.mainWidth() {
+			clear(m.blocks)
+		}
+		m.lay()
+	}
+	if m.width >= minWidth && m.height >= minHeight && m.scroll.to > 0 {
+		m.keepStill(change)
+	} else {
+		change()
+		m.resetRows()
+	}
+	return tea.Batch(tick, m.scrollBy(0))
 }
 
 // refresh takes what the client says now.
