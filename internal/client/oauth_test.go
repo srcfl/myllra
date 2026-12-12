@@ -81,7 +81,7 @@ func callback(t *testing.T, state string) (string, <-chan [2]string) {
 
 func httpGet(t *testing.T, target string) (int, string) {
 	t.Helper()
-	resp, err := http.Get(target)
+	resp, err := (&http.Client{Timeout: 3 * time.Second}).Get(target)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,6 +109,46 @@ func TestCallbackIgnoresFaviconAndRejectsStateMismatch(t *testing.T) {
 	}
 	if got := <-done; got[1] != "OAuth state mismatch; please retry login" {
 		t.Fatal(got)
+	}
+}
+
+func TestCallbackIgnoresIncompleteAndOversizedRequests(t *testing.T) {
+	for _, end := range []string{"", strings.Repeat("x", maxCallbackBytes) + "\r\n\r\n"} {
+		addr, done := callback(t, "s")
+		conn, err := net.Dial("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+		fmt.Fprint(conn, "GET /callback?code=partial&state=s HTTP/1.1\r\nHost: "+end)
+		conn.(*net.TCPConn).CloseWrite()
+		_, _ = io.Copy(io.Discard, conn)
+		conn.Close()
+		if status, _ := httpGet(t, "http://"+addr+"/callback?code=complete&state=s"); status != 200 {
+			t.Fatal("the complete callback was refused")
+		}
+		if result := <-done; result != [2]string{"complete", ""} {
+			t.Fatal("login accepted a partial callback")
+		}
+	}
+}
+
+func TestCallbackDeadlineIncludesAnIdleConnection(t *testing.T) {
+	listener, _, err := bindLoopbackListener()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	conn, err := net.Dial("tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	_, err = waitForCallback(ctx, listener, "s", 100*time.Millisecond)
+	if ctx.Err() != nil || message(err) != "timed out waiting for browser OAuth callback" {
+		t.Fatal("the accepted connection outlived the callback deadline")
 	}
 }
 
