@@ -94,6 +94,8 @@ func (m *Model) View() tea.View {
 		m.over(&v, m.jumpBox())
 	case m.help:
 		m.over(&v, m.helpBox())
+	case m.thread != nil:
+		m.over(&v, m.threadBox())
 	}
 	return v
 }
@@ -149,6 +151,13 @@ func (m *Model) link() string {
 
 // footer is a note, else why the server does not answer, else the keys.
 func (m *Model) footer() string {
+	if m.toast == "" && m.state.Link.State != chat.Offline && m.mode == browsing && m.selected != 0 && m.thread == nil && m.jump == nil && !m.help {
+		if msg := m.client.Message(m.selected); msg != nil {
+			// A grouped message has no timestamp or id of its own on screen.
+			info := fmt.Sprintf(" %s  %d  #%s", msg.CreatedAt.In(m.zone).Format("15:04"), msg.ID, m.channelName(msg.Channel))
+			return fit(m.theme.mention.Render(info)+m.theme.dim.Render("   t thread   r reply   y copy   esc clear"), m.width)
+		}
+	}
 	th := m.theme
 	switch {
 	case m.toast != "" && m.bad:
@@ -344,7 +353,17 @@ func (m *Model) box() ([]string, *tea.Cursor) {
 	width := m.inputWidth()
 	var rows []string
 	if m.reply != 0 {
-		rows = append(rows, th.mention.Render(ansi.Truncate("↳ "+m.quote(m.reply, m.client.Message(m.reply)), width, "…")))
+		parent := m.client.Message(m.reply)
+		quote := "↳ " + m.quote(m.reply, parent)
+		if parent != nil && m.at.Kind != chat.Channel {
+			channel := "#" + m.channelName(parent.Channel)
+			if width-ansi.StringWidth(channel) < 13 {
+				quote = channel + " " + quote
+			} else {
+				quote = spread(quote, channel, width)
+			}
+		}
+		rows = append(rows, th.mention.Render(ansi.Truncate(quote, width, "…")))
 	}
 	rows = append(rows, strings.Split(m.input.View(), "\n")...)
 	across := strings.Repeat("─", width+2)
@@ -405,6 +424,7 @@ func (m *Model) helpBox() string {
 		entry("g  G", "oldest that is loaded, newest"),
 		th.title.Render("Messages"),
 		entry("k  j", "select the one above, below"),
+		entry("t", "thread · enter opens the channel"),
 		entry("r", "answer the selected one"),
 		entry("y", "copy its text"),
 		entry("ctrl+r  ctrl+x", "send what failed again, take it back"),

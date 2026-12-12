@@ -10,23 +10,23 @@
                        │   g  G              oldest that is loaded, newest            │04  #alarms  101  09:04
   YOUR AGENTS          │ Messages                                                     │
   ◆ alice-claude       │   k  j              select the one above, below              │
-  ◆ alice-codex        │   r                 answer the selected one                  │       #own  102  09:05
-                       │   y                 copy its text                            │ find before lunch
-  PEOPLE               │   ctrl+r  ctrl+x    send what failed again, take it back     │
-  ● bob                │ Writing                                                      │    #alarms  103  09:06
-  ○ carol              │   enter             start to write, then send                │
+  ◆ alice-codex        │   t                 thread · enter opens the channel         │       #own  102  09:05
+                       │   r                 answer the selected one                  │ find before lunch
+  PEOPLE               │   y                 copy its text                            │
+  ● bob                │   ctrl+r  ctrl+x    send what failed again, take it back     │    #alarms  103  09:06
+  ○ carol              │ Writing                                                      │
+                       │   enter             start to write, then send                │
                        │   shift+enter       new line (alt+enter and ctrl+j too)      │
-                       │   /ask TEXT         send it as an ask an agent can claim     │
-                       │   /reply ID TEXT    answer the message with that number      │       #own  105  10:30
+                       │   /ask TEXT         send it as an ask an agent can claim     │       #own  105  10:30
+                       │   /reply ID TEXT    answer the message with that number      │
                        │   esc               stop writing; what you wrote stays       │
-                       │ Other                                                        │
-                       │   m                 let the mouse select text, or take it b… │   #general  106  10:31
+                       │ Other                                                        │   #general  106  10:31
+                       │   m                 let the mouse select text, or take it b… │
                        │   q  ctrl+c         quit                                     │
                        │                                                              │
                        │ ◆ agent  ● person  ▲ hook. Reading here takes no             │
                        │ message from your agents: nothing is acked.                  │
-                       ╰──────────────────────────────────────────────────────────────╯
-                          │  ◆ carol-bot  carol · desk/repo                                #random  107  10:40
+                       ╰──────────────────────────────────────────────────────────────╯    #random  107  10:40
                           │    Cake in the kitchen 🍰
                           │ ╭───────────────────────────────────────────────────────────────────────────────╮
                           │ │ Pick a conversation to write in, or select a message and press r              │
