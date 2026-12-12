@@ -75,14 +75,7 @@ type realTiming struct{}
 func (realTiming) now() time.Time { return time.Now() }
 
 func (realTiming) sleep(ctx context.Context, d time.Duration) error {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-t.C:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return pause(ctx, d)
 }
 
 const (
@@ -110,17 +103,25 @@ func (p *retryPause) take() time.Duration {
 func (p *retryPause) seconds() int64 { return int64(p.next / time.Second) }
 
 func waitLoop(ctx context.Context, r *cmdenv.Run, c waitClient, a WaitArgs, clock timing) (cmdenv.Outcome, error) {
+	poll := ctx
 	var deadline *time.Time
 	// A timeout past what a time.Duration holds, some 292 years, waits for good. (The Rust build
 	// panicked there.)
 	if a.Timeout != nil && *a.Timeout <= math.MaxInt64/uint64(time.Second) {
-		d := clock.now().Add(time.Duration(*a.Timeout) * time.Second)
-		deadline = &d
+		limit := time.Duration(*a.Timeout) * time.Second
+		end := clock.now().Add(limit)
+		deadline = &end
+		// Zero still asks once. A positive timeout bounds the polls, never the ack.
+		if limit > 0 {
+			var cancel context.CancelFunc
+			poll, cancel = context.WithTimeout(ctx, limit)
+			defer cancel()
+		}
 	}
 	pause := newRetryPause()
 	for {
 		hold := holdSeconds(deadline, clock.now())
-		reply, err := c.Wait(ctx, &api.WaitQuery{Timeout: &hold, Limit: a.Limit})
+		reply, err := c.Wait(poll, &api.WaitQuery{Timeout: &hold, Limit: a.Limit})
 		var (
 			b       *printBatch
 			problem *client.Error
@@ -128,6 +129,10 @@ func waitLoop(ctx context.Context, r *cmdenv.Run, c waitClient, a WaitArgs, cloc
 		switch {
 		case err == nil:
 			b = batchFrom(&reply, r.JSON)
+		case ctx.Err() != nil:
+			return cmdenv.Done, ctx.Err()
+		case poll.Err() != nil:
+			return cmdenv.TimedOut, nil
 		// A newer server may send what this client cannot fully read. With --json the body still
 		// goes out as it came; the ids are all the ack needs.
 		case r.JSON && errors.As(err, &problem) && problem.Kind == client.ErrAnswer && problem.JSON != nil:
@@ -167,11 +172,7 @@ func holdSeconds(deadline *time.Time, now time.Time) uint64 {
 		return api.MaxWaitSeconds
 	}
 	left := max(deadline.Sub(now), 0)
-	whole := uint64(left / time.Second)
-	if left%time.Second > 0 {
-		whole++
-	}
-	return min(whole, api.MaxWaitSeconds)
+	return min(uint64(math.Ceil(left.Seconds())), api.MaxWaitSeconds)
 }
 
 // printBatch is what to print and the id to ack up to.

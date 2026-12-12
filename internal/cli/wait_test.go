@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/srcfl/myllra/internal/api"
@@ -229,6 +230,29 @@ func TestNoAckLeavesTheCursorAlone(t *testing.T) {
 	if !strings.Contains(out.String(), `"text":"hi"`) || len(f.acks) != 0 || len(f.queries) != 1 {
 		t.Fatalf("%q %v", out, f.acks)
 	}
+}
+
+// A server can accept the connection and then never answer, even with timeout=1.
+type stalledWait struct{ svcWaits }
+
+func (f *stalledWait) Wait(ctx context.Context, q *api.WaitQuery) (client.Reply[api.WaitResponse], error) {
+	select {
+	case <-ctx.Done():
+		return client.Reply[api.WaitResponse]{}, &client.Error{Kind: client.ErrNetwork, Cause: ctx.Err()}
+	case <-time.After(client.WaitTimeout):
+		return waitReply(false), nil
+	}
+}
+
+func TestWaitTimeoutStopsAnOutstandingPoll(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, out, notes := svcRun(true)
+		start := time.Now()
+		result, err := waitLoop(t.Context(), r, &stalledWait{}, WaitArgs{Timeout: svcU64(1)}, realTiming{})
+		if err != nil || result != cmdenv.TimedOut || time.Since(start) != time.Second || out.Len()+notes.Len() != 0 {
+			t.Fatalf("after %v: %v, %v, stdout %q, stderr %q", time.Since(start), result, err, out, notes)
+		}
+	})
 }
 
 // timeout_exits_2_with_no_output, each_poll_asks_for_no_more_than_the_time_left and
