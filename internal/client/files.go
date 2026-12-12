@@ -67,9 +67,9 @@ func (c *Client) FileContent(ctx context.Context, fileID int64) (File, error) {
 		f.Name = params["filename"]
 	}
 	digest := sha256.Sum256(answer.body)
-	if got := hex.EncodeToString(digest[:]); f.SHA256 != "" && got != f.SHA256 {
+	if hex.EncodeToString(digest[:]) != f.SHA256 {
 		return File{}, &Error{Kind: ErrAnswer, Status: http.StatusOK,
-			Message: "the file that came has the SHA-256 " + got + ", not the " + f.SHA256 + " the server sent with it; get it again"}
+			Message: "the file has a missing or mismatched SHA-256. Download it again"}
 	}
 	return f, nil
 }
