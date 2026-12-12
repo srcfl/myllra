@@ -1,5 +1,5 @@
-# The modules from outside Go's standard library that myllra and its tests may use, and the
-# licenses that may be combined into Myllra, an AGPL-3.0-or-later work. The job "modules" in
+# The modules from outside Go's standard library that myllra, myllra-tui (tui/) and their tests may
+# use, and the licenses that may be combined into Myllra, an AGPL-3.0-or-later work. The job "modules" in
 # .github/workflows/security.yml fails when a package or test of ours uses a module that is not
 # listed here, or when a module's license is not one of the licenses below.
 #
@@ -32,3 +32,24 @@ module github.com/jackc/puddle/v2 MIT
 module golang.org/x/sync BSD-3-Clause
 module golang.org/x/text BSD-3-Clause
 module github.com/BurntSushi/toml MIT
+
+# Only myllra-tui uses these. The module of myllra itself must never need one (docs/go/ARCHITECTURE.md,
+# "The terminal client").
+module charm.land/bubbletea/v2 MIT
+module charm.land/bubbles/v2 MIT
+module charm.land/lipgloss/v2 MIT
+module github.com/charmbracelet/colorprofile MIT
+module github.com/charmbracelet/ultraviolet MIT
+module github.com/charmbracelet/x/ansi MIT
+module github.com/charmbracelet/x/term MIT
+module github.com/charmbracelet/x/termios MIT
+module github.com/charmbracelet/x/windows MIT
+module github.com/atotto/clipboard BSD-3-Clause
+module github.com/clipperhouse/displaywidth MIT
+module github.com/clipperhouse/uax29/v2 MIT
+module github.com/lucasb-eyer/go-colorful MIT
+module github.com/mattn/go-runewidth MIT
+module github.com/muesli/cancelreader MIT
+module github.com/rivo/uniseg MIT
+module github.com/xo/terminfo MIT
+module golang.org/x/sys BSD-3-Clause

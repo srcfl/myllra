@@ -36,6 +36,7 @@ func rustRoutes(t *testing.T) [][2]string {
 // addedSinceThePort are the routes the Go build has that the Rust router did not.
 var addedSinceThePort = map[[2]string]bool{
 	{http.MethodGet, "/api/v1/version"}:                                    true,
+	{http.MethodGet, "/api/v1/feed"}:                                       true,
 	{http.MethodDelete, "/api/v1/channels/{channel}"}:                      true,
 	{http.MethodDelete, "/api/v1/admin/channels/{channel}"}:                true,
 	{http.MethodDelete, "/api/v1/agents/{handle}"}:                         true,
@@ -107,7 +108,7 @@ func TestOnlyStreamsStream(t *testing.T) {
 			streams = append(streams, r.method+" "+r.pattern)
 		}
 	}
-	if !slices.Equal(streams, []string{"GET /api/v1/stream", "GET /mcp"}) {
+	if !slices.Equal(streams, []string{"GET /api/v1/stream", "GET /api/v1/feed", "GET /mcp"}) {
 		t.Fatal(streams)
 	}
 }

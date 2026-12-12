@@ -2,13 +2,15 @@
 # a major update comes alone. A new release waits 7 days before Dependabot proposes it, so a bad
 # release is often pulled before it reaches us. Security updates do not wait.
 #
-# Not covered: the go line in go.mod, which picks the Go that CI and releases build with, and the
+# Not covered: the go line in go.mod and tui/go.mod, which picks the Go that CI and releases build with, and the
 # postgres service in .github/workflows/ci.yml. Move those by hand: the go line with the minor
 # version of the Dockerfile's golang image, the service with compose.yaml.
 version: 2
 updates:
+  # Both modules in one pull request: tui/ builds on the root module, so a new pgx there changes its
+  # go.mod too.
   - package-ecosystem: gomod
-    directory: /
+    directories: [/, /tui]
     schedule:
       interval: weekly
     cooldown:

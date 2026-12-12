@@ -572,18 +572,58 @@ func stream(s *surface, w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 
+	sendEvents(r.Context(), w, r, release, func(ctx context.Context, out chan<- api.Message) {
+		s.svc.RunStream(ctx, c, start, q.Ack != nil && *q.Ack, out)
+	})
+	return nil
+}
+
+// feedFor is how long a feed stays open. The client then comes back with Last-Event-ID and its key
+// is checked again, so one that was revoked does not go on reading.
+const feedFor = 15 * time.Minute
+
+// feed is GET /api/v1/feed: every new message in the channels the caller may read, framed as
+// stream frames them. It starts after the Last-Event-ID header, else at the newest message. It has
+// no cursor and acks nothing, so it takes no message from any session.
+func feed(s *surface, w http.ResponseWriter, r *http.Request) error {
+	setup, cancel := context.WithTimeout(r.Context(), s.timeout)
+	defer cancel()
+	c, err := s.auth.Caller(r.WithContext(setup))
+	if err != nil {
+		return err
+	}
+	release, free := s.svc.Limits.Streams.Acquire(c.AgentID)
+	if !free {
+		return apierr.RateLimited(10)
+	}
+	start, err := s.svc.OpenFeed(setup, c, lastEventID(r.Header))
+	if err != nil {
+		release()
+		return err
+	}
+	ctx, stop := context.WithTimeout(r.Context(), feedFor)
+	defer stop()
+	sendEvents(ctx, w, r, release, func(ctx context.Context, out chan<- api.Message) {
+		s.svc.RunFeed(ctx, c, start, out)
+	})
+	return nil
+}
+
+// sendEvents answers r with the messages run sends, as server-sent events, until run closes out,
+// ctx ends or the client goes. It calls release once run has returned.
+func sendEvents(ctx context.Context, w http.ResponseWriter, r *http.Request, release func(), run func(context.Context, chan<- api.Message)) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
 	if r.Method == http.MethodHead {
 		release() // axum dropped the body of a HEAD, and the stream with it
-		return nil
+		return
 	}
-	ctx, stop := context.WithCancel(r.Context())
+	ctx, stop := context.WithCancel(ctx)
 	out := make(chan api.Message, 64)
 	go func() {
 		defer release()
-		s.svc.RunStream(ctx, c, start, q.Ack != nil && *q.Ack, out)
+		run(ctx, out)
 	}()
 	pump(ctx, w, out, streamKeepAlive)
 	stop()
@@ -592,7 +632,6 @@ func stream(s *surface, w http.ResponseWriter, r *http.Request) error {
 		for range out {
 		}
 	}()
-	return nil
 }
 
 // pump writes each message from out as an event, and a keep-alive comment after every quiet

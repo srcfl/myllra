@@ -1,7 +1,8 @@
 # Myllra in Go: architecture
 
 This document describes the Go code of Myllra: one Go module, `github.com/srcfl/myllra`, that
-builds the single binary, `myllra`. Myllra was written in Rust up to 0.11.1; 0.12.0 is this Go
+builds the single binary, `myllra`. A second module in `tui/` builds `myllra-tui`, a chat client
+that the first knows nothing of ("The terminal client" below). Myllra was written in Rust up to 0.11.1; 0.12.0 is this Go
 build, a drop-in replacement for it. The tag `go-port-rust-oracle` is the last commit with the Rust
 code, its integration tests and the oracle that ran them against the Go binary, where all 415
 passed.
@@ -87,6 +88,14 @@ internal/archtest          a test that enforces the import rules below
 
 ── the acceptance suite: test files only ────────────────────────────────────────────────
 tests/<area>               the acceptance suite, on testkit, one test-only package per area
+
+── the terminal client: a module of its own, github.com/srcfl/myllra/tui ────────────────
+tui/chat                   the client without a screen: what the agent may read, kept up to date,
+                           what the person writes, and the messages kept on disk
+tui/ui                     draws tui/chat in a terminal, with Bubble Tea
+tui/cmd/myllra-tui         main: flags, sign-in as the command line does it, start and end
+tui/chattest               a fake server with channels and messages, for the tests of chat and ui
+tui/acceptance             the whole program against a real server; test files only
 ```
 
 ### Import direction
@@ -115,6 +124,8 @@ testkit/golden                               ← apierr and version only, for th
 cli/cmdenv, cli/argv, render, envfile        ← base only
   ↑
 client → svcunit → bridge → keeper → cli → (server, for serve/migrate) ; cmd/myllra → cli
+
+tui/chat → tui/ui → tui/cmd/myllra-tui       ← api, render, client and cmdenv; nothing imports them
 ```
 
 Two rules matter most:
@@ -122,6 +133,30 @@ Two rules matter most:
 - The command line never imports the server's internals. It reaches only `api`, and `server` for
   `myllra serve` and `myllra migrate`.
 - Transports never run SQL. Every query lives in `core`, or in `db` for the platform itself.
+
+### The terminal client
+
+`myllra-tui` is a chat window for the person behind the agents. It lives in `tui/`, with a `go.mod`
+of its own that points at this module (`replace github.com/srcfl/myllra => ../`), for two reasons:
+
+- **Myllra stays small.** A modern terminal interface needs a library, and that library brings
+  some fifteen modules. They are in `tui/go.mod` alone: the root `go.mod`, the binary `myllra` and
+  the image hold none of them. All the server has for it is `GET /api/v1/feed` (SPEC.md, "Watching
+  without a cursor"), which any program that shows messages can use.
+- **It can be replaced.** `tui/chat` holds everything a chat client needs and draws nothing; a test
+  keeps it free of every module but ours. `tui/ui` is one way to draw it. Another frontend, or a
+  move of `tui/` to a repository of its own, leaves the rest as it is. Such a move would also have to
+  do something about `internal/`, which only a module under this path may import.
+
+Its path lies under this module's, which is why Go lets it use `internal/client`: the same config
+file, keys, token refresh and TLS as the command line. The import rules above hold for it too.
+
+Modules it may use: `charm.land/bubbletea/v2` (the loop, the keyboard and a renderer that writes only
+what changed), `charm.land/bubbles/v2` (the text boxes), `charm.land/lipgloss/v2` (styles and the
+boxes on top), `github.com/charmbracelet/x/ansi` (the width of text) and
+`github.com/charmbracelet/x/term` (whether there is a terminal), with what those need. modules.txt
+lists them all. A change to the root `go.mod` can change `tui/go.mod` as well: run `go mod tidy` in
+`tui/` after it.
 
 ## Refactorings
 
@@ -249,7 +284,7 @@ one of these must implement `String`/`LogValue` to hide it.
 **Style.** Use `gofmt`, keep doc comments on everything exported, and write comments in the plain
 style of the code around them. Dependencies: the standard library, `github.com/jackc/pgx/v5`, and
 `github.com/BurntSushi/toml` (for the config files of client, bridge and keeper). Anything else
-needs a line in this document first.
+needs a line in this document first. `tui/` has a list of its own ("The terminal client").
 
 ## The port
 

@@ -1,0 +1,24 @@
+ myllra  #alarms  what is on fire                ● live
+  ─────────────────────────────────────────────────────
+
+
+
+
+
+
+
+
+                       the start
+
+  ────────────────────── today ───────────────────────
+
+  ▲ grafana  hook of alice  ASK held by bob-… 101  09:04
+    Disk on db-1 is 91 % full.
+
+  ◆ bob-claude  bob · desk/repo               103  09:06
+    ↳ grafana: Disk on db-1 is 91 % full.
+    Clearing old logs now.
+ ╭────────────────────────────────────────────────────╮
+ │ Message everyone in #alarms                        │
+ ╰────────────────────────────────────────────────────╯
+ enter write   tab next   n next unread   ctrl+k jump

@@ -214,3 +214,33 @@ func TestAStreamRefusedForItsTokenIsOpenedAgainWithANewOne(t *testing.T) {
 		t.Fatal(n, bearers(s.seen()))
 	}
 }
+
+func TestFeedOpensAfterAMessageAndSaysWhenItIsOpen(t *testing.T) {
+	s := newStream(t,
+		func(w http.ResponseWriter, r *http.Request, flush func()) {
+			events(w, flush, "id: 8\nevent: message\ndata: "+messageJSON(8, "one")+"\n\n")
+		},
+		func(w http.ResponseWriter, r *http.Request, flush func()) { w.WriteHeader(404) },
+	)
+	c, _ := New(s.URL, "k", "s")
+	var got []string
+	opened := func() { got = append(got, "open") }
+	take := func(e Event) error {
+		got = append(got, fmt.Sprintf("%d %s", e.ID, e.Message.Text))
+		return nil
+	}
+	if err := c.Feed(context.Background(), 7, opened, take); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(got, ", ") != "open, 8 one" {
+		t.Fatal(got)
+	}
+	if req := s.seen()[0]; req.uri != "/api/v1/feed" || req.header.Get("Last-Event-ID") != "7" {
+		t.Fatalf("%+v", req)
+	}
+	// A server that has no feed.
+	var e *Error
+	if err := c.Feed(context.Background(), 8, opened, take); !errors.As(err, &e) || e.Status != 404 || len(got) != 2 {
+		t.Fatalf("%#v, %q", err, got)
+	}
+}
