@@ -3,6 +3,7 @@ package httpx
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -97,5 +98,41 @@ func TestHeadDoesNotStartAnEventReader(t *testing.T) {
 	})
 	if rec.Body.Len() != 0 || rec.Header().Get("Content-Type") != "text/event-stream" {
 		t.Error("HEAD must give the stream headers alone")
+	}
+}
+
+// A reader that leaves its socket open without taking any data must not keep
+// the request (and its stream slot) forever. net.Pipe has no write buffer.
+type stalledWriter struct {
+	*httptest.ResponseRecorder
+	conn net.Conn
+}
+
+func (w stalledWriter) SetWriteDeadline(d time.Time) error { return w.conn.SetWriteDeadline(d) }
+func (w stalledWriter) Write(b []byte) (int, error)        { return w.conn.Write(b) }
+
+func TestEventsBoundAStalledWrite(t *testing.T) {
+	for _, lifetime := range []time.Duration{time.Hour, 5 * time.Second} {
+		t.Run(lifetime.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				server, client := net.Pipe()
+				defer server.Close()
+				defer client.Close()
+				// Backstop the test if the writer never sets a deadline.
+				time.AfterFunc(time.Minute, func() { client.Close() })
+				ctx, cancel := context.WithTimeout(t.Context(), lifetime)
+				defer cancel()
+				start := time.Now()
+				w := stalledWriter{httptest.NewRecorder(), server}
+				ServeEvents(ctx, w, http.MethodGet, testFrame, func(ctx context.Context, send func(api.Message) bool) {
+					if send(api.Message{}) {
+						t.Error("acknowledged a stalled write")
+					}
+				})
+				if got, want := time.Since(start), min(lifetime, 35*time.Second); got != want {
+					t.Errorf("stalled for %s, want %s", got, want)
+				}
+			})
+		})
 	}
 }
