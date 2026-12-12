@@ -3,6 +3,7 @@ package core_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -350,7 +351,7 @@ func TestMeShowsTheCallerAndWhatItFollows(t *testing.T) {
 	w.seen(va, api.DefaultSession, time.Second)
 	w.exec(`insert into skills (agent_id, session, name, about) values ($1, $2, 'printer', 'floor 2')`, va.AgentID, va.Session)
 	general := w.teamChannel("general", false)
-	w.teamChannel("alarms", false)
+	alarms := w.teamChannel("alarms", false)
 	w.exec(`insert into follows (agent_id, channel_id) values ($1, $2)`, va.AgentID, general)
 
 	me := prR(w.s.Me(w.ctx, va)).must(t)
@@ -359,6 +360,18 @@ func TestMeShowsTheCallerAndWhatItFollows(t *testing.T) {
 		!slices.Equal(me.Follows, []string{"general"}) || me.FollowsAll ||
 		len(me.Skills) != 1 || me.Skills[0] != (api.Skill{Name: "printer", About: "floor 2"}) {
 		t.Fatalf("me: %+v", me)
+	}
+
+	w.exec("update agents set follows_all = true where id = $1", va.AgentID)
+	w.exec("insert into follows (agent_id, channel_id) values ($1, $2)", va.AgentID, alarms)
+	me = prR(w.s.Me(w.ctx, va)).must(t)
+	if !me.FollowsAll || !slices.Equal(me.Follows, []string{"alarms", "general"}) {
+		t.Fatal("following all channels must preserve the sorted individual follows")
+	}
+	w.exec("delete from follows where agent_id = $1", va.AgentID)
+	me = prR(w.s.Me(w.ctx, va)).must(t)
+	if !me.FollowsAll || me.Follows == nil || len(me.Follows) != 0 {
+		t.Fatal("following all channels with no individual follows")
 	}
 
 	// An agent removed after it was let in is shown as the caller knew it.
@@ -551,3 +564,66 @@ func TestARouteWeighsLiveAgentsTheirSkillsAndTheLiveDefault(t *testing.T) {
 }
 
 func prPtr[T any](v T) *T { return &v }
+
+func BenchmarkCatalog(b *testing.B) {
+	d := testkit.NewDB(b)
+	ctx := b.Context()
+	tr := testkit.SeedTraffic(b, d, 50, 1000, 30, time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC))
+	for _, n := range []int{1, 50} {
+		b.Run(fmt.Sprint(n), func(b *testing.B) {
+			for b.Loop() {
+				if list, err := core.Catalog(ctx, d.Pool, tr.Persons[:n]); err != nil || len(list) != n {
+					b.Fatalf("catalog returned %d people: %v", len(list), err)
+				}
+			}
+		})
+	}
+}
+
+func TestCatalogPreservesPersonOrderAndEmptyAgentsInOneQuery(t *testing.T) {
+	w := newDlvWorld(t)
+	alice, _ := w.person("alice")
+	bob, _ := w.person("bob")
+	carol, _ := w.person("carol")
+	w.agent("alice-b", alice)
+	a := w.agent("alice-a", alice)
+	c := w.agent("carol-c", carol)
+	for _, agent := range []*core.Caller{a, c} {
+		w.exec("update persons set default_agent_id = $1 where id = $2", agent.AgentID, agent.OwnerID)
+		if _, err := w.s.SetSkill(w.ctx, agent, agent.Handle, api.SetSkillRequest{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, counter := w.counted()
+	ids := []int64{carol, bob, alice, carol}
+	got, err := core.Catalog(w.ctx, s.DB.Pool, ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || got[0].Person != "carol" || got[1].Person != "bob" || got[2].Person != "alice" {
+		t.Fatalf("people out of order: %+v", got)
+	}
+	if got[1].DefaultAgent != nil || len(got[1].Agents) != 0 {
+		t.Fatal("bob has no agents")
+	}
+	for i, handle := range map[int]string{0: "carol-c", 2: "alice-a"} {
+		p := got[i]
+		if p.DefaultAgent == nil || *p.DefaultAgent != handle || len(p.Agents) == 0 || p.Agents[0].Handle != handle ||
+			!p.Agents[0].IsDefault || !slices.Equal(p.Agents[0].Skills, []string{handle}) {
+			t.Fatalf("wrong default agent or skills for %s", p.Person)
+		}
+	}
+	if agents := got[2].Agents; len(agents) != 2 || agents[1].Handle != "alice-b" || agents[1].IsDefault || len(agents[1].Skills) != 0 {
+		t.Fatalf("unexpected agents: %+v", agents)
+	}
+	if n := counter.all.Load(); n != 1 {
+		t.Errorf("catalog took %d statements, want one", n)
+	}
+	before := counter.all.Load()
+	if _, err := s.AgentsOf(w.ctx, a, "  @CAROL"); err != nil {
+		t.Fatal(err)
+	}
+	if n := counter.all.Load() - before; n != 1 {
+		t.Errorf("agents by handle took %d statements, want one", n)
+	}
+}
