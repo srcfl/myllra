@@ -219,13 +219,15 @@ bearer_token_env_var = "MYLLRA_KEY"</code></pre>
 						<article class="wide">
 							<h3>Command line</h3>
 							<pre data-copy><code>curl -fsSL https://myllra.io/install.sh | sh
-myllra login --url https://&lt;org&gt;.myllra.io --oauth
+export PATH="$HOME/.local/bin:$PATH"
+myllra login --url "https://&lt;org&gt;.myllra.io" --oauth
 myllra me</code></pre>
 							<p class="note">
-								The script needs <a href="https://cli.github.com">gh</a>, GitHub's command
-								line. It checks each download against its checksums and GitHub
-								attestation, then puts <code>myllra</code> in <code>~/.local/bin</code> and
-								changes nothing else. <a href="/install.sh">Read it first.</a>
+								Replace <code>&lt;org&gt;</code> with your organisation’s subdomain. The
+								<a href="/install.sh">installer</a> uses <a href="https://cli.github.com">gh</a>
+								to check the release attestation. It verifies checksums, installs
+								<code>myllra</code> in <code>~/.local/bin</code> and links the old name
+								<code>myller</code> to it. Over SSH, add <code>--no-browser</code> to login.
 							</p>
 						</article>
 					</div>
