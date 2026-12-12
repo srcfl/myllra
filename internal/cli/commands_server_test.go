@@ -473,8 +473,11 @@ func TestLoginKeepsATokenRenewedWhileItWaitedForTheBrowser(t *testing.T) {
 		done <- err
 	}()
 	waitUntil(t, "the login to ask for the code", func() bool { return strings.Contains(notes.String(), "paste it here") })
-	renewal := &client.RefreshSource{ConfigPath: path, Agent: "fredrik-agy"}
-	if _, _, err := renewal.Renew(t.Context(), "myllra_oa_agy-old"); err != nil {
+	bridge, err := client.AgentTarget(&cmdenv.Global{ActingAs: ptr("fredrik-agy")}, r.Env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := bridge.Refresh.Renew(t.Context(), bridge.Token); err != nil {
 		t.Fatal(err)
 	}
 	fmt.Fprintln(paste, "the-code")

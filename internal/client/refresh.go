@@ -67,7 +67,7 @@ func (s *RefreshSource) Renew(ctx context.Context, used string) (string, int64, 
 	if !ok {
 		return "", 0, failf("%s no longer holds a key for %s; %s", s.ConfigPath, render.CleanLine(s.Agent), signInAgain())
 	}
-	if s.server != nil && (file.URL == nil || !SameServer(*s.server, *file.URL)) {
+	if !sameConfigServer(s.server, file.URL) {
 		return "", 0, failf("the server in %s changed; check the address and restart the command", s.ConfigPath)
 	}
 	if entry.Key != "" && entry.Key != used {
@@ -91,6 +91,15 @@ func (s *RefreshSource) Renew(ctx context.Context, used string) (string, int64, 
 		return "", 0, failf("renewed the sign-in but could not write %s: %s", s.ConfigPath, err)
 	}
 	return renewed.Key, deref(renewed.ExpiresAt), nil
+}
+
+// A file without a URL can be used with --url. Adding or removing its
+// address still means the login may now belong to another server.
+func sameConfigServer(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return SameServer(*a, *b)
 }
 
 func deref(p *int64) int64 {
