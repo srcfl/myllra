@@ -174,7 +174,7 @@ func (m *Model) refresh() tea.Cmd {
 	seq := m.state.Notice.Seq
 	m.keepStill(func() {
 		m.state, m.page = m.client.State(), m.client.Messages(m.at)
-		if m.newFrom == 0 && (m.obscured() || m.scroll.to > 0) {
+		if m.page.FirstUnseen != 0 && (m.obscured() || m.scroll.to > 0) {
 			m.newFrom = m.page.FirstUnseen
 		}
 	})

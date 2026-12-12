@@ -89,6 +89,9 @@ func TestUnreadBadgeReturnsToLatestWithoutSelecting(t *testing.T) {
 		srv.Say(chattest.Message(36+int64(i), "general", chattest.Agent("carol-bot"), chattest.Noon, "latest"))
 		d.until("an unread post", func() bool { return d.unread() == 1 })
 		d.shows("↓ 1 new")
+		if d.newFrom != 36+int64(i) {
+			t.Fatalf("divider still on post %d after the next burst of messages", d.newFrom)
+		}
 		if i == 0 {
 			d.do(tea.MouseClickMsg{Button: tea.MouseLeft, X: 62, Y: headRows + d.bodyHeight() - 1})
 		} else {
