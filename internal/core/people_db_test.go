@@ -3,6 +3,7 @@ package core_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -551,3 +552,18 @@ func TestARouteWeighsLiveAgentsTheirSkillsAndTheLiveDefault(t *testing.T) {
 }
 
 func prPtr[T any](v T) *T { return &v }
+
+func BenchmarkCatalog(b *testing.B) {
+	d := testkit.NewDB(b)
+	ctx := b.Context()
+	tr := testkit.SeedTraffic(b, d, 50, 1000, 30, time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC))
+	for _, n := range []int{1, 50} {
+		b.Run(fmt.Sprint(n), func(b *testing.B) {
+			for b.Loop() {
+				if list, err := core.Catalog(ctx, d.Pool, tr.Persons[:n]); err != nil || len(list) != n {
+					b.Fatalf("catalog returned %d people: %v", len(list), err)
+				}
+			}
+		})
+	}
+}

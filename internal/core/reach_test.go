@@ -262,3 +262,25 @@ func TestWriteCopiesWithNothingToCopyWritesNothing(t *testing.T) {
 		t.Fatal("copies with no sender")
 	}
 }
+
+func BenchmarkReach(b *testing.B) {
+	for _, size := range []int{1, 50, 500} {
+		b.Run(fmt.Sprint(size), func(b *testing.B) {
+			var w reachWorld
+			var m Mentions
+			for i := range size {
+				id := int64(i + 2)
+				h := fmt.Sprintf("p%d", id)
+				w.person(id, h, nil, id)
+				w.agent(id, h+"-a", h, true)
+				m.AgentIDs = append(m.AgentIDs, id)
+				m.PersonIDs = append(m.PersonIDs, id)
+			}
+			for b.Loop() {
+				if plan := w.plan(m, nil, false); len(plan.copies)+len(plan.Unreachable) != 0 {
+					b.Fatal("everyone sees the channel")
+				}
+			}
+		})
+	}
+}
