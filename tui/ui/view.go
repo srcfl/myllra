@@ -139,6 +139,8 @@ func (m *Model) link() string {
 	switch m.state.Link.State {
 	case chat.Live:
 		return th.ok.Render("● live")
+	case chat.Reconnecting:
+		return th.waiting.Render("◐ reconnecting")
 	case chat.Polling:
 		return th.waiting.Render("◐ every 2 s")
 	case chat.Offline:
