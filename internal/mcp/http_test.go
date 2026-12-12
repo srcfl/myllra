@@ -186,7 +186,6 @@ func testEndpoint(a *fakeAuth) *endpoint {
 		origins:      newOriginPolicy("https://myllra.example.com", []string{"https://claude.ai"}),
 		log:          slog.New(slog.DiscardHandler),
 		recordClient: func(context.Context, *core.Caller, *jsonx.Value) {},
-		keepAlive:    keepAliveEvery,
 	}
 }
 
@@ -626,24 +625,6 @@ func TestAcceptNamesTheEventStream(t *testing.T) {
 	}
 }
 
-func TestLastEventIDIsANumberOrNothing(t *testing.T) {
-	for value, want := range map[string]int64{"5": 5, " 7\t": 7, "+7": 7, "-3": -3, "9223372036854775807": 9223372036854775807} {
-		got := lastEventID(http.Header{"Last-Event-Id": {value}})
-		if got == nil || *got != want {
-			t.Errorf("%q: %v", value, got)
-		}
-	}
-	for _, value := range []string{"", "x", "5x", "1.0", "9223372036854775808", "\x805", "0x10"} {
-		if got := lastEventID(http.Header{"Last-Event-Id": {value}}); got != nil {
-			t.Errorf("%q: %d", value, *got)
-		}
-	}
-	if lastEventID(http.Header{}) != nil {
-		t.Error("no header")
-	}
-}
-
-// oracleMessage is the message the Rust dump made its events of.
 func oracleMessage(ask bool) api.Message {
 	return api.Message{
 		ID:      412,
@@ -660,84 +641,9 @@ func oracleMessage(ask bool) api.Message {
 func TestTheEventsOfAMessageAreTheRustBuilds(t *testing.T) {
 	o := loadOracle(t)
 	for name, ask := range map[string]bool{"ask": true, "message": false} {
-		got := strings.Join(func() (s []string) {
-			for _, frame := range notificationEvents(oracleMessage(ask)) {
-				s = append(s, string(frame))
-			}
-			return s
-		}(), "")
+		got := string(notificationEvents(oracleMessage(ask)))
 		if got != o.Events[name] {
 			t.Errorf("%s:\n got %q\nwant %q", name, got, o.Events[name])
 		}
 	}
 }
-
-func TestThePumpWritesEachMessageAndKeepsAQuietStreamOpen(t *testing.T) {
-	rec := httptest.NewRecorder()
-	out := make(chan api.Message)
-	done := make(chan struct{})
-	go func() {
-		pumpNotifications(context.Background(), rec, out, 10*time.Millisecond)
-		close(done)
-	}()
-	out <- oracleMessage(true)
-	time.Sleep(60 * time.Millisecond)
-	out <- oracleMessage(false)
-	close(out)
-	<-done
-
-	var want strings.Builder
-	for _, frame := range notificationEvents(oracleMessage(true)) {
-		want.Write(frame)
-	}
-	body := rec.Body.String()
-	first, rest, _ := strings.Cut(body, want.String())
-	if first != "" {
-		t.Fatalf("before the first message: %q", first)
-	}
-	if !strings.HasPrefix(rest, ":\n\n") {
-		t.Errorf("no keep-alive while the stream was quiet: %q", rest)
-	}
-	if !strings.HasSuffix(rest, "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/resources/updated\",\"params\":{\"uri\":\"myllra://inbox\"}}\n\n") {
-		t.Errorf("the second message is missing: %q", rest)
-	}
-	if !rec.Flushed {
-		t.Error("never flushed")
-	}
-}
-
-func TestThePumpStopsWhenTheClientGoesOrCannotBeWritten(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		pumpNotifications(ctx, httptest.NewRecorder(), make(chan api.Message), time.Hour)
-		close(done)
-	}()
-	cancel()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the pump went on after the request ended")
-	}
-
-	out := make(chan api.Message, 2)
-	out <- oracleMessage(false)
-	out <- oracleMessage(true)
-	done = make(chan struct{})
-	go func() {
-		pumpNotifications(context.Background(), &brokenWriter{httptest.NewRecorder()}, out, time.Hour)
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the pump went on after a failed write")
-	}
-	if len(out) != 1 {
-		t.Errorf("%d messages left; the pump should stop after the first", len(out))
-	}
-}
-
-type brokenWriter struct{ *httptest.ResponseRecorder }
-
-func (b *brokenWriter) Write([]byte) (int, error) { return 0, errors.New("gone") }
