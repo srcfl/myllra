@@ -161,12 +161,12 @@ func (h *headerHook) Write(p []byte) (int, error) {
 	return h.ResponseWriter.Write(p)
 }
 
-// Flush sends what was written so far; a stream needs it.
-func (h *headerHook) Flush() {
+// FlushError lets a stream see a failure that happened while flushing a buffered write.
+func (h *headerHook) FlushError() error {
 	if !h.wrote {
 		h.WriteHeader(http.StatusOK)
 	}
-	_ = http.NewResponseController(h.ResponseWriter).Flush()
+	return http.NewResponseController(h.ResponseWriter).Flush()
 }
 
 func (h *headerHook) Unwrap() http.ResponseWriter { return h.ResponseWriter }
