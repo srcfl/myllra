@@ -185,3 +185,17 @@ func TestRustGolden(t *testing.T) {
 		}
 	}
 }
+
+func BenchmarkParse(b *testing.B) {
+	for _, tc := range []struct{ name, text string }{
+		{"Short", "ready"},
+		{"Plain", strings.Repeat("data", 4096)},
+		{"Mention", strings.Repeat("data", 4090) + " @alice @Bob"},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			for b.Loop() {
+				Parse(tc.text)
+			}
+		})
+	}
+}
