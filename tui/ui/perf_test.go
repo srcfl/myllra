@@ -80,3 +80,16 @@ func BenchmarkScroll(b *testing.B) {
 		})
 	}
 }
+
+// A first jump also has to find the height of previously unseen messages.
+func BenchmarkJumpToStart(b *testing.B) {
+	m := benchScreen(5000)
+	m.after = func(time.Duration, tea.Msg) tea.Cmd { return nil }
+	for b.Loop() {
+		m.scroll = scroll{}
+		m.rows = rowIndex{}
+		clear(m.blocks)
+		m.Update(tea.KeyPressMsg{Code: 'g', Text: "g"})
+		m.View()
+	}
+}

@@ -109,7 +109,10 @@ func (m *Model) indexRows(enough, messages int) int {
 		// Selection and the text of a one-line quote do not change the height.
 		h, ok := r.heights[k]
 		if !ok {
-			h = len(m.block(i))
+			h = k.shortHeight()
+			if h == 0 {
+				h = len(m.block(i))
+			}
 			if r.heights == nil || len(r.heights) >= max(2*len(m.page.Messages), maxBlocks) {
 				r.heights = make(map[blockKey]int)
 			}
@@ -184,6 +187,11 @@ func (m *Model) bottom() (id int64, below int) {
 // keepStill changes what is shown through change, and moves the view so that what the person reads
 // stays where it is. At the newest line the view stays there instead, and glides to what came.
 func (m *Model) keepStill(change func()) {
+	if m.width < minWidth || m.height < minHeight {
+		change()
+		m.resetRows()
+		return
+	}
 	id, before := m.bottom()
 	change()
 	m.resetRows()

@@ -43,6 +43,32 @@ func (m *Model) blockKey(i int) blockKey {
 	return k
 }
 
+// shortHeight avoids styling offscreen authors, timestamps and text during a
+// long jump. Only take this shortcut when a single body row is certain.
+// Anything that might wrap, expand, or start a code fence uses the real block.
+func (k blockKey) shortHeight() int {
+	msg := k.msg
+	if len(msg.Text) > k.width-gutter-1 || msg.ReplyTo != nil || len(msg.Attachments) > 0 || msg.RelayedFrom != nil {
+		return 0
+	}
+	for i := range len(msg.Text) {
+		if b := msg.Text[i]; b < ' ' || b > '~' || b == '`' {
+			return 0
+		}
+	}
+	rows := 1
+	if k.day {
+		rows += 2
+	}
+	if k.fresh {
+		rows += 2
+	}
+	if !k.joined {
+		rows += 2
+	}
+	return rows
+}
+
 // block is the message as lines, drawn once for each way it can look.
 func (m *Model) block(i int) []string {
 	k := m.blockKey(i)

@@ -143,3 +143,23 @@ func TestResizeKeepsTheMessageBeingRead(t *testing.T) {
 		t.Fatalf("resize moved from message %d to %d", id, now)
 	}
 }
+
+func TestShortHeightMatchesDrawnBlocks(t *testing.T) {
+	m := benchScreen(6)
+	m.page.Messages[1].Author = m.page.Messages[0].Author
+	m.page.Messages[2].Text = "**bold** and @alice"
+	m.page.Messages[3].Text = strings.Repeat("x", m.mainWidth()-gutter-1)
+	m.page.Messages[4].Redacted = true
+	m.newFrom = m.page.Messages[5].ID
+	for i := range m.page.Messages {
+		if h := m.blockKey(i).shortHeight(); h != len(m.block(i)) {
+			t.Errorf("message %d measured %d rows but drew %d", i, h, len(m.block(i)))
+		}
+	}
+	for _, s := range []string{"a\tb", "\na", "a\u2028b", "```go", "漢字", strings.Repeat("x", m.mainWidth())} {
+		m.page.Messages[0].Text = s
+		if m.blockKey(0).shortHeight() != 0 {
+			t.Errorf("took shortcut for %q", s)
+		}
+	}
+}
