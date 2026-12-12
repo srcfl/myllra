@@ -1,6 +1,7 @@
 package core_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -1076,5 +1077,34 @@ func TestToPersonThatNothingCanReachIsRefusedAndNothingIsWritten(t *testing.T) {
 	}
 	if w.newestID() != before {
 		t.Fatal("a refused post was stored")
+	}
+}
+
+// A batch reuses pgx scan destinations. The data each message keeps must still
+// be its own, including slices and pointers beside a row with nulls.
+func TestBatchReadsMatchReadingEachMessageOnItsOwn(t *testing.T) {
+	w := newMsgWorld(t)
+	alice := w.personWithAgent("alice", "alice-a")
+	bob := w.personWithAgent("bob", "bob-a")
+	w.channel(alice, "team")
+	one := w.ask(alice, "team", "@bob first")
+	two := w.ask(bob, "team", "@alice second")
+	w.claim(bob, one.ID)
+	three := w.post(alice, "team", api.PostRequest{Text: "reply", ReplyTo: &two.ID}).Message
+	four := w.post(bob, "team", api.PostRequest{Text: "another reply", ReplyTo: &one.ID}).Message
+	five := w.say(bob, "team", "plain")
+	ids := []int64{one.ID, two.ID, three.ID, four.ID, five.ID}
+	batch, err := core.MessagesByIDs(w.ctx, w.db.Pool, ids)
+	if err != nil || len(batch) != len(ids) {
+		t.Fatalf("read %d messages: %v", len(batch), err)
+	}
+	for i, id := range ids {
+		single, err := core.MessageByID(w.ctx, w.db.Pool, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(jsonx.MustMarshal(batch[i]), jsonx.MustMarshal(single)) {
+			t.Errorf("message %d changed when read in a batch", id)
+		}
 	}
 }
