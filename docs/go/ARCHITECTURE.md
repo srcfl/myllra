@@ -310,7 +310,9 @@ it is a change of SPEC.md first.
   - 405 with code `invalid`: "This route does not take this method; check the method."
   - HEAD answers wherever GET does.
   - Body limit 64 KiB, answered 413 `too_large`.
-  - 35-second limit, answered 503 "The request took longer than 35 seconds; try again."
+  - A full response shares the 35-second request deadline, including the socket write.
+    If the handler times out before sending headers, the 503 response gets a fresh write
+    deadline of 35 seconds. After headers go out, the deadline cuts off a stalled response.
 - [ ] **Headers on every response.**
   - `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`.
   - `Myllra-Version` and `Myller-Version`.
