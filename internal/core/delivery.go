@@ -322,7 +322,7 @@ func (s *Service) Wait(ctx context.Context, c *Caller, q api.WaitQuery) (api.Wai
 		if w.hold(ctx, cursor, deadline) != holdLookAgain {
 			if cursor > stored {
 				// Written even when the client has gone, as each skip was before.
-				if cursor, err = moveCursor(context.WithoutCancel(ctx), s.DB.Pool, c, cursor); err != nil {
+				if cursor, err = finishCursor(ctx, s.DB.Pool, c, cursor); err != nil {
 					return api.WaitResponse{}, err
 				}
 			}
@@ -400,10 +400,6 @@ func (s *Service) RunStream(ctx context.Context, c *Caller, start int64, ack boo
 
 func (s *Service) stream(ctx context.Context, c *Caller, start int64, ack bool, send func(api.Message) bool) (err error) {
 	reader := ReaderOf(c)
-	// The cursor moves even when the client goes away meanwhile: a client that reads an event
-	// and leaves at once comes back past it, as in the Rust build, whose stream task finished
-	// its ack. ctx ends with the request, and would call the move off.
-	keep := context.WithoutCancel(ctx)
 	session := sessionOf(c)
 	defer s.held.hold(session)()
 	from, sent := start, start
@@ -414,7 +410,7 @@ func (s *Service) stream(ctx context.Context, c *Caller, start int64, ack bool, 
 	var owed int64
 	var wrote time.Time
 	write := func() error {
-		cursor, err := moveCursor(keep, s.DB.Pool, c, owed)
+		cursor, err := finishCursor(ctx, s.DB.Pool, c, owed)
 		owed = 0
 		if err != nil {
 			return err
@@ -571,6 +567,14 @@ func streamCursor(ctx context.Context, q db.Querier, c *Caller, stamp bool) (top
 		return 0, 0, fmt.Errorf("read the cursor of a stream: %w", err)
 	}
 	return top, cursor, nil
+}
+
+// finishCursor lets an ack or skip outlive a disconnected client, but bounds
+// the whole update, including any wait for another writer to release the row.
+func finishCursor(ctx context.Context, q db.Querier, c *Caller, to int64) (int64, error) {
+	keep, cancel := context.WithTimeout(context.WithoutCancel(ctx), db.AcquireTimeout)
+	defer cancel()
+	return moveCursor(keep, q, c, to)
 }
 
 // moveCursor moves the cursor up to to, never back, and gives where it is.
