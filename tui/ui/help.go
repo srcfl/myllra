@@ -62,6 +62,7 @@ func (m *Model) helpLines() []string {
 	entry("t", "thread · enter opens the channel")
 	entry("r", "answer the selected one")
 	entry("y", "copy its text")
+	entry("ctrl+l", "refresh without retrying failed sends")
 	entry("ctrl+r  ctrl+x", "retry failed sends or take one back")
 	rows = append(rows, th.title.Render("Writing"))
 	entry("enter", "start to write, then send")

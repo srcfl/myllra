@@ -20,7 +20,7 @@ import (
 const soon = 10 * time.Second
 
 // quick has the client say what is new only through the feed, and retry without long pauses.
-var quick = chat.Timing{List: 10 * time.Millisecond, ListLive: 20 * time.Millisecond, SendPause: time.Millisecond}
+var quick = chat.Timing{List: 10 * time.Millisecond, ListLive: time.Hour, Refresh: time.Hour, SendPause: time.Millisecond}
 
 // desk is a person at the screen of a client that runs against a fake server. The test is the program:
 // it hands the model its messages one by one.
@@ -131,7 +131,7 @@ var named = map[string]tea.KeyPressMsg{
 	"pgdown": {Code: tea.KeyPgDown}, "alt+enter": {Code: tea.KeyEnter, Mod: tea.ModAlt}, "shift+enter": {Code: tea.KeyEnter, Mod: tea.ModShift},
 	"ctrl+c": {Code: 'c', Mod: tea.ModCtrl}, "ctrl+j": {Code: 'j', Mod: tea.ModCtrl}, "ctrl+k": {Code: 'k', Mod: tea.ModCtrl},
 	"ctrl+n": {Code: 'n', Mod: tea.ModCtrl}, "ctrl+p": {Code: 'p', Mod: tea.ModCtrl}, "ctrl+r": {Code: 'r', Mod: tea.ModCtrl},
-	"ctrl+x": {Code: 'x', Mod: tea.ModCtrl}, "f1": {Code: tea.KeyF1},
+	"ctrl+x": {Code: 'x', Mod: tea.ModCtrl}, "ctrl+l": {Code: 'l', Mod: tea.ModCtrl}, "f1": {Code: tea.KeyF1},
 }
 
 // press presses keys: one that has a name, or each character of a text.

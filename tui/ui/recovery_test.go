@@ -2,11 +2,36 @@ package ui
 
 import (
 	"net/http"
+	"slices"
 	"testing"
 
+	"github.com/srcfl/myllra/internal/api"
 	"github.com/srcfl/myllra/tui/chat"
 	"github.com/srcfl/myllra/tui/chattest"
 )
+
+func TestRefreshLeavesFailedPostsAlone(t *testing.T) {
+	t.Parallel()
+	srv := chattest.Start(t, chattest.Traffic()...)
+	srv.OnPost = func(w http.ResponseWriter, n int) bool {
+		w.WriteHeader(http.StatusForbidden)
+		return true
+	}
+	d := sitDown(t, srv, 110, 30)
+	d.goTo("general")
+	d.press("enter", "unsent", "enter")
+	d.until("the post failed", func() bool { return d.state.Failed == 1 })
+	srv.SetChannels(func(ch []api.ChannelInfo) []api.ChannelInfo {
+		return append(slices.Clone(ch), api.ChannelInfo{Name: "new-room", Kind: api.ChannelTeam})
+	})
+	d.press("draft", "ctrl+l")
+	d.until("refreshed channel list", func() bool {
+		return slices.ContainsFunc(d.state.Conversations, func(c chat.Conversation) bool { return c.Name == "new-room" })
+	})
+	if len(srv.Posts()) != 1 || d.state.Failed != 1 || d.input.Value() != "draft" {
+		t.Fatal("refresh retried a failed post or changed the draft")
+	}
+}
 
 func TestTakeBackKeepsTheOriginalRecipientAndBothDrafts(t *testing.T) {
 	t.Parallel()

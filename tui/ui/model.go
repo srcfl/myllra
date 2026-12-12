@@ -301,6 +301,9 @@ func (m *Model) onKey(k tea.KeyPressMsg) tea.Cmd {
 		return m.scrollBy(-page)
 	case "ctrl+k":
 		return m.openJump()
+	case "ctrl+l":
+		m.client.Refresh()
+		return nil
 	case "ctrl+r":
 		m.client.Retry(m.at)
 		m.client.Refresh()

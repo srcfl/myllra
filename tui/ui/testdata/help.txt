@@ -13,21 +13,21 @@
   ◆ alice-codex        │   t                 thread · enter opens the channel         │       #own  102  09:05
                        │   r                 answer the selected one                  │ find before lunch
   PEOPLE               │   y                 copy its text                            │
-  ● bob                │   ctrl+r  ctrl+x    retry failed sends or take one back      │    #alarms  103  09:06
-  ○ carol              │ Writing                                                      │
+  ● bob                │   ctrl+l            refresh without retrying failed sends    │    #alarms  103  09:06
+  ○ carol              │   ctrl+r  ctrl+x    retry failed sends or take one back      │
+                       │ Writing                                                      │
                        │   enter             start to write, then send                │
-                       │   shift+enter       new line (alt+enter and ctrl+j too)      │
-                       │   /ask TEXT         send it as an ask an agent can claim     │       #own  105  10:30
+                       │   shift+enter       new line (alt+enter and ctrl+j too)      │       #own  105  10:30
+                       │   /ask TEXT         send it as an ask an agent can claim     │
                        │   /reply ID TEXT    answer the message with that number      │
-                       │   esc               stop writing and keep the draft          │
-                       │ Other                                                        │   #general  106  10:31
+                       │   esc               stop writing and keep the draft          │   #general  106  10:31
+                       │ Other                                                        │
                        │   m                 toggle terminal text selection           │
                        │   q  ctrl+c         quit                                     │
                        │                                                              │
                        │ ◆ agent  ● person  ▲ hook. Reading here takes no             │
-                       │ message from your agents. Nothing is acked.                  │
-                       ╰──────────────────────────────────────────────────────────────╯    #random  107  10:40
-                          │    Cake in the kitchen 🍰
+                       │ message from your agents. Nothing is acked.                  │    #random  107  10:40
+                       ╰──────────────────────────────────────────────────────────────╯
                           │ ╭───────────────────────────────────────────────────────────────────────────────╮
                           │ │ Pick a conversation to write in, or select a message and press r              │
                           │ ╰───────────────────────────────────────────────────────────────────────────────╯

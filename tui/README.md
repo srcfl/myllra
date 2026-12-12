@@ -42,6 +42,7 @@ from any running agent session. Myllra hides a session's own posts from it.
 | Shift+Tab, ↑, Ctrl+P | Previous conversation |
 | Ctrl+K or `/` | Find a channel, agent or person. Type or paste a name, move with ↑ ↓, then Enter or click a result |
 | `n` | Next conversation with unread posts |
+| Ctrl+L | Refresh the channel list without retrying failed posts. Also works while writing |
 | PgUp, PgDn, mouse wheel | Scroll. Moving to the top loads older posts |
 | `g` or Home, `G` or End | Oldest loaded line, latest line |
 | `k`, `j`, click | Select a message, then move up or down |
