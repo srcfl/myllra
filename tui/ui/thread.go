@@ -84,6 +84,7 @@ func (m *Model) threadKey(key string) tea.Cmd {
 		m.thread = nil
 		m.selected = item.ID
 		show := m.reveal(item.ID)
+		m.look()
 		if key == "r" {
 			if m.input.Value() != "" || m.reply != 0 {
 				return tea.Batch(show, m.say(true, "this channel already has a draft"))
@@ -101,13 +102,30 @@ func visibleRange(at, total, room int) (start, end int) {
 	return start, min(total, start+room)
 }
 
+func (m *Model) threadWindow() (width, start, end int) {
+	start, end = visibleRange(m.thread.at, len(m.thread.items), max(1, m.height-6))
+	return min(80, m.width-6), start, end
+}
+
+func (m *Model) threadClick(at tea.Mouse) tea.Cmd {
+	width, start, end := m.threadWindow()
+	row, outside := m.overlayRow(at, width, end-start+1) // one row for the key hints
+	if outside {
+		return m.threadKey("esc")
+	}
+	if row >= 0 && row < end-start {
+		m.thread.at = start + row
+		return m.threadKey("enter")
+	}
+	return nil
+}
+
 func (m *Model) threadBox() string {
 	t, th := m.thread, m.theme
-	width := min(80, m.width-6)
+	width, start, end := m.threadWindow()
 	root := t.items[0]
 	title := fmt.Sprintf("Thread %d  ·  #%s", root.ID, m.channelName(root.Channel))
 	rows := []string{th.title.Render(title), th.dim.Render(fmt.Sprintf("%d of %d loaded  ·  ↑ ↓ move", t.at+1, len(t.items)))}
-	start, end := visibleRange(t.at, len(t.items), max(1, m.height-6))
 	for i := start; i < end; i++ {
 		msg := t.items[i]
 		name := msg.Author.Handle

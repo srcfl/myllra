@@ -537,7 +537,7 @@ func (m *Model) onClick(at tea.Mouse) tea.Cmd {
 		return nil
 	}
 	if m.thread != nil {
-		return m.threadKey("esc")
+		return m.threadClick(at)
 	}
 	if m.jump != nil {
 		m.jumpClick(at)

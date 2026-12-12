@@ -57,6 +57,36 @@ func TestThreadProtectsTheChannelDraft(t *testing.T) {
 	}
 }
 
+func TestClickOpensTheVisibleThreadRow(t *testing.T) {
+	t.Parallel()
+	msgs := talk(12)
+	for i := 1; i < len(msgs); i++ {
+		msgs[i].ReplyTo = &msgs[0].ID
+	}
+	d := sitDown(t, chattest.Start(t, msgs...), 55, 10)
+	d.press("t", "g", "G")
+	click := func(label string) {
+		t.Helper()
+		for row, line := range strings.Split(d.screen(), "\n") {
+			if strings.Contains(line, label) {
+				d.do(tea.MouseClickMsg{X: 9, Y: row, Button: tea.MouseLeft})
+				return
+			}
+		}
+		t.Fatalf("no visible row for %q", label)
+	}
+	click("Thread 1")
+	click("carol-bot  line 10.")
+	if d.thread != nil || d.selected != 10 || d.at.Name != "general" {
+		t.Fatal("click did not open the visible post")
+	}
+	d.press("t")
+	d.do(tea.MouseClickMsg{X: 0, Y: 0, Button: tea.MouseLeft})
+	if d.thread != nil || d.selected != 10 || d.at.Name != "general" {
+		t.Fatal("click outside did not restore the selection")
+	}
+}
+
 func TestNarrowThreadClipsRowsAndCleansText(t *testing.T) {
 	t.Parallel()
 	msgs := talk(12)

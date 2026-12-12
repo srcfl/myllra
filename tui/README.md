@@ -54,7 +54,7 @@ from any running agent session. Myllra hides a session's own posts from it.
 | `q`, Ctrl+C | Quit. Ctrl+C also works while writing or in an overlay |
 
 A thread shows **loaded replies** in the message's channel, including replies to replies.
-Use ↑ ↓ or `k` and `j` to move, `g` and `G` to jump to either end, Enter to open the selected
+Use ↑ ↓, `k` and `j` or the wheel to move, `g` and `G` to jump to either end, Enter or a click to open a
 message in its channel, or `r` to answer there. Esc or `t` returns to the previous view. If the
 parent is older than the loaded history, open the channel and page up before reopening the thread.
 

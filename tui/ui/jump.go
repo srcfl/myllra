@@ -90,13 +90,11 @@ func (m *Model) jumpRange() (int, int) {
 
 func (m *Model) jumpClick(at tea.Mouse) {
 	start, end := m.jumpRange()
-	width := min(56, m.width-6) + 4 // border and padding
-	x, y := overlayPosition(m.width, m.height, width, 4+max(end-start, 1))
-	row := at.Y - y - 3
-	if at.X > x && at.X < x+width-1 && row >= 0 && row < end-start {
+	row, outside := m.overlayRow(at, min(56, m.width-6), max(end-start, 1))
+	if row >= 0 && row < end-start {
 		m.jump.at = start + row
 		m.chooseJump()
-	} else if at.X < x || at.X >= x+width || at.Y < y || at.Y >= y+4+max(end-start, 1) {
+	} else if outside {
 		m.jump = nil
 		m.look()
 	}

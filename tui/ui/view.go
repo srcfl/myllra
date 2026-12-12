@@ -106,6 +106,20 @@ func overlayPosition(width, height, w, h int) (x, y int) {
 	return max((width-w)/2, 0), max((height-h)/3, 0)
 }
 
+// Both lists have two header lines, a border and horizontal padding.
+// Clicks outside close the box. Clicks on its frame leave it open.
+func (m *Model) overlayRow(at tea.Mouse, width, rows int) (row int, outside bool) {
+	w, h := width+4, rows+4
+	x, y := overlayPosition(m.width, m.height, w, h)
+	if at.X < x || at.X >= x+w || at.Y < y || at.Y >= y+h {
+		return -1, true
+	}
+	if at.X == x || at.X == x+w-1 {
+		return -1, false
+	}
+	return at.Y - y - 3, false
+}
+
 // over draws box on top of the screen, in its middle, and puts the cursor in it.
 func (m *Model) over(v *tea.View, box string) {
 	w, h := lipgloss.Size(box)
