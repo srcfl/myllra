@@ -252,14 +252,8 @@ type request struct {
 	timeout  time.Duration
 	// contentType is the body's type; empty means application/json.
 	contentType string
-	// raw, when not nil, gets a successful answer's bytes and headers as they came.
-	raw *rawAnswer
-}
-
-// rawAnswer is a successful answer as it came, for a route whose answer is not JSON.
-type rawAnswer struct {
-	body   []byte
-	header http.Header
+	// file receives a successful download in place of a JSON reply.
+	file *File
 }
 
 func get(segments ...string) *request { return &request{method: http.MethodGet, segments: segments} }
@@ -371,13 +365,12 @@ func (c *Client) sendOnce(ctx context.Context, r *request, token string) (int, s
 	}
 	defer resp.Body.Close()
 	c.noteNewerServer(resp.Header)
+	if r.file != nil && resp.StatusCode >= 200 && resp.StatusCode <= 299 {
+		return resp.StatusCode, "", r.file.read(resp)
+	}
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return 0, "", networkError(err, "")
-	}
-	if r.raw != nil && resp.StatusCode >= 200 && resp.StatusCode <= 299 {
-		r.raw.body, r.raw.header = raw, resp.Header
-		return resp.StatusCode, "", nil
 	}
 	text := rustcompat.Lossy(raw)
 	if resp.StatusCode >= 200 && resp.StatusCode <= 299 {
