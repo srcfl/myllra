@@ -286,7 +286,6 @@ func TestAQuietRoundMovesTheCursorWithoutAPost(t *testing.T) {
 	noise := w.id(`insert into messages (channel_id, agent_id, session, text) values ($1, $2, 'default', 'for nobody') returning id`, ops, w.sibling.AgentID)
 	w.hub.Bump(noise)
 	w.run(true)
-	// The worker moves the cursor and then lets go of the lease, in two statements.
 	w.eventually("the cursor skips to the newest id and the lease goes", func() bool {
 		return w.cursor(api.DefaultSession) == noise && w.hook(made.Webhook.ID).leased == nil
 	})

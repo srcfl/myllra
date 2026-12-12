@@ -269,8 +269,11 @@ type LeasedWebhook struct {
 	// AllowUntrustedExternal: the webhook takes messages marked untrusted_external.
 	AllowUntrustedExternal bool
 
-	secret     string
-	authHeader *string
+	// Only the holder of this exact lease can finish a round. A late
+	// result after removal or a new lease must leave the cursor alone.
+	leasedUntil time.Time
+	secret      string
+	authHeader  *string
 }
 
 // String names the webhook without its address or secrets.
@@ -319,9 +322,9 @@ func (s *Service) LeaseWebhook(ctx context.Context, id int64) (*LeasedWebhook, e
                 and (w.next_try_at is null or w.next_try_at <= now())
                 and (w.leased_until is null or w.leased_until <= now())
              returning w.agent_id, a.owner_id, a.handle as agent, w.session, w.url, w.secret,
-                       w.auth_header, w.failures, w.allow_untrusted_external`, id, webhookLease.Seconds()).
+                       w.auth_header, w.failures, w.allow_untrusted_external, w.leased_until`, id, webhookLease.Seconds()).
 		Scan(&h.AgentID, &h.OwnerID, &h.Agent, &h.Session, &h.URL, &h.secret, &h.authHeader, &failures,
-			&h.AllowUntrustedExternal)
+			&h.AllowUntrustedExternal, &h.leasedUntil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -378,34 +381,31 @@ func (s *Service) WebhookAuthorization(h *LeasedWebhook) (*string, error) {
 // an ask that woke the agent (woke), that becomes the wake to answer, unless an older one is
 // still unanswered.
 func (s *Service) WebhookDelivered(ctx context.Context, h *LeasedWebhook, last int64, woke *int64) error {
-	return s.DB.InTx(ctx, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `update cursors set acked_id = greatest(acked_id, $3), last_seen_at = now()
-              where agent_id = $1 and session = $2`, h.AgentID, h.Session, last); err != nil {
-			return fmt.Errorf("move the cursor of webhook %d: %w", h.ID, err)
-		}
-		if _, err := tx.Exec(ctx, `update webhooks w set last_delivered_at = now(), failures = 0, failing_since = null,
+	_, err := s.DB.Pool.Exec(ctx, `with released as (
+              update webhooks w set last_delivered_at = now(), failures = 0, failing_since = null,
                     last_error = null, next_try_at = null, leased_until = null,
                     woke_ask = case when $2::bigint is null then w.woke_ask
                                     when w.woke_at is null or `+answeredSQL+` then $2 else w.woke_ask end,
                     woke_at = case when $2::bigint is null then w.woke_at
                                    when w.woke_at is null or `+answeredSQL+` then now() else w.woke_at end
-              where w.id = $1`, h.ID, woke); err != nil {
-			return fmt.Errorf("record a delivery of webhook %d: %w", h.ID, err)
-		}
-		return nil
-	})
+              where w.id = $1 and w.leased_until = $3 returning agent_id, session
+            )
+            update cursors c set acked_id = greatest(c.acked_id, $4), last_seen_at = now()
+              from released r where c.agent_id = r.agent_id and c.session = r.session`,
+		h.ID, woke, h.leasedUntil, last)
+	if err != nil {
+		return fmt.Errorf("record a delivery of webhook %d: %w", h.ID, err)
+	}
+	return nil
 }
 
 // WebhookFailed records a post that failed: the same messages go again after pause. why is the
 // short reason last_error shows, cut to 200 characters; never what the address answered.
 func (s *Service) WebhookFailed(ctx context.Context, h *LeasedWebhook, why string, pause time.Duration) error {
-	if utf8.RuneCountInString(why) > 200 {
-		why = string([]rune(why)[:200])
-	}
 	_, err := s.DB.Pool.Exec(ctx, `update webhooks set failures = failures + 1, failing_since = coalesce(failing_since, now()),
                     last_error = $2, next_try_at = now() + make_interval(secs => $3),
                     leased_until = null
-              where id = $1`, h.ID, why, pause.Seconds())
+              where id = $1 and leased_until = $4`, h.ID, firstChars(why, 200), pause.Seconds(), h.leasedUntil)
 	if err != nil {
 		return fmt.Errorf("record a failure of webhook %d: %w", h.ID, err)
 	}
@@ -415,16 +415,18 @@ func (s *Service) WebhookFailed(ctx context.Context, h *LeasedWebhook, why strin
 // WebhookQuiet records a look that found nothing for the webhook: the cursor moves up to top, as
 // for wait, a healthy webhook's session counts as seen now and then, and the lease goes.
 func (s *Service) WebhookQuiet(ctx context.Context, h *LeasedWebhook, top int64) error {
-	if _, err := s.DB.Pool.Exec(ctx, `update cursors set acked_id = greatest(acked_id, $3),
-                    last_seen_at = case when $4 then now() else last_seen_at end
-              where agent_id = $1 and session = $2
-                and (acked_id < $3
-                     or ($4 and last_seen_at < now() - make_interval(secs => $5)))`,
-		h.AgentID, h.Session, top, h.Failures == 0, webhookSeenEvery.Seconds()); err != nil {
+	_, err := s.DB.Pool.Exec(ctx, `with released as (
+              update webhooks set leased_until = null where id = $1 and leased_until = $2
+               returning agent_id, session, failures
+            )
+            update cursors c set acked_id = greatest(c.acked_id, $3),
+                    last_seen_at = case when r.failures = 0 then now() else c.last_seen_at end
+              from released r where c.agent_id = r.agent_id and c.session = r.session
+                and (c.acked_id < $3
+                     or (r.failures = 0 and c.last_seen_at < now() - make_interval(secs => $4)))`,
+		h.ID, h.leasedUntil, top, webhookSeenEvery.Seconds())
+	if err != nil {
 		return fmt.Errorf("move the cursor of webhook %d: %w", h.ID, err)
-	}
-	if _, err := s.DB.Pool.Exec(ctx, "update webhooks set leased_until = null where id = $1", h.ID); err != nil {
-		return fmt.Errorf("let go of webhook %d: %w", h.ID, err)
 	}
 	return nil
 }
