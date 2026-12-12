@@ -83,7 +83,7 @@ func (s *Service) CreateWebhook(ctx context.Context, c *Caller, req api.CreateWe
 		return api.WebhookResponse{}, err
 	}
 
-	var id int64
+	var info api.WebhookInfo
 	err = s.DB.InTx(ctx, func(tx pgx.Tx) error {
 		if err := db.XactLock2(ctx, tx, db.WebhooksLockNamespace, c.AgentID); err != nil {
 			return fmt.Errorf("lock the webhooks of agent %d: %w", c.AgentID, err)
@@ -95,6 +95,7 @@ func (s *Service) CreateWebhook(ctx context.Context, c *Caller, req api.CreateWe
 		if count >= MaxWebhooksPerAgent {
 			return apierr.Conflict(fmt.Sprintf("An agent has at most %d webhooks; remove one first.", MaxWebhooksPerAgent))
 		}
+		var id int64
 		err := tx.QueryRow(ctx, `insert into webhooks (agent_id, session, url, secret, auth_header, allow_untrusted_external)
          values ($1, $2, $3, $4, $5, $6)
          returning id`, c.AgentID, c.Session, addr.String(), storedSecret, storedAuthorization, req.AllowUntrustedExternal).Scan(&id)
@@ -105,22 +106,23 @@ func (s *Service) CreateWebhook(ctx context.Context, c *Caller, req api.CreateWe
 		if err != nil {
 			return fmt.Errorf("add a webhook: %w", err)
 		}
+		// Publish the webhook and its starting cursor together. A failed
+		// registration must leave the session free for another attempt.
+		if _, err := CursorOf(ctx, tx, c.AgentID, c.Session); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, webhookSelect+" where w.id = $1", id)
+		if err != nil {
+			return fmt.Errorf("read webhook %d: %w", id, err)
+		}
+		info, err = pgx.CollectExactlyOneRow(rows, scanWebhook)
+		if err != nil {
+			return fmt.Errorf("read webhook %d: %w", id, err)
+		}
 		return nil
 	})
 	if err != nil {
 		return api.WebhookResponse{}, err
-	}
-	// A session that never waited starts from now, as it would with wait.
-	if _, err := CursorOf(ctx, s.DB.Pool, c.AgentID, c.Session); err != nil {
-		return api.WebhookResponse{}, err
-	}
-	rows, err := s.DB.Pool.Query(ctx, webhookSelect+" where w.id = $1", id)
-	if err != nil {
-		return api.WebhookResponse{}, fmt.Errorf("read webhook %d: %w", id, err)
-	}
-	info, err := pgx.CollectExactlyOneRow(rows, scanWebhook)
-	if err != nil {
-		return api.WebhookResponse{}, fmt.Errorf("read webhook %d: %w", id, err)
 	}
 	return api.WebhookResponse{Webhook: info, Secret: &secret}, nil
 }
