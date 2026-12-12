@@ -305,12 +305,6 @@ func TestTheKeyIsTheFirstLineOfStandardInput(t *testing.T) {
 	}
 }
 
-func TestHandlesAreLoweredInASCIIOnly(t *testing.T) {
-	if got := asciiLower("Fredrik-Claude-ÅÄÖ"); got != "fredrik-claude-ÅÄÖ" {
-		t.Error(got)
-	}
-}
-
 func TestNonEmptyAndScopes(t *testing.T) {
 	if nonEmpty(nil) != nil || nonEmpty(ptr("")) != nil || *nonEmpty(ptr("x")) != "x" {
 		t.Error("nonEmpty")

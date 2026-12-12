@@ -254,16 +254,25 @@ func ExpectedAgent(flag *string, env cmdenv.Env) (*string, error) {
 	if !ok {
 		return nil, nil
 	}
-	handle := asciiLower(strings.TrimSpace(raw))
-	shaped := handle != "" && len(handle) <= 32 && !strings.HasPrefix(handle, "-")
-	for i := 0; shaped && i < len(handle); i++ {
-		c := handle[i]
-		shaped = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'
-	}
-	if !shaped {
+	handle := AgentHandle(strings.TrimSpace(raw))
+	if handle == "" {
 		return nil, failf("%s is not an agent's handle; --agent and MYLLRA_AGENT take one, such as fredrik-claude", rustcompat.Debug(raw))
 	}
 	return &handle, nil
+}
+
+// AgentHandle returns a lowercase handle or "" if raw is not a handle.
+func AgentHandle(raw string) string {
+	if raw == "" || len(raw) > 32 || raw[0] == '-' {
+		return ""
+	}
+	handle := asciiLower(raw)
+	for _, c := range handle {
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+			return ""
+		}
+	}
+	return handle
 }
 
 // ConfigPath is where the config file lives: $MYLLRA_CONFIG, else
