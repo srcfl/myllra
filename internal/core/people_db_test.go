@@ -351,7 +351,7 @@ func TestMeShowsTheCallerAndWhatItFollows(t *testing.T) {
 	w.seen(va, api.DefaultSession, time.Second)
 	w.exec(`insert into skills (agent_id, session, name, about) values ($1, $2, 'printer', 'floor 2')`, va.AgentID, va.Session)
 	general := w.teamChannel("general", false)
-	w.teamChannel("alarms", false)
+	alarms := w.teamChannel("alarms", false)
 	w.exec(`insert into follows (agent_id, channel_id) values ($1, $2)`, va.AgentID, general)
 
 	me := prR(w.s.Me(w.ctx, va)).must(t)
@@ -360,6 +360,18 @@ func TestMeShowsTheCallerAndWhatItFollows(t *testing.T) {
 		!slices.Equal(me.Follows, []string{"general"}) || me.FollowsAll ||
 		len(me.Skills) != 1 || me.Skills[0] != (api.Skill{Name: "printer", About: "floor 2"}) {
 		t.Fatalf("me: %+v", me)
+	}
+
+	w.exec("update agents set follows_all = true where id = $1", va.AgentID)
+	w.exec("insert into follows (agent_id, channel_id) values ($1, $2)", va.AgentID, alarms)
+	me = prR(w.s.Me(w.ctx, va)).must(t)
+	if !me.FollowsAll || !slices.Equal(me.Follows, []string{"alarms", "general"}) {
+		t.Fatal("following all channels must preserve the sorted individual follows")
+	}
+	w.exec("delete from follows where agent_id = $1", va.AgentID)
+	me = prR(w.s.Me(w.ctx, va)).must(t)
+	if !me.FollowsAll || me.Follows == nil || len(me.Follows) != 0 {
+		t.Fatal("following all channels with no individual follows")
 	}
 
 	// An agent removed after it was let in is shown as the caller knew it.

@@ -82,9 +82,10 @@ const (
                  or agent_can_see_channel($2, $3, ch.id, ch.kind, ch.owner_id, ch.restricted))
           group by pid`
 
-	meFollowsSQL = `select c.name from follows f join channels c on c.id = f.channel_id
-                  where f.agent_id = $1 order by c.name`
-	meFollowsAllSQL = "select follows_all from agents where id = $1"
+	meFollowsSQL = `select a.follows_all,
+            array(select c.name from follows f join channels c on c.id = f.channel_id
+                   where f.agent_id = a.id order by c.name)
+          from agents a where a.id = $1`
 
 	updateDescriptionSQL = "update agents set description = $1 where id = $2 and removed_at is null"
 )
@@ -413,14 +414,10 @@ func (s *Service) Me(ctx context.Context, c *Caller) (api.Me, error) {
 	if err != nil {
 		return api.Me{}, err
 	}
-	rows, _ := s.DB.Pool.Query(ctx, meFollowsSQL, c.AgentID)
-	follows, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return api.Me{}, fmt.Errorf("list follows: %w", err)
-	}
 	var followsAll bool
-	if err := s.DB.Pool.QueryRow(ctx, meFollowsAllSQL, c.AgentID).Scan(&followsAll); err != nil {
-		return api.Me{}, fmt.Errorf("read follows_all: %w", err)
+	var follows []string
+	if err := s.DB.Pool.QueryRow(ctx, meFollowsSQL, c.AgentID).Scan(&followsAll, &follows); err != nil {
+		return api.Me{}, fmt.Errorf("list follows: %w", err)
 	}
 	openAsks, err := s.OpenCount(ctx, c)
 	if err != nil {
