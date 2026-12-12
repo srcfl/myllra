@@ -31,17 +31,50 @@ type blockKey struct {
 	channel                 bool // name the channel: the conversation holds more than one
 }
 
-// block is the message as lines, drawn once for each way it can look.
-func (m *Model) block(i int) []string {
+// blockKey holds the parts of a message that decide how many lines it takes.
+func (m *Model) blockKey(i int) blockKey {
 	msgs := m.page.Messages
 	msg := msgs[i]
-	k := blockKey{msg: msg, width: m.mainWidth(), sel: msg.ID == m.selected, channel: m.at.Kind != chat.Channel,
+	k := blockKey{msg: msg, width: m.mainWidth(), channel: m.at.Kind != chat.Channel,
 		fresh: msg.ID == m.newFrom, day: i == 0 || !sameDay(msgs[i-1].CreatedAt.In(m.zone), msg.CreatedAt.In(m.zone))}
-	if msg.ReplyTo != nil {
-		k.parent = m.client.Message(*msg.ReplyTo)
-	}
 	if !k.day && !k.fresh {
 		k.joined = together(msgs[i-1], msg)
+	}
+	return k
+}
+
+// shortHeight avoids styling offscreen authors, timestamps and text during a
+// long jump. Only take this shortcut when a single body row is certain.
+// Anything that might wrap, expand, or start a code fence uses the real block.
+func (k blockKey) shortHeight() int {
+	msg := k.msg
+	if len(msg.Text) > k.width-gutter-1 || msg.ReplyTo != nil || len(msg.Attachments) > 0 || msg.RelayedFrom != nil {
+		return 0
+	}
+	for i := range len(msg.Text) {
+		if b := msg.Text[i]; b < ' ' || b > '~' || b == '`' {
+			return 0
+		}
+	}
+	rows := 1
+	if k.day {
+		rows += 2
+	}
+	if k.fresh {
+		rows += 2
+	}
+	if !k.joined {
+		rows += 2
+	}
+	return rows
+}
+
+// block is the message as lines, drawn once for each way it can look.
+func (m *Model) block(i int) []string {
+	k := m.blockKey(i)
+	k.sel = k.msg.ID == m.selected
+	if k.msg.ReplyTo != nil {
+		k.parent = m.client.Message(*k.msg.ReplyTo)
 	}
 	if b, ok := m.blocks[k]; ok {
 		return b

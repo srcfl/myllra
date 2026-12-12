@@ -139,6 +139,8 @@ type Page struct {
 	// Loading: the newest messages are not in yet. More: there are older ones that Older fetches,
 	// and LoadingOlder: it is doing so.
 	Loading, More, LoadingOlder bool
+	// OlderFailed stops automatic prefetch until another call to Older.
+	OlderFailed bool
 	// FirstUnseen is the first message no one has had on the screen yet, 0 when there is none.
 	FirstUnseen int64
 }
@@ -218,6 +220,7 @@ func (c *Client) Messages(t Target) Page {
 	if sp := c.store.spans[name]; sp != nil {
 		p.Loading = p.Loading || !sp.loaded
 		p.More, p.LoadingOlder = sp.loaded && !sp.Whole, sp.older
+		p.OlderFailed = sp.olderFailed
 	}
 	for _, m := range p.Messages {
 		if c.store.unseen[m.ID] {
@@ -274,7 +277,7 @@ func (c *Client) Older(t Target) {
 	}
 	select {
 	case c.olderOf <- name:
-		sp.older = true
+		sp.older, sp.olderFailed = true, false
 		c.changed()
 	default:
 	}
@@ -518,7 +521,7 @@ func (c *Client) readOlder(ctx context.Context) {
 			c.store.takeOlder(channel, page, pageSize)
 		}
 		if sp := c.store.spans[channel]; sp != nil {
-			sp.older = false
+			sp.older, sp.olderFailed = false, err != nil
 		}
 		c.changed()
 		c.mu.Unlock()

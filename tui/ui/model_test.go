@@ -489,22 +489,3 @@ func TestTheScreenNeverWaitsForTheServer(t *testing.T) {
 		t.Errorf("%d on the way; the slowest key took %v", d.state.Sending, worst)
 	}
 }
-
-func BenchmarkAFrameWhileScrolling(b *testing.B) {
-	c := chat.New(nil, chat.Options{})
-	m := New(c, time.UTC)
-	m.width, m.height = 200, 60
-	for i := range talk(2000) {
-		msg := talk(2000)[i]
-		m.page.Messages = append(m.page.Messages, &msg)
-		if i == 300 {
-			break
-		}
-	}
-	m.lay()
-	m.scrollBy(200)
-	for b.Loop() {
-		m.scroll.at = float64(b.N % 200)
-		m.View()
-	}
-}

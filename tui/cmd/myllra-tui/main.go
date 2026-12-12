@@ -164,7 +164,10 @@ func run(args []string, env cmdenv.Env, in, out *os.File, errOut io.Writer) erro
 	}
 
 	c := chat.New(srv, chat.Options{Cache: cache, Session: session})
-	p := tea.NewProgram(ui.New(c, time.Local), tea.WithInput(in), tea.WithOutput(out), tea.WithoutSignalHandler())
+	// Flush keys within a shorter frame. The renderer sleeps when idle,
+	// and scrolling and resizing still run on their own slower timers.
+	p := tea.NewProgram(ui.New(c, time.Local), tea.WithFPS(120),
+		tea.WithInput(in), tea.WithOutput(out), tea.WithoutSignalHandler())
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
 	ended := make(chan error, 1)
