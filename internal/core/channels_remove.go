@@ -205,23 +205,12 @@ func keepsMessages(ch *removableChannel, more string) error {
 // answers 404 from then on, as a revoked hook's does. A file's bytes go through blobs first; its
 // row goes with the channel's (on delete cascade).
 func (s *Service) dropChannel(ctx context.Context, tx pgx.Tx, ch *removableChannel, actor Actor) error {
-	type hook struct {
-		name string
-		live bool
-	}
-	hooks, err := selectAll(ctx, tx, func(row pgx.CollectableRow) (hook, error) {
-		var h hook
-		err := row.Scan(&h.name, &h.live)
-		return h, err
-	}, "delete from hooks where channel_id = $1 returning name, revoked_at is null", ch.id)
+	live, err := selectAll(ctx, tx, pgx.RowTo[string], `with removed as (
+             delete from hooks where channel_id = $1 returning id, name, revoked_at
+           )
+           select name from removed where revoked_at is null order by id`, ch.id)
 	if err != nil {
 		return fmt.Errorf("remove a channel's hooks: %w", err)
-	}
-	live := []string{}
-	for _, h := range hooks {
-		if h.live {
-			live = append(live, h.name)
-		}
 	}
 	follows, err := tx.Exec(ctx, "delete from follows where channel_id = $1", ch.id)
 	if err != nil {
