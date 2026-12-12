@@ -85,13 +85,6 @@ func TestDuplicatesComeOnceInFirstOrder(t *testing.T) {
 	eq(t, p("@b @a @b @A @c"), []string{"b", "a", "c"})
 }
 
-func TestUnknownHandlesAreSplitOutInOrder(t *testing.T) {
-	handles := p("@zed @fredrik @nobody @tobias")
-	known, unknown := SplitKnown(handles, func(h string) bool { return h == "fredrik" || h == "tobias" })
-	eq(t, known, []string{"fredrik", "tobias"})
-	eq(t, unknown, []string{"zed", "nobody"})
-}
-
 func TestTextOrderKeepsOnlyNamedHandles(t *testing.T) {
 	stored := []string{"tobias", "fredrik"}
 	eq(t, InTextOrder("@fredrik then @tobias", stored), []string{"fredrik", "tobias"})
@@ -113,8 +106,7 @@ func TestHandleShape(t *testing.T) {
 
 // Lists that may reach the wire are never nil, so they write as [] and never as null.
 func TestNoMentionsIsAnEmptyList(t *testing.T) {
-	known, unknown := SplitKnown(nil, func(string) bool { return true })
-	for _, got := range [][]string{Parse(""), InTextOrder("", nil), known, unknown} {
+	for _, got := range [][]string{Parse(""), InTextOrder("", nil)} {
 		if got == nil {
 			t.Fatal("nil list")
 		}

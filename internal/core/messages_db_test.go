@@ -1108,3 +1108,28 @@ func TestBatchReadsMatchReadingEachMessageOnItsOwn(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveMentionsInTextOrderWithOneLookup(t *testing.T) {
+	w := newDlvWorld(t)
+	alice, _ := w.person("alice")
+	bob, _ := w.person("bob")
+	a, b := w.agent("alice-a", alice), w.agent("bob-a", bob)
+	for _, c := range []*core.Caller{a, b} {
+		if _, err := w.s.SetSkill(w.ctx, c, "alice-a", api.SetSkillRequest{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, counter := w.counted()
+	before := counter.all.Load()
+	got, err := s.ResolveMentions(w.ctx, "@zed @bob-a @bob @nobody @alice-a @alice @BOB", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got.AgentIDs, []int64{b.AgentID, a.AgentID}) || !slices.Equal(got.PersonIDs, []int64{bob, alice}) ||
+		!slices.Equal(got.Skills, []string{"alice-a"}) || !slices.Equal(got.Unknown, []string{"zed", "nobody"}) {
+		t.Fatalf("unexpected mentions %+v", got)
+	}
+	if n := counter.all.Load() - before; n != 1 {
+		t.Errorf("resolving mentions took %d statements, want one", n)
+	}
+}

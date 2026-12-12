@@ -62,20 +62,6 @@ func mayPrecede(c rune) bool {
 	return unicode.IsSpace(c) || strings.ContainsRune(`([{"',;:`, c)
 }
 
-// SplitKnown splits parsed handles into those that name someone and those that do not, both in
-// text order.
-func SplitKnown(handles []string, isKnown func(string) bool) (known, unknown []string) {
-	known, unknown = []string{}, []string{}
-	for _, h := range handles {
-		if isKnown(h) {
-			known = append(known, h)
-		} else {
-			unknown = append(unknown, h)
-		}
-	}
-	return known, unknown
-}
-
 // InTextOrder puts the given handles in the order the text names them. Handles the text does not
 // name are left out, so a redacted message, whose text is empty, names no one.
 func InTextOrder(text string, handles []string) []string {
