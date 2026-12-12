@@ -567,3 +567,51 @@ func BenchmarkCatalog(b *testing.B) {
 		})
 	}
 }
+
+func TestCatalogPreservesPersonOrderAndEmptyAgentsInOneQuery(t *testing.T) {
+	w := newDlvWorld(t)
+	alice, _ := w.person("alice")
+	bob, _ := w.person("bob")
+	carol, _ := w.person("carol")
+	w.agent("alice-b", alice)
+	a := w.agent("alice-a", alice)
+	c := w.agent("carol-c", carol)
+	for _, agent := range []*core.Caller{a, c} {
+		w.exec("update persons set default_agent_id = $1 where id = $2", agent.AgentID, agent.OwnerID)
+		if _, err := w.s.SetSkill(w.ctx, agent, agent.Handle, api.SetSkillRequest{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, counter := w.counted()
+	ids := []int64{carol, bob, alice, carol}
+	got, err := core.Catalog(w.ctx, s.DB.Pool, ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || got[0].Person != "carol" || got[1].Person != "bob" || got[2].Person != "alice" {
+		t.Fatalf("people out of order: %+v", got)
+	}
+	if got[1].DefaultAgent != nil || len(got[1].Agents) != 0 {
+		t.Fatal("bob has no agents")
+	}
+	for i, handle := range map[int]string{0: "carol-c", 2: "alice-a"} {
+		p := got[i]
+		if p.DefaultAgent == nil || *p.DefaultAgent != handle || len(p.Agents) == 0 || p.Agents[0].Handle != handle ||
+			!p.Agents[0].IsDefault || !slices.Equal(p.Agents[0].Skills, []string{handle}) {
+			t.Fatalf("wrong default agent or skills for %s", p.Person)
+		}
+	}
+	if agents := got[2].Agents; len(agents) != 2 || agents[1].Handle != "alice-b" || agents[1].IsDefault || len(agents[1].Skills) != 0 {
+		t.Fatalf("unexpected agents: %+v", agents)
+	}
+	if n := counter.all.Load(); n != 1 {
+		t.Errorf("catalog took %d statements, want one", n)
+	}
+	before := counter.all.Load()
+	if _, err := s.AgentsOf(w.ctx, a, "  @CAROL"); err != nil {
+		t.Fatal(err)
+	}
+	if n := counter.all.Load() - before; n != 1 {
+		t.Errorf("agents by handle took %d statements, want one", n)
+	}
+}
