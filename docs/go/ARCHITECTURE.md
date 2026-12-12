@@ -204,11 +204,11 @@ also return the same error. For `db.IsUniqueViolation` (23505), map the error to
 `conflict` text at the call site. In the command line, a failure is `*cmdenv.Fail`, or a
 `*client.Error` whose `Error()` gives the Rust one-line text.
 
-**Context.** `ctx` is the first parameter of anything that does I/O. Middleware gives each
-ordinary request 35 seconds. Setup for `/api/v1/stream`, `/api/v1/feed` and MCP GET has the
-same limit. Each SSE write has up to 35 seconds to flush, and a feed ends after 15 minutes.
-A stream with `ack=true` acks only flushed messages, once per batch or on exit. A final cursor
-write may outlive a disconnect by up to 10 seconds.
+**Context.** `ctx` is the first parameter of anything that does I/O. Middleware gives the
+handler 35 seconds to prepare an ordinary response. Setup for `/api/v1/stream`, `/api/v1/feed`
+and MCP GET has the same limit. Each SSE write has up to 35 seconds to flush, and a feed ends
+after 15 minutes. A stream with `ack=true` acks only flushed messages, once per batch or on
+exit. A final cursor write may outlive a disconnect by up to 10 seconds.
 
 Reading a request body does not watch the context, so middleware also sets the connection's
 read deadline while a body is still coming (`httpapi/body.go`). Setting `http.Server.ReadTimeout`
@@ -310,9 +310,8 @@ it is a change of SPEC.md first.
   - 405 with code `invalid`: "This route does not take this method; check the method."
   - HEAD answers wherever GET does.
   - Body limit 64 KiB, answered 413 `too_large`.
-  - A full response shares the 35-second request deadline, including the socket write.
-    If the handler times out before sending headers, the 503 response gets a fresh write
-    deadline of 35 seconds. After headers go out, the deadline cuts off a stalled response.
+  - If the handler takes longer than 35 seconds to prepare a response, return 503.
+    Once ready, a download may take longer. Only SSE writes get a socket deadline.
 - [ ] **Headers on every response.**
   - `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`.
   - `Myllra-Version` and `Myller-Version`.
