@@ -458,11 +458,6 @@ func (m *matcher) present() []*matched {
 	return out
 }
 
-type parseState struct {
-	opt *arg // an option waiting for its value
-	pos *arg // a positional that takes more values
-}
-
 // getMatches parses args[i:] for c into m: its own arguments, then its subcommand's, then the
 // defaults, then the checks, in clap's order, so the error the Rust build gave first is the one
 // given here.
@@ -485,22 +480,23 @@ func getMatches(c *cmd, m *matcher, args []string, i int) error {
 }
 
 func parse(c *cmd, m *matcher, args []string, i int) error {
-	var state parseState
 	pos := 1
 	validArgFound := false
 	trailing := false
-	sub := ""
 	for i < len(args) {
 		raw := args[i]
 		i++
 		if !trailing {
-			if state.opt == nil && state.pos == nil {
-				if s := possibleSub(c, raw, validArgFound); s != nil {
-					if s.isHelpCmd {
+			// A positional already has at least one word. An option
+			// with no value yet takes the next word, even a command name.
+			waiting := m.pending != nil && len(m.pending.raw) == 0
+			if !waiting {
+				if sub := possibleSub(c, raw, validArgFound); sub != nil {
+					if sub.isHelpCmd {
 						return helpCommand(c, args[i:])
 					}
-					sub = s.name
-					break
+					m.sub, m.subName = newMatcher(), sub.name
+					return getMatches(sub, m.sub, args, i)
 				}
 			}
 			switch {
@@ -508,23 +504,20 @@ func parse(c *cmd, m *matcher, args []string, i int) error {
 				trailing = true
 				continue
 			case strings.HasPrefix(raw, "--"):
-				next, err := parseLong(c, m, raw[2:], &validArgFound)
-				if err != nil {
+				if err := parseLong(c, m, raw[2:]); err != nil {
 					return err
 				}
-				state = next
+				validArgFound = true
 				continue
 			case strings.HasPrefix(raw, "-") && raw != "-":
-				next, err := parseShort(c, m, raw[1:], &validArgFound)
-				if err != nil {
+				if err := parseShort(c, m, raw[1:]); err != nil {
 					return err
 				}
-				state = next
+				validArgFound = true
 				continue
 			}
-			if state.opt != nil {
-				m.pending.raw = append(m.pending.raw, raw)
-				state = parseState{}
+			if waiting {
+				m.pending.raw = []string{raw}
 				continue
 			}
 		}
@@ -542,23 +535,11 @@ func parse(c *cmd, m *matcher, args []string, i int) error {
 			m.pending = &pendingArg{arg: a, ident: identIndex}
 		}
 		m.pending.raw = append(m.pending.raw, raw)
-		if a.Multiple {
-			state = parseState{pos: a}
-		} else {
+		if !a.Multiple {
 			pos++
-			state = parseState{}
 		}
 		validArgFound = true
 	}
-	if sub == "" {
-		return nil
-	}
-	s := c.findSub(sub)
-	sm := newMatcher()
-	if err := getMatches(s, sm, args, i); err != nil {
-		return err
-	}
-	m.sub, m.subName = sm, s.name
 	return nil
 }
 
@@ -570,7 +551,7 @@ func possibleSub(c *cmd, raw string, validArgFound bool) *cmd {
 }
 
 // parseLong handles --name and --name=value.
-func parseLong(c *cmd, m *matcher, rest string, validArgFound *bool) (parseState, error) {
+func parseLong(c *cmd, m *matcher, rest string) error {
 	name, value, hasValue := strings.Cut(rest, "=")
 	var a *arg
 	if utf8.ValidString(name) {
@@ -578,33 +559,31 @@ func parseLong(c *cmd, m *matcher, rest string, validArgFound *bool) (parseState
 	}
 	if a == nil {
 		_ = resolvePending(c, m)
-		return parseState{}, usageError(fmt.Sprintf("unexpected argument '--%s' found", rustcompat.LossyString(name)))
+		return usageError(fmt.Sprintf("unexpected argument '--%s' found", rustcompat.LossyString(name)))
 	}
-	*validArgFound = true
 	if a.takesValue() {
 		return parseOptValue(c, m, a, identLong, value, hasValue)
 	}
 	if hasValue {
 		_ = resolvePending(c, m)
-		return parseState{}, usageError(fmt.Sprintf(
+		return usageError(fmt.Sprintf(
 			"unexpected value '%s' for '%s' found; no more were expected", rustcompat.LossyString(value), a))
 	}
-	return parseState{}, react(c, m, a, identLong, nil, true)
+	return react(c, m, a, identLong, nil, true)
 }
 
 // parseShort handles -x, a cluster such as -hV, and -xVALUE.
-func parseShort(c *cmd, m *matcher, rest string, validArgFound *bool) (parseState, error) {
+func parseShort(c *cmd, m *matcher, rest string) error {
 	valid, invalid := splitValid(rest)
 	for j, r := range valid {
 		a := c.findShort(r)
 		if a == nil {
 			_ = resolvePending(c, m)
-			return parseState{}, usageError(fmt.Sprintf("unexpected argument '-%c' found", r))
+			return usageError(fmt.Sprintf("unexpected argument '-%c' found", r))
 		}
-		*validArgFound = true
 		if !a.takesValue() {
 			if err := react(c, m, a, identShort, nil, true); err != nil {
-				return parseState{}, err
+				return err
 			}
 			continue
 		}
@@ -614,20 +593,20 @@ func parseShort(c *cmd, m *matcher, rest string, validArgFound *bool) (parseStat
 	}
 	if invalid != "" {
 		_ = resolvePending(c, m)
-		return parseState{}, usageError(fmt.Sprintf("unexpected argument '-%s' found", rustcompat.LossyString(invalid)))
+		return usageError(fmt.Sprintf("unexpected argument '-%s' found", rustcompat.LossyString(invalid)))
 	}
-	return parseState{}, nil
+	return nil
 }
 
-func parseOptValue(c *cmd, m *matcher, a *arg, id ident, value string, attached bool) (parseState, error) {
+func parseOptValue(c *cmd, m *matcher, a *arg, id ident, value string, attached bool) error {
 	if attached {
-		return parseState{}, react(c, m, a, id, []string{value}, true)
+		return react(c, m, a, id, []string{value}, true)
 	}
 	if err := resolvePending(c, m); err != nil {
-		return parseState{}, err
+		return err
 	}
 	m.pending = &pendingArg{arg: a, ident: id}
-	return parseState{opt: a}, nil
+	return nil
 }
 
 func resolvePending(c *cmd, m *matcher) error {

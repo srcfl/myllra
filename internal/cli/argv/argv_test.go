@@ -113,6 +113,13 @@ func TestRepeatableOptionsTakeOneValueEach(t *testing.T) {
 }
 
 func TestGlobalFlagsComeFromAnyLevelAndTheDeepestWins(t *testing.T) {
+	// A pending value takes the next word even if it names a subcommand.
+	for _, name := range []string{"get", "help", "group"} {
+		m := mustParse(t, "--url", name, "group", "leaf")
+		if got, _ := Get[string](m, "url"); got != name || !slices.Equal(m.Path, []string{"group", "leaf"}) {
+			t.Errorf("value %q: %v", name, m)
+		}
+	}
 	m := mustParse(t, "--url", "a", "--json", "get", "1")
 	if *Opt[string](m, "url") != "a" || !m.Flag("json") {
 		t.Errorf("globals before the subcommand: %v", m.Values)
