@@ -147,7 +147,7 @@ func TestDlvHeldStreamsWriteTheirCursorAtMostOnceAMinute(t *testing.T) {
 			t.Fatal(err)
 		}
 		outs[i] = make(chan api.Message, 1)
-		go s.RunStream(ctx, sessions[i], start, false, outs[i])
+		go dlvStream(s, ctx, sessions[i], start, false, outs[i])
 	}
 	allBefore, updatesBefore := counter.settle(t)
 

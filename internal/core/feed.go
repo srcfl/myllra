@@ -40,16 +40,15 @@ func (s *Service) OpenFeed(ctx context.Context, c *Caller, after *int64) (int64,
 }
 
 // RunFeed is GET /api/v1/feed after OpenFeed: it sends every new message in the channels c may
-// read into out, until ctx ends or the server stops, and closes out when it returns. What c may
-// read is looked up each time. It holds no database connection while nothing comes.
-func (s *Service) RunFeed(ctx context.Context, c *Caller, start int64, out chan<- api.Message) {
-	defer close(out)
-	if err := s.feed(ctx, c, start, out); err != nil && ctx.Err() == nil {
+// read until send fails, ctx ends or the server stops. Each look checks access afresh and
+// holds no database connection while waiting or sending.
+func (s *Service) RunFeed(ctx context.Context, c *Caller, start int64, send func(api.Message) bool) {
+	if err := s.feed(ctx, c, start, send); err != nil && ctx.Err() == nil {
 		s.Log.Warn("a feed stopped", "error", err.Error())
 	}
 }
 
-func (s *Service) feed(ctx context.Context, c *Caller, from int64, out chan<- api.Message) error {
+func (s *Service) feed(ctx context.Context, c *Caller, from int64, send func(api.Message) bool) error {
 	for {
 		// Subscribe before looking: a message that lands after the look still wakes us.
 		w := s.subscribe()
@@ -67,10 +66,11 @@ func (s *Service) feed(ctx context.Context, c *Caller, from int64, out chan<- ap
 			}
 			for _, m := range messages {
 				select {
-				case out <- m:
-				case <-ctx.Done():
-					return nil
 				case <-s.Hub.Stopping():
+					return nil
+				default:
+				}
+				if !send(m) {
 					return nil
 				}
 			}
