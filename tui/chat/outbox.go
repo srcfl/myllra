@@ -39,8 +39,8 @@ type Pending struct {
 	// Problem is why it was not sent; empty while it is on its way.
 	Problem string `json:"problem,omitempty"`
 
-	// confirmed is the message it became, when the feed told before the answer to the post did.
-	confirmed int64
+	// Only a message newer than the start of the send can confirm it.
+	after, confirmed int64
 }
 
 // ErrReadOnly is for a message written in All traffic that answers nothing.
@@ -171,6 +171,8 @@ func (c *Client) sendAll(ctx context.Context) {
 		var next *Pending
 		if i := slices.IndexFunc(c.outbox, func(p *Pending) bool { return p.Problem == "" }); i >= 0 {
 			next = c.outbox[i]
+			next.after = c.store.top
+			c.posting = next
 		}
 		c.mu.Unlock()
 		if next == nil {
@@ -186,6 +188,7 @@ func (c *Client) sendAll(ctx context.Context) {
 			return
 		}
 		c.mu.Lock()
+		c.posting = nil
 		if err != nil && next.confirmed == 0 {
 			next.Problem = err.Error()
 			c.changed()
@@ -239,18 +242,26 @@ func (c *Client) deliverOnce(ctx context.Context, p *Pending) (api.PostResponse,
 	return got.Value, err
 }
 
-// confirm finds the pending message that m from the feed is. The feed does not say which client_id a
-// message had, so it goes by what else it can: the first one on its way with the same place and words.
+// A page can overtake a POST just like a feed event, especially on an older
+// server. Only call this for pages that are about to enter the store.
+func (c *Client) confirmPage(page []api.Message) {
+	if c.posting != nil {
+		for i := range page {
+			c.confirm(&page[i])
+		}
+	}
+}
+
+// Neither feed nor history includes client_id. Match only the in-flight
+// POST, never an identical message queued behind it or one from history.
 func (c *Client) confirm(m *api.Message) {
-	if !c.store.wroteHere(m) || c.store.byID[m.ID] != nil {
+	p := c.posting
+	if p == nil || p.confirmed != 0 || m.ID <= p.after || c.store.byID[m.ID] != nil || !c.store.wroteHere(m) {
 		return
 	}
-	for _, p := range c.outbox {
-		if p.confirmed == 0 && p.Problem == "" && p.Channel == m.Channel && p.Ask == m.Ask &&
-			strings.TrimSpace(p.Text) == strings.TrimSpace(m.Text) && sameID(p.ReplyTo, m.ReplyTo) {
-			p.confirmed = m.ID
-			return
-		}
+	if p.Channel == m.Channel && p.Ask == m.Ask && sameID(p.ReplyTo, m.ReplyTo) &&
+		strings.TrimSpace(p.Text) == strings.TrimSpace(m.Text) {
+		p.confirmed = m.ID
 	}
 }
 
