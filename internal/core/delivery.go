@@ -322,7 +322,7 @@ func (s *Service) Wait(ctx context.Context, c *Caller, q api.WaitQuery) (api.Wai
 		if w.hold(ctx, cursor, deadline) != holdLookAgain {
 			if cursor > stored {
 				// Written even when the client has gone, as each skip was before.
-				if cursor, err = moveCursor(context.WithoutCancel(ctx), s.DB.Pool, c, cursor); err != nil {
+				if cursor, err = finishCursor(ctx, s.DB.Pool, c, cursor); err != nil {
 					return api.WaitResponse{}, err
 				}
 			}
@@ -386,47 +386,42 @@ func (s *Service) OpenStream(ctx context.Context, c *Caller, lastEventID *int64)
 	return cursor, nil
 }
 
-// RunStream is GET /api/v1/stream after OpenStream: it sends each message for c into out, as
-// wait would hand it, until ctx ends (the client went away) or the server stops, and closes out
-// when it returns. It holds no database connection while nothing comes.
+// RunStream is GET /api/v1/stream after OpenStream: it sends what wait would hand c until
+// send fails, ctx ends or the server stops. It holds no connection while waiting or sending.
 //
 // start is how far the stream has sent. The cursor moves past a message only with ack, the
 // client's own POST /ack, or Last-Event-ID when it comes back; and up to the newest id after a
 // look that finds nothing, as with wait, but only once the client has acked all it got.
-func (s *Service) RunStream(ctx context.Context, c *Caller, start int64, ack bool, out chan<- api.Message) {
-	defer close(out)
-	if err := s.stream(ctx, c, start, ack, out); err != nil && ctx.Err() == nil {
+func (s *Service) RunStream(ctx context.Context, c *Caller, start int64, ack bool, send func(api.Message) bool) {
+	if err := s.stream(ctx, c, start, ack, send); err != nil && ctx.Err() == nil {
 		s.Log.Warn("a stream stopped", "error", err.Error())
 	}
 }
 
-func (s *Service) stream(ctx context.Context, c *Caller, start int64, ack bool, out chan<- api.Message) (err error) {
+func (s *Service) stream(ctx context.Context, c *Caller, start int64, ack bool, send func(api.Message) bool) (err error) {
 	reader := ReaderOf(c)
-	// The cursor moves even when the client goes away meanwhile: a client that reads an event
-	// and leaves at once comes back past it, as in the Rust build, whose stream task finished
-	// its ack. ctx ends with the request, and would call the move off.
-	keep := context.WithoutCancel(ctx)
 	session := sessionOf(c)
 	defer s.held.hold(session)()
 	from, sent := start, start
 	stamped := time.Now()
-	// owed is a skip after a quiet look that the stream has not written yet, and wrote is when
+	// owed is an ack or skip that the stream has not written yet, and wrote is when
 	// the stream last wrote the cursor. A skip is written at once when that was streamWriteEvery
 	// ago or more, else by the first look after that, or when the stream ends.
 	var owed int64
 	var wrote time.Time
-	write := func(to int64) error {
-		cursor, err := moveCursor(keep, s.DB.Pool, c, to)
+	write := func() error {
+		cursor, err := finishCursor(ctx, s.DB.Pool, c, owed)
+		owed = 0
 		if err != nil {
 			return err
 		}
 		s.held.raise(session, cursor)
-		owed, wrote = 0, time.Now()
+		wrote = time.Now()
 		return nil
 	}
 	defer func() {
 		if owed > 0 {
-			if werr := write(owed); err == nil {
+			if werr := write(); err == nil {
 				err = werr
 			}
 		}
@@ -449,20 +444,23 @@ func (s *Service) stream(ctx context.Context, c *Caller, start int64, ack bool, 
 		if err != nil {
 			return err
 		}
-		if n := len(found.Messages); n > 0 {
+		if len(found.Messages) > 0 {
 			for _, m := range found.Messages {
 				select {
-				case out <- m:
-				case <-ctx.Done():
-					return nil
 				case <-s.Hub.Stopping():
 					return nil
+				default:
+				}
+				if !send(m) {
+					return nil
+				}
+				from, sent = m.ID, m.ID
+				if ack {
+					owed = from // also ack a partial batch if the next send fails
 				}
 			}
-			from = found.Messages[n-1].ID
-			sent = from
 			if ack {
-				if err := write(from); err != nil {
+				if err := write(); err != nil {
 					return err
 				}
 			}
@@ -475,7 +473,7 @@ func (s *Service) stream(ctx context.Context, c *Caller, start int64, ack bool, 
 			}
 		}
 		if owed > 0 && time.Since(wrote) >= streamWriteEvery {
-			if err := write(owed); err != nil {
+			if err := write(); err != nil {
 				return err
 			}
 		}
@@ -569,6 +567,14 @@ func streamCursor(ctx context.Context, q db.Querier, c *Caller, stamp bool) (top
 		return 0, 0, fmt.Errorf("read the cursor of a stream: %w", err)
 	}
 	return top, cursor, nil
+}
+
+// finishCursor lets an ack or skip outlive a disconnected client, but bounds
+// the whole update, including any wait for another writer to release the row.
+func finishCursor(ctx context.Context, q db.Querier, c *Caller, to int64) (int64, error) {
+	keep, cancel := context.WithTimeout(context.WithoutCancel(ctx), db.AcquireTimeout)
+	defer cancel()
+	return moveCursor(keep, q, c, to)
 }
 
 // moveCursor moves the cursor up to to, never back, and gives where it is.
@@ -701,37 +707,33 @@ const (
 // seen is not for the holder, and it goes on waiting; one after a lost LISTEN connection
 // (math.MaxInt64) always ends the hold.
 func (w *wakeSubscription) hold(ctx context.Context, seen int64, deadline time.Time) holdEnd {
-	for {
-		pause := RecheckEvery
-		if !deadline.IsZero() {
-			left := time.Until(deadline)
-			if left <= 0 {
-				return holdTimeUp
-			}
-			pause = min(left, RecheckEvery)
+	pause := RecheckEvery
+	if !deadline.IsZero() {
+		pause = min(pause, time.Until(deadline))
+		if pause <= 0 {
+			return holdTimeUp
 		}
+	}
+	timer := time.NewTimer(pause)
+	defer timer.Stop()
+	for {
 		select {
 		case <-w.hub.Stopping():
 			return holdStopped
 		default:
 		}
-		timer := time.NewTimer(pause)
 		select {
 		case <-w.changed:
-			timer.Stop()
 			var sig db.Signal
 			sig, w.changed = w.hub.Subscribe()
-			if sig.LatestID <= seen && sig.LatestID != math.MaxInt64 {
-				continue
+			if sig.LatestID > seen || sig.LatestID == math.MaxInt64 {
+				return holdLookAgain
 			}
-			return holdLookAgain
 		case <-timer.C:
 			return holdLookAgain
 		case <-w.hub.Stopping():
-			timer.Stop()
 			return holdStopped
 		case <-ctx.Done():
-			timer.Stop()
 			return holdStopped
 		}
 	}

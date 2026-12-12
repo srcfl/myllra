@@ -49,10 +49,6 @@ type Deps struct {
 // client listens.
 const setupLimit = 35 * time.Second
 
-// keepAliveEvery is how long a quiet stream waits before a comment keeps it open, as axum's
-// KeepAlive did.
-const keepAliveEvery = 15 * time.Second
-
 // notAllowedText answers any method but GET and POST.
 const notAllowedText = "Send MCP messages to /mcp with POST or open a notification stream with GET " +
 	"(Accept: text/event-stream); this server keeps no session to DELETE."
@@ -66,7 +62,6 @@ func Handler(d Deps) http.Handler {
 		origins:             newOriginPolicy(d.PublicURL, d.AllowedOrigins),
 		resourceMetadataURL: d.ResourceMetadataURL,
 		log:                 slog.Default(),
-		keepAlive:           keepAliveEvery,
 	}
 	if d.Svc != nil {
 		e.log = d.Svc.Log
@@ -94,7 +89,6 @@ type endpoint struct {
 	// recordClient keeps what the params of initialize say about the client on the caller's
 	// session (core.Service.RecordClient); params is nil when initialize came without any.
 	recordClient func(ctx context.Context, c *core.Caller, params *jsonx.Value)
-	keepAlive    time.Duration
 }
 
 func (e *endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -301,29 +295,15 @@ func (e *endpoint) stream(setup context.Context, w http.ResponseWriter, r *http.
 		httpx.WriteError(w, apierr.RateLimited(10))
 		return
 	}
-	start, err := e.svc.OpenStream(setup, c, lastEventID(r.Header))
+	defer release()
+	start, err := e.svc.OpenStream(setup, c, httpx.LastEventID(r.Header))
 	if err != nil {
-		release()
 		e.fail(w, err)
 		return
 	}
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.WriteHeader(http.StatusOK)
-
-	ctx, stop := context.WithCancel(r.Context())
-	out := make(chan api.Message, 64)
-	go func() {
-		defer release()
-		e.svc.RunStream(ctx, c, start, ack, out)
-	}()
-	pumpNotifications(ctx, w, out, e.keepAlive)
-	stop()
-	// Let the stream finish its last send, whatever it was doing, and close out.
-	go func() {
-		for range out {
-		}
-	}()
+	httpx.ServeEvents(r.Context(), w, r.Method, notificationEvents, func(ctx context.Context, send func(api.Message) bool) {
+		e.svc.RunStream(ctx, c, start, ack, send)
+	})
 }
 
 // acceptsEventStream: the first Accept header names text/event-stream.
@@ -331,51 +311,6 @@ func acceptsEventStream(h http.Header) bool {
 	values := h.Values("Accept")
 	return len(values) > 0 && isHeaderText(values[0]) &&
 		strings.Contains(strings.ToLower(values[0]), "text/event-stream")
-}
-
-// lastEventID is the Last-Event-ID header as a number. One that is not a number is ignored, as
-// if the client sent none.
-func lastEventID(h http.Header) *int64 {
-	values := h.Values("Last-Event-ID")
-	if len(values) == 0 || !isHeaderText(values[0]) {
-		return nil
-	}
-	id, err := strconv.ParseInt(strings.Trim(values[0], " \t"), 10, 64)
-	if err != nil {
-		return nil
-	}
-	return &id
-}
-
-// pumpNotifications writes the events of each message from out, and a keep-alive comment after
-// every quiet spell, until out is closed, ctx ends or the client cannot be written to.
-func pumpNotifications(ctx context.Context, w http.ResponseWriter, out <-chan api.Message, keepAlive time.Duration) {
-	rc := http.NewResponseController(w)
-	if rc.Flush() != nil {
-		return
-	}
-	quiet := time.NewTimer(keepAlive)
-	defer quiet.Stop()
-	for {
-		var frames [][]byte
-		select {
-		case m, open := <-out:
-			if !open {
-				return
-			}
-			frames = notificationEvents(m)
-		case <-quiet.C:
-			frames = [][]byte{[]byte(":\n\n")}
-		case <-ctx.Done():
-			return
-		}
-		for _, frame := range frames {
-			if _, err := w.Write(frame); err != nil || rc.Flush() != nil {
-				return
-			}
-		}
-		quiet.Reset(keepAlive)
-	}
 }
 
 // serverNotice is a JSON-RPC notification from the server; it is written with sorted keys.
@@ -397,7 +332,7 @@ type updatedParams struct {
 
 // notificationEvents are the events of one message, each with the message's id as its event id
 // and framed as axum's Sse framed an event: id, event and data lines, then a blank line.
-func notificationEvents(m api.Message) [][]byte {
+func notificationEvents(m api.Message) []byte {
 	notes := []serverNotice{
 		{JSONRPC: "2.0", Method: "notifications/message",
 			Params: messageParams{Level: "info", Logger: ServerName, Data: m}},
@@ -409,13 +344,12 @@ func notificationEvents(m api.Message) [][]byte {
 			Params: updatedParams{URI: "myllra://open"}})
 	}
 	id := strconv.FormatInt(m.ID, 10)
-	frames := make([][]byte, len(notes))
-	for i, note := range notes {
+	var frames []byte
+	for _, note := range notes {
 		data, _ := jsonx.MarshalSorted(note) // the JSON escapes every line break, so it is one line
-		frame := make([]byte, 0, len(data)+len(id)+32)
-		frame = append(frame, "id: "+id+"\nevent: message\ndata: "...)
-		frame = append(frame, data...)
-		frames[i] = append(frame, "\n\n"...)
+		frames = append(frames, "id: "+id+"\nevent: message\ndata: "...)
+		frames = append(frames, data...)
+		frames = append(frames, "\n\n"...)
 	}
 	return frames
 }

@@ -8,11 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/srcfl/myllra/internal/httpx"
@@ -296,5 +298,68 @@ func TestFailuresAreClassifiedOnce(t *testing.T) {
 	}
 	if w := do(s, "GET", "/own-deadline", nil); w.Code != 503 {
 		t.Fatal(w.Code, w.Body.String())
+	}
+}
+
+type flushFailure struct{ *httptest.ResponseRecorder }
+
+func (flushFailure) FlushError() error { return io.ErrClosedPipe }
+
+func TestStreamSeesFlushFailureThroughMiddleware(t *testing.T) {
+	w := flushFailure{httptest.NewRecorder()}
+	var flushErr error
+	s := surfaceWith(t, nil, route{method: "GET", pattern: "/events", stream: true,
+		handle: func(_ *surface, w http.ResponseWriter, _ *http.Request) error {
+			flushErr = http.NewResponseController(w).Flush()
+			return nil
+		}})
+	s.serve(w, httptest.NewRequest("GET", "/events", nil))
+	if !errors.Is(flushErr, io.ErrClosedPipe) {
+		t.Errorf("flush returned %v, want the connection's error", flushErr)
+	}
+	if w.Result().Header.Get("Cache-Control") != "no-store" {
+		t.Error("flush skipped the response headers")
+	}
+}
+
+// A canceled request context alone cannot interrupt Write when the peer
+// keeps the socket open without reading the response.
+type blockedResponse struct {
+	*httptest.ResponseRecorder
+	conn net.Conn
+}
+
+func (w blockedResponse) SetWriteDeadline(d time.Time) error { return w.conn.SetWriteDeadline(d) }
+func (w blockedResponse) Write(p []byte) (int, error)        { return w.conn.Write(p) }
+
+func TestWholeResponseBoundsStalledReaders(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		work, want time.Duration
+		status     int
+	}{
+		{"ready", 5 * time.Second, RequestTimeout, http.StatusOK},
+		{"timed out", RequestTimeout, 2 * RequestTimeout, http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := surfaceWith(t, io.Discard, route{method: "GET", pattern: "/slow-reader",
+				handle: func(_ *surface, w http.ResponseWriter, _ *http.Request) error {
+					time.Sleep(tc.work)
+					_, err := io.WriteString(w, "answer")
+					return err
+				}})
+			synctest.Test(t, func(t *testing.T) {
+				server, client := net.Pipe()
+				defer server.Close()
+				defer client.Close()
+				time.AfterFunc(3*RequestTimeout, func() { client.Close() })
+				w := blockedResponse{httptest.NewRecorder(), server}
+				start := time.Now()
+				s.serve(w, httptest.NewRequest(http.MethodGet, "/slow-reader", nil))
+				if took := time.Since(start); took != tc.want || w.Code != tc.status {
+					t.Fatalf("status %d after %s, want %d after %s", w.Code, took, tc.status, tc.want)
+				}
+			})
+		})
 	}
 }

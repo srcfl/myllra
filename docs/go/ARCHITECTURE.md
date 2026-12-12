@@ -58,7 +58,7 @@ internal/jose              JWT/JWKS: verify, the one JWKS cache
 internal/core              every operation as a method on *core.Service; Caller, Admin, Actor
 
 ── server edges: transports, never SQL of their own ─────────────────────────────────────
-internal/httpx             read bodies/queries/paths, write JSON and errors
+internal/httpx             read bodies/queries/paths, write JSON, errors and server-sent events
 internal/web               landing page, assets, shared page shell
 internal/auth              who is calling: key, broker token, external OAuth, admin token
 internal/extoauth          external OAuth 2.1 validation
@@ -204,12 +204,15 @@ also return the same error. For `db.IsUniqueViolation` (23505), map the error to
 `conflict` text at the call site. In the command line, a failure is `*cmdenv.Fail`, or a
 `*client.Error` whose `Error()` gives the Rust one-line text.
 
-**Context.** `ctx` is the first parameter of anything that does I/O. The 35-second request limit
-is a context deadline set by middleware. Streams (`/api/v1/stream`, MCP GET) are exempt. Reading
-a request body does not watch the context, so the middleware also makes the deadline the
-connection's read deadline while a body is still coming (`httpapi/body.go`); never set
-`http.Server.ReadTimeout`, which would cut the streams off. Held waits watch the Hub, `ctx`, and
-`Hub.Stopping()`.
+**Context.** `ctx` is the first parameter of anything that does I/O. Middleware gives each
+ordinary request 35 seconds. Setup for `/api/v1/stream`, `/api/v1/feed` and MCP GET has the
+same limit. Each SSE write has up to 35 seconds to flush, and a feed ends after 15 minutes.
+A stream with `ack=true` acks only flushed messages, once per batch or on exit. A final cursor
+write may outlive a disconnect by up to 10 seconds.
+
+Reading a request body does not watch the context, so middleware also sets the connection's
+read deadline while a body is still coming (`httpapi/body.go`). Setting `http.Server.ReadTimeout`
+would cut the streams off. Held waits watch the Hub, `ctx`, and `Hub.Stopping()`.
 
 **Logging.** Use `log/slog`, with JSON to stderr, and `LOG_LEVEL` sets the level. Log fields are
 `error`, `route`, `status`, `ms`, `agent` (handle) and `session`. Never log a query string, a
@@ -307,7 +310,9 @@ it is a change of SPEC.md first.
   - 405 with code `invalid`: "This route does not take this method; check the method."
   - HEAD answers wherever GET does.
   - Body limit 64 KiB, answered 413 `too_large`.
-  - 35-second limit, answered 503 "The request took longer than 35 seconds; try again."
+  - A full response shares the 35-second request deadline, including the socket write.
+    If the handler times out before sending headers, the 503 response gets a fresh write
+    deadline of 35 seconds. After headers go out, the deadline cuts off a stalled response.
 - [ ] **Headers on every response.**
   - `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`.
   - `Myllra-Version` and `Myller-Version`.
@@ -347,7 +352,7 @@ it is a change of SPEC.md first.
       `detail` JSON has sorted keys exactly as serde_json wrote it, and `verify` recomputes the
       chain the same way.
 - [ ] **Timing.**
-  - Wait holds at most 25 s and rechecks every 30 s (the code; SPEC.md gets fixed).
+  - Wait holds at most 25 s. Streams recheck every 30 s even if a notification is lost.
   - Claims last 60 s to 24 h. Leases last 60 s to 86 400 s.
   - Webhook back-off goes from 5 s up to 15 min.
   - Shutdown drains for 8 s, then closes the pool within 1 s.

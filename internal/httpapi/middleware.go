@@ -90,13 +90,15 @@ func (s *surface) runWhole(ep endpoint, w http.ResponseWriter, r *http.Request, 
 	// back before the context's own timer has fired, and that failure ends the connection's
 	// context, which must not pass for a client that went away.
 	case errors.Is(ctx.Err(), context.DeadlineExceeded), !time.Now().Before(deadline):
-		for k := range w.Header() {
-			delete(w.Header(), k)
-		}
+		// The original deadline has passed. Allow a bounded write of the 503.
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(s.timeout))
+		clear(w.Header())
 		httpx.WriteError(w, apierr.Unavailable(apierr.RequestTooSlow))
 	case r.Context().Err() != nil:
 		// The client went away.
 	default:
+		// Canceling ctx cannot interrupt a blocked socket write.
+		_ = http.NewResponseController(w).SetWriteDeadline(deadline)
 		buf.sendTo(w)
 	}
 }
@@ -161,12 +163,12 @@ func (h *headerHook) Write(p []byte) (int, error) {
 	return h.ResponseWriter.Write(p)
 }
 
-// Flush sends what was written so far; a stream needs it.
-func (h *headerHook) Flush() {
+// FlushError lets a stream see a failure that happened while flushing a buffered write.
+func (h *headerHook) FlushError() error {
 	if !h.wrote {
 		h.WriteHeader(http.StatusOK)
 	}
-	_ = http.NewResponseController(h.ResponseWriter).Flush()
+	return http.NewResponseController(h.ResponseWriter).Flush()
 }
 
 func (h *headerHook) Unwrap() http.ResponseWriter { return h.ResponseWriter }
