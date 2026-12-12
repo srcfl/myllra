@@ -2,12 +2,11 @@
 # Installs myllra, the command line of Myllra's small core, from a release of srcfl/myllra. It picks
 # the file for this machine, checks its SHA-256 sum and puts it at ~/.local/bin/myllra, with
 # ~/.local/bin/myller as a link to it, so scripts and services from before the rename (Myllra was
-# called Myller until v0.4.0) run the new one. It changes nothing else. The repository is private, so the files come through gh, GitHub's command line,
-# signed in as someone who may read it:
+# called Myller until v0.4.0) run the new one. Download with gh, GitHub's command line.
 #
 #   gh api repos/srcfl/myllra/contents/install.sh -H "Accept: application/vnd.github.raw" | sh
 #
-# MYLLRA_VERSION picks a release, such as 0.1.0; without it, the newest. MYLLRA_INSTALL_DIR picks
+# MYLLRA_VERSION picks a release such as 0.23.0. The newest is the default. MYLLRA_INSTALL_DIR picks
 # another folder. The file must also carry the release's GitHub build attestation, which every
 # release since v0.9.0 has: the checksums come from the same release as the file, so they catch a
 # broken download but not a swapped release. MYLLRA_SKIP_ATTESTATION=1 installs on the checksums
@@ -65,10 +64,14 @@ main() {
         [ -n "$tag" ] || fail "$repo has no release of this myllra yet (no tag $prefix*)"
     fi
     version=${tag#"$prefix"}
+    case "$version" in
+        '' | *[!0-9A-Za-z.+-]*) fail "invalid release version (expected a version such as v0.23.0)" ;;
+    esac
     file=myllra-$version-$arch-$os
 
     tmp=$(mktemp -d)
-    trap 'rm -rf "$tmp"' EXIT
+    stage=
+    trap 'rm -rf "$tmp" ${stage:+"$stage"}' EXIT
 
     gh release download "$tag" --repo "$repo" --dir "$tmp" --pattern SHA256SUMS ||
         fail "could not fetch SHA256SUMS from the release $tag of $repo"
@@ -120,19 +123,18 @@ main() {
         fi
     fi
 
-    # Under a new name first, then moved into place: a myllra that is running keeps the old file.
+    # Test the new binary on the destination filesystem before replacing a working install.
     mkdir -p "$dir"
-    cp "$tmp/$file" "$dir/myllra.new"
-    chmod 0755 "$dir/myllra.new"
-    mv -f "$dir/myllra.new" "$dir/myllra"
-
-    said=$("$dir/myllra" --version </dev/null) ||
-        fail "$dir/myllra is in place but does not run on this machine"
-
-    # The old name points at the new file, so hooks, bridge services and skills that still run
-    # myller keep working. A link made beside it first, then moved, replaces an old myller whole.
-    ln -sf myllra "$dir/myller.new"
-    mv -f "$dir/myller.new" "$dir/myller"
+    [ ! -d "$dir/myllra" ] && [ ! -d "$dir/myller" ] ||
+        fail "myllra or myller is a directory in $dir. Nothing was installed."
+    stage=$(mktemp -d "$dir/.myllra.XXXXXXXX")
+    cp "$tmp/$file" "$stage/myllra"
+    chmod 0755 "$stage/myllra"
+    said=$("$stage/myllra" --version </dev/null) ||
+        fail "$file does not run on this machine. Nothing was installed."
+    ln -s myllra "$stage/myller"
+    mv -f "$stage/myllra" "$dir/myllra"
+    mv -f "$stage/myller" "$dir/myller"
 
     echo "Installed $said at $dir/myllra, from the release $tag."
 

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -88,6 +89,8 @@ func checkText(local string, server, release *string, serverNewer, releaseNewer 
 	case serverNewer:
 		return out + "Server is ahead of your CLI. Run 'myllra update' once the release is published, " +
 			"or 'go install ./cmd/myllra' from a checkout of the repo.\n"
+	case release == nil:
+		return out + "Could not determine the latest release. Check 'gh auth status' and try again.\n"
 	}
 	return out + "CLI is up to date.\n"
 }
@@ -129,34 +132,42 @@ func visibleASCII(s string) bool {
 // latestRelease is the tag of the newest published release, if gh can tell.
 func (u updater) latestRelease(ctx context.Context) *string {
 	tag, err := u.newestTag(ctx)
-	if err != nil || tag == "" {
+	if err != nil || !isTag(tag) {
 		return nil
 	}
 	return &tag
 }
 
-// newestTag is the tag of the newest release, "" when there is none; err when gh could not
-// say.
+// newestTag is the tag of the newest published release.
 func (u updater) newestTag(ctx context.Context) (string, error) {
-	list := exec.CommandContext(ctx, u.gh, "release", "list", "--repo", "srcfl/myllra", "--limit", "1",
+	out, err := u.ghOutput(ctx, "list the releases", "release", "list", "--repo", "srcfl/myllra", "--limit", "1",
 		"--exclude-drafts", "--exclude-pre-releases", "--json", "tagName", "--jq", ".[0].tagName")
-	var stderr bytes.Buffer
-	list.Stderr = &stderr
-	out, err := list.Output()
-	if err != nil {
-		if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
-			return "", cmdenv.Failf("gh failed listing the releases: %s",
-				strings.TrimSpace(strings.ToValidUTF8(stderr.String(), "�")))
-		}
-		return "", cmdenv.Failf("could not run gh to list the releases (%s); ensure GitHub CLI is installed", rustcompat.IOError(err))
+	return strings.TrimSpace(string(out)), err
+}
+
+func (u updater) ghOutput(ctx context.Context, action string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, client.RequestTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, u.gh, args...)
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
+	if err == nil {
+		return out, nil
 	}
-	return strings.TrimSpace(strings.ToValidUTF8(string(out), "�")), nil
+	if ctx.Err() != nil {
+		return nil, cmdenv.Failf("gh failed to %s: %s", action, ctx.Err())
+	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return nil, cmdenv.Failf("gh failed to %s: %s", action, strings.TrimSpace(rustcompat.Lossy(exit.Stderr)))
+	}
+	return nil, cmdenv.Failf("could not run gh to %s (%s); ensure GitHub CLI is installed", action, rustcompat.IOError(err))
 }
 
 // isTag is a release tag as release.yml makes them, v and then a version: nothing that would
 // change the address it goes into.
 func isTag(s string) bool {
-	if len(s) < 2 || s[0] != 'v' {
+	if _, _, _, ok := client.ParseSemver(s); !ok || !strings.HasPrefix(s, "v") {
 		return false
 	}
 	for i := 1; i < len(s); i++ {
@@ -173,6 +184,9 @@ func isTag(s string) bool {
 // release's tag, not from main: a push to main reaches every agent's machine only once a release
 // that passed CI carries it, as the program itself does.
 func (u updater) install(ctx context.Context, r *cmdenv.Run, release *string) (cmdenv.Outcome, error) {
+	if release != nil && !isTag("v"+strings.TrimPrefix(*release, "v")) {
+		return cmdenv.Done, cmdenv.Failf("invalid --version, expected a release such as 0.23.0")
+	}
 	dir := u.installDir(r)
 	tag, err := u.newestTag(ctx)
 	if err != nil {
@@ -181,17 +195,13 @@ func (u updater) install(ctx context.Context, r *cmdenv.Run, release *string) (c
 	if !isTag(tag) {
 		return cmdenv.Done, cmdenv.Failf("srcfl/myllra has no release to install from (gh gave the newest as %q)", tag)
 	}
-	fetch := exec.CommandContext(ctx, u.gh, "api", "repos/srcfl/myllra/contents/install.sh?ref="+tag,
+	script, err := u.ghOutput(ctx, "fetch install.sh", "api", "repos/srcfl/myllra/contents/install.sh?ref="+url.QueryEscape(tag),
 		"-H", "Accept: application/vnd.github.raw")
-	var stderr bytes.Buffer
-	fetch.Stderr = &stderr
-	script, err := fetch.Output()
 	if err != nil {
-		if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
-			return cmdenv.Done, cmdenv.Failf("gh failed fetching install.sh: %s",
-				strings.TrimSpace(strings.ToValidUTF8(stderr.String(), "�")))
-		}
-		return cmdenv.Done, cmdenv.Failf("could not run gh to fetch install.sh (%s); ensure GitHub CLI is installed", rustcompat.IOError(err))
+		return cmdenv.Done, err
+	}
+	if len(bytes.TrimSpace(script)) == 0 {
+		return cmdenv.Done, cmdenv.Failf("gh returned an empty install.sh")
 	}
 
 	sh := exec.CommandContext(ctx, u.sh)
@@ -200,23 +210,12 @@ func (u updater) install(ctx context.Context, r *cmdenv.Run, release *string) (c
 		sh.Env = append(sh.Env, "MYLLRA_VERSION="+*release)
 	}
 	sh.Stdout, sh.Stderr = r.Stdout, r.Stderr
-	stdin, err := sh.StdinPipe()
-	if err == nil {
-		err = sh.Start()
-	}
-	if err != nil {
-		return cmdenv.Done, cmdenv.Failf("could not start sh installer: %s", rustcompat.IOError(err))
-	}
-	_, err = stdin.Write(script)
-	_ = stdin.Close()
-	if err != nil {
-		return cmdenv.Done, cmdenv.Failf("could not pipe install.sh to sh: %s", rustcompat.IOError(err))
-	}
-	if err := sh.Wait(); err != nil {
+	sh.Stdin = bytes.NewReader(script)
+	if err := sh.Run(); err != nil {
 		if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
 			return cmdenv.Done, cmdenv.Failf("installer exited with %s", exitText(exit.ProcessState))
 		}
-		return cmdenv.Done, cmdenv.Failf("installer failed: %s", rustcompat.IOError(err))
+		return cmdenv.Done, cmdenv.Failf("could not start sh installer: %s", rustcompat.IOError(err))
 	}
 	return cmdenv.Done, nil
 }

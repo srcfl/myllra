@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // myllra update with a gh of the test's own making: no test reaches GitHub, a real server or the
@@ -23,8 +25,10 @@ func TestCheckSaysWhatToDo(t *testing.T) {
 		"Server is ahead of your CLI. Run 'myllra update' once the release is published, or 'go install ./cmd/myllra' from a checkout of the repo.\n" {
 		t.Errorf("%q", got)
 	}
-	if got := checkText("0.11.1", nil, nil, false, false); got !=
-		"local CLI: v0.11.1\nserver:    unknown\nrelease:   none/unknown\nCLI is up to date.\n" {
+	if got := checkText("0.11.1", nil, nil, false, false); !strings.Contains(got, "Could not determine") || strings.Contains(got, "up to date") {
+		t.Errorf("%q", got)
+	}
+	if got := checkText("0.12.0", nil, release, false, false); !strings.HasSuffix(got, "CLI is up to date.\n") {
 		t.Errorf("%q", got)
 	}
 	// The keys in the order json! sorts them, and null for what is not known.
@@ -96,7 +100,7 @@ func TestTheLatestReleaseComesFromGH(t *testing.T) {
 	if got := readGHArgs(t, args); got != "release list --repo srcfl/myllra --limit 1 --exclude-drafts --exclude-pre-releases --json tagName --jq .[0].tagName" {
 		t.Error(got)
 	}
-	for _, script := range []string{"printf '\\n'", "echo v0.12.0; exit 1"} {
+	for _, script := range []string{"printf '\\n'", "echo v0.12.0; exit 1", "echo null", "echo vunknown", "echo v1.2.3-bad/path"} {
 		gh, _ := fakeGH(t, script)
 		if got := (updater{gh: gh}).latestRelease(t.Context()); got != nil {
 			t.Errorf("%s: %q", script, *got)
@@ -104,6 +108,31 @@ func TestTheLatestReleaseComesFromGH(t *testing.T) {
 	}
 	if got := (updater{gh: filepath.Join(t.TempDir(), "gh")}).latestRelease(t.Context()); got != nil {
 		t.Errorf("no gh: %q", *got)
+	}
+}
+
+func TestUpdateCheckWithNoRelease(t *testing.T) {
+	gh, _ := fakeGH(t, "echo null")
+	for _, asJSON := range []bool{false, true} {
+		r, out, errOut := testRun(nil, asJSON)
+		_, err := (updater{gh: gh}).check(t.Context(), r)
+		want := "Could not determine"
+		if asJSON {
+			want = "\"latest_release\":null"
+		}
+		if err != nil || errOut.Len() > 0 || !strings.Contains(out.String(), want) {
+			t.Errorf("check: %q, %q, %v", out, errOut, err)
+		}
+	}
+}
+
+func TestReleaseLookupHonorsDeadline(t *testing.T) {
+	gh, _ := fakeGH(t, "exec sleep 10")
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	_, err := (updater{gh: gh}).newestTag(ctx)
+	if msg := failText(t, err); !strings.Contains(msg, "deadline exceeded") {
+		t.Error(msg)
 	}
 }
 
@@ -137,6 +166,29 @@ func TestInstallPipesTheScriptToShWithItsFolderAndVersion(t *testing.T) {
 	}
 }
 
+func TestInstallValidatesVersionBeforeGHAndEscapesBuildMetadata(t *testing.T) {
+	gh, args := fakeGH(t, `case "$1" in
+release) echo 'v1.2.3+build' ;;
+api) echo 'exit 0' ;;
+esac`)
+	u := updater{gh: gh, sh: "sh", executable: os.Executable}
+	r, _, _ := testRun(nil, false)
+	for _, invalid := range []string{"", "1.2.*", "v1.2.3/other"} {
+		if _, err := u.install(t.Context(), r, &invalid); err == nil || !strings.Contains(failText(t, err), "--version") {
+			t.Errorf("version %q: %v", invalid, err)
+		}
+	}
+	if _, err := os.Stat(args); !os.IsNotExist(err) {
+		t.Fatal("looked up an invalid version")
+	}
+	if _, err := u.install(t.Context(), r, ptr("1.2.3")); err != nil {
+		t.Fatal(err)
+	}
+	if got := readGHArgs(t, args); !strings.Contains(got, "install.sh?ref=v1.2.3%2Bbuild ") {
+		t.Error(got)
+	}
+}
+
 func TestInstallSaysWhatFailed(t *testing.T) {
 	exe := func() (string, error) { return "/opt/myllra/myllra", nil }
 	failing, _ := releasedGH(t, "echo '  HTTP 404: Not Found  ' >&2; exit 1")
@@ -144,13 +196,15 @@ func TestInstallSaysWhatFailed(t *testing.T) {
 	none, _ := fakeGH(t, "printf '\\n'")
 	odd, _ := fakeGH(t, "printf 'v1?ref=main\\n'")
 	exits, _ := releasedGH(t, "echo 'exit 3'")
+	empty, _ := releasedGH(t, "echo ' '")
 	missing := filepath.Join(t.TempDir(), "gh")
 	for _, c := range []struct {
 		u    updater
 		want string
 	}{
-		{updater{gh: failing, sh: "sh", executable: exe}, "gh failed fetching install.sh: HTTP 404: Not Found"},
-		{updater{gh: unlisted, sh: "sh", executable: exe}, "gh failed listing the releases: HTTP 401: Bad credentials"},
+		{updater{gh: failing, sh: "sh", executable: exe}, "gh failed to fetch install.sh: HTTP 404: Not Found"},
+		{updater{gh: unlisted, sh: "sh", executable: exe}, "gh failed to list the releases: HTTP 401: Bad credentials"},
+		{updater{gh: empty, sh: "sh", executable: exe}, "gh returned an empty install.sh"},
 		{updater{gh: none, sh: "sh", executable: exe}, `srcfl/myllra has no release to install from (gh gave the newest as "")`},
 		{updater{gh: odd, sh: "sh", executable: exe}, `srcfl/myllra has no release to install from (gh gave the newest as "v1?ref=main")`},
 		{updater{gh: missing, sh: "sh", executable: exe},

@@ -96,28 +96,38 @@ with both `SHA256SUMS` and `SHA512SUMS`. One line installs and verifies everythi
 gh api repos/srcfl/myllra/contents/install.sh -H "Accept: application/vnd.github.raw" | sh
 ```
 
-That runs [install.sh](install.sh), which is short enough to read first. It changes nothing but
-that one file. Put `MYLLRA_VERSION=0.2.0` before `sh` to pin a release, or `MYLLRA_INSTALL_DIR=...`
-to change the folder. The file must carry the release's GitHub SLSA build attestation, which every
-release since v0.9.0 has; `MYLLRA_SKIP_ATTESTATION=1` installs on the checksums alone, for an older
-release or a gh older than 2.49.
-Run the line again to upgrade. If `~/.local/bin` is not on your `PATH`, the script prints the line
-to add.
+Read [install.sh](install.sh) before running it. It verifies the download and runs
+`--version` before replacing `myllra`. It also links the old name `myller` to that binary.
+Put `MYLLRA_VERSION=0.23.0` before `sh` to pin a release, or set `MYLLRA_INSTALL_DIR`
+to change the folder. If the folder is missing from `PATH`, the script prints the line to add.
+Releases since v0.9.0 carry a GitHub build attestation. For an older release or a gh older
+than 2.49, `MYLLRA_SKIP_ATTESTATION=1` skips that check and relies on checksums alone.
+
+Run `myllra update --check` to compare versions without installing. For scripts, use
+`myllra update --check --json` and check `latest_release` before `release_newer`.
+When gh cannot determine the latest release, these are `null` and `false` respectively.
+Run `myllra update` to upgrade in place, or repeat the install command above.
 
 Releases are tagged `v<version>`. Only unsupported architectures need Go: from a checkout,
 `go install ./cmd/myllra` builds it into `$(go env GOPATH)/bin`.
 
-The same verification steps by hand on Apple silicon macOS:
+To verify a specific release by hand on Apple silicon macOS, start in an empty folder.
 
 ```bash
-gh release download v0.4.0 --repo srcfl/myllra \
-  --pattern 'myllra-*-aarch64-apple-darwin' --pattern SHA256SUMS --pattern SHA512SUMS
-shasum -a 256 --check --ignore-missing SHA256SUMS
-shasum -a 512 --check --ignore-missing SHA512SUMS
-gh attestation verify myllra-0.4.0-aarch64-apple-darwin --repo srcfl/myllra
+(
+set -e
+version=0.23.0
+file="myllra-$version-aarch64-apple-darwin"
+gh release download "v$version" --repo srcfl/myllra \
+  --pattern "$file" --pattern SHA256SUMS --pattern SHA512SUMS
+awk -v file="$file" '$2 == file' SHA256SUMS | shasum -a 256 --check
+awk -v file="$file" '$2 == file' SHA512SUMS | shasum -a 512 --check
+gh attestation verify "$file" --repo srcfl/myllra
+codesign --verify --strict "$file"
 mkdir -p ~/.local/bin
-install -m 0755 myllra-0.4.0-aarch64-apple-darwin ~/.local/bin/myllra
-myllra --version
+install -m 0755 "$file" ~/.local/bin/myllra
+~/.local/bin/myllra --version
+)
 ```
 
 | Machine | File |
