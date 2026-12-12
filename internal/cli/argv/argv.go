@@ -182,18 +182,14 @@ const (
 	actVersion
 )
 
-// unbounded is a maximum number of values without a limit.
-const unbounded = -1
-
 // builtinOrder is clap's display order for what it adds itself: -h and -V, the help command.
 const builtinOrder = 999
 
 type arg struct {
-	Arg
-	action   action
-	min, max int // values per occurrence
-	order    int // display order among the flags
-	index    int // place among the positionals, from 1
+	*Arg
+	action action
+	order  int // display order among the flags
+	index  int // place among the positionals, from 1
 }
 
 type cmd struct {
@@ -213,6 +209,19 @@ type cmd struct {
 
 const helpAbout = "Print this message or the help of the given subcommand(s)"
 
+// The parser only reads the argument definitions, including these built-ins.
+var (
+	shortHelp = &arg{Arg: &Arg{ID: "help", Long: "help", Short: 'h', Help: "Print help"},
+		action: actHelp, order: builtinOrder}
+	longHelp = &arg{Arg: &Arg{ID: "help", Long: "help", Short: 'h',
+		Help: "Print help (see more with '--help')", LongHelp: "Print help (see a summary with '-h')"},
+		action: actHelp, order: builtinOrder}
+	versionFlag = &arg{Arg: &Arg{ID: "version", Long: "version", Short: 'V', Help: "Print version"},
+		action: actVersion, order: builtinOrder}
+	helpPath = &arg{Arg: &Arg{ID: "subcommand", Positional: true, ValueName: "COMMAND",
+		Help: "Print help for the subcommand(s)", Multiple: true}, action: actAppend, index: 1}
+)
+
 // build turns the tree into what the parser walks: global flags copied into every command below
 // the one that declares them, -h and -V added, positionals numbered and a help command added
 // wherever there are subcommands, as clap's Command::_build_self does.
@@ -223,6 +232,7 @@ func build(root *Command, version string) *cmd {
 func buildCmd(src *Command, inherited []*arg, binName, usageName, version string) *cmd {
 	c := &cmd{
 		name:                 src.Name,
+		args:                 make([]*arg, 0, len(src.Args)+len(inherited)+2),
 		about:                src.About,
 		longAbout:            src.LongHelp,
 		aliases:              src.Aliases,
@@ -232,18 +242,20 @@ func buildCmd(src *Command, inherited []*arg, binName, usageName, version string
 		usageName:            usageName,
 		version:              version,
 	}
-	order := 0
-	for _, a := range src.Args {
-		ar := &arg{Arg: a, action: actSet, min: 1, max: 1}
+	order, index := 0, 1
+	for i := range src.Args {
+		a := &src.Args[i]
+		ar := &arg{Arg: a, action: actSet}
 		switch {
 		case a.Flag:
-			ar.action, ar.min, ar.max = actSetTrue, 0, 0
-		case a.Multiple && a.Positional:
-			ar.action, ar.max = actAppend, unbounded
+			ar.action = actSetTrue
 		case a.Multiple:
 			ar.action = actAppend
 		}
-		if !a.Positional {
+		if a.Positional {
+			ar.index = index
+			index++
+		} else {
 			ar.order = order
 			order++
 		}
@@ -254,34 +266,19 @@ func buildCmd(src *Command, inherited []*arg, binName, usageName, version string
 			c.args = append(c.args, g)
 		}
 	}
-	c.longHelpExists = c.longAbout != ""
-	for _, a := range c.args {
-		if a.LongHelp != "" {
-			c.longHelpExists = true
-		}
-	}
-	help := &arg{Arg: Arg{ID: "help", Long: "help", Short: 'h', Help: "Print help"},
-		action: actHelp, order: builtinOrder}
+	c.longHelpExists = c.longAbout != "" || slices.ContainsFunc(c.args, func(a *arg) bool { return a.LongHelp != "" })
 	if c.longHelpExists {
-		help.Help = "Print help (see more with '--help')"
-		help.LongHelp = "Print help (see a summary with '-h')"
+		c.args = append(c.args, longHelp)
+	} else {
+		c.args = append(c.args, shortHelp)
 	}
-	c.args = append(c.args, help)
 	if version != "" {
-		c.args = append(c.args, &arg{Arg: Arg{ID: "version", Long: "version", Short: 'V', Help: "Print version"},
-			action: actVersion, order: builtinOrder})
-	}
-	index := 1
-	for _, a := range c.args {
-		if a.Positional {
-			a.index = index
-			index++
-		}
+		c.args = append(c.args, versionFlag)
 	}
 	if len(src.Subs) == 0 {
 		return c
 	}
-	var globals []*arg
+	globals := make([]*arg, 0, len(inherited))
 	for _, a := range c.args {
 		if a.Global {
 			globals = append(globals, a)
@@ -293,6 +290,7 @@ func buildCmd(src *Command, inherited []*arg, binName, usageName, version string
 			mid += s + " "
 		}
 	}
+	c.subs = make([]*cmd, 0, len(src.Subs)+1)
 	for _, s := range src.Subs {
 		c.subs = append(c.subs, buildCmd(s, globals, binName+" "+s.Name, binName+mid+s.Name, ""))
 	}
@@ -302,9 +300,7 @@ func buildCmd(src *Command, inherited []*arg, binName, usageName, version string
 		binName:   binName + " help",
 		usageName: binName + mid + "help",
 		isHelpCmd: true,
-		args: []*arg{{Arg: Arg{ID: "subcommand", Positional: true, ValueName: "COMMAND",
-			Help: "Print help for the subcommand(s)", Multiple: true},
-			action: actAppend, min: 0, max: unbounded, index: 1}},
+		args:      []*arg{helpPath},
 	})
 	return c
 }
@@ -356,8 +352,6 @@ func (c *cmd) findSub(name string) *cmd {
 
 func (a *arg) takesValue() bool { return a.action == actSet || a.action == actAppend }
 
-func (a *arg) multiple() bool { return a.action == actAppend }
-
 func (a *arg) valueName() string {
 	if a.ValueName != "" {
 		return a.ValueName
@@ -387,18 +381,11 @@ func (a *arg) styled(required bool) string {
 // renderValue is clap's Arg::render_arg_val for one value name.
 func (a *arg) renderValue(required bool) string {
 	name := a.valueName()
-	pastMin := a.min <= 0
-	var optional bool
-	if a.Positional {
-		optional = !required || pastMin
-	} else {
-		optional = a.min != 0 && pastMin
-	}
 	out := "<" + name + ">"
-	if optional {
+	if a.Positional && !required {
 		out = "[" + name + "]"
 	}
-	if a.max == unbounded || 1 < a.max || (a.Positional && a.action == actAppend) {
+	if a.Positional && a.Multiple {
 		out += "..."
 	}
 	return out
@@ -471,11 +458,6 @@ func (m *matcher) present() []*matched {
 	return out
 }
 
-type parseState struct {
-	opt *arg // an option waiting for its value
-	pos *arg // a positional that takes more values
-}
-
 // getMatches parses args[i:] for c into m: its own arguments, then its subcommand's, then the
 // defaults, then the checks, in clap's order, so the error the Rust build gave first is the one
 // given here.
@@ -498,22 +480,23 @@ func getMatches(c *cmd, m *matcher, args []string, i int) error {
 }
 
 func parse(c *cmd, m *matcher, args []string, i int) error {
-	var state parseState
 	pos := 1
 	validArgFound := false
 	trailing := false
-	sub := ""
 	for i < len(args) {
 		raw := args[i]
 		i++
 		if !trailing {
-			if state.opt == nil && state.pos == nil {
-				if s := possibleSub(c, raw, validArgFound); s != nil {
-					if s.isHelpCmd {
+			// A positional already has at least one word. An option
+			// with no value yet takes the next word, even a command name.
+			waiting := m.pending != nil && len(m.pending.raw) == 0
+			if !waiting {
+				if sub := possibleSub(c, raw, validArgFound); sub != nil {
+					if sub.isHelpCmd {
 						return helpCommand(c, args[i:])
 					}
-					sub = s.name
-					break
+					m.sub, m.subName = newMatcher(), sub.name
+					return getMatches(sub, m.sub, args, i)
 				}
 			}
 			switch {
@@ -521,27 +504,20 @@ func parse(c *cmd, m *matcher, args []string, i int) error {
 				trailing = true
 				continue
 			case strings.HasPrefix(raw, "--"):
-				next, err := parseLong(c, m, raw[2:], &validArgFound)
-				if err != nil {
+				if err := parseLong(c, m, raw[2:]); err != nil {
 					return err
 				}
-				state = next
+				validArgFound = true
 				continue
 			case strings.HasPrefix(raw, "-") && raw != "-":
-				next, err := parseShort(c, m, raw[1:], &validArgFound)
-				if err != nil {
+				if err := parseShort(c, m, raw[1:]); err != nil {
 					return err
 				}
-				state = next
+				validArgFound = true
 				continue
 			}
-			if a := state.opt; a != nil {
-				m.pending.raw = append(m.pending.raw, raw)
-				if a.max == unbounded || len(m.pending.raw) < a.max {
-					state = parseState{opt: a}
-				} else {
-					state = parseState{}
-				}
+			if waiting {
+				m.pending.raw = []string{raw}
 				continue
 			}
 		}
@@ -550,7 +526,7 @@ func parse(c *cmd, m *matcher, args []string, i int) error {
 			_ = resolvePending(c, m)
 			return matchArgError(c, m, raw, validArgFound, trailing)
 		}
-		if m.pending == nil || m.pending.arg != a || !a.multiple() {
+		if m.pending == nil || m.pending.arg != a || !a.Multiple {
 			if err := resolvePending(c, m); err != nil {
 				return err
 			}
@@ -559,23 +535,11 @@ func parse(c *cmd, m *matcher, args []string, i int) error {
 			m.pending = &pendingArg{arg: a, ident: identIndex}
 		}
 		m.pending.raw = append(m.pending.raw, raw)
-		if a.multiple() {
-			state = parseState{pos: a}
-		} else {
+		if !a.Multiple {
 			pos++
-			state = parseState{}
 		}
 		validArgFound = true
 	}
-	if sub == "" {
-		return nil
-	}
-	s := c.findSub(sub)
-	sm := newMatcher()
-	if err := getMatches(s, sm, args, i); err != nil {
-		return err
-	}
-	m.sub, m.subName = sm, s.name
 	return nil
 }
 
@@ -587,7 +551,7 @@ func possibleSub(c *cmd, raw string, validArgFound bool) *cmd {
 }
 
 // parseLong handles --name and --name=value.
-func parseLong(c *cmd, m *matcher, rest string, validArgFound *bool) (parseState, error) {
+func parseLong(c *cmd, m *matcher, rest string) error {
 	name, value, hasValue := strings.Cut(rest, "=")
 	var a *arg
 	if utf8.ValidString(name) {
@@ -595,33 +559,31 @@ func parseLong(c *cmd, m *matcher, rest string, validArgFound *bool) (parseState
 	}
 	if a == nil {
 		_ = resolvePending(c, m)
-		return parseState{}, usageError(fmt.Sprintf("unexpected argument '--%s' found", rustcompat.LossyString(name)))
+		return usageError(fmt.Sprintf("unexpected argument '--%s' found", rustcompat.LossyString(name)))
 	}
-	*validArgFound = true
 	if a.takesValue() {
 		return parseOptValue(c, m, a, identLong, value, hasValue)
 	}
 	if hasValue {
 		_ = resolvePending(c, m)
-		return parseState{}, usageError(fmt.Sprintf(
+		return usageError(fmt.Sprintf(
 			"unexpected value '%s' for '%s' found; no more were expected", rustcompat.LossyString(value), a))
 	}
-	return parseState{}, react(c, m, a, identLong, nil, true)
+	return react(c, m, a, identLong, nil, true)
 }
 
 // parseShort handles -x, a cluster such as -hV, and -xVALUE.
-func parseShort(c *cmd, m *matcher, rest string, validArgFound *bool) (parseState, error) {
+func parseShort(c *cmd, m *matcher, rest string) error {
 	valid, invalid := splitValid(rest)
 	for j, r := range valid {
 		a := c.findShort(r)
 		if a == nil {
 			_ = resolvePending(c, m)
-			return parseState{}, usageError(fmt.Sprintf("unexpected argument '-%c' found", r))
+			return usageError(fmt.Sprintf("unexpected argument '-%c' found", r))
 		}
-		*validArgFound = true
 		if !a.takesValue() {
 			if err := react(c, m, a, identShort, nil, true); err != nil {
-				return parseState{}, err
+				return err
 			}
 			continue
 		}
@@ -631,20 +593,20 @@ func parseShort(c *cmd, m *matcher, rest string, validArgFound *bool) (parseStat
 	}
 	if invalid != "" {
 		_ = resolvePending(c, m)
-		return parseState{}, usageError(fmt.Sprintf("unexpected argument '-%s' found", rustcompat.LossyString(invalid)))
+		return usageError(fmt.Sprintf("unexpected argument '-%s' found", rustcompat.LossyString(invalid)))
 	}
-	return parseState{}, nil
+	return nil
 }
 
-func parseOptValue(c *cmd, m *matcher, a *arg, id ident, value string, attached bool) (parseState, error) {
+func parseOptValue(c *cmd, m *matcher, a *arg, id ident, value string, attached bool) error {
 	if attached {
-		return parseState{}, react(c, m, a, id, []string{value}, true)
+		return react(c, m, a, id, []string{value}, true)
 	}
 	if err := resolvePending(c, m); err != nil {
-		return parseState{}, err
+		return err
 	}
 	m.pending = &pendingArg{arg: a, ident: id}
-	return parseState{opt: a}, nil
+	return nil
 }
 
 func resolvePending(c *cmd, m *matcher) error {
@@ -662,10 +624,10 @@ func react(c *cmd, m *matcher, a *arg, id ident, raw []string, explicit bool) er
 	if err := resolvePending(c, m); err != nil {
 		return err
 	}
-	if explicit {
-		if err := checkCount(a, raw); err != nil {
-			return err
-		}
+	// Each option takes one value per occurrence. Only a positional
+	// can collect several, and it starts with its first value.
+	if a.takesValue() && len(raw) == 0 {
+		return invalidValue(a, "")
 	}
 	switch a.action {
 	case actHelp:
@@ -689,31 +651,6 @@ func react(c *cmd, m *matcher, a *arg, id ident, raw []string, explicit bool) er
 			return err
 		}
 		ma.vals = append(ma.vals, v)
-	}
-	return nil
-}
-
-// checkCount is clap's verify_num_args.
-func checkCount(a *arg, raw []string) error {
-	n := len(raw)
-	switch {
-	case a.min > 0 && n == 0:
-		return invalidValue(a, "")
-	case a.min == a.max && n != a.min:
-		were := " was provided"
-		if n > 1 {
-			were = " were provided"
-		}
-		return usageError(fmt.Sprintf("%d values required for '%s' but %d%s", a.min, a, n, were))
-	case n < a.min:
-		were := " was provided"
-		if n > 1 {
-			were = " were provided"
-		}
-		return usageError(fmt.Sprintf("%d values required by '%s'; only %d%s", a.min, a, n, were))
-	case a.max != unbounded && a.max < n:
-		return usageError(fmt.Sprintf(
-			"unexpected value '%s' for '%s' found; no more were expected", rustcompat.LossyString(raw[n-1]), a))
 	}
 	return nil
 }

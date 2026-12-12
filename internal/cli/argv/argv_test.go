@@ -89,7 +89,37 @@ func TestValuesAndPath(t *testing.T) {
 	}
 }
 
+func TestRepeatableOptionsTakeOneValueEach(t *testing.T) {
+	root := &Command{Name: "tool", Args: []Arg{
+		{ID: "tag", Long: "tag", Multiple: true},
+		{ID: "files", Positional: true, Multiple: true, ValueName: "FILE"},
+	}}
+	m, err := Parse(root, "", []string{"--tag", "a", "one", "two", "--tag=b", "three"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := All[string](m, "tag"); !slices.Equal(got, []string{"a", "b"}) {
+		t.Errorf("tags: %q", got)
+	}
+	if got := All[string](m, "files"); !slices.Equal(got, []string{"one", "two", "three"}) {
+		t.Errorf("files: %q", got)
+	}
+	if _, err := Parse(root, "", []string{"--tag", "a", "--tag"}); err == nil || !strings.Contains(err.Error(), "a value is required") {
+		t.Errorf("missing value: %v", err)
+	}
+	if _, err := Parse(root, "", []string{"--help"}); err == nil || !strings.Contains(err.Error(), "[FILE]...") {
+		t.Errorf("repeatable positional in help: %v", err)
+	}
+}
+
 func TestGlobalFlagsComeFromAnyLevelAndTheDeepestWins(t *testing.T) {
+	// A pending value takes the next word even if it names a subcommand.
+	for _, name := range []string{"get", "help", "group"} {
+		m := mustParse(t, "--url", name, "group", "leaf")
+		if got, _ := Get[string](m, "url"); got != name || !slices.Equal(m.Path, []string{"group", "leaf"}) {
+			t.Errorf("value %q: %v", name, m)
+		}
+	}
 	m := mustParse(t, "--url", "a", "--json", "get", "1")
 	if *Opt[string](m, "url") != "a" || !m.Flag("json") {
 		t.Errorf("globals before the subcommand: %v", m.Values)
