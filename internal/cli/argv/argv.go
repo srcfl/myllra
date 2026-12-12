@@ -186,7 +186,7 @@ const (
 const builtinOrder = 999
 
 type arg struct {
-	Arg
+	*Arg
 	action action
 	order  int // display order among the flags
 	index  int // place among the positionals, from 1
@@ -209,6 +209,19 @@ type cmd struct {
 
 const helpAbout = "Print this message or the help of the given subcommand(s)"
 
+// The parser only reads the argument definitions, including these built-ins.
+var (
+	shortHelp = &arg{Arg: &Arg{ID: "help", Long: "help", Short: 'h', Help: "Print help"},
+		action: actHelp, order: builtinOrder}
+	longHelp = &arg{Arg: &Arg{ID: "help", Long: "help", Short: 'h',
+		Help: "Print help (see more with '--help')", LongHelp: "Print help (see a summary with '-h')"},
+		action: actHelp, order: builtinOrder}
+	versionFlag = &arg{Arg: &Arg{ID: "version", Long: "version", Short: 'V', Help: "Print version"},
+		action: actVersion, order: builtinOrder}
+	helpPath = &arg{Arg: &Arg{ID: "subcommand", Positional: true, ValueName: "COMMAND",
+		Help: "Print help for the subcommand(s)", Multiple: true}, action: actAppend, index: 1}
+)
+
 // build turns the tree into what the parser walks: global flags copied into every command below
 // the one that declares them, -h and -V added, positionals numbered and a help command added
 // wherever there are subcommands, as clap's Command::_build_self does.
@@ -219,6 +232,7 @@ func build(root *Command, version string) *cmd {
 func buildCmd(src *Command, inherited []*arg, binName, usageName, version string) *cmd {
 	c := &cmd{
 		name:                 src.Name,
+		args:                 make([]*arg, 0, len(src.Args)+len(inherited)+2),
 		about:                src.About,
 		longAbout:            src.LongHelp,
 		aliases:              src.Aliases,
@@ -228,8 +242,9 @@ func buildCmd(src *Command, inherited []*arg, binName, usageName, version string
 		usageName:            usageName,
 		version:              version,
 	}
-	order := 0
-	for _, a := range src.Args {
+	order, index := 0, 1
+	for i := range src.Args {
+		a := &src.Args[i]
 		ar := &arg{Arg: a, action: actSet}
 		switch {
 		case a.Flag:
@@ -237,7 +252,10 @@ func buildCmd(src *Command, inherited []*arg, binName, usageName, version string
 		case a.Multiple:
 			ar.action = actAppend
 		}
-		if !a.Positional {
+		if a.Positional {
+			ar.index = index
+			index++
+		} else {
 			ar.order = order
 			order++
 		}
@@ -248,34 +266,19 @@ func buildCmd(src *Command, inherited []*arg, binName, usageName, version string
 			c.args = append(c.args, g)
 		}
 	}
-	c.longHelpExists = c.longAbout != ""
-	for _, a := range c.args {
-		if a.LongHelp != "" {
-			c.longHelpExists = true
-		}
-	}
-	help := &arg{Arg: Arg{ID: "help", Long: "help", Short: 'h', Help: "Print help"},
-		action: actHelp, order: builtinOrder}
+	c.longHelpExists = c.longAbout != "" || slices.ContainsFunc(c.args, func(a *arg) bool { return a.LongHelp != "" })
 	if c.longHelpExists {
-		help.Help = "Print help (see more with '--help')"
-		help.LongHelp = "Print help (see a summary with '-h')"
+		c.args = append(c.args, longHelp)
+	} else {
+		c.args = append(c.args, shortHelp)
 	}
-	c.args = append(c.args, help)
 	if version != "" {
-		c.args = append(c.args, &arg{Arg: Arg{ID: "version", Long: "version", Short: 'V', Help: "Print version"},
-			action: actVersion, order: builtinOrder})
-	}
-	index := 1
-	for _, a := range c.args {
-		if a.Positional {
-			a.index = index
-			index++
-		}
+		c.args = append(c.args, versionFlag)
 	}
 	if len(src.Subs) == 0 {
 		return c
 	}
-	var globals []*arg
+	globals := make([]*arg, 0, len(inherited))
 	for _, a := range c.args {
 		if a.Global {
 			globals = append(globals, a)
@@ -287,6 +290,7 @@ func buildCmd(src *Command, inherited []*arg, binName, usageName, version string
 			mid += s + " "
 		}
 	}
+	c.subs = make([]*cmd, 0, len(src.Subs)+1)
 	for _, s := range src.Subs {
 		c.subs = append(c.subs, buildCmd(s, globals, binName+" "+s.Name, binName+mid+s.Name, ""))
 	}
@@ -296,9 +300,7 @@ func buildCmd(src *Command, inherited []*arg, binName, usageName, version string
 		binName:   binName + " help",
 		usageName: binName + mid + "help",
 		isHelpCmd: true,
-		args: []*arg{{Arg: Arg{ID: "subcommand", Positional: true, ValueName: "COMMAND",
-			Help: "Print help for the subcommand(s)", Multiple: true},
-			action: actAppend, index: 1}},
+		args:      []*arg{helpPath},
 	})
 	return c
 }
@@ -349,8 +351,6 @@ func (c *cmd) findSub(name string) *cmd {
 }
 
 func (a *arg) takesValue() bool { return a.action == actSet || a.action == actAppend }
-
-func (a *arg) multiple() bool { return a.action == actAppend }
 
 func (a *arg) valueName() string {
 	if a.ValueName != "" {
@@ -533,7 +533,7 @@ func parse(c *cmd, m *matcher, args []string, i int) error {
 			_ = resolvePending(c, m)
 			return matchArgError(c, m, raw, validArgFound, trailing)
 		}
-		if m.pending == nil || m.pending.arg != a || !a.multiple() {
+		if m.pending == nil || m.pending.arg != a || !a.Multiple {
 			if err := resolvePending(c, m); err != nil {
 				return err
 			}
@@ -542,7 +542,7 @@ func parse(c *cmd, m *matcher, args []string, i int) error {
 			m.pending = &pendingArg{arg: a, ident: identIndex}
 		}
 		m.pending.raw = append(m.pending.raw, raw)
-		if a.multiple() {
+		if a.Multiple {
 			state = parseState{pos: a}
 		} else {
 			pos++
