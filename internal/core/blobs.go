@@ -17,7 +17,7 @@ import (
 var ErrNoBlob = errors.New("no stored bytes for this attachment")
 
 // BlobStore keeps the sealed bytes of attachments, one blob per attachment id. A blob is written
-// once and never changed; Delete takes it away when its attachment is removed.
+// once and never changed; Delete removes the bytes of one file or a batch.
 //
 // Put and Delete run inside the transaction that writes the attachment's row, and q is that
 // transaction; Get gets the pool. A store in the database writes with q, so the bytes and the
@@ -28,8 +28,8 @@ type BlobStore interface {
 	Put(ctx context.Context, q db.Querier, id int64, sealed []byte) error
 	// Get answers ErrNoBlob when the store holds no bytes for id.
 	Get(ctx context.Context, q db.Querier, id int64) ([]byte, error)
-	// Delete takes id's bytes away; bytes that are already gone are no error.
-	Delete(ctx context.Context, q db.Querier, id int64) error
+	// Delete takes the files' bytes away. Missing blobs are harmless.
+	Delete(ctx context.Context, q db.Querier, ids ...int64) error
 }
 
 // PostgresBlobs is the BlobStore every server uses unless it is given another: the table
@@ -58,9 +58,9 @@ func (PostgresBlobs) Get(ctx context.Context, q db.Querier, id int64) ([]byte, e
 	return sealed, nil
 }
 
-func (PostgresBlobs) Delete(ctx context.Context, q db.Querier, id int64) error {
-	if _, err := q.Exec(ctx, "delete from attachment_blobs where attachment_id = $1", id); err != nil {
-		return fmt.Errorf("delete the bytes of attachment %d: %w", id, err)
+func (PostgresBlobs) Delete(ctx context.Context, q db.Querier, ids ...int64) error {
+	if _, err := q.Exec(ctx, "delete from attachment_blobs where attachment_id = any($1)", ids); err != nil {
+		return fmt.Errorf("delete attachment bytes: %w", err)
 	}
 	return nil
 }

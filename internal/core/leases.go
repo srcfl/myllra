@@ -151,29 +151,16 @@ func leasedBy(other leaseRow) error {
 
 // sweepLeases removes the leases that ran out, and writes each to the audit log as lapsed.
 func sweepLeases(ctx context.Context, tx pgx.Tx) error {
-	rows, err := tx.Query(ctx, sweepLeasesSQL)
+	entries, err := selectAll(ctx, tx, func(row pgx.CollectableRow) (systemEntry, error) {
+		var id, agentID int64
+		var resource string
+		err := row.Scan(&id, &resource, &agentID)
+		return systemEntry{resource, map[string]any{"lease_id": id, "agent_id": agentID}}, err
+	}, sweepLeasesSQL)
 	if err != nil {
 		return fmt.Errorf("sweep leases: %w", err)
 	}
-	type lapsed struct {
-		id, agentID int64
-		resource    string
-	}
-	gone, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (lapsed, error) {
-		var l lapsed
-		err := row.Scan(&l.id, &l.resource, &l.agentID)
-		return l, err
-	})
-	if err != nil {
-		return fmt.Errorf("sweep leases: %w", err)
-	}
-	for _, l := range gone {
-		if err := WriteAudit(ctx, tx, SystemActor(), "lease.lapsed", l.resource,
-			map[string]any{"lease_id": l.id, "agent_id": l.agentID}); err != nil {
-			return err
-		}
-	}
-	return nil
+	return writeSystemEntries(ctx, tx, "lease.lapsed", entries)
 }
 
 // Leases is GET /api/v1/leases: every live lease, oldest first; with a resource, the ones that

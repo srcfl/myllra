@@ -205,23 +205,12 @@ func keepsMessages(ch *removableChannel, more string) error {
 // answers 404 from then on, as a revoked hook's does. A file's bytes go through blobs first; its
 // row goes with the channel's (on delete cascade).
 func (s *Service) dropChannel(ctx context.Context, tx pgx.Tx, ch *removableChannel, actor Actor) error {
-	type hook struct {
-		name string
-		live bool
-	}
-	hooks, err := selectAll(ctx, tx, func(row pgx.CollectableRow) (hook, error) {
-		var h hook
-		err := row.Scan(&h.name, &h.live)
-		return h, err
-	}, "delete from hooks where channel_id = $1 returning name, revoked_at is null", ch.id)
+	live, err := selectAll(ctx, tx, pgx.RowTo[string], `with removed as (
+             delete from hooks where channel_id = $1 returning id, name, revoked_at
+           )
+           select name from removed where revoked_at is null order by id`, ch.id)
 	if err != nil {
 		return fmt.Errorf("remove a channel's hooks: %w", err)
-	}
-	live := []string{}
-	for _, h := range hooks {
-		if h.live {
-			live = append(live, h.name)
-		}
 	}
 	follows, err := tx.Exec(ctx, "delete from follows where channel_id = $1", ch.id)
 	if err != nil {
@@ -231,25 +220,16 @@ func (s *Service) dropChannel(ctx context.Context, tx pgx.Tx, ch *removableChann
 	if err != nil {
 		return fmt.Errorf("remove a channel's members: %w", err)
 	}
-	type file struct {
-		id, size  int64
-		available bool
-	}
-	files, err := selectAll(ctx, tx, func(row pgx.CollectableRow) (file, error) {
-		var f file
-		err := row.Scan(&f.id, &f.size, &f.available)
-		return f, err
-	}, "select id, size, removed_at is null from attachments where channel_id = $1 order by id for update", ch.id)
-	if err != nil {
+	var ids []int64
+	var fileBytes int64
+	if err := tx.QueryRow(ctx, `select array_agg(id), coalesce(sum(size) filter (where removed_at is null), 0)::bigint
+           from (select id, size, removed_at from attachments
+                  where channel_id = $1 order by id for update) files`, ch.id).Scan(&ids, &fileBytes); err != nil {
 		return fmt.Errorf("find a channel's files: %w", err)
 	}
-	var fileBytes int64
-	for _, f := range files {
-		if err := s.blobs().Delete(ctx, tx, f.id); err != nil {
+	if len(ids) != 0 {
+		if err := s.blobs().Delete(ctx, tx, ids...); err != nil {
 			return err
-		}
-		if f.available {
-			fileBytes += f.size
 		}
 	}
 	if _, err := tx.Exec(ctx, "delete from channels where id = $1", ch.id); err != nil {
@@ -266,7 +246,7 @@ func (s *Service) dropChannel(ctx context.Context, tx pgx.Tx, ch *removableChann
 		"follows":    follows.RowsAffected(),
 		"members":    members.RowsAffected(),
 		"live_hooks": live,
-		"files":      len(files),
+		"files":      len(ids),
 		"file_bytes": fileBytes,
 	})
 }

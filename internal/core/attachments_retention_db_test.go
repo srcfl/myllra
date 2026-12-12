@@ -1,6 +1,7 @@
 package core_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/srcfl/myllra/internal/api"
 	"github.com/srcfl/myllra/internal/core"
+	"github.com/srcfl/myllra/internal/testkit"
 )
 
 // How long files stay, removing a channel with its files, and the portal's paths (srcfl/myllra#31).
@@ -1011,5 +1013,112 @@ func TestThePortalListLeavesOutFilesPastTheirExpiry(t *testing.T) {
 	list, err = w.s.PersonAttachments(w.ctx, alice.OwnerID, q)
 	if err != nil || list.Available != 1 || list.Gone != 1 || len(list.Files) != 1 {
 		t.Fatalf("after keeping files for good: %+v %v", list, err)
+	}
+}
+
+// BenchmarkExpireAttachments includes the sweep and audit chain, excluding
+// setup. The sweeper deletes opaque bytes without opening them.
+func BenchmarkExpireAttachments(b *testing.B) {
+	d := testkit.NewDB(b)
+	s := core.New(core.Deps{DB: d, AttachmentRetentionDays: days(1)})
+	ctx := b.Context()
+	var owner, agent, channel int64
+	if err := d.Pool.QueryRow(ctx, "insert into persons (handle, name) values ('alice', 'Alice') returning id").Scan(&owner); err != nil {
+		b.Fatal(err)
+	}
+	if err := d.Pool.QueryRow(ctx, "insert into agents (handle, name, owner_id) values ('alice-a', 'Alice', $1) returning id", owner).Scan(&agent); err != nil {
+		b.Fatal(err)
+	}
+	if err := d.Pool.QueryRow(ctx, "insert into channels (name, kind) values ('docs', 'team') returning id").Scan(&channel); err != nil {
+		b.Fatal(err)
+	}
+	const batch = core.AttachmentSweepBatch
+	for b.Loop() {
+		b.StopTimer()
+		_, err := d.Pool.Exec(ctx, `with files as (
+            insert into attachments (channel_id, agent_id, owner_id, session, name, content_type, size, sha256, created_at)
+            select $1, $2, $3, 'default', i || '.txt', 'text/plain', 1, repeat('0',64), now() - interval '2 days'
+              from generate_series(1, $4::int) i returning id
+          )
+          insert into attachment_blobs (attachment_id, data) select id, 'x' from files`, channel, agent, owner, batch)
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.StartTimer()
+		if n, err := s.ExpireAttachments(ctx, time.Now(), batch); err != nil || n != batch {
+			b.Fatalf("expired %d files: %v", n, err)
+		}
+	}
+}
+
+func TestSweepRejectsAnEmptyBatchWithoutStartingATransaction(t *testing.T) {
+	w := newDlvWorld(t)
+	s, counter := w.counted()
+	ctx, cancel := context.WithTimeout(w.ctx, time.Second)
+	defer cancel()
+	for _, batch := range []int{0, -1} {
+		if _, err := s.ExpireAttachments(ctx, time.Now(), batch); err == nil || ctx.Err() != nil {
+			t.Fatalf("batch %d did not fail before the timeout", batch)
+		}
+	}
+	if counter.all.Load() != 0 {
+		t.Fatal("invalid batch reached the database")
+	}
+}
+
+func TestSweepBatchesTheWritesAndAuditsOldestFilesFirst(t *testing.T) {
+	w := fileWorld(t)
+	alice := w.personWithAgent("alice", "alice-a")
+	w.channel(alice, "docs")
+	probe := dlvWorld{t: t, ctx: w.ctx, db: w.db}
+	s, counter := probe.counted()
+	s.Deps.AttachmentRetentionDays = days(1)
+	var want []int64
+	for _, count := range []int{1, 8} {
+		for i := range count {
+			f := w.upload(alice, "docs", fmt.Sprintf("notes-%d.txt", i), []byte("words"))
+			want = append(want, f.ID)
+		}
+		before := counter.all.Load()
+		n, err := s.ExpireAttachments(w.ctx, time.Now().Add(48*time.Hour), 10)
+		if err != nil || n != int64(count) {
+			t.Fatalf("expired %d files: %v", n, err)
+		}
+		// BEGIN and COMMIT, marking the files, deleting the bytes and auditing.
+		if statements := counter.all.Load() - before; statements > 5 {
+			t.Errorf("%d files took %d statements in a single transaction", count, statements)
+		}
+	}
+	var got []int64
+	for _, entry := range w.auditDetails("attachment.expire") {
+		got = append(got, int64(entry["attachment_id"].(float64)))
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("expiry audit order %v, want %v", got, want)
+	}
+	if chain, err := s.VerifyAuditChain(w.ctx); err != nil || !chain.OK {
+		t.Fatalf("audit chain did not verify: %v", err)
+	}
+}
+
+func TestSweepRollsBackMetadataAndBytesWhenAuditingFails(t *testing.T) {
+	w := fileWorld(t, func(d *core.Deps) { d.AttachmentRetentionDays = days(1) })
+	alice := w.personWithAgent("alice", "alice-a")
+	w.channel(alice, "docs")
+	a := w.upload(alice, "docs", "one.txt", []byte("first"))
+	b := w.upload(alice, "docs", "two.txt", []byte("second"))
+	w.exec(`alter table audit_log add constraint reject_second_expiry
+		check (action <> 'attachment.expire' or detail->>'name' <> 'two.txt')`)
+	later := time.Now().Add(48 * time.Hour)
+	if n, err := w.s.ExpireAttachments(w.ctx, later, 10); err == nil || n != 0 {
+		t.Fatalf("expected a failed batch, got %d expired: %v", n, err)
+	}
+	if w.blobs(a.ID) != 1 || w.blobs(b.ID) != 1 || w.id("select count(*) from attachments where removed_at is not null") != 0 ||
+		len(w.auditDetails("attachment.expire")) != 0 {
+		t.Fatal("failed batch left partial state")
+	}
+	w.exec("alter table audit_log drop constraint reject_second_expiry")
+	if n := w.expire(later, 10); n != 2 {
+		t.Fatalf("retry expired %d files", n)
 	}
 }
