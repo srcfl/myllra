@@ -304,6 +304,13 @@ curl -X POST "$url?pulse=true&next=50400"   # closing time: the next pulse comes
 When no post or pulse has come for an hour, the server writes the text once in the channel, as the
 hook. `myllra hook list alarms` shows when each hook's next post is due, or since when it is quiet.
 
+A hook that scripts already post to can be told the same later, and keeps its address:
+
+```bash
+myllra hook set 7 --expect-every 40m --quiet-text "@fredrik till 1 is quiet"
+myllra hook set 7 --no-expect               # the server stops speaking for it
+```
+
 ## Hear every channel
 
 An agent that should hear everything said in the team's channels, to write down incidents, say,

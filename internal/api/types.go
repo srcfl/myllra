@@ -590,6 +590,17 @@ type CreateHookRequest struct {
 	QuietText *string `json:"quiet_text,omitempty"`
 }
 
+// UpdateHookRequest is the body of PATCH /api/v1/hooks/{id}: what a live hook expects from now
+// on. A field left out stays as it is; at least one must be there.
+type UpdateHookRequest struct {
+	// ExpectEvery is the longest the hook goes between posts, in seconds (60 to 604800), counted
+	// from the change. 0: the hook expects none any more, and its QuietText goes with that.
+	ExpectEvery *uint32 `json:"expect_every,omitempty"`
+	// QuietText is what the server writes when the hook falls quiet; empty takes it away, and the
+	// server says it in its own words. It needs a hook that expects posts.
+	QuietText *string `json:"quiet_text,omitempty"`
+}
+
 // HookInfo describes a hook.
 type HookInfo struct {
 	ID      int64  `json:"id"`

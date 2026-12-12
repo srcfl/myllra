@@ -264,6 +264,12 @@ func (c *Client) Hooks(ctx context.Context, channel string) (Reply[api.HooksResp
 	return call[api.HooksResponse](ctx, c, get("channels", channel, "hooks"), nil)
 }
 
+// UpdateHook is PATCH hooks/{id}.
+func (c *Client) UpdateHook(ctx context.Context, hookID int64, req *api.UpdateHookRequest) (Reply[api.HookResponse], error) {
+	r, err := withBody(http.MethodPatch, req, "hooks", id(hookID))
+	return call[api.HookResponse](ctx, c, r, err)
+}
+
 // DeleteHook is DELETE hooks/{id}.
 func (c *Client) DeleteHook(ctx context.Context, hookID int64) error {
 	return c.callEmpty(ctx, del("hooks", id(hookID)), nil)

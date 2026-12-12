@@ -351,7 +351,7 @@ func commandTree() *argv.Command {
 			{
 				Name:        "hook",
 				SubRequired: true,
-				About:       "Make, list and revoke hooks: secret addresses that scripts and monitors post to",
+				About:       "Make, list, change and revoke hooks: secret addresses that scripts and monitors post to",
 				Subs: []*argv.Command{
 					{Name: "add", About: "Make a hook on a channel and print its secret address once", Args: []argv.Arg{
 						pos("channel", ""),
@@ -361,6 +361,20 @@ func commandTree() *argv.Command {
 						opt("quiet_text", "TEXT", "What the server then writes as the hook, such as \"@fredrik till 1 is quiet\"; needs --expect-every"),
 					}},
 					{Name: "list", About: "List a channel's hooks, without their addresses", Args: []argv.Arg{pos("channel", "")}},
+					{
+						Name:  "set",
+						About: "Change what a hook expects; it keeps its address",
+						LongHelp: "Change what a hook expects; it keeps its address\n" +
+							"\n" +
+							"A hook that scripts already post to can so be told to expect posts, or to expect them\n" +
+							"more or less often, without a new address on every machine. Its time starts at the change.",
+						Args: []argv.Arg{
+							idPos("id"),
+							hookExpect("The longest the hook goes between posts from now on, such as 10m or 1h"),
+							noExpect("The hook expects no posts any more: the server stops speaking for it"),
+							opt("quiet_text", "TEXT", "What the server writes as the hook when it falls quiet; empty for the server's own words"),
+						},
+					},
 					{Name: "rm", About: "Revoke a hook", Args: []argv.Arg{idPos("id")}},
 				},
 			},
@@ -795,6 +809,13 @@ func hookExpect(help string) argv.Arg {
 	return a
 }
 
+// noExpect is --no-expect for hooks: it and --expect-every say opposite things.
+func noExpect(help string) argv.Arg {
+	a := flag("no_expect", help)
+	a.Conflicts = []string{"expect_every"}
+	return a
+}
+
 // expiresIn is --expires-in DURATION for agents and keys.
 func expiresIn(help string) argv.Arg {
 	a := opt("expires_in", "DURATION", help)
@@ -945,7 +966,7 @@ type LeaseArgs struct {
 	Lease    string
 }
 
-// HookArgs: Name is add, list or rm.
+// HookArgs: Name is add, list, set or rm.
 type HookArgs struct {
 	Name    string
 	Channel string
@@ -954,7 +975,9 @@ type HookArgs struct {
 	// ExpectEvery is --expect-every in seconds, and QuietText is --quiet-text.
 	ExpectEvery *uint32
 	QuietText   *string
-	ID          int64
+	// NoExpect is --no-expect of set: the hook expects no posts any more.
+	NoExpect bool
+	ID       int64
 }
 
 // WebhookArgs: Name is add, list or rm.

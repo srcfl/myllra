@@ -1044,6 +1044,24 @@ func Hook(ctx context.Context, r *cmdenv.Run, a HookArgs) (cmdenv.Outcome, error
 	case "list":
 		reply, err := c.Hooks(ctx, a.Channel)
 		return ShowReply(r, reply, err, func(v *api.HooksResponse) string { return render.Hooks(v.Hooks) })
+	case "set":
+		if !a.NoExpect && a.ExpectEvery == nil && a.QuietText == nil {
+			return cmdenv.Done, cmdenv.Failf("say what to change: --expect-every, --no-expect or --quiet-text")
+		}
+		every := a.ExpectEvery
+		if a.NoExpect {
+			// 0 is how the server is told that the hook expects none any more.
+			none := uint32(0)
+			every = &none
+		}
+		reply, err := c.UpdateHook(ctx, a.ID, &api.UpdateHookRequest{ExpectEvery: every, QuietText: a.QuietText})
+		// A server from before this route knows the address only as one to revoke a hook at.
+		if e, isClient := errors.AsType[*client.Error](err); isClient && e.Status == http.StatusMethodNotAllowed {
+			return cmdenv.Done, cmdenv.Failf("this server cannot change a hook; hook %d is as it was (an older server: make a new hook with `myllra hook add`)", a.ID)
+		}
+		return ShowReply(r, reply, err, func(v *api.HookResponse) string {
+			return "changed " + render.Hooks([]api.HookInfo{v.Hook})
+		})
 	case "rm":
 		return showDone(r, c.DeleteHook(ctx, a.ID), fmt.Sprintf("revoked hook %d\n", a.ID))
 	}

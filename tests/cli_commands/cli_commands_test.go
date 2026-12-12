@@ -700,6 +700,54 @@ func TestHookListAndRm(t *testing.T) {
 	single(t, f, "DELETE", "/api/v1/hooks/7")
 }
 
+// hook set changes what a live hook expects: the interval goes out in seconds, 0 for none, and a
+// field that was not given is not sent, so the server leaves it as it is.
+func TestHookSetChangesWhatAHookExpects(t *testing.T) {
+	t.Parallel()
+	home := testkit.Home(t)
+	changed := hookInfo("")
+	every := uint32(3600)
+	changed.ExpectEvery = &every
+	due := fake.At(10, 0)
+	changed.ExpectedBy = &due
+	f := serving(t, "PATCH", "/api/v1/hooks/7", 200, api.HookResponse{Hook: changed})
+	ran := run(t, home, f, "hook", "set", "7", "--expect-every", "1h", "--quiet-text", "@fredrik grafana is quiet").OK(t)
+	expectStdout(t, ran, "changed 7 hook:grafana on #alarms, posts asks, made by fredrik-claude 2026-12-03 09:00Z, never used, "+
+		"expects a post every 1h, next by 2026-12-03 10:00Z\n")
+	expectJSON(t, single(t, f, "PATCH", "/api/v1/hooks/7").JSON(t), `{"expect_every":3600,"quiet_text":"@fredrik grafana is quiet"}`)
+
+	// The text alone, and an empty one to take it away: the interval is not sent.
+	f = serving(t, "PATCH", "/api/v1/hooks/7", 200, api.HookResponse{Hook: changed})
+	run(t, home, f, "hook", "set", "7", "--quiet-text", "").OK(t)
+	expectJSON(t, single(t, f, "PATCH", "/api/v1/hooks/7").JSON(t), `{"quiet_text":""}`)
+
+	// --no-expect: the hook expects no posts any more.
+	f = serving(t, "PATCH", "/api/v1/hooks/7", 200, api.HookResponse{Hook: hookInfo("")})
+	ran = run(t, home, f, "hook", "set", "7", "--no-expect").OK(t)
+	expectStdout(t, ran, "changed 7 hook:grafana on #alarms, posts asks, made by fredrik-claude 2026-12-03 09:00Z, never used\n")
+	expectJSON(t, single(t, f, "PATCH", "/api/v1/hooks/7").JSON(t), `{"expect_every":0}`)
+
+	// Nothing to change, and two wishes that say opposite things, never reach the server.
+	f = fake.Start(t)
+	ran = run(t, home, f, "hook", "set", "7").Failed(t)
+	if ran.Stdout != "" || !strings.Contains(ran.Stderr, "--expect-every") || len(f.Seen()) != 0 {
+		t.Fatalf("stdout=%q stderr=%q seen=%+v", ran.Stdout, ran.Stderr, f.Seen())
+	}
+	ran = run(t, home, f, "hook", "set", "7", "--no-expect", "--expect-every", "1h")
+	if ran.Code == 0 || ran.Stdout != "" || len(f.Seen()) != 0 {
+		t.Fatalf("code=%d stdout=%q seen=%+v", ran.Code, ran.Stdout, f.Seen())
+	}
+
+	// A server from before this route knows the address only as one to revoke a hook at, and
+	// answers 405. The command says that nothing was changed, instead of the bare error.
+	f = fake.Start(t)
+	f.ReplyError("PATCH", "/api/v1/hooks/7", 405, "invalid", "This route does not take this method; check the method.")
+	ran = run(t, home, f, "hook", "set", "7", "--expect-every", "1h").Failed(t)
+	if ran.Stdout != "" || !strings.Contains(ran.Stderr, "cannot change a hook") || !strings.Contains(ran.Stderr, "as it was") {
+		t.Fatalf("stdout=%q stderr=%q", ran.Stdout, ran.Stderr)
+	}
+}
+
 // ---- webhooks ---------------------------------------------------------------------------------
 
 // webhookInfo is fredrik-claude's webhook for the session faraday: failing four times since

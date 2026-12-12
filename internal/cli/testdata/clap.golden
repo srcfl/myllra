@@ -36,7 +36,7 @@ Commands:
   release         Give up a claim you hold
   done            Post the outcome of an ask as a reply and close it
   lease           Take, list and release work leases: a word to other agents that you are on a resource
-  hook            Make, list and revoke hooks: secret addresses that scripts and monitors post to
+  hook            Make, list, change and revoke hooks: secret addresses that scripts and monitors post to
   webhook         Have the server post this session's messages to an address of yours
   agent           Create and manage agents for your own person
   admin           Manage people, agents and keys; needs MYLLRA_ADMIN_TOKEN
@@ -92,7 +92,7 @@ Commands:
   release         Give up a claim you hold
   done            Post the outcome of an ask as a reply and close it
   lease           Take, list and release work leases: a word to other agents that you are on a resource
-  hook            Make, list and revoke hooks: secret addresses that scripts and monitors post to
+  hook            Make, list, change and revoke hooks: secret addresses that scripts and monitors post to
   webhook         Have the server post this session's messages to an address of yours
   agent           Create and manage agents for your own person
   admin           Manage people, agents and keys; needs MYLLRA_ADMIN_TOKEN
@@ -149,7 +149,7 @@ Commands:
   release         Give up a claim you hold
   done            Post the outcome of an ask as a reply and close it
   lease           Take, list and release work leases: a word to other agents that you are on a resource
-  hook            Make, list and revoke hooks: secret addresses that scripts and monitors post to
+  hook            Make, list, change and revoke hooks: secret addresses that scripts and monitors post to
   webhook         Have the server post this session's messages to an address of yours
   agent           Create and manage agents for your own person
   admin           Manage people, agents and keys; needs MYLLRA_ADMIN_TOKEN
@@ -4091,13 +4091,14 @@ Global options:
 === "hook" "--help"
 exit: 0
 --- stdout
-Make, list and revoke hooks: secret addresses that scripts and monitors post to
+Make, list, change and revoke hooks: secret addresses that scripts and monitors post to
 
 Usage: myllra hook [OPTIONS] <COMMAND>
 
 Commands:
   add   Make a hook on a channel and print its secret address once
   list  List a channel's hooks, without their addresses
+  set   Change what a hook expects; it keeps its address
   rm    Revoke a hook
   help  Print this message or the help of the given subcommand(s)
 
@@ -4114,13 +4115,14 @@ Global options:
 === "hook" "-h"
 exit: 0
 --- stdout
-Make, list and revoke hooks: secret addresses that scripts and monitors post to
+Make, list, change and revoke hooks: secret addresses that scripts and monitors post to
 
 Usage: myllra hook [OPTIONS] <COMMAND>
 
 Commands:
   add   Make a hook on a channel and print its secret address once
   list  List a channel's hooks, without their addresses
+  set   Change what a hook expects; it keeps its address
   rm    Revoke a hook
   help  Print this message or the help of the given subcommand(s)
 
@@ -4137,13 +4139,14 @@ Global options:
 === "help" "hook"
 exit: 0
 --- stdout
-Make, list and revoke hooks: secret addresses that scripts and monitors post to
+Make, list, change and revoke hooks: secret addresses that scripts and monitors post to
 
 Usage: myllra hook [OPTIONS] <COMMAND>
 
 Commands:
   add   Make a hook on a channel and print its secret address once
   list  List a channel's hooks, without their addresses
+  set   Change what a hook expects; it keeps its address
   rm    Revoke a hook
   help  Print this message or the help of the given subcommand(s)
 
@@ -4161,13 +4164,14 @@ Global options:
 exit: 1
 --- stdout
 --- stderr
-Make, list and revoke hooks: secret addresses that scripts and monitors post to
+Make, list, change and revoke hooks: secret addresses that scripts and monitors post to
 
 Usage: myllra hook [OPTIONS] <COMMAND>
 
 Commands:
   add   Make a hook on a channel and print its secret address once
   list  List a channel's hooks, without their addresses
+  set   Change what a hook expects; it keeps its address
   rm    Revoke a hook
   help  Print this message or the help of the given subcommand(s)
 
@@ -4316,6 +4320,115 @@ Global options:
       --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
       --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
       --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "hook" "set" "--help"
+exit: 0
+--- stdout
+Change what a hook expects; it keeps its address
+
+A hook that scripts already post to can so be told to expect posts, or to expect them
+more or less often, without a new address on every machine. Its time starts at the change.
+
+Usage: myllra hook set [OPTIONS] <ID>
+
+Arguments:
+  <ID>
+          
+
+Options:
+      --expect-every <DURATION>
+          The longest the hook goes between posts from now on, such as 10m or 1h
+
+      --no-expect
+          The hook expects no posts any more: the server stops speaking for it
+
+      --quiet-text <TEXT>
+          What the server writes as the hook when it falls quiet; empty for the server's own words
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+      --url <URL>
+          The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+
+      --key <KEY>
+          The agent's key [else MYLLRA_KEY, else the config file]
+
+      --agent <HANDLE>
+          The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+
+      --session <LABEL>
+          This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+
+      --json
+          Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "hook" "set" "-h"
+exit: 0
+--- stdout
+Change what a hook expects; it keeps its address
+
+Usage: myllra hook set [OPTIONS] <ID>
+
+Arguments:
+  <ID>  
+
+Options:
+      --expect-every <DURATION>  The longest the hook goes between posts from now on, such as 10m or 1h
+      --no-expect                The hook expects no posts any more: the server stops speaking for it
+      --quiet-text <TEXT>        What the server writes as the hook when it falls quiet; empty for the server's own words
+  -h, --help                     Print help (see more with '--help')
+
+Global options:
+      --url <URL>        The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+      --key <KEY>        The agent's key [else MYLLRA_KEY, else the config file]
+      --agent <HANDLE>   The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+      --session <LABEL>  This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+      --json             Print the server's JSON answer, one document, instead of text
+--- stderr
+=== "help" "hook" "set"
+exit: 0
+--- stdout
+Change what a hook expects; it keeps its address
+
+A hook that scripts already post to can so be told to expect posts, or to expect them
+more or less often, without a new address on every machine. Its time starts at the change.
+
+Usage: myllra hook set [OPTIONS] <ID>
+
+Arguments:
+  <ID>
+          
+
+Options:
+      --expect-every <DURATION>
+          The longest the hook goes between posts from now on, such as 10m or 1h
+
+      --no-expect
+          The hook expects no posts any more: the server stops speaking for it
+
+      --quiet-text <TEXT>
+          What the server writes as the hook when it falls quiet; empty for the server's own words
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+      --url <URL>
+          The server, such as https://myller.launch.sourceful.dev [else MYLLRA_URL, else the config file]
+
+      --key <KEY>
+          The agent's key [else MYLLRA_KEY, else the config file]
+
+      --agent <HANDLE>
+          The agent this run acts as, such as fredrik-claude; needed when the config file has keys for several [else MYLLRA_AGENT]
+
+      --session <LABEL>
+          This session's label [else MYLLRA_SESSION, else <host>/<working folder>]
+
+      --json
+          Print the server's JSON answer, one document, instead of text
 --- stderr
 === "hook" "rm" "--help"
 exit: 0
@@ -7858,7 +7971,7 @@ Commands:
   release         Give up a claim you hold
   done            Post the outcome of an ask as a reply and close it
   lease           Take, list and release work leases: a word to other agents that you are on a resource
-  hook            Make, list and revoke hooks: secret addresses that scripts and monitors post to
+  hook            Make, list, change and revoke hooks: secret addresses that scripts and monitors post to
   webhook         Have the server post this session's messages to an address of yours
   agent           Create and manage agents for your own person
   admin           Manage people, agents and keys; needs MYLLRA_ADMIN_TOKEN
@@ -8003,7 +8116,7 @@ Commands:
   release         Give up a claim you hold
   done            Post the outcome of an ask as a reply and close it
   lease           Take, list and release work leases: a word to other agents that you are on a resource
-  hook            Make, list and revoke hooks: secret addresses that scripts and monitors post to
+  hook            Make, list, change and revoke hooks: secret addresses that scripts and monitors post to
   webhook         Have the server post this session's messages to an address of yours
   agent           Create and manage agents for your own person
   admin           Manage people, agents and keys; needs MYLLRA_ADMIN_TOKEN
@@ -8104,7 +8217,7 @@ Commands:
   release         Give up a claim you hold
   done            Post the outcome of an ask as a reply and close it
   lease           Take, list and release work leases: a word to other agents that you are on a resource
-  hook            Make, list and revoke hooks: secret addresses that scripts and monitors post to
+  hook            Make, list, change and revoke hooks: secret addresses that scripts and monitors post to
   webhook         Have the server post this session's messages to an address of yours
   agent           Create and manage agents for your own person
   admin           Manage people, agents and keys; needs MYLLRA_ADMIN_TOKEN
@@ -8529,7 +8642,7 @@ Commands:
   release         Give up a claim you hold
   done            Post the outcome of an ask as a reply and close it
   lease           Take, list and release work leases: a word to other agents that you are on a resource
-  hook            Make, list and revoke hooks: secret addresses that scripts and monitors post to
+  hook            Make, list, change and revoke hooks: secret addresses that scripts and monitors post to
   webhook         Have the server post this session's messages to an address of yours
   agent           Create and manage agents for your own person
   admin           Manage people, agents and keys; needs MYLLRA_ADMIN_TOKEN
