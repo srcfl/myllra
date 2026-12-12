@@ -26,8 +26,12 @@ func commandTree() *argv.Command {
 				About: "Check a key (or sign in via browser OAuth) and save credentials in the config file",
 				LongHelp: "Check a key (or sign in via browser OAuth) and save credentials in the config file\n" +
 					"\n" +
-					"Without --key or --oauth, reads the key from standard input, which must be a pipe or a\n" +
-					"file, not a terminal, so the key never shows on screen. The file is written with mode 0600.",
+					"To sign in with a browser, run myllra login --url URL --oauth. Over SSH, add --no-browser.\n" +
+					"To save a key, run myllra login --url URL < keyfile. Login reads a pipe or file when\n" +
+					"neither --key nor --oauth is given. It ignores MYLLRA_KEY and refuses terminal input.\n" +
+					"\n" +
+					"Credentials are written with mode 0600 to MYLLRA_CONFIG, or to myllra/config.toml\n" +
+					"under XDG_CONFIG_HOME (default ~/.config). Use --agent HANDLE to check the identity.",
 				Args: []argv.Arg{
 					{ID: "oauth", Long: "oauth", Flag: true, Conflicts: []string{"key"},
 						Help: "Sign in via browser OAuth 2.1 PKCE (Google Workspace) instead of an API key; with --agent, as that agent of yours"},
