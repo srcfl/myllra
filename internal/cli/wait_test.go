@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/srcfl/myllra/internal/api"
@@ -47,6 +48,9 @@ func waitMessage(id int64, text string) api.Message {
 
 func waitReply(more bool, messages ...api.Message) client.Reply[api.WaitResponse] {
 	var cursor int64
+	if messages == nil {
+		messages = []api.Message{}
+	}
 	for _, m := range messages {
 		cursor = max(cursor, m.ID)
 	}
@@ -231,6 +235,29 @@ func TestNoAckLeavesTheCursorAlone(t *testing.T) {
 	}
 }
 
+// A server can accept the connection and then never answer, even with timeout=1.
+type stalledWait struct{ svcWaits }
+
+func (f *stalledWait) Wait(ctx context.Context, q *api.WaitQuery) (client.Reply[api.WaitResponse], error) {
+	select {
+	case <-ctx.Done():
+		return client.Reply[api.WaitResponse]{}, &client.Error{Kind: client.ErrNetwork, Cause: ctx.Err()}
+	case <-time.After(client.WaitTimeout):
+		return waitReply(false), nil
+	}
+}
+
+func TestWaitTimeoutStopsAnOutstandingPoll(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, out, notes := svcRun(true)
+		start := time.Now()
+		result, err := waitLoop(t.Context(), r, &stalledWait{}, WaitArgs{Timeout: svcU64(1)}, realTiming{})
+		if err != nil || result != cmdenv.TimedOut || time.Since(start) != time.Second || out.Len()+notes.Len() != 0 {
+			t.Fatalf("after %v: %v, %v, stdout %q, stderr %q", time.Since(start), result, err, out, notes)
+		}
+	})
+}
+
 // timeout_exits_2_with_no_output, each_poll_asks_for_no_more_than_the_time_left and
 // timeout_zero_polls_once
 func TestATimeoutExits2AndEachPollAsksNoMoreThanTheTimeLeft(t *testing.T) {
@@ -400,6 +427,29 @@ func TestJSONWaitPassesOnWhatItCannotReadAndAcks(t *testing.T) {
 	}
 }
 
+func TestWaitNeverSkipsPastAnUnreadableID(t *testing.T) {
+	for _, body := range []string{
+		`{}`, `{"messages":null}`, `{"messages":[{},{"id":2}]}`,
+		`{"messages":[{"id":"one"},{"id":2}]}`, `{"messages":[{"id":"one"}]}`,
+	} {
+		t.Run(body, func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.URL.Path != "/api/v1/wait" {
+					t.Errorf("unexpected request to %s", req.URL.Path)
+				}
+				_, _ = io.WriteString(w, body)
+			}))
+			defer s.Close()
+			c, _ := client.New(s.URL, "k", "s")
+			r, out, _ := svcRun(true)
+			_, err := waitLoop(t.Context(), r, c, WaitArgs{Timeout: svcU64(0)}, newSvcClock())
+			if err == nil || !strings.Contains(err.Error(), "nothing was acked") || out.Len() != 0 {
+				t.Fatalf("got %v, stdout %q", err, out)
+			}
+		})
+	}
+}
+
 // ---- listen ----
 
 // svcStream is a stream that sends each of its sessions in turn, then ends the run.
@@ -441,7 +491,8 @@ func (f *svcStream) Ack(_ context.Context, upTo int64) (client.Reply[api.AckResp
 }
 
 func svcEvent(id int64, text string) client.Event {
-	return client.Event{ID: id, Message: waitMessage(id, text)}
+	m := waitMessage(id, text)
+	return client.Event{ID: id, Message: m, Body: string(jsonx.MustMarshal(&m))}
 }
 
 func TestListenPrintsAndAcksEachMessageAndComesBackFromTheLastOne(t *testing.T) {
@@ -660,9 +711,12 @@ func TestListenThroughTheClientComesBackFromTheLastMessage(t *testing.T) {
 				return
 			}
 			for _, id := range []int64{5, 6} {
-				m := waitMessage(id, "text")
+				m := waitMessage(id, "first\nsecond")
+				// New fields and enum values must survive a round trip through listen.
+				raw := strings.TrimSuffix(string(jsonx.MustMarshal(&m)), "}") +
+					",\n" + `"why":["future"],"extra":9007199254740993}`
 				_, _ = io.WriteString(w, ": keep-alive\r\n\r\nid: "+strconv.FormatInt(id, 10)+
-					"\r\nevent: message\r\ndata: "+string(jsonx.MustMarshal(&m))+"\r\n\r\n")
+					"\r\nevent: message\r\ndata: "+strings.ReplaceAll(raw, "\n", "\r\ndata: ")+"\r\n\r\n")
 			}
 		case "/api/v1/ack":
 			acked = append(acked, string(body))
@@ -683,7 +737,9 @@ func TestListenThroughTheClientComesBackFromTheLastMessage(t *testing.T) {
 	if !reflect.DeepEqual(lastIDs, []string{"", "6"}) || !reflect.DeepEqual(acked, []string{`{"up_to":5}`, `{"up_to":6}`}) {
 		t.Fatalf("Last-Event-ID %q, acks %q", lastIDs, acked)
 	}
-	if strings.Count(out.String(), "\n") != 2 || errOut.Len() != 0 {
+	if strings.Count(out.String(), "\n") != 2 || errOut.Len() != 0 ||
+		strings.Count(out.String(), `"why":["future"],"extra":9007199254740993}`) != 2 ||
+		strings.Count(out.String(), `"text":"first\nsecond"`) != 2 {
 		t.Fatalf("%q %q", out, errOut)
 	}
 }

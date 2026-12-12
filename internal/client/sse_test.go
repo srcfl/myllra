@@ -44,12 +44,13 @@ func TestParseSSEMessage(t *testing.T) {
 		{"data: " + strings.Replace(m, `"redacted":false,`, "", 1) + "\n\n", 0, "", false},
 		{"data: " + strings.Replace(m, `"session":"mac/infra"`, `"x":1`, 1) + "\n\n", 0, "", false},
 	} {
-		id, message, ok := ParseSSEMessage(tc.block)
-		if ok != tc.parsed || id != tc.id || message.Text != tc.text {
-			t.Errorf("%q: %d %q %v", tc.block, id, message.Text, ok)
+		event, ok := parseSSEMessage(tc.block)
+		if ok != tc.parsed || event.ID != tc.id || event.Message.Text != tc.text {
+			t.Errorf("%q: %d %q %v", tc.block, event.ID, event.Message.Text, ok)
 		}
 	}
-	_, message, _ := ParseSSEMessage("data: " + m + "\n\n")
+	event, _ := parseSSEMessage("data: " + m + "\n\n")
+	message := event.Message
 	if message.Author.Kind != api.AuthorAgent || message.Author.Handle != "tobias-claude" || message.Channel != "alarms" {
 		t.Fatalf("%+v", message)
 	}
@@ -144,6 +145,27 @@ func TestFollowStopsWhenToldTo(t *testing.T) {
 	}
 	if len(s.seen()) != 2 || s.seen()[0].header.Get("Last-Event-ID") != "" {
 		t.Fatal(s.seen())
+	}
+}
+
+func TestAStalledStreamOpenCanBeRetried(t *testing.T) {
+	for _, status := range []int{0, http.StatusBadGateway} {
+		s := newStream(t, func(w http.ResponseWriter, r *http.Request, flush func()) {
+			if status != 0 {
+				w.WriteHeader(status)
+				flush() // Headers arrived, but the error body never ends.
+			}
+			<-r.Context().Done()
+		})
+		c, _ := New(s.URL, "k", "s")
+		c.quiet = 100 * time.Millisecond
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		err := c.Follow(ctx, nil, func(Event) error { return nil })
+		var problem *Error
+		if ctx.Err() != nil || !errors.As(err, &problem) || !problem.IsTransient() {
+			t.Errorf("status %d: %v (parent %v)", status, err, ctx.Err())
+		}
+		cancel()
 	}
 }
 

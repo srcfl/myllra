@@ -75,14 +75,7 @@ type realTiming struct{}
 func (realTiming) now() time.Time { return time.Now() }
 
 func (realTiming) sleep(ctx context.Context, d time.Duration) error {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-t.C:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return pause(ctx, d)
 }
 
 const (
@@ -110,24 +103,42 @@ func (p *retryPause) take() time.Duration {
 func (p *retryPause) seconds() int64 { return int64(p.next / time.Second) }
 
 func waitLoop(ctx context.Context, r *cmdenv.Run, c waitClient, a WaitArgs, clock timing) (cmdenv.Outcome, error) {
+	poll := ctx
 	var deadline *time.Time
 	// A timeout past what a time.Duration holds, some 292 years, waits for good. (The Rust build
 	// panicked there.)
 	if a.Timeout != nil && *a.Timeout <= math.MaxInt64/uint64(time.Second) {
-		d := clock.now().Add(time.Duration(*a.Timeout) * time.Second)
-		deadline = &d
+		limit := time.Duration(*a.Timeout) * time.Second
+		end := clock.now().Add(limit)
+		deadline = &end
+		// Zero still asks once. A positive timeout bounds the polls, never the ack.
+		if limit > 0 {
+			var cancel context.CancelFunc
+			poll, cancel = context.WithTimeout(ctx, limit)
+			defer cancel()
+		}
 	}
 	pause := newRetryPause()
 	for {
 		hold := holdSeconds(deadline, clock.now())
-		reply, err := c.Wait(ctx, &api.WaitQuery{Timeout: &hold, Limit: a.Limit})
+		reply, err := c.Wait(poll, &api.WaitQuery{Timeout: &hold, Limit: a.Limit})
 		var (
 			b       *printBatch
 			problem *client.Error
 		)
 		switch {
+		case err == nil && reply.Value.Messages != nil && len(reply.Value.Messages) == 0:
+			pause.reset()
+			if deadline != nil && !clock.now().Before(*deadline) {
+				return cmdenv.TimedOut, nil
+			}
+			continue
 		case err == nil:
 			b = batchFrom(&reply, r.JSON)
+		case ctx.Err() != nil:
+			return cmdenv.Done, ctx.Err()
+		case poll.Err() != nil:
+			return cmdenv.TimedOut, nil
 		// A newer server may send what this client cannot fully read. With --json the body still
 		// goes out as it came; the ids are all the ack needs.
 		case r.JSON && errors.As(err, &problem) && problem.Kind == client.ErrAnswer && problem.JSON != nil:
@@ -149,13 +160,10 @@ func waitLoop(ctx context.Context, r *cmdenv.Run, c waitClient, a WaitArgs, cloc
 		default:
 			return cmdenv.Done, err
 		}
-		if b != nil {
-			return deliver(ctx, r, c, b.text, b.upTo, a.NoAck)
+		if b == nil {
+			return cmdenv.Done, cmdenv.Failf("the wait response needs a messages list with an id for each message; nothing was acked")
 		}
-		pause.reset()
-		if deadline != nil && !clock.now().Before(*deadline) {
-			return cmdenv.TimedOut, nil
-		}
+		return deliver(ctx, r, c, b.text, b.upTo, a.NoAck)
 	}
 }
 
@@ -167,11 +175,7 @@ func holdSeconds(deadline *time.Time, now time.Time) uint64 {
 		return api.MaxWaitSeconds
 	}
 	left := max(deadline.Sub(now), 0)
-	whole := uint64(left / time.Second)
-	if left%time.Second > 0 {
-		whole++
-	}
-	return min(whole, api.MaxWaitSeconds)
+	return min(uint64(math.Ceil(left.Seconds())), api.MaxWaitSeconds)
 }
 
 // printBatch is what to print and the id to ack up to.
@@ -180,15 +184,18 @@ type printBatch struct {
 	upTo int64
 }
 
-// batchFrom is the batch of a wait's answer, or nil when no message came.
+// batchFrom is the batch of a wait's answer, or nil if the ids are missing.
 func batchFrom(reply *client.Reply[api.WaitResponse], json bool) *printBatch {
 	messages := reply.Value.Messages
 	if len(messages) == 0 {
 		return nil
 	}
 	upTo := messages[0].ID
-	for _, m := range messages[1:] {
-		upTo = max(upTo, m.ID)
+	for i := range messages {
+		if messages[i].ID == 0 {
+			return nil
+		}
+		upTo = max(upTo, messages[i].ID)
 	}
 	if json {
 		return &printBatch{text: trimEnd(reply.Body) + "\n", upTo: upTo}
@@ -203,15 +210,16 @@ func rawBatch(body string) *printBatch {
 		return nil
 	}
 	messages, _ := value.Get("messages").AsArray()
-	found := false
-	var upTo int64
-	for _, m := range messages {
-		if id, ok := m.Get("id").AsI64(); ok && (!found || id > upTo) {
-			upTo, found = id, true
-		}
-	}
-	if !found {
+	if len(messages) == 0 {
 		return nil
+	}
+	upTo := int64(math.MinInt64)
+	for _, m := range messages {
+		id, ok := m.Get("id").AsI64()
+		if !ok || id == 0 {
+			return nil
+		}
+		upTo = max(upTo, id)
 	}
 	return &printBatch{text: trimEnd(body) + "\n", upTo: upTo}
 }
@@ -243,11 +251,9 @@ func listenLoop(ctx context.Context, r *cmdenv.Run, c listenClient, clock timing
 	}, func(ev client.Event) error {
 		var out string
 		if r.JSON {
-			raw, err := jsonx.Marshal(&ev.Message)
-			if err != nil {
-				return cmdenv.Failf("could not write a message as JSON: %v", err)
-			}
-			out = string(raw) + "\n"
+			// Keep fields this build does not know. A newline between SSE
+			// data lines is whitespace in the validated JSON.
+			out = strings.ReplaceAll(ev.Body, "\n", " ") + "\n"
 		} else {
 			out = render.WaitHeader(1, false) + render.Message(&ev.Message)
 		}
