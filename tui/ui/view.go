@@ -94,16 +94,36 @@ func (m *Model) View() tea.View {
 		m.over(&v, m.jumpBox())
 	case m.help:
 		m.over(&v, m.helpBox())
+	case m.thread != nil:
+		m.over(&v, m.threadBox())
 	}
 	return v
 }
 
 func (m *Model) unread() int { return m.state.Conversations[0].Unread }
 
+func overlayPosition(width, height, w, h int) (x, y int) {
+	return max((width-w)/2, 0), max((height-h)/3, 0)
+}
+
+// Both lists have two header lines, a border and horizontal padding.
+// Clicks outside close the box. Clicks on its frame leave it open.
+func (m *Model) overlayRow(at tea.Mouse, width, rows int) (row int, outside bool) {
+	w, h := width+4, rows+4
+	x, y := overlayPosition(m.width, m.height, w, h)
+	if at.X < x || at.X >= x+w || at.Y < y || at.Y >= y+h {
+		return -1, true
+	}
+	if at.X == x || at.X == x+w-1 {
+		return -1, false
+	}
+	return at.Y - y - 3, false
+}
+
 // over draws box on top of the screen, in its middle, and puts the cursor in it.
 func (m *Model) over(v *tea.View, box string) {
 	w, h := lipgloss.Size(box)
-	x, y := max((m.width-w)/2, 0), max((m.height-h)/3, 0)
+	x, y := overlayPosition(m.width, m.height, w, h)
 	canvas := lipgloss.NewCanvas(m.width, m.height)
 	canvas.Compose(lipgloss.NewCompositor(lipgloss.NewLayer(v.Content), lipgloss.NewLayer(box).X(x).Y(y).Z(1)))
 	v.Content, v.Cursor = canvas.Render(), nil
@@ -149,6 +169,23 @@ func (m *Model) link() string {
 
 // footer is a note, else why the server does not answer, else the keys.
 func (m *Model) footer() string {
+	if m.toast == "" && m.state.Link.State != chat.Offline && m.state.Failed > 0 {
+		where := "see All traffic"
+		for _, p := range m.page.Pending {
+			if p.Problem != "" {
+				where = "ctrl+x edit   ctrl+r retry"
+				break
+			}
+		}
+		return fit(" "+m.theme.trouble.Render(fmt.Sprintf("%d unsent", m.state.Failed))+"   "+where, m.width)
+	}
+	if m.toast == "" && m.state.Link.State != chat.Offline && m.mode == browsing && m.selected != 0 && m.thread == nil && m.jump == nil && !m.help {
+		if msg := m.client.Message(m.selected); msg != nil {
+			// A grouped message has no timestamp or id of its own on screen.
+			info := fmt.Sprintf(" %s  %d  #%s", msg.CreatedAt.In(m.zone).Format("15:04"), msg.ID, m.channelName(msg.Channel))
+			return fit(m.theme.mention.Render(info)+m.theme.dim.Render("   t thread   r reply   y copy   esc clear"), m.width)
+		}
+	}
 	th := m.theme
 	switch {
 	case m.toast != "" && m.bad:
@@ -293,12 +330,18 @@ func (m *Model) body() []string {
 
 func (m *Model) empty() string {
 	switch {
+	case m.state.Link.State == chat.Offline:
+		return "offline · still trying"
+	case m.page.LoadingOlder:
+		return "◌ loading older messages"
 	case m.page.Loading:
 		return "◌ loading"
 	case m.page.More:
-		return "nothing here in what is loaded; PgUp loads older messages"
+		return "PgUp loads older messages"
+	case m.at.Kind == chat.All:
+		return "no posts yet · Tab to browse"
 	}
-	return "nothing here yet"
+	return "no posts yet · Enter to write"
 }
 
 // start is the line above the oldest message.
@@ -344,7 +387,17 @@ func (m *Model) box() ([]string, *tea.Cursor) {
 	width := m.inputWidth()
 	var rows []string
 	if m.reply != 0 {
-		rows = append(rows, th.mention.Render(ansi.Truncate("↳ "+m.quote(m.reply, m.client.Message(m.reply)), width, "…")))
+		parent := m.client.Message(m.reply)
+		quote := "↳ " + m.quote(m.reply, parent)
+		if parent != nil && m.at.Kind != chat.Channel {
+			channel := "#" + m.channelName(parent.Channel)
+			if width-ansi.StringWidth(channel) < 13 {
+				quote = channel + " " + quote
+			} else {
+				quote = spread(quote, channel, width)
+			}
+		}
+		rows = append(rows, th.mention.Render(ansi.Truncate(quote, width, "…")))
 	}
 	rows = append(rows, strings.Split(m.input.View(), "\n")...)
 	across := strings.Repeat("─", width+2)
@@ -373,7 +426,8 @@ func (m *Model) jumpBox() string {
 	th, width := m.theme, min(56, m.width-6)
 	m.jump.input.SetWidth(width - 1)
 	rows := []string{m.jump.input.View(), th.rule.Render(strings.Repeat("─", width))}
-	for i := range m.jump.found {
+	start, end := m.jumpRange()
+	for i := start; i < end; i++ {
 		c := &m.jump.found[i]
 		mark, st := m.mark(c)
 		lead, name := "  ", lipgloss.NewStyle()
@@ -390,37 +444,4 @@ func (m *Model) jumpBox() string {
 		rows = append(rows, th.dim.Render("  nothing has that name"))
 	}
 	return m.frame(rows, width)
-}
-
-func (m *Model) helpBox() string {
-	th := m.theme
-	entry := func(keys, does string) string { return "  " + th.unread.Render(fit(keys, 18)) + does }
-	rows := []string{
-		th.title.Render("Moving"),
-		entry("tab  ↓  ctrl+n", "next conversation"),
-		entry("shift+tab  ↑", "the one before (ctrl+p too)"),
-		entry("ctrl+k  /", "jump to one by its name"),
-		entry("n", "next one with something unread"),
-		entry("pgup  pgdn", "scroll, as the mouse wheel does"),
-		entry("g  G", "oldest that is loaded, newest"),
-		th.title.Render("Messages"),
-		entry("k  j", "select the one above, below"),
-		entry("r", "answer the selected one"),
-		entry("y", "copy its text"),
-		entry("ctrl+r  ctrl+x", "send what failed again, take it back"),
-		th.title.Render("Writing"),
-		entry("enter", "start to write, then send"),
-		entry("shift+enter", "new line (alt+enter and ctrl+j too)"),
-		entry("/ask TEXT", "send it as an ask an agent can claim"),
-		entry("/reply ID TEXT", "answer the message with that number"),
-		entry("esc", "stop writing; what you wrote stays"),
-		th.title.Render("Other"),
-		entry("m", "let the mouse select text, or take it back"),
-		entry("q  ctrl+c", "quit"),
-	}
-	if m.height >= len(rows)+5 {
-		rows = append(rows, "", th.dim.Render("◆ agent  ● person  ▲ hook. Reading here takes no"), th.dim.Render("message from your agents: nothing is acked."))
-	}
-	// On a low window the end is cut rather than the screen broken.
-	return m.frame(rows[:min(len(rows), m.height-3)], min(60, m.width-6))
 }

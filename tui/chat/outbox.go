@@ -76,8 +76,7 @@ func (c *Client) Send(to Target, typed string) error {
 	case Person:
 		p.Channel, p.Text = c.store.me.OwnChannel, naming(w.text, to.Name, c.store.namesOf(to.Name)...)
 	}
-	c.post(p)
-	return nil
+	return c.post(p)
 }
 
 // Reply posts what the person typed as an answer to message id.
@@ -102,8 +101,7 @@ func (c *Client) reply(to Target, id int64, w words, typed string) error {
 	if parent := c.store.byID[id]; parent != nil {
 		p.answer(parent)
 	}
-	c.post(p)
-	return nil
+	return c.post(p)
 }
 
 // answer makes p a post in the channel of the message it answers. The author of a relayed copy cannot
@@ -115,13 +113,17 @@ func (p *Pending) answer(parent *api.Message) {
 	}
 }
 
-func (c *Client) post(p *Pending) {
+func (c *Client) post(p *Pending) error {
+	if len(p.Text) > api.MaxTextBytes {
+		return fmt.Errorf("message too long (%d of %d bytes)", len(p.Text), api.MaxTextBytes)
+	}
 	var id [16]byte
 	_, _ = rand.Read(id[:]) // never fails: crypto/rand panics rather than return short
 	p.ClientID, p.At = hex.EncodeToString(id[:]), c.now()
 	c.outbox = append(c.outbox, p)
 	c.changed()
 	wake(c.sendNow)
+	return nil
 }
 
 // Retry sends again what was not sent in the conversation t.
@@ -140,9 +142,25 @@ func (c *Client) Retry(t Target) {
 // TakeBack forgets the last message that was not sent in t, and gives it back for the person to
 // change.
 func (c *Client) TakeBack(t Target) (Pending, bool) {
+	return c.takeBack(t, "")
+}
+
+// TakeBackID takes back exactly the failed post the person saw. A second
+// failure may have arrived in another conversation in the meantime.
+func (c *Client) TakeBackID(id string) (Pending, bool) {
+	if id == "" {
+		return Pending{}, false
+	}
+	return c.takeBack(Target{}, id)
+}
+
+func (c *Client) takeBack(t Target, id string) (Pending, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for i, p := range slices.Backward(c.outbox) {
+		if id != "" && p.ClientID != id {
+			continue
+		}
 		if p.Problem != "" && (t.Kind == All || p.To == t || t == Target{Channel, p.Channel}) {
 			c.outbox = slices.Delete(c.outbox, i, i+1)
 			c.changed()

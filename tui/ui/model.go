@@ -67,12 +67,14 @@ type Model struct {
 	drafts map[chat.Target]draft
 	reply  int64 // the message that what is written answers
 
-	help   bool
-	jump   *jump
-	mouse  bool
-	toast  string
-	bad    bool
-	toasts int // the number of the toast that shows, so that an old timer does not end a newer one
+	help       bool
+	helpOffset int
+	jump       *jump
+	thread     *thread
+	mouse      bool
+	toast      string
+	bad        bool
+	toasts     int // the number of the toast that shows, so that an old timer does not end a newer one
 }
 
 type (
@@ -172,12 +174,18 @@ func (m *Model) refresh() tea.Cmd {
 	seq := m.state.Notice.Seq
 	m.keepStill(func() {
 		m.state, m.page = m.client.State(), m.client.Messages(m.at)
-		if m.newFrom == 0 && (m.away || m.scroll.to > 0) {
+		if m.page.FirstUnseen != 0 && (m.obscured() || m.scroll.to > 0) {
 			m.newFrom = m.page.FirstUnseen
 		}
 	})
 	if !slices.ContainsFunc(m.state.Conversations, func(c chat.Conversation) bool { return c.Target == m.at }) {
 		m.open(chat.Target{})
+	}
+	if m.jump != nil {
+		m.jump.refresh(m.state.Conversations)
+	}
+	if t := m.thread; t != nil {
+		m.thread = m.threadFor(t.items[t.at].ID)
 	}
 	var said tea.Cmd
 	if n := m.state.Notice; n.Seq != seq {
@@ -192,9 +200,13 @@ func (m *Model) refresh() tea.Cmd {
 	return tea.Batch(said, m.glide())
 }
 
+func (m *Model) obscured() bool {
+	return m.away || m.help || m.jump != nil || m.thread != nil || m.width < minWidth || m.height < minHeight
+}
+
 // look tells the client that the person has seen the conversation, when its newest line is in view.
 func (m *Model) look() {
-	if m.away || m.help || m.jump != nil || m.scroll.to > 0 || len(m.page.Messages) == 0 || m.page.FirstUnseen == 0 {
+	if m.obscured() || m.scroll.to > 0 || m.scroll.lines() > 0 || len(m.page.Messages) == 0 || m.page.FirstUnseen == 0 {
 		return
 	}
 	m.client.Seen(m.at, m.page.Messages[len(m.page.Messages)-1].ID)
@@ -237,14 +249,18 @@ func (m *Model) current() *chat.Conversation { return &m.state.Conversations[m.i
 
 // nextUnread goes to the next conversation below that has something unread. All traffic has
 // everything, so it does not count.
-func (m *Model) nextUnread() {
-	list := m.state.Conversations
+func (m *Model) nextUnread() tea.Cmd {
+	list, at := m.state.Conversations, m.index()
 	for i := 1; i <= len(list); i++ {
-		if c := &list[(m.index()+i)%len(list)]; c.Kind != chat.All && c.Unread > 0 {
+		if c := &list[(at+i)%len(list)]; c.Kind != chat.All && c.Unread > 0 {
+			if c.Target == m.at {
+				return m.scrollBy(-m.scroll.to)
+			}
 			m.open(c.Target)
-			return
+			return nil
 		}
 	}
+	return m.say(false, "no unread conversations")
 }
 
 // ---- keys ----
@@ -254,17 +270,14 @@ func (m *Model) onKey(k tea.KeyPressMsg) tea.Cmd {
 	if pressed == "ctrl+c" {
 		return tea.Quit
 	}
+	if m.thread != nil {
+		return m.threadKey(pressed)
+	}
 	if m.jump != nil {
 		return m.jumpKey(k)
 	}
 	if m.help {
-		// Any key closes the help, and q still quits.
-		m.help = false
-		m.look()
-		if pressed == "q" {
-			return tea.Quit
-		}
-		return nil
+		return m.helpKey(pressed)
 	}
 	page := max(m.bodyHeight()-2, 1)
 	// In a longer text the arrows move in it; everywhere else they move between conversations.
@@ -288,6 +301,9 @@ func (m *Model) onKey(k tea.KeyPressMsg) tea.Cmd {
 		return m.scrollBy(-page)
 	case "ctrl+k":
 		return m.openJump()
+	case "ctrl+l":
+		m.client.Refresh()
+		return nil
 	case "ctrl+r":
 		m.client.Retry(m.at)
 		m.client.Refresh()
@@ -318,7 +334,11 @@ func (m *Model) edit(msg tea.Msg) tea.Cmd {
 }
 
 func (m *Model) onPaste(msg tea.PasteMsg) tea.Cmd {
-	if m.jump != nil || m.help {
+	if m.jump != nil {
+		msg.Content = cleanLine(msg.Content)
+		return m.editJump(msg)
+	}
+	if m.thread != nil || m.help {
 		return nil
 	}
 	return tea.Batch(m.write(), m.edit(msg))
@@ -354,11 +374,13 @@ func (m *Model) browse(pressed string) tea.Cmd {
 	case "/":
 		return m.openJump()
 	case "n":
-		m.nextUnread()
+		return m.nextUnread()
 	case "j":
 		return m.sel(1)
 	case "k":
 		return m.sel(-1)
+	case "t":
+		return m.openThread()
 	case "r":
 		return m.answer()
 	case "y":
@@ -401,13 +423,15 @@ func (m *Model) sel(step int) tea.Cmd {
 
 // answer starts an answer to the selected message, or the newest when none is.
 func (m *Model) answer() tea.Cmd {
+	var show tea.Cmd
 	if m.selected == 0 {
-		if cmd := m.sel(0); m.selected == 0 {
-			return cmd
+		show = m.sel(0)
+		if m.selected == 0 {
+			return m.say(false, "select a message to reply")
 		}
 	}
 	m.reply = m.selected
-	return m.write()
+	return tea.Batch(show, m.write())
 }
 
 func (m *Model) send() tea.Cmd {
@@ -435,16 +459,34 @@ func (m *Model) send() tea.Cmd {
 
 // takeBack puts a message that was not sent back where it was written.
 func (m *Model) takeBack() tea.Cmd {
-	if strings.TrimSpace(m.input.Value()) != "" {
-		if m.state.Failed == 0 {
-			return nil
+	var failed *chat.Pending
+	for i := range slices.Backward(m.page.Pending) {
+		if m.page.Pending[i].Problem != "" {
+			failed = &m.page.Pending[i]
+			break
 		}
+	}
+	if failed == nil {
+		return nil
+	}
+	// All traffic and the underlying channel can both show a message
+	// addressed to a person. Editing it here could change who receives it.
+	to := failed.To
+	if !slices.ContainsFunc(m.state.Conversations, func(c chat.Conversation) bool { return c.Target == to }) {
+		return m.say(true, "the original conversation is no longer available")
+	}
+	if to == m.at && (m.input.Value() != "" || m.reply != 0) {
 		return m.say(true, "send or delete what you are writing first")
 	}
-	p, ok := m.client.TakeBack(m.at)
+	if d := m.drafts[to]; to != m.at && (d.text != "" || d.replyTo != 0) {
+		return m.say(true, "there is already a draft in the original conversation")
+	}
+	p, ok := m.client.TakeBackID(failed.ClientID)
 	if !ok {
 		return nil
 	}
+	m.open(to)
+	m.toast = ""
 	m.input.SetValue(p.Typed)
 	m.reply = 0
 	if p.ReplyTo != nil && !strings.HasPrefix(strings.TrimSpace(p.Typed), "/reply") {
@@ -457,7 +499,28 @@ func (m *Model) takeBack() tea.Cmd {
 // ---- the mouse ----
 
 func (m *Model) onWheel(at tea.Mouse) tea.Cmd {
-	if m.help || m.jump != nil {
+	if m.thread != nil {
+		switch at.Button {
+		case tea.MouseWheelUp:
+			return m.threadKey("up")
+		case tea.MouseWheelDown:
+			return m.threadKey("down")
+		}
+		return nil
+	}
+	if m.jump != nil || m.help {
+		step := 0
+		switch at.Button {
+		case tea.MouseWheelUp:
+			step = -1
+		case tea.MouseWheelDown:
+			step = 1
+		}
+		if m.help {
+			m.scrollHelp(step * wheelLines)
+		} else {
+			m.jump.at = max(0, min(m.jump.at+step, len(m.jump.found)-1))
+		}
 		return nil
 	}
 	switch at.Button {
@@ -473,9 +536,15 @@ func (m *Model) onClick(at tea.Mouse) tea.Cmd {
 	if at.Button != tea.MouseLeft {
 		return nil
 	}
-	if m.help || m.jump != nil {
-		m.help, m.jump = false, nil
+	if m.thread != nil {
+		return m.threadClick(at)
+	}
+	if m.jump != nil {
+		m.jumpClick(at)
 		return nil
+	}
+	if m.help {
+		return m.helpKey("esc")
 	}
 	if at.X < m.sideWidth() {
 		if t, ok := m.sideAt(at.Y); ok {
@@ -487,6 +556,9 @@ func (m *Model) onClick(at tea.Mouse) tea.Cmd {
 	case row >= m.bodyHeight():
 		return m.write()
 	case row >= 0:
+		if row == m.bodyHeight()-1 && m.scroll.to > 0 && m.current().Unread > 0 {
+			return m.scrollBy(-m.scroll.to)
+		}
 		m.selected = m.messageAt(row)
 	}
 	return nil

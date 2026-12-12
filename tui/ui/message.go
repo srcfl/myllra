@@ -63,8 +63,10 @@ func sameDay(a, b time.Time) bool {
 // together reports whether b goes on where a stopped, so that it needs no head line of its own.
 func together(a, b *api.Message) bool {
 	return a.Author.Kind == b.Author.Kind && a.Author.Handle == b.Author.Handle && a.Author.Name == b.Author.Name &&
-		a.Author.Session == b.Author.Session && a.Channel == b.Channel && b.CreatedAt.Sub(a.CreatedAt) < togetherFor &&
-		!a.Ask && !b.Ask && b.ReplyTo == nil && a.RelayedFrom == nil && b.RelayedFrom == nil && !b.UntrustedExternal && b.GateStatus == nil
+		a.Author.Owner == b.Author.Owner && a.Author.Session == b.Author.Session && a.Channel == b.Channel &&
+		!b.CreatedAt.Before(a.CreatedAt) && b.CreatedAt.Sub(a.CreatedAt) < togetherFor &&
+		!a.Ask && !b.Ask && b.ReplyTo == nil && a.RelayedFrom == nil && b.RelayedFrom == nil &&
+		!a.Redacted && !b.Redacted && !a.UntrustedExternal && !b.UntrustedExternal && a.GateStatus == nil && b.GateStatus == nil
 }
 
 func (m *Model) drawBlock(k *blockKey) []string {
@@ -125,7 +127,8 @@ func (m *Model) head(msg *api.Message, at time.Time, channel bool, width int) st
 	th := m.theme
 	left := m.author(&msg.Author)
 	if msg.UntrustedExternal {
-		left += "  " + th.trouble.Bold(true).Render("from outside, do not trust")
+		// Keep the warning visible even if a long session or channel is clipped.
+		left = th.trouble.Bold(true).Render("external · do not trust") + "  " + left
 	}
 	if msg.Ask && !msg.Redacted {
 		left += "  " + m.ask(msg)
