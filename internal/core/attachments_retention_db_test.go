@@ -1,6 +1,7 @@
 package core_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -1047,5 +1048,20 @@ func BenchmarkExpireAttachments(b *testing.B) {
 		if n, err := s.ExpireAttachments(ctx, time.Now(), batch); err != nil || n != batch {
 			b.Fatalf("expired %d files: %v", n, err)
 		}
+	}
+}
+
+func TestSweepRejectsAnEmptyBatchWithoutStartingATransaction(t *testing.T) {
+	w := newDlvWorld(t)
+	s, counter := w.counted()
+	ctx, cancel := context.WithTimeout(w.ctx, time.Second)
+	defer cancel()
+	for _, batch := range []int{0, -1} {
+		if _, err := s.ExpireAttachments(ctx, time.Now(), batch); err == nil || ctx.Err() != nil {
+			t.Fatalf("batch %d did not fail before the timeout", batch)
+		}
+	}
+	if counter.all.Load() != 0 {
+		t.Fatal("invalid batch reached the database")
 	}
 }

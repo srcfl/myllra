@@ -269,6 +269,9 @@ func (s *Service) expireDue(ctx context.Context, tx pgx.Tx, now time.Time, scope
 // transactions of at most batch files, until one takes fewer (expireDue). Running it again, on
 // this server or another, finds nothing more to do.
 func (s *Service) ExpireAttachments(ctx context.Context, now time.Time, batch int) (int64, error) {
+	if batch <= 0 {
+		return 0, errors.New("attachment sweep batch size must be positive")
+	}
 	var total int64
 	for {
 		var n int64
