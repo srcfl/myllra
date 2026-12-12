@@ -1,5 +1,5 @@
 # Checks every pull request and every push to main: format, go.mod, vet and the tests against
-# Postgres, and that the image builds and runs. A push to main that passes moves the branch launch,
+# Postgres, for myllra and for myllra-tui, and that the image builds and runs. A push to main that passes moves the branch launch,
 # which the launcher builds the team's Myllra from. Actions are pinned by commit SHA, with the
 # version in a comment; Dependabot updates both.
 name: CI
@@ -72,6 +72,48 @@ jobs:
       - run: go test ./...
       # The scripts that run the instances on the launcher and on the Myllra host (standard library only).
       - run: python3 -m unittest deploy/instance_test.py deploy/fleet_redeploy_test.py deploy/host_test.py deploy/myllra_host_test.py
+
+  # myllra-tui, the terminal client, a module of its own in tui/ that builds on the one above. Its own
+  # job, which launch does not wait for: the server does not hold it, so a mistake in it turns the run
+  # red but stops no deploy. The gofmt step above covers its files too.
+  tui:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        # Keep equal to the db image in compose.yaml.
+        image: postgres:17-bookworm@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7
+        env:
+          POSTGRES_USER: myllra
+          POSTGRES_PASSWORD: myllra
+          POSTGRES_DB: myllra_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U myllra -d myllra_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      TEST_DATABASE_URL: postgres://myllra:myllra@127.0.0.1:5432/myllra_test
+      CGO_ENABLED: "0"
+    defaults:
+      run:
+        working-directory: tui
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: tui/go.mod
+          check-latest: true
+          cache-dependency-path: tui/go.sum
+      - run: go mod tidy -diff
+      - run: go mod verify
+      - run: go vet ./...
+      - run: GOOS=darwin GOARCH=arm64 go vet ./...
+      - run: go build ./...
+      - run: go test ./...
 
   image:
     runs-on: ubuntu-24.04
