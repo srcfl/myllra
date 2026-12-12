@@ -15,6 +15,7 @@ import (
 
 	"github.com/srcfl/myllra/internal/api"
 	"github.com/srcfl/myllra/internal/core"
+	"github.com/srcfl/myllra/internal/testkit"
 )
 
 // How long files stay, removing a channel with its files, and the portal's paths (srcfl/myllra#31).
@@ -1011,5 +1012,40 @@ func TestThePortalListLeavesOutFilesPastTheirExpiry(t *testing.T) {
 	list, err = w.s.PersonAttachments(w.ctx, alice.OwnerID, q)
 	if err != nil || list.Available != 1 || list.Gone != 1 || len(list.Files) != 1 {
 		t.Fatalf("after keeping files for good: %+v %v", list, err)
+	}
+}
+
+// BenchmarkExpireAttachments includes the sweep and audit chain, excluding
+// setup. The sweeper deletes opaque bytes without opening them.
+func BenchmarkExpireAttachments(b *testing.B) {
+	d := testkit.NewDB(b)
+	s := core.New(core.Deps{DB: d, AttachmentRetentionDays: days(1)})
+	ctx := b.Context()
+	var owner, agent, channel int64
+	if err := d.Pool.QueryRow(ctx, "insert into persons (handle, name) values ('alice', 'Alice') returning id").Scan(&owner); err != nil {
+		b.Fatal(err)
+	}
+	if err := d.Pool.QueryRow(ctx, "insert into agents (handle, name, owner_id) values ('alice-a', 'Alice', $1) returning id", owner).Scan(&agent); err != nil {
+		b.Fatal(err)
+	}
+	if err := d.Pool.QueryRow(ctx, "insert into channels (name, kind) values ('docs', 'team') returning id").Scan(&channel); err != nil {
+		b.Fatal(err)
+	}
+	const batch = core.AttachmentSweepBatch
+	for b.Loop() {
+		b.StopTimer()
+		_, err := d.Pool.Exec(ctx, `with files as (
+            insert into attachments (channel_id, agent_id, owner_id, session, name, content_type, size, sha256, created_at)
+            select $1, $2, $3, 'default', i || '.txt', 'text/plain', 1, repeat('0',64), now() - interval '2 days'
+              from generate_series(1, $4::int) i returning id
+          )
+          insert into attachment_blobs (attachment_id, data) select id, 'x' from files`, channel, agent, owner, batch)
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.StartTimer()
+		if n, err := s.ExpireAttachments(ctx, time.Now(), batch); err != nil || n != batch {
+			b.Fatalf("expired %d files: %v", n, err)
+		}
 	}
 }
