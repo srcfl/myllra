@@ -1667,3 +1667,35 @@ func TestAClaimAndAnAckAtOnceLeaveNoClaimOnTheClosedAsk(t *testing.T) {
 		}
 	}
 }
+
+func TestSweepingLapsedLeasesBatchesAuditEntries(t *testing.T) {
+	w := newDlvWorld(t)
+	p, _ := w.person("alice")
+	a := w.agent("alice-a", p)
+	s, counter := w.counted()
+	// Measure taking a lease, then taking one with a backlog of expired leases.
+	take := func(resource string) int64 {
+		t.Helper()
+		before := counter.all.Load()
+		if _, err := s.TakeLease(w.ctx, a, api.TakeLeaseRequest{Resource: resource}); err != nil {
+			t.Fatal(err)
+		}
+		return counter.all.Load() - before
+	}
+	baseline := take("fresh")
+	const count = 125
+	w.exec(`insert into leases (resource, agent_id, session, taken_at, expires_at)
+	          select 'old-' || i, $1, 'default', now() - interval '1 hour', now() - interval '1 minute'
+	            from generate_series(1, $2::int) i`, a.AgentID, count)
+	if n := take("other") - baseline; n != 2 {
+		t.Errorf("auditing %d lapsed leases took %d extra statements, want two batches", count, n)
+	}
+	if n := w.id(`select count(distinct detail->>'lease_id') from audit_log
+	        where action = 'lease.lapsed' and actor_type = 'system' and target like 'old-%'
+	          and (detail->>'agent_id')::bigint = $1`, a.AgentID); n != count {
+		t.Fatalf("%d distinct lapsed leases audited", n)
+	}
+	if chain, err := s.VerifyAuditChain(w.ctx); err != nil || !chain.OK {
+		t.Fatalf("audit chain did not verify: %v", err)
+	}
+}
