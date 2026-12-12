@@ -181,13 +181,11 @@ func (s *store) takeNewest(channel string, page []api.Message, limit int) bool {
 	return s.add(page) || changed
 }
 
-// takeNewer takes what came after the span's newest message. It reports false, and takes nothing,
-// when the page is full: more may have come than is worth catching up with, so the caller reads the
-// newest page instead.
-func (s *store) takeNewer(channel string, page []api.Message, limit int) (all bool) {
+// takeNewer takes the next page after the span's newest message.
+func (s *store) takeNewer(channel string, page []api.Message) {
 	sp := s.spans[channel]
-	if sp == nil || len(page) == limit {
-		return sp == nil
+	if sp == nil {
+		return
 	}
 	if n := len(page); n > 0 {
 		sp.Newest = max(sp.Newest, page[n-1].ID)
@@ -197,7 +195,6 @@ func (s *store) takeNewer(channel string, page []api.Message, limit int) (all bo
 	}
 	s.add(page)
 	s.trim(channel)
-	return true
 }
 
 func (s *store) takeOlder(channel string, page []api.Message, limit int) {

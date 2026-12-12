@@ -22,8 +22,9 @@
 //
 // The first channel list gives the starting id for the feed. Even when a page read or a post
 // sees a higher id, reconnects resume from the last event taken. A new channel, a reconnect
-// or a call to Refresh prompts a fresh look at the list. Only a server that answers 404 to
-// the feed gets asked for new messages every two seconds.
+// or a call to Refresh prompts a fresh look at the list. While the feed is down the client
+// checks for new messages every two seconds. A live client checks the list and the channel
+// in view every 30 seconds for changes such as new membership, claims and redactions.
 //
 // # What it keeps on disk
 //

@@ -12,8 +12,7 @@ import (
 
 // Timing is how often the client does what. The zero value of a field means its default.
 type Timing struct {
-	// List is how often an older server without a feed is asked for new messages.
-	// ListLive optionally rechecks the list on a live server. By default only events do that.
+	// List is how often to check channels while the feed is down, ListLive while it is open.
 	List, ListLive time.Duration
 	// Reconnect is the first pause before trying a broken feed again.
 	Reconnect time.Duration
@@ -21,7 +20,7 @@ type Timing struct {
 	LastPause time.Duration
 	// Who is how often people and agents are read again.
 	Who time.Duration
-	// Refresh optionally rechecks the visible channel for claims and redactions on a timer.
+	// Refresh is how often to recheck the visible channel for claims and redactions.
 	Refresh time.Duration
 	// FeedAgain is how long after a server had no feed it is asked again.
 	FeedAgain time.Duration
@@ -37,6 +36,7 @@ func (t Timing) orDefaults() Timing {
 		or time.Duration
 	}{
 		{&t.List, 2 * time.Second}, {&t.Reconnect, time.Second}, {&t.LastPause, 30 * time.Second},
+		{&t.ListLive, 30 * time.Second}, {&t.Refresh, 30 * time.Second},
 		{&t.Who, time.Minute}, {&t.FeedAgain, 5 * time.Minute},
 		{&t.SendPause, time.Second}, {&t.Save, 3 * time.Second},
 	} {
@@ -338,13 +338,13 @@ func rest(ctx context.Context, d time.Duration, early <-chan struct{}) bool {
 	return ctx.Err() == nil
 }
 
-// keepList loads the initial snapshot before starting the feed. A healthy feed needs no
-// polling. Recheck on request, when the feed discovers a channel and after reconnecting.
+// keepList loads the initial snapshot before starting the feed. Keep checking
+// channels while it is down, and less often for changes the feed cannot show.
 func (c *Client) keepList(ctx context.Context, startFeed func(int64)) error {
 	first := true
-	pause := time.Duration(0)
+	var backoff time.Duration
 	for {
-		err := c.round(ctx, first)
+		err := c.round(ctx)
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -352,13 +352,15 @@ func (c *Client) keepList(ctx context.Context, startFeed func(int64)) error {
 			return err
 		}
 		c.mu.Lock()
+		pause := c.timing.ListLive
 		if err != nil {
-			pause = min(max(pause*2, c.timing.List), c.timing.LastPause)
-			if first || c.legacy {
+			backoff = min(max(backoff*2, c.timing.List), c.timing.LastPause)
+			pause = backoff
+			if c.link.State != Live {
 				c.setLink(Link{State: Offline, Problem: err.Error()})
 			}
 		} else {
-			pause = c.timing.ListLive
+			backoff = 0
 			if first {
 				// Only the list is a common boundary. Reads of individual channels, the
 				// cache and our own posts can all be ahead of it.
@@ -371,10 +373,13 @@ func (c *Client) keepList(ctx context.Context, startFeed func(int64)) error {
 				c.setLink(Link{State: Connecting})
 				startFeed(after)
 				first = false
-			}
-			if c.legacy {
+			} else if c.link.State != Live {
 				pause = c.timing.List
-				c.setLink(Link{State: Polling})
+				if c.legacy {
+					c.setLink(Link{State: Polling})
+				} else {
+					c.setLink(Link{State: Reconnecting})
+				}
 			}
 		}
 		c.mu.Unlock()
@@ -394,7 +399,7 @@ func (c *Client) setLink(link Link) {
 
 // round reads who the agent is (once), the people (now and then) and the channel list, all at the
 // same time, and then each channel that is new or has something new.
-func (c *Client) round(ctx context.Context, first bool) error {
+func (c *Client) round(ctx context.Context) error {
 	c.mu.Lock()
 	askWho := c.now().Sub(c.whoAt) >= c.timing.Who
 	c.mu.Unlock()
@@ -429,7 +434,7 @@ func (c *Client) round(ctx context.Context, first bool) error {
 	c.store.setChannels(list.Value.Channels)
 	var reads []string
 	for _, ch := range c.store.channels {
-		if sp := c.store.spans[ch.Name]; !sp.fresh || (first || c.legacy) && ch.LastMessageID != nil && *ch.LastMessageID > sp.Newest {
+		if sp := c.store.spans[ch.Name]; !sp.fresh || ch.LastMessageID != nil && *ch.LastMessageID > sp.Newest {
 			reads = append(reads, ch.Name)
 		}
 	}
@@ -471,30 +476,32 @@ func (c *Client) readEach(ctx context.Context, channels []string) error {
 	return nil
 }
 
-// readNew reads what a channel has that the client lacks: what came after the newest message, or its
-// newest page when nothing is loaded or too much has come.
+// readNew extends the contiguous history even if a refresh overtakes the
+// feed. Jumping straight to the newest page would hide intervening events
+// from the replay. Stop catching up at the scrollback limit.
 func (c *Client) readNew(ctx context.Context, channel string) error {
-	c.mu.Lock()
-	sp := c.store.spans[channel]
-	if sp == nil {
+	for n := 0; n < keepInMemory; n += newSize {
+		c.mu.Lock()
+		sp := c.store.spans[channel]
+		if sp == nil {
+			c.mu.Unlock()
+			return nil
+		}
+		after, fresh := sp.Newest, sp.fresh
 		c.mu.Unlock()
-		return nil
-	}
-	after, more := sp.Newest, sp.fresh && sp.Newest > 0
-	c.mu.Unlock()
-	if more {
+		if !fresh {
+			break
+		}
 		page, err := c.read(ctx, channel, &api.ReadQuery{After: &after}, newSize)
 		if err != nil {
 			return err
 		}
 		c.mu.Lock()
-		if len(page) < newSize {
-			c.confirmPage(page)
-		}
-		all := c.store.takeNewer(channel, page, newSize)
+		c.confirmPage(page)
+		c.store.takeNewer(channel, page)
 		c.changed()
 		c.mu.Unlock()
-		if all {
+		if len(page) < newSize {
 			return nil
 		}
 	}

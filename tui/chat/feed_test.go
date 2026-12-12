@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -23,10 +24,146 @@ func (s scriptedFeed) Feed(ctx context.Context, after int64, open func(), take f
 	return s.feed(ctx, after, open, take)
 }
 
+// A single channel and a scripted feed let the clock advance through
+// retries and live checks without a network or real sleeps.
+type oneChannel struct {
+	scriptedFeed
+	mu         sync.Mutex
+	posts      []api.Message
+	lists, who int
+}
+
+func (s *oneChannel) Me(context.Context) (client.Reply[api.Me], error) {
+	return client.Reply[api.Me]{}, nil
+}
+
+func (s *oneChannel) Who(context.Context, *api.WhoQuery) (client.Reply[api.Who], error) {
+	s.who++
+	agent := api.AgentInfo{Handle: "carol-bot"}
+	if s.who > 1 {
+		now := time.Now()
+		agent.LastSeenAt = &now
+	}
+	person := api.PersonInfo{Handle: "carol", Agents: []api.AgentInfo{agent}}
+	return client.Reply[api.Who]{Value: api.Who{Persons: []api.PersonInfo{person}}}, nil
+}
+
+func (s *oneChannel) Channels(context.Context) (client.Reply[api.ChannelsResponse], error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lists++
+	last := s.posts[len(s.posts)-1].ID
+	ch := api.ChannelInfo{Name: "general", LastMessageID: &last}
+	return client.Reply[api.ChannelsResponse]{Value: api.ChannelsResponse{Channels: []api.ChannelInfo{ch}}}, nil
+}
+
+func (s *oneChannel) Read(_ context.Context, _ string, q *api.ReadQuery) (client.Reply[api.MessagesResponse], error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	page := slices.DeleteFunc(slices.Clone(s.posts), func(m api.Message) bool { return q.After != nil && m.ID <= *q.After })
+	return client.Reply[api.MessagesResponse]{Value: api.MessagesResponse{Messages: page}}, nil
+}
+
+func TestRefreshDuringReconnectAndReplay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &oneChannel{posts: chattest.Traffic()[:1]}
+		post := chattest.Message(108, "general", chattest.Agent("carol-bot"), chattest.Noon, "while away")
+		var starts []int64
+		s.feed = func(ctx context.Context, after int64, open func(), take func(client.Event) error) error {
+			starts = append(starts, after)
+			open()
+			if len(starts) == 1 {
+				return errors.New("broken feed")
+			}
+			if err := take(client.Event{ID: post.ID, Message: post}); err != nil {
+				return err
+			}
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		c, stop := run(t, s, Options{Timing: onlyFeed})
+		defer stop()
+		c.Focus(general)
+		synctest.Wait()
+		s.mu.Lock()
+		s.posts[0].Redacted, s.posts[0].Text = true, ""
+		s.posts = append(s.posts, post)
+		s.mu.Unlock()
+		c.Refresh()
+		synctest.Wait()
+		if !c.Message(100).Redacted || c.Message(108) == nil {
+			t.Fatal("refresh missed the redaction or the new post")
+		}
+		c.Seen(general, 108)
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if !slices.Equal(starts, []int64{100, 100}) || !slices.Equal(ids(c.Messages(general)), []int64{100, 108}) || unread(c, general) != 0 {
+			t.Fatalf("feed starts %v, messages %v, unread %d", starts, ids(c.Messages(general)), unread(c, general))
+		}
+	})
+}
+
+func TestChannelReadsContinueWhenOnlyTheFeedFails(t *testing.T) {
+	for _, status := range []int{429, 502, 0} {
+		synctest.Test(t, func(t *testing.T) {
+			s := &oneChannel{posts: chattest.Traffic()[:1]}
+			s.feed = func(ctx context.Context, _ int64, _ func(), _ func(client.Event) error) error {
+				if status == 0 { // no headers yet
+					<-ctx.Done()
+					return ctx.Err()
+				}
+				return &client.Error{Kind: client.ErrStatus, Status: status}
+			}
+			c, stop := run(t, s, Options{Timing: Timing{Reconnect: time.Minute}})
+			defer stop()
+			synctest.Wait()
+			s.mu.Lock()
+			s.posts = append(s.posts, chattest.Message(108, "general", chattest.Agent("carol-bot"), chattest.Noon, "while away"))
+			s.mu.Unlock()
+			time.Sleep(2 * time.Second)
+			synctest.Wait()
+			if c.Message(108) == nil || c.State().Link.State == Offline {
+				t.Errorf("feed returned %d, messages %v, link %v", status, ids(c.Messages(general)), c.State().Link)
+			}
+		})
+	}
+}
+
+func TestLiveFeedRechecksPresenceAndRedactions(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &oneChannel{posts: chattest.Traffic()[:1]}
+		s.feed = func(ctx context.Context, _ int64, open func(), _ func(client.Event) error) error {
+			open()
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		c, stop := run(t, s, Options{})
+		defer stop()
+		c.Focus(general)
+		online := func() bool {
+			return slices.ContainsFunc(c.State().Conversations, func(conv Conversation) bool {
+				return conv.Kind == Person && conv.Name == "carol" && !conv.Quiet
+			})
+		}
+		synctest.Wait()
+		if online() {
+			t.Fatal("presence changed before the second check")
+		}
+		s.mu.Lock()
+		s.posts[0].Redacted, s.posts[0].Text = true, ""
+		s.mu.Unlock()
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if !online() || !c.Message(100).Redacted || s.lists > 3 {
+			t.Errorf("one live minute: %d lists, %d presence checks, redacted %v", s.lists, s.who, c.Message(100).Redacted)
+		}
+	})
+}
+
 func TestFeedResumesFromEventsEvenWhenPostsAreAhead(t *testing.T) {
 	t.Parallel()
 	srv := chattest.Start(t, chattest.Traffic()...)
-	cut := make(chan struct{})
+	cut, replayed := make(chan struct{}), make(chan struct{})
 	var starts []int64
 	s := scriptedFeed{Server: srv.Client(t)}
 	s.feed = func(ctx context.Context, after int64, open func(), take func(client.Event) error) error {
@@ -46,7 +183,13 @@ func TestFeedResumesFromEventsEvenWhenPostsAreAhead(t *testing.T) {
 			}
 		}
 		// Include a replay of the last event, then continue over real HTTP.
-		return s.Server.Feed(ctx, after-1, func() {}, take)
+		return s.Server.Feed(ctx, after-1, func() {}, func(e client.Event) error {
+			err := take(e)
+			if e.ID == 112+newSize {
+				close(replayed)
+			}
+			return err
+		})
 	}
 	c, stop := run(t, s, Options{Timing: Timing{Reconnect: time.Millisecond}})
 	until(t, "the first event arrives", func() bool { return c.Message(110) != nil })
@@ -61,8 +204,13 @@ func TestFeedResumesFromEventsEvenWhenPostsAreAhead(t *testing.T) {
 	until(t, "the post has overtaken the feed", func() bool { return c.Message(112+newSize) != nil })
 	c.Focus(general)
 	c.Refresh()
+	until(t, "refresh reaches the last page", func() bool { return c.Message(111+newSize) != nil })
 	close(cut)
-	until(t, "the replay is complete", func() bool { return c.Message(111+newSize) != nil })
+	select {
+	case <-replayed:
+	case <-time.After(soon):
+		t.Fatal("the replay did not finish")
+	}
 	stop()
 	if !slices.Equal(starts, []int64{107, 110}) {
 		t.Errorf("opened after %v, want 107 and 110", starts)
@@ -132,16 +280,16 @@ func TestFeedThatNeverOpensTimesOut(t *testing.T) {
 	})
 }
 
-func TestLiveFeedNeedsNoPolls(t *testing.T) {
+func TestLivePushNeedsNoExtraRequests(t *testing.T) {
 	t.Parallel()
 	srv := chattest.Start(t, chattest.Traffic()...)
-	c, stop := run(t, srv.Client(t), Options{Timing: Timing{List: time.Millisecond}})
+	c, stop := run(t, srv.Client(t), Options{})
 	until(t, "live", func() bool { return c.State().Link.State == Live })
 	before := srv.Requests()
 	c.Focus(general)
 	srv.Say(chattest.Message(108, "general", chattest.Agent("carol-bot"), chattest.Noon, "by push"))
 	until(t, "push", func() bool { return c.Message(108) != nil })
-	if c.timing.ListLive != 0 || c.timing.Refresh != 0 || !slices.Equal(before, srv.Requests()) {
+	if !slices.Equal(before, srv.Requests()) {
 		t.Errorf("unexpected periodic reads or extra requests: %v", srv.Requests())
 	}
 	redacted := chattest.Traffic()[0]

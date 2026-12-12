@@ -12,7 +12,9 @@ import (
 // feed, and message ids in other channels need not be consecutive.
 func (c *Client) follow(ctx context.Context, after int64) {
 	var pause time.Duration
-	first := true
+	// Start fallback reads even if the first request hangs before its headers.
+	slow := time.AfterFunc(c.timing.List, func() { wake(c.listNow) })
+	defer slow.Stop()
 	for ctx.Err() == nil {
 		var opened time.Time
 		// The stream reader watches for silence after the response headers. Bound
@@ -26,7 +28,8 @@ func (c *Client) follow(ctx context.Context, after int64) {
 			c.legacy = false
 			c.setLink(Link{State: Live})
 			c.mu.Unlock()
-			if !first {
+			// A prompt first connection already has a fresh list.
+			if !slow.Stop() {
 				wake(c.listNow)
 			}
 		}, func(e client.Event) error {
@@ -41,7 +44,7 @@ func (c *Client) follow(ctx context.Context, after int64) {
 		if ctx.Err() != nil {
 			return
 		}
-		first = false
+		slow.Stop()
 		lasted := !opened.IsZero() && time.Since(opened) >= feedLasted
 		if lasted {
 			pause = 0
@@ -49,16 +52,20 @@ func (c *Client) follow(ctx context.Context, after int64) {
 		link := Link{State: Reconnecting}
 		if hasNoFeed(err) {
 			link.State = Polling
-		} else if err != nil && opened.IsZero() {
-			link = Link{State: Offline, Problem: err.Error()}
 		}
 		c.mu.Lock()
 		c.legacy = link.State == Polling
-		c.setLink(link)
+		// The feed alone may be unavailable. Wake the list on the first
+		// failure, then let its own retries decide when we are offline.
+		if c.link.State == Live || c.link.State == Connecting {
+			wake(c.listNow)
+		}
+		if c.link.State != Offline {
+			c.setLink(link)
+		}
 		c.mu.Unlock()
 		switch {
 		case link.State == Polling:
-			wake(c.listNow)
 			pause = 0
 			rest(ctx, c.timing.FeedAgain, nil)
 		case err == nil && lasted:
