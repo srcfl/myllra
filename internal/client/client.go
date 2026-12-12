@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -512,60 +513,22 @@ func (c *Client) URLFrom(where string) *Client {
 	return &other
 }
 
-// parse reads a success body into v, first taking out what a newer server may add that this
-// client does not know. It returns what failed, "" when nothing did, and whether the body was
-// JSON at all.
+// parse reads a success body. On failure the CLI can still print a valid JSON
+// document for --json, even when it cannot read the shape of the reply.
 func parse(body string, v any) (problem string, isJSON bool) {
-	dec := json.NewDecoder(strings.NewReader(body))
-	dec.UseNumber()
-	var value any
-	if err := dec.Decode(&value); err != nil {
-		return err.Error(), false
+	raw := []byte(body)
+	if err := json.Unmarshal(raw, v); err != nil {
+		return err.Error(), json.Valid(raw)
 	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return "trailing characters", false
-	}
-	value = dropUnknownReasons(value)
-	clean, err := json.Marshal(value)
-	if err != nil {
-		return err.Error(), true
-	}
-	if err := json.Unmarshal(clean, v); err != nil {
-		return err.Error(), true
+	// Only wait delivery reasons are filtered. A "why" in an audit detail
+	// belongs to that record and must pass through unchanged.
+	if wait, ok := v.(*api.WaitResponse); ok {
+		for i := range wait.Messages {
+			m := &wait.Messages[i]
+			m.Why = slices.DeleteFunc(m.Why, func(w api.Why) bool { return w == api.WhyUnknown || w == "" })
+		}
 	}
 	return "", true
-}
-
-// dropUnknownReasons: why only explains a delivery and is never shown, so a reason this client
-// does not know is dropped rather than failing the whole answer. api.Why decides what is known.
-func dropUnknownReasons(value any) any {
-	switch v := value.(type) {
-	case map[string]any:
-		for key, item := range v {
-			if reasons, ok := item.([]any); ok && key == "why" {
-				kept := []any{}
-				for _, r := range reasons {
-					if s, ok := r.(string); ok && knownWhy(s) {
-						kept = append(kept, r)
-					}
-				}
-				v[key] = kept
-			} else {
-				v[key] = dropUnknownReasons(item)
-			}
-		}
-	case []any:
-		for i, item := range v {
-			v[i] = dropUnknownReasons(item)
-		}
-	}
-	return value
-}
-
-func knownWhy(s string) bool {
-	var w api.Why
-	_ = w.UnmarshalText([]byte(s))
-	return w != api.WhyUnknown
 }
 
 // errorDetail is the server's error. If the whole body does not parse, for instance because the
