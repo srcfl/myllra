@@ -22,6 +22,7 @@ type span struct {
 	loaded bool // there is something to show, if only from the cache
 	fresh  bool // read from the server since the start
 	older  bool // a read for older messages is under way
+	pushed int  // new messages since the last check of the memory limit
 }
 
 // store is what the client knows. Its caller holds the lock. A message in it never changes: one
@@ -58,7 +59,8 @@ func (s *store) setChannels(channels []api.ChannelInfo) {
 		}
 		if c.LastMessageID != nil {
 			s.top = max(s.top, *c.LastMessageID)
-		} else {
+		} else if s.spans[c.Name].Newest == 0 {
+			// A list requested before the first push can still say empty.
 			*s.spans[c.Name] = span{loaded: true, fresh: true, Whole: true}
 		}
 	}

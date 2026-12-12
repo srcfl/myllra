@@ -12,14 +12,16 @@ import (
 
 // Timing is how often the client does what. The zero value of a field means its default.
 type Timing struct {
-	// List is how often the channel list is read while the feed is not open, ListLive while it is.
+	// List is how often an older server without a feed is asked for new messages.
+	// ListLive optionally rechecks the list on a live server. By default only events do that.
 	List, ListLive time.Duration
+	// Reconnect is the first pause before trying a broken feed again.
+	Reconnect time.Duration
 	// LastPause is the longest pause while the server cannot be reached.
 	LastPause time.Duration
 	// Who is how often people and agents are read again.
 	Who time.Duration
-	// Refresh is how often the channel in view is read again. A message's text never changes, but
-	// an ask is taken and done, and a message can be redacted.
+	// Refresh optionally rechecks the visible channel for claims and redactions on a timer.
 	Refresh time.Duration
 	// FeedAgain is how long after a server had no feed it is asked again.
 	FeedAgain time.Duration
@@ -34,8 +36,8 @@ func (t Timing) orDefaults() Timing {
 		at *time.Duration
 		or time.Duration
 	}{
-		{&t.List, 2 * time.Second}, {&t.ListLive, 30 * time.Second}, {&t.LastPause, 30 * time.Second},
-		{&t.Who, time.Minute}, {&t.Refresh, 15 * time.Second}, {&t.FeedAgain, 5 * time.Minute},
+		{&t.List, 2 * time.Second}, {&t.Reconnect, time.Second}, {&t.LastPause, 30 * time.Second},
+		{&t.Who, time.Minute}, {&t.FeedAgain, 5 * time.Minute},
 		{&t.SendPause, time.Second}, {&t.Save, 3 * time.Second},
 	} {
 		if *f.at == 0 {
@@ -76,33 +78,31 @@ type Client struct {
 	now    func() time.Time
 	// changes holds at most one signal: something is different since it was last taken.
 	changes chan struct{}
-	// listNow and sendNow wake the loops.
-	listNow, sendNow chan struct{}
-	olderOf          chan string
+	// A wake-up received while a loop is busy waits for its next turn.
+	listNow, refreshNow, sendNow chan struct{}
+	olderOf                      chan string
+	done                         chan struct{}
 
 	mu     sync.Mutex
 	store  store
 	outbox []*Pending
-	// rounds is closed and replaced each time the channel list has been read, which heard counts.
-	rounds chan struct{}
-	heard  int
 	focus  Target
 	link   Link
-	// feedUp: the feed is open. feedFailed: it has been tried and was not, or broke.
-	feedUp, feedFailed bool
-	notice             Notice
-	saved              bool // the cache has all there is
-	whoAt              time.Time
+	legacy bool // the feed returned 404
+	notice Notice
+	saved  bool // the cache has all there is
+	whoAt  time.Time
 }
 
 // LinkState is how the client gets what is new.
 type LinkState int
 
 const (
-	Connecting LinkState = iota // nothing heard from the server yet
-	Live                        // the feed is open
-	Polling                     // the server is asked every few seconds
-	Offline                     // the server does not answer; Link.Problem says why
+	Connecting   LinkState = iota // nothing heard from the server yet
+	Live                          // the feed is open
+	Reconnecting                  // the feed broke and will be opened again
+	Polling                       // the server is asked every few seconds
+	Offline                       // the server does not answer; Link.Problem says why
 )
 
 // Link is the connection as it stands.
@@ -148,7 +148,7 @@ func New(srv Server, o Options) *Client {
 	c := &Client{
 		srv: srv, cache: o.Cache, timing: o.Timing.orDefaults(), now: o.Now, store: newStore(),
 		changes: make(chan struct{}, 1), listNow: make(chan struct{}, 1), sendNow: make(chan struct{}, 1),
-		olderOf: make(chan string, 16), rounds: make(chan struct{}), saved: true,
+		olderOf: make(chan string, 16), refreshNow: make(chan struct{}, 1), done: make(chan struct{}), saved: true,
 	}
 	if c.now == nil {
 		c.now = time.Now
@@ -167,6 +167,9 @@ func New(srv Server, o Options) *Client {
 // Changes gets a signal when State or Messages may answer otherwise than before. Signals that are
 // not taken become one.
 func (c *Client) Changes() <-chan struct{} { return c.changes }
+
+// Done closes once Run has stopped. A listener waiting for Changes can then leave too.
+func (c *Client) Done() <-chan struct{} { return c.done }
 
 func wake(ch chan struct{}) {
 	select {
@@ -281,7 +284,10 @@ func (c *Client) Older(t Target) {
 }
 
 // Refresh asks the server for what is new now.
-func (c *Client) Refresh() { wake(c.listNow) }
+func (c *Client) Refresh() {
+	wake(c.listNow)
+	wake(c.refreshNow)
+}
 
 func (c *Client) note(bad bool, text string) {
 	c.notice = Notice{Seq: c.notice.Seq + 1, Text: text, Bad: bad}
@@ -293,79 +299,89 @@ func (c *Client) note(bad bool, text string) {
 // Run keeps the client up to date and sends what is written until ctx ends. It returns an error only
 // when the server refuses the key at the first question; everything else it tries again.
 func (c *Client) Run(ctx context.Context) error {
+	defer close(c.done)
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	var loops sync.WaitGroup
-	for _, loop := range []func(context.Context){c.follow, c.sendAll, c.readOlder, c.refresh, c.save} {
+	for _, loop := range []func(context.Context){c.sendAll, c.readOlder, c.refresh, c.save} {
 		loops.Go(func() { loop(ctx) })
 	}
-	err := c.keepList(ctx)
+	err := c.keepList(ctx, func(after int64) {
+		loops.Go(func() { c.follow(ctx, after) })
+	})
 	stop()
 	loops.Wait()
+	if c.cache != nil {
+		c.saveNow()
+	}
 	return err
 }
 
-// rest waits for d, or less when early gets a signal; it reports false when ctx has ended.
+// rest waits for d or a signal. A zero interval disables the timer.
 func rest(ctx context.Context, d time.Duration, early <-chan struct{}) bool {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
+	var tick <-chan time.Time
+	if d > 0 {
+		timer := time.NewTimer(d)
+		defer timer.Stop()
+		tick = timer.C
+	}
 	select {
 	case <-ctx.Done():
 		return false
-	case <-timer.C:
+	case <-tick:
 	case <-early:
 	}
 	return ctx.Err() == nil
 }
 
-// keepList reads the channel list again and again, and each channel that has something new.
-func (c *Client) keepList(ctx context.Context) error {
-	failures := 0
+// keepList loads the initial snapshot before starting the feed. A healthy feed needs no
+// polling. Recheck on request, when the feed discovers a channel and after reconnecting.
+func (c *Client) keepList(ctx context.Context, startFeed func(int64)) error {
+	first := true
+	pause := time.Duration(0)
 	for {
-		err := c.round(ctx)
+		err := c.round(ctx, first)
 		if ctx.Err() != nil {
 			return nil
 		}
-		c.mu.Lock()
-		refused := c.heard == 0 && isRefusal(err)
-		pause := c.timing.List
-		if err != nil {
-			failures++
-			pause = min(c.timing.List<<min(failures, 5), c.timing.LastPause)
-			if !c.feedUp {
-				c.link = Link{State: Offline, Problem: err.Error()}
-				c.changed()
-			}
-		} else {
-			failures = 0
-			c.heard++
-			if c.feedUp {
-				pause = c.timing.ListLive
-			}
-			c.showLink()
-			close(c.rounds)
-			c.rounds = make(chan struct{})
-		}
-		c.mu.Unlock()
-		if refused {
+		if first && isRefusal(err) {
 			return err
 		}
+		c.mu.Lock()
+		if err != nil {
+			pause = min(max(pause*2, c.timing.List), c.timing.LastPause)
+			if first || c.legacy {
+				c.setLink(Link{State: Offline, Problem: err.Error()})
+			}
+		} else {
+			pause = c.timing.ListLive
+			if first {
+				// Only the list is a common boundary. Reads of individual channels, the
+				// cache and our own posts can all be ahead of it.
+				var after int64
+				for _, ch := range c.store.channels {
+					if ch.LastMessageID != nil {
+						after = max(after, *ch.LastMessageID)
+					}
+				}
+				c.setLink(Link{State: Connecting})
+				startFeed(after)
+				first = false
+			}
+			if c.legacy {
+				pause = c.timing.List
+				c.setLink(Link{State: Polling})
+			}
+		}
+		c.mu.Unlock()
 		if !rest(ctx, pause, c.listNow) {
 			return nil
 		}
 	}
 }
 
-// showLink sets the link after something worked. At the start the feed opens a moment after the first
-// list is in, and the client is still connecting until then; one that takes longer than a few rounds
-// is stuck, behind a proxy that holds it back for one. The lock is held.
-func (c *Client) showLink() {
-	link := Link{State: Connecting}
-	if c.feedUp {
-		link.State = Live
-	} else if c.feedFailed || c.heard > 3 {
-		link.State = Polling
-	}
+// setLink is called with the lock held.
+func (c *Client) setLink(link Link) {
 	if c.link != link {
 		c.link = link
 		c.changed()
@@ -374,7 +390,7 @@ func (c *Client) showLink() {
 
 // round reads who the agent is (once), the people (now and then) and the channel list, all at the
 // same time, and then each channel that is new or has something new.
-func (c *Client) round(ctx context.Context) error {
+func (c *Client) round(ctx context.Context, first bool) error {
 	c.mu.Lock()
 	askWho := c.now().Sub(c.whoAt) >= c.timing.Who
 	c.mu.Unlock()
@@ -409,7 +425,7 @@ func (c *Client) round(ctx context.Context) error {
 	c.store.setChannels(list.Value.Channels)
 	var reads []string
 	for _, ch := range c.store.channels {
-		if sp := c.store.spans[ch.Name]; !sp.fresh || ch.LastMessageID != nil && *ch.LastMessageID > sp.Newest {
+		if sp := c.store.spans[ch.Name]; !sp.fresh || (first || c.legacy) && ch.LastMessageID != nil && *ch.LastMessageID > sp.Newest {
 			reads = append(reads, ch.Name)
 		}
 	}
@@ -430,7 +446,12 @@ func (c *Client) readEach(ctx context.Context, channels []string) error {
 		errs  = make([]error, len(channels))
 	)
 	for i, name := range channels {
-		slots <- struct{}{}
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			reads.Wait()
+			return ctx.Err()
+		}
 		reads.Go(func() {
 			defer func() { <-slots }()
 			errs[i] = c.readNew(ctx, name)
@@ -525,18 +546,29 @@ func (c *Client) readOlder(ctx context.Context) {
 	}
 }
 
-// refresh reads the newest page of a channel in view again now and then.
+// refresh checks the visible channel for changes that do not produce a feed event.
 func (c *Client) refresh(ctx context.Context) {
 	last := int64(0)
-	for rest(ctx, c.timing.Refresh, nil) {
+	for rest(ctx, c.timing.Refresh, c.refreshNow) {
 		c.mu.Lock()
 		channel := ""
 		channel, last = c.store.toRefresh(c.focus, last)
 		c.mu.Unlock()
-		if channel != "" {
-			// A failure shows in the next round.
-			_ = c.readNewest(ctx, channel)
+		if channel == "" {
+			continue
 		}
+		page, err := c.read(ctx, channel, &api.ReadQuery{}, pageSize)
+		if err != nil {
+			continue
+		}
+		// A refresh can race a reconnect. Only update messages we already
+		// have, so a newer page cannot skip part of the replay.
+		c.mu.Lock()
+		page = slices.DeleteFunc(page, func(m api.Message) bool { return c.store.byID[m.ID] == nil })
+		if c.store.add(page) {
+			c.changed()
+		}
+		c.mu.Unlock()
 	}
 }
 
@@ -562,88 +594,4 @@ func (s *store) toRefresh(t Target, last int64) (string, int64) {
 		}
 	}
 	return first, 0
-}
-
-// ---- the feed ----
-
-// follow keeps the feed open. It starts once the channel list is in, after the newest message the list
-// names: what came before that the round reads. After a failure it waits for a round that works, which
-// also covers what the feed missed.
-func (c *Client) follow(ctx context.Context) {
-	c.mu.Lock()
-	heard := c.heard > 0
-	c.mu.Unlock()
-	if !heard && !c.awaitRound(ctx) {
-		return
-	}
-	for {
-		c.mu.Lock()
-		after := c.store.top
-		c.mu.Unlock()
-		var opened time.Time
-		err := c.srv.Feed(ctx, after, func() {
-			opened = time.Now()
-			c.setFeed(true)
-		}, c.fromFeed)
-		if ctx.Err() != nil {
-			return
-		}
-		lasted := !opened.IsZero() && time.Since(opened) >= feedLasted
-		if err == nil && lasted {
-			continue // the server ends every feed after a while
-		}
-		c.setFeed(false)
-		if hasNoFeed(err) {
-			if !rest(ctx, c.timing.FeedAgain, nil) {
-				return
-			}
-		}
-		if !rest(ctx, c.timing.List, nil) || !c.awaitRound(ctx) {
-			return
-		}
-	}
-}
-
-// awaitRound waits until the channel list has been read once more.
-func (c *Client) awaitRound(ctx context.Context) bool {
-	c.mu.Lock()
-	next := c.rounds
-	c.mu.Unlock()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-next:
-		return true
-	}
-}
-
-func (c *Client) setFeed(up bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	was := c.feedUp
-	c.feedUp, c.feedFailed = up, c.feedFailed || !up
-	if up || c.link.State != Offline {
-		c.showLink()
-	}
-	if was == up {
-		return
-	}
-	// Either way the pause of keepList is another now.
-	wake(c.listNow)
-}
-
-func (c *Client) fromFeed(e client.Event) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.store.spans[e.Message.Channel] == nil {
-		// A channel made since the list was read.
-		c.store.top = max(c.store.top, e.Message.ID)
-		wake(c.listNow)
-		return nil
-	}
-	c.confirm(&e.Message)
-	if c.store.add([]api.Message{e.Message}) {
-		c.changed()
-	}
-	return nil
 }
