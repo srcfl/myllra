@@ -59,6 +59,7 @@ func BenchmarkIncomingMessage(b *testing.B) {
 		next.ID++
 		msg := next
 		m.page.Messages = append(m.page.Messages, &msg)
+		m.resetRows()
 		m.View()
 		m.page.Messages = m.page.Messages[:len(m.page.Messages)-1]
 	}

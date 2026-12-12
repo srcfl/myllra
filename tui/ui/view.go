@@ -281,10 +281,7 @@ func (m *Model) body() []string {
 		out[height/2] = lipgloss.PlaceHorizontal(m.mainWidth(), lipgloss.Center, m.theme.dim.Render(m.empty()))
 		return out
 	}
-	lines, _ := m.content(up + height)
-	end := max(len(lines)-up, min(height, len(lines)))
-	lines = lines[max(end-height, 0):end]
-	out := append(make([]string, height-len(lines), height), lines...)
+	out := m.window(up, height)
 	if n := m.current().Unread; n > 0 && m.scroll.to > 0 {
 		out[height-1] = lipgloss.PlaceHorizontal(m.mainWidth(), lipgloss.Center, m.theme.pill.Render(fmt.Sprintf(" ↓ %d new ", n)))
 	}

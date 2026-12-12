@@ -9,7 +9,6 @@ import (
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/srcfl/myllra/internal/api"
 	"github.com/srcfl/myllra/tui/chat"
 )
 
@@ -60,6 +59,7 @@ type Model struct {
 	newFrom  int64
 	selected int64
 	scroll   scroll
+	rows     rowIndex
 	blocks   map[blockKey][]string
 
 	mode   mode
@@ -103,6 +103,7 @@ func New(client *chat.Client, zone *time.Location) *Model {
 func (m *Model) paint(dark bool) {
 	m.theme = newTheme(dark)
 	clear(m.blocks)
+	m.resetRows()
 	st := textarea.DefaultStyles(dark)
 	for _, s := range []*textarea.StyleState{&st.Focused, &st.Blurred} {
 		*s = textarea.StyleState{Placeholder: m.theme.dim, Selection: m.theme.mentionMe}
@@ -138,6 +139,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		clear(m.blocks)
+		m.resetRows()
 		m.lay()
 		cmd = m.scrollBy(0)
 	case tea.BackgroundColorMsg:
@@ -185,8 +187,8 @@ func (m *Model) refresh() tea.Cmd {
 	}
 	m.look()
 	// Keep loading while the top is in view, so that scrolling back meets no wall.
-	if lines, top := m.content(m.scroll.to + m.bodyHeight()); top && m.page.More && !m.page.LoadingOlder && m.scroll.to > 0 &&
-		len(lines) <= m.scroll.to+m.bodyHeight() {
+	if height := m.scroll.to + m.bodyHeight(); m.page.More && !m.page.LoadingOlder && m.scroll.to > 0 &&
+		m.measure(height+1) <= height {
 		m.client.Older(m.at)
 	}
 	return tea.Batch(said, m.glide())
@@ -218,6 +220,7 @@ func (m *Model) open(t chat.Target) {
 	m.reply = d.replyTo
 	m.client.Focus(t)
 	m.page = m.client.Messages(t)
+	m.resetRows()
 	m.newFrom = m.page.FirstUnseen
 	m.lay()
 	m.look()
@@ -385,10 +388,10 @@ func (m *Model) sel(step int) tea.Cmd {
 	if len(msgs) == 0 {
 		return nil
 	}
-	i := slices.IndexFunc(msgs, func(msg *api.Message) bool { return msg.ID == m.selected })
-	if i < 0 {
+	i, found := m.messageIndex(m.selected)
+	if !found {
 		id, _ := m.bottom()
-		i = slices.IndexFunc(msgs, func(msg *api.Message) bool { return msg.ID == id })
+		i, _ = m.messageIndex(id)
 	} else {
 		i = min(max(i+step, 0), len(msgs)-1)
 	}
@@ -428,6 +431,7 @@ func (m *Model) send() tea.Cmd {
 	m.reply, m.selected, m.newFrom, m.toast = 0, 0, 0, ""
 	// What the person wrote shows at once, without a glide.
 	m.state, m.page = m.client.State(), m.client.Messages(m.at)
+	m.resetRows()
 	m.scroll.to, m.scroll.at = 0, 0
 	m.look()
 	return nil
@@ -451,6 +455,7 @@ func (m *Model) takeBack() tea.Cmd {
 		m.reply = *p.ReplyTo
 	}
 	m.page = m.client.Messages(m.at)
+	m.resetRows()
 	return m.write()
 }
 
@@ -495,14 +500,10 @@ func (m *Model) onClick(at tea.Mouse) tea.Cmd {
 // messageAt is the message drawn in row of the body, 0 when there is none.
 func (m *Model) messageAt(row int) int64 {
 	below := m.scroll.lines() + m.bodyHeight() - 1 - row
-	n := 0
-	for i := range m.page.Pending {
-		n += len(m.pending(&m.page.Pending[i]))
-	}
-	for i := len(m.page.Messages) - 1; i >= 0 && n <= below; i-- {
-		if n += len(m.block(i)); n > below {
-			return m.page.Messages[i].ID
-		}
+	m.measure(below + 1)
+	j, _ := slices.BinarySearch(m.rows.ends, below+1)
+	if j > 0 && j <= len(m.page.Messages) {
+		return m.page.Messages[len(m.page.Messages)-j].ID
 	}
 	return 0
 }
