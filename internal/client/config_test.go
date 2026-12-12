@@ -205,6 +205,12 @@ func TestAKeyFromAFlagOrTheEnvironmentKeepsTheNameTheCallerGave(t *testing.T) {
 	}
 }
 
+func TestHandlesAreLoweredInASCIIOnly(t *testing.T) {
+	if got := asciiLower("Fredrik-Claude-ÅÄÖ"); got != "fredrik-claude-ÅÄÖ" {
+		t.Error(got)
+	}
+}
+
 func TestAnAgentThatIsNoHandleIsRefused(t *testing.T) {
 	none := envOf()
 	if got, err := ExpectedAgent(nil, none); got != nil || err != nil {

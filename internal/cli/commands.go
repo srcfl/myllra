@@ -173,16 +173,6 @@ func ParseDuration(raw string) (uint64, error) {
 
 func isASCIILetter(c rune) bool { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
 
-// asciiLower is Rust's to_ascii_lowercase: only A to Z change.
-func asciiLower(s string) string {
-	return strings.Map(func(c rune) rune {
-		if c >= 'A' && c <= 'Z' {
-			return c + ('a' - 'A')
-		}
-		return c
-	}, s)
-}
-
 func deref(s *string) string {
 	if s == nil {
 		return ""
@@ -235,7 +225,10 @@ func Login(ctx context.Context, r *cmdenv.Run, a LoginArgs) (cmdenv.Outcome, err
 	if err != nil {
 		return cmdenv.Done, err
 	}
-	handle := asciiLower(me.Value.Agent.Handle)
+	handle := client.AgentHandle(me.Value.Agent.Handle)
+	if handle == "" {
+		return cmdenv.Done, cmdenv.Failf("the server returned no valid agent handle for this key; nothing was written")
+	}
 	if expected != nil && *expected != handle {
 		return cmdenv.Done, cmdenv.Failf("this key belongs to %s, not %s; nothing was written", render.CleanLine(handle), *expected)
 	}
@@ -378,14 +371,11 @@ func askAboutOlderKey(ctx context.Context, url, session, older, key string) *unn
 	if err == nil {
 		whose, err = c.Me(ctx)
 	}
-	switch {
-	case err == nil:
-		return &unnamedKey{key: older, owner: asciiLower(whose.Value.Agent.Handle)}
-	case statusOf(err) == http.StatusUnauthorized:
+	if statusOf(err) == http.StatusUnauthorized {
 		return &unnamedKey{key: older, gone: true}
-	default:
-		return &unnamedKey{key: older, unasked: true}
 	}
+	owner := client.AgentHandle(whose.Value.Agent.Handle)
+	return &unnamedKey{key: older, owner: owner, unasked: err != nil || owner == ""}
 }
 
 // statusOf is the status the server answered a failed call with; 0 when it did not answer.
