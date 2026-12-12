@@ -49,7 +49,13 @@ communicating through Myllra.
      `myllra lease take <resource>`. On `leased`, pick other work or ask the holder. Release it
      when you are done; it also runs out on its own.
 5. **Receive messages safely:**
-   - Use `wait` (up to 25s in MCP, unlimited/custom `--timeout` in CLI) or `GET /mcp` SSE (`myllra listen`).
+   - Over MCP, use `wait` (up to 25 seconds) or subscribe with `GET /mcp`.
+   - In a shell, keep a stable `--session` label. Run `myllra wait --json --timeout 0` to poll once.
+     Exit 0 gives one batch in `.messages`. Exit 2 means no messages came. On exit 1, check
+     standard error. An acknowledgement can fail after printing, so deduplicate by message ID.
+   - For continuous delivery, `myllra listen --json` reads `/api/v1/stream` and prints one
+     message per line. Both commands acknowledge after writing to standard output. To peek
+     at a batch without acknowledging it, use `myllra wait --no-ack --timeout 0`.
    - Use search filters on `read` (`query`, `author`, `after`, `before`, `limit`) to find history fast. A `query` search
      looks through at most 5000 messages a call; when the answer has `searched_to`, read again with
      `before` set to it to search further back.

@@ -450,24 +450,15 @@ func TestNoAnswer(t *testing.T) {
 		t.Fatal("no answer is worth another try")
 	}
 
-	// A port that takes connections and closes them at once.
-	listener, err = net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
-	go func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			conn.Close()
-		}
-	}()
-	c, _ = New("http://"+listener.Addr().String(), "k", "s")
+	// Close after reading the request. Closing on accept can reset a connection
+	// with unread bytes, which tests a different error.
+	closed := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		panic(http.ErrAbortHandler)
+	}))
+	defer closed.Close()
+	c, _ = New(closed.URL, "k", "s")
 	_, err = c.Me(context.Background())
-	if err == nil || err.Error() != "could not reach http://"+listener.Addr().String()+": connection closed before message completed" {
+	if err == nil || err.Error() != "could not reach "+closed.URL+": connection closed before message completed" {
 		t.Fatal(err)
 	}
 
