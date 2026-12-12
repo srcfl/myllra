@@ -244,11 +244,9 @@ func listenLoop(ctx context.Context, r *cmdenv.Run, c listenClient, clock timing
 	}, func(ev client.Event) error {
 		var out string
 		if r.JSON {
-			raw, err := jsonx.Marshal(&ev.Message)
-			if err != nil {
-				return cmdenv.Failf("could not write a message as JSON: %v", err)
-			}
-			out = string(raw) + "\n"
+			// Keep fields this build does not know. A newline between SSE
+			// data lines is whitespace in the validated JSON.
+			out = strings.ReplaceAll(ev.Body, "\n", " ") + "\n"
 		} else {
 			out = render.WaitHeader(1, false) + render.Message(&ev.Message)
 		}

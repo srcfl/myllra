@@ -465,7 +465,8 @@ func (f *svcStream) Ack(_ context.Context, upTo int64) (client.Reply[api.AckResp
 }
 
 func svcEvent(id int64, text string) client.Event {
-	return client.Event{ID: id, Message: waitMessage(id, text)}
+	m := waitMessage(id, text)
+	return client.Event{ID: id, Message: m, Body: string(jsonx.MustMarshal(&m))}
 }
 
 func TestListenPrintsAndAcksEachMessageAndComesBackFromTheLastOne(t *testing.T) {
@@ -684,9 +685,12 @@ func TestListenThroughTheClientComesBackFromTheLastMessage(t *testing.T) {
 				return
 			}
 			for _, id := range []int64{5, 6} {
-				m := waitMessage(id, "text")
+				m := waitMessage(id, "first\nsecond")
+				// New fields and enum values must survive a round trip through listen.
+				raw := strings.TrimSuffix(string(jsonx.MustMarshal(&m)), "}") +
+					",\n" + `"why":["future"],"extra":9007199254740993}`
 				_, _ = io.WriteString(w, ": keep-alive\r\n\r\nid: "+strconv.FormatInt(id, 10)+
-					"\r\nevent: message\r\ndata: "+string(jsonx.MustMarshal(&m))+"\r\n\r\n")
+					"\r\nevent: message\r\ndata: "+strings.ReplaceAll(raw, "\n", "\r\ndata: ")+"\r\n\r\n")
 			}
 		case "/api/v1/ack":
 			acked = append(acked, string(body))
@@ -707,7 +711,9 @@ func TestListenThroughTheClientComesBackFromTheLastMessage(t *testing.T) {
 	if !reflect.DeepEqual(lastIDs, []string{"", "6"}) || !reflect.DeepEqual(acked, []string{`{"up_to":5}`, `{"up_to":6}`}) {
 		t.Fatalf("Last-Event-ID %q, acks %q", lastIDs, acked)
 	}
-	if strings.Count(out.String(), "\n") != 2 || errOut.Len() != 0 {
+	if strings.Count(out.String(), "\n") != 2 || errOut.Len() != 0 ||
+		strings.Count(out.String(), `"why":["future"],"extra":9007199254740993}`) != 2 ||
+		strings.Count(out.String(), `"text":"first\nsecond"`) != 2 {
 		t.Fatalf("%q %q", out, errOut)
 	}
 }

@@ -38,6 +38,7 @@ func (e *StreamError) Unwrap() error { return e.Cause }
 type Event struct {
 	ID      int64
 	Message api.Message
+	Body    string // the original JSON from the data lines
 }
 
 // Follow opens GET /api/v1/stream (from lastEventID when set) and calls fn for each message
@@ -150,8 +151,8 @@ func readEvents(ctx context.Context, body io.Reader, quiet time.Duration, cancel
 			}
 			block := rustcompat.Lossy(pending[:at+2])
 			pending = pending[at+2:]
-			if id, message, ok := ParseSSEMessage(block); ok {
-				if err := fn(Event{ID: id, Message: message}); err != nil {
+			if event, ok := parseSSEMessage(block); ok {
+				if err := fn(event); err != nil {
 					return err
 				}
 			}
@@ -170,49 +171,37 @@ func readEvents(ctx context.Context, body io.Reader, quiet time.Duration, cancel
 	}
 }
 
-// ParseSSEMessage reads one SSE block of event message (wait.rs parse_sse_message): the id
-// (else the message's own), and the message from the data lines. Comments and other events are
-// no message.
-func ParseSSEMessage(block string) (int64, api.Message, bool) {
-	var (
-		id    *int64
-		kind  string
-		data  strings.Builder
-		lines = rustLines(block)
-	)
-	for _, line := range lines {
-		if strings.HasPrefix(line, ":") {
-			continue
-		}
-		if v, ok := strings.CutPrefix(line, "id:"); ok {
-			id = nil
-			if n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil {
-				id = &n
-			}
-		} else if v, ok := strings.CutPrefix(line, "event:"); ok {
-			kind = strings.TrimSpace(v)
-		} else if v, ok := strings.CutPrefix(line, "data:"); ok {
+// parseSSEMessage reads a message event. Its SSE id defaults to the message id.
+func parseSSEMessage(block string) (Event, bool) {
+	var id, kind string
+	var data strings.Builder
+	for _, line := range rustLines(block) {
+		field, value, _ := strings.Cut(line, ":")
+		switch field {
+		case "id":
+			id = strings.TrimSpace(value)
+		case "event":
+			kind = strings.TrimSpace(value)
+		case "data":
 			if data.Len() > 0 {
 				data.WriteByte('\n')
 			}
-			data.WriteString(strings.TrimPrefix(v, " "))
+			data.WriteString(strings.TrimPrefix(value, " "))
 		}
 	}
 	if data.Len() == 0 || (kind != "" && kind != "message") {
-		return 0, api.Message{}, false
+		return Event{}, false
 	}
-	raw := json.RawMessage(data.String())
-	if !messageShaped(raw) {
-		return 0, api.Message{}, false
+	event := Event{Body: data.String()}
+	raw := json.RawMessage(event.Body)
+	if !messageShaped(raw) || json.Unmarshal(raw, &event.Message) != nil {
+		return Event{}, false
 	}
-	var message api.Message
-	if err := json.Unmarshal(raw, &message); err != nil {
-		return 0, api.Message{}, false
+	event.ID = event.Message.ID
+	if n, err := strconv.ParseInt(id, 10, 64); err == nil {
+		event.ID = n
 	}
-	if id == nil {
-		return message.ID, message, true
-	}
-	return *id, message, true
+	return event, true
 }
 
 // messageShaped reports whether raw has every field api.Message must have, as serde would

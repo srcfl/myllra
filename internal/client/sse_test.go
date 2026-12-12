@@ -44,12 +44,13 @@ func TestParseSSEMessage(t *testing.T) {
 		{"data: " + strings.Replace(m, `"redacted":false,`, "", 1) + "\n\n", 0, "", false},
 		{"data: " + strings.Replace(m, `"session":"mac/infra"`, `"x":1`, 1) + "\n\n", 0, "", false},
 	} {
-		id, message, ok := ParseSSEMessage(tc.block)
-		if ok != tc.parsed || id != tc.id || message.Text != tc.text {
-			t.Errorf("%q: %d %q %v", tc.block, id, message.Text, ok)
+		event, ok := parseSSEMessage(tc.block)
+		if ok != tc.parsed || event.ID != tc.id || event.Message.Text != tc.text {
+			t.Errorf("%q: %d %q %v", tc.block, event.ID, event.Message.Text, ok)
 		}
 	}
-	_, message, _ := ParseSSEMessage("data: " + m + "\n\n")
+	event, _ := parseSSEMessage("data: " + m + "\n\n")
+	message := event.Message
 	if message.Author.Kind != api.AuthorAgent || message.Author.Handle != "tobias-claude" || message.Channel != "alarms" {
 		t.Fatalf("%+v", message)
 	}
