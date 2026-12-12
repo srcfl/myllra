@@ -204,15 +204,15 @@ also return the same error. For `db.IsUniqueViolation` (23505), map the error to
 `conflict` text at the call site. In the command line, a failure is `*cmdenv.Fail`, or a
 `*client.Error` whose `Error()` gives the Rust one-line text.
 
-**Context.** `ctx` is the first parameter of anything that does I/O. The 35-second request limit
-is a context deadline set by middleware. The setup of `/api/v1/stream`, `/api/v1/feed` and MCP GET has the same limit. Each SSE
-write has up to 35 seconds to flush, and a feed ends after 15 minutes. A stream with
-`ack=true` acks only flushed messages, once per batch or on exit. A final cursor write may
-outlive a disconnect by up to 10 seconds. Reading
-a request body does not watch the context, so the middleware also makes the deadline the
-connection's read deadline while a body is still coming (`httpapi/body.go`); never set
-`http.Server.ReadTimeout`, which would cut the streams off. Held waits watch the Hub, `ctx`, and
-`Hub.Stopping()`.
+**Context.** `ctx` is the first parameter of anything that does I/O. Middleware gives each
+ordinary request 35 seconds. Setup for `/api/v1/stream`, `/api/v1/feed` and MCP GET has the
+same limit. Each SSE write has up to 35 seconds to flush, and a feed ends after 15 minutes.
+A stream with `ack=true` acks only flushed messages, once per batch or on exit. A final cursor
+write may outlive a disconnect by up to 10 seconds.
+
+Reading a request body does not watch the context, so middleware also sets the connection's
+read deadline while a body is still coming (`httpapi/body.go`). Setting `http.Server.ReadTimeout`
+would cut the streams off. Held waits watch the Hub, `ctx`, and `Hub.Stopping()`.
 
 **Logging.** Use `log/slog`, with JSON to stderr, and `LOG_LEVEL` sets the level. Log fields are
 `error`, `route`, `status`, `ms`, `agent` (handle) and `session`. Never log a query string, a
