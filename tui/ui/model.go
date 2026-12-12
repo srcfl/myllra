@@ -9,7 +9,6 @@ import (
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/srcfl/myllra/internal/api"
 	"github.com/srcfl/myllra/tui/chat"
 )
 
@@ -49,6 +48,9 @@ type Model struct {
 	theme *theme
 
 	width, height int
+	// While the terminal is being dragged only the latest size in a frame matters.
+	resizing bool
+	nextSize *tea.WindowSizeMsg
 	// away: the terminal says that its window is not the one in use.
 	away bool
 
@@ -60,7 +62,10 @@ type Model struct {
 	newFrom  int64
 	selected int64
 	scroll   scroll
+	rows     rowIndex
+	screen   screenCache
 	blocks   map[blockKey][]string
+	blockDay time.Time
 
 	mode   mode
 	input  textarea.Model
@@ -76,6 +81,7 @@ type Model struct {
 }
 
 type (
+	resizeMsg   struct{}
 	changedMsg  struct{}
 	clockMsg    struct{}
 	toastEndMsg int
@@ -103,6 +109,7 @@ func New(client *chat.Client, zone *time.Location) *Model {
 func (m *Model) paint(dark bool) {
 	m.theme = newTheme(dark)
 	clear(m.blocks)
+	m.resetRows()
 	st := textarea.DefaultStyles(dark)
 	for _, s := range []*textarea.StyleState{&st.Focused, &st.Blurred} {
 		*s = textarea.StyleState{Placeholder: m.theme.dim, Selection: m.theme.mentionMe}
@@ -136,10 +143,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case frameMsg:
 		cmd = m.onFrame()
 	case tea.WindowSizeMsg:
-		m.width, m.height = msg.Width, msg.Height
-		clear(m.blocks)
-		m.lay()
-		cmd = m.scrollBy(0)
+		if m.resizing {
+			m.nextSize = &msg
+		} else {
+			cmd = m.resize(msg)
+		}
+	case resizeMsg:
+		m.resizing = false
+		if m.nextSize != nil {
+			size := *m.nextSize
+			m.nextSize = nil
+			cmd = m.resize(size)
+		}
 	case tea.BackgroundColorMsg:
 		m.paint(msg.IsDark())
 	case tea.FocusMsg:
@@ -167,15 +182,50 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
+// resize applies the first size at once, then coalesces a burst behind a
+// single frame timer. Keep the same message in view as its lines rewrap.
+func (m *Model) resize(size tea.WindowSizeMsg) tea.Cmd {
+	if m.width == size.Width && m.height == size.Height {
+		return nil
+	}
+	tick := m.after(frameEvery, resizeMsg{})
+	m.resizing = tick != nil
+	if size.Width < minWidth || size.Height < minHeight {
+		m.width, m.height = size.Width, size.Height
+		return tick
+	}
+	change := func() {
+		width := m.mainWidth()
+		m.width, m.height = size.Width, size.Height
+		if width != m.mainWidth() {
+			clear(m.blocks)
+		}
+		m.lay()
+	}
+	if m.width >= minWidth && m.height >= minHeight && m.scroll.to > 0 {
+		m.keepStill(change)
+	} else {
+		change()
+		m.resetRows()
+	}
+	return tea.Batch(tick, m.scrollBy(0))
+}
+
 // refresh takes what the client says now.
 func (m *Model) refresh() tea.Cmd {
-	seq := m.state.Notice.Seq
+	seq, me := m.state.Notice.Seq, m.state.Me
 	m.keepStill(func() {
 		m.state, m.page = m.client.State(), m.client.Messages(m.at)
 		if m.newFrom == 0 && (m.away || m.scroll.to > 0) {
 			m.newFrom = m.page.FirstUnseen
 		}
 	})
+	// Relative dates, own-channel labels and highlighted mentions can change
+	// even when all the messages are unchanged. Their heights stay the same.
+	if now := m.now().In(m.zone); !sameDay(m.blockDay, now) || me != m.state.Me {
+		clear(m.blocks)
+		m.blockDay = now
+	}
 	if !slices.ContainsFunc(m.state.Conversations, func(c chat.Conversation) bool { return c.Target == m.at }) {
 		m.open(chat.Target{})
 	}
@@ -185,8 +235,8 @@ func (m *Model) refresh() tea.Cmd {
 	}
 	m.look()
 	// Keep loading while the top is in view, so that scrolling back meets no wall.
-	if lines, top := m.content(m.scroll.to + m.bodyHeight()); top && m.page.More && !m.page.LoadingOlder && m.scroll.to > 0 &&
-		len(lines) <= m.scroll.to+m.bodyHeight() {
+	height := m.scroll.to + m.bodyHeight()
+	if m.page.More && !m.page.LoadingOlder && !m.page.OlderFailed && m.scroll.to > 0 && m.measure(height+1) <= height {
 		m.client.Older(m.at)
 	}
 	return tea.Batch(said, m.glide())
@@ -218,6 +268,7 @@ func (m *Model) open(t chat.Target) {
 	m.reply = d.replyTo
 	m.client.Focus(t)
 	m.page = m.client.Messages(t)
+	m.resetRows()
 	m.newFrom = m.page.FirstUnseen
 	m.lay()
 	m.look()
@@ -385,10 +436,10 @@ func (m *Model) sel(step int) tea.Cmd {
 	if len(msgs) == 0 {
 		return nil
 	}
-	i := slices.IndexFunc(msgs, func(msg *api.Message) bool { return msg.ID == m.selected })
-	if i < 0 {
+	i, found := m.messageIndex(m.selected)
+	if !found {
 		id, _ := m.bottom()
-		i = slices.IndexFunc(msgs, func(msg *api.Message) bool { return msg.ID == id })
+		i, _ = m.messageIndex(id)
 	} else {
 		i = min(max(i+step, 0), len(msgs)-1)
 	}
@@ -428,6 +479,7 @@ func (m *Model) send() tea.Cmd {
 	m.reply, m.selected, m.newFrom, m.toast = 0, 0, 0, ""
 	// What the person wrote shows at once, without a glide.
 	m.state, m.page = m.client.State(), m.client.Messages(m.at)
+	m.resetRows()
 	m.scroll.to, m.scroll.at = 0, 0
 	m.look()
 	return nil
@@ -451,6 +503,7 @@ func (m *Model) takeBack() tea.Cmd {
 		m.reply = *p.ReplyTo
 	}
 	m.page = m.client.Messages(m.at)
+	m.resetRows()
 	return m.write()
 }
 
@@ -495,14 +548,10 @@ func (m *Model) onClick(at tea.Mouse) tea.Cmd {
 // messageAt is the message drawn in row of the body, 0 when there is none.
 func (m *Model) messageAt(row int) int64 {
 	below := m.scroll.lines() + m.bodyHeight() - 1 - row
-	n := 0
-	for i := range m.page.Pending {
-		n += len(m.pending(&m.page.Pending[i]))
-	}
-	for i := len(m.page.Messages) - 1; i >= 0 && n <= below; i-- {
-		if n += len(m.block(i)); n > below {
-			return m.page.Messages[i].ID
-		}
+	m.measure(below + 1)
+	j, _ := slices.BinarySearch(m.rows.ends, below+1)
+	if j > 0 && j <= len(m.page.Messages) {
+		return m.page.Messages[len(m.page.Messages)-j].ID
 	}
 	return 0
 }
