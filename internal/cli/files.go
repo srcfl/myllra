@@ -108,32 +108,30 @@ func getFile(ctx context.Context, r *cmdenv.Run, c *client.Client, a FileArgs) (
 		}
 		return cmdenv.Done, nil
 	}
-	path, flags := "", os.O_WRONLY|os.O_CREATE|os.O_TRUNC
+	path, flag := LocalFileName(got.Name, a.ID), os.O_EXCL
 	if a.Output != nil {
-		path = *a.Output
-	} else {
-		path, flags = LocalFileName(got.Name, a.ID), os.O_WRONLY|os.O_CREATE|os.O_EXCL
+		path, flag = *a.Output, os.O_TRUNC
 	}
-	f, err := os.OpenFile(path, flags, 0o600)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|flag, 0o600)
 	if errors.Is(err, fs.ErrExist) {
 		return cmdenv.Done, cmdenv.Failf("%s is there already; give another path with -o PATH", path)
+	}
+	if err == nil {
+		_, err = f.Write(body)
+		if closeErr := f.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil && a.Output == nil {
+			_ = os.Remove(path)
+		}
 	}
 	if err != nil {
 		return cmdenv.Done, cmdenv.Failf("could not write %s: %s", path, rustcompat.IOError(err))
 	}
-	_, werr := f.Write(body)
-	if cerr := f.Close(); werr == nil {
-		werr = cerr
-	}
-	if werr != nil {
-		return cmdenv.Done, cmdenv.Failf("could not write %s: %s", path, rustcompat.IOError(werr))
-	}
 	if r.JSON {
-		out, err := jsonx.MarshalSorted(map[string]any{"id": a.ID, "path": path, "size": len(body), "sha256": got.SHA256})
-		if err != nil {
-			return cmdenv.Done, err
-		}
-		return cmdenv.Done, r.EmitJSON(string(out))
+		return cmdenv.Done, r.EmitJSON(jsonx.Object(map[string]jsonx.Value{
+			"id": jsonx.Int(a.ID), "path": jsonx.Str(path), "size": jsonx.Int(int64(len(body))), "sha256": jsonx.Str(got.SHA256),
+		}).String())
 	}
 	return cmdenv.Done, r.Emit(fmt.Sprintf("saved file %d to %s (%s, SHA-256 checked)\n", a.ID, path, render.Size(int64(len(body)))))
 }
@@ -143,7 +141,7 @@ func getFile(ctx context.Context, r *cmdenv.Run, c *client.Client, a FileArgs) (
 func LocalFileName(name string, id int64) string {
 	name = filepath.Base(strings.ReplaceAll(name, `\`, "/"))
 	name = strings.TrimSpace(render.CleanLine(name))
-	if name == "" || name == "/" || name == "." || name == ".." {
+	if name == "" || name == "/" || strings.HasPrefix(name, ".") {
 		return "file-" + strconv.FormatInt(id, 10)
 	}
 	return name
