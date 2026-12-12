@@ -147,6 +147,27 @@ func TestFollowStopsWhenToldTo(t *testing.T) {
 	}
 }
 
+func TestAStalledStreamOpenCanBeRetried(t *testing.T) {
+	for _, status := range []int{0, http.StatusBadGateway} {
+		s := newStream(t, func(w http.ResponseWriter, r *http.Request, flush func()) {
+			if status != 0 {
+				w.WriteHeader(status)
+				flush() // Headers arrived, but the error body never ends.
+			}
+			<-r.Context().Done()
+		})
+		c, _ := New(s.URL, "k", "s")
+		c.quiet = 100 * time.Millisecond
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		err := c.Follow(ctx, nil, func(Event) error { return nil })
+		var problem *Error
+		if ctx.Err() != nil || !errors.As(err, &problem) || !problem.IsTransient() {
+			t.Errorf("status %d: %v (parent %v)", status, err, ctx.Err())
+		}
+		cancel()
+	}
+}
+
 func TestAStreamThatGoesQuietIsGivenUp(t *testing.T) {
 	release := make(chan struct{})
 	defer close(release)

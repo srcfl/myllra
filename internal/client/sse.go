@@ -60,8 +60,27 @@ func (c *Client) Feed(ctx context.Context, after int64, opened func(), fn func(E
 
 func (c *Client) follow(ctx context.Context, path string, lastEventID *int64, opened func(), fn func(Event) error) error {
 	c.auth.renewIfDue(ctx)
+	quiet := c.quiet
+	if quiet == 0 {
+		quiet = StreamQuiet
+	}
+	// Cancel the HTTP request only while waiting for the server. An open
+	// stream has no overall deadline, and a slow consumer is fine.
+	stream, cancel := context.WithCancel(ctx)
+	defer cancel()
+	open := func(token string) (*http.Response, error) {
+		timer := time.AfterFunc(quiet, cancel)
+		resp, err := c.openStream(stream, path, lastEventID, token)
+		if !timer.Stop() {
+			if resp != nil {
+				resp.Body.Close()
+			}
+			return nil, networkError(context.DeadlineExceeded, c.origin)
+		}
+		return resp, err
+	}
 	used, _ := c.auth.current()
-	resp, err := c.openStream(ctx, path, lastEventID, used)
+	resp, err := open(used)
 	var e *Error
 	if errors.As(err, &e) && e.Status == http.StatusUnauthorized {
 		renewed, rerr := c.auth.renew(ctx, used)
@@ -70,7 +89,7 @@ func (c *Client) follow(ctx context.Context, path string, lastEventID *int64, op
 		}
 		if renewed {
 			token, _ := c.auth.current()
-			resp, err = c.openStream(ctx, path, lastEventID, token)
+			resp, err = open(token)
 		}
 	}
 	if err != nil {
@@ -80,11 +99,7 @@ func (c *Client) follow(ctx context.Context, path string, lastEventID *int64, op
 	if opened != nil {
 		opened()
 	}
-	quiet := c.quiet
-	if quiet == 0 {
-		quiet = StreamQuiet
-	}
-	return readEvents(ctx, resp.Body, quiet, fn)
+	return readEvents(ctx, resp.Body, quiet, cancel, fn)
 }
 
 func (c *Client) openStream(ctx context.Context, path string, lastEventID *int64, token string) (*http.Response, error) {
@@ -112,45 +127,18 @@ func (c *Client) openStream(ctx context.Context, path string, lastEventID *int64
 	return nil, answerError(resp.StatusCode, rustcompat.Lossy(raw))
 }
 
-type chunk struct {
-	data []byte
-	err  error
-}
-
-// readEvents hands fn each message event in body. The time fn takes does not count as quiet.
-func readEvents(ctx context.Context, body io.ReadCloser, quiet time.Duration, fn func(Event) error) error {
-	chunks := make(chan chunk)
-	done := make(chan struct{})
-	defer close(done)
-	go func() {
-		for {
-			buf := make([]byte, 32<<10)
-			n, err := body.Read(buf)
-			select {
-			case chunks <- chunk{buf[:n], err}:
-			case <-done:
-				return
-			}
-			if err != nil {
-				return
-			}
-		}
-	}()
-
-	timer := time.NewTimer(quiet)
-	defer timer.Stop()
+// readEvents hands fn each message event in body. cancel interrupts a blocked HTTP read.
+func readEvents(ctx context.Context, body io.Reader, quiet time.Duration, cancel context.CancelFunc, fn func(Event) error) error {
+	buf := make([]byte, 32<<10)
 	var pending []byte
 	for {
-		var got chunk
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-timer.C:
+		timer := time.AfterFunc(quiet, cancel)
+		n, err := body.Read(buf)
+		if !timer.Stop() {
 			return ErrQuiet
-		case got = <-chunks:
 		}
 		// JSON escapes a carriage return, so any in the stream is framing.
-		for _, b := range got.data {
+		for _, b := range buf[:n] {
 			if b != '\r' {
 				pending = append(pending, b)
 			}
@@ -172,14 +160,13 @@ func readEvents(ctx context.Context, body io.ReadCloser, quiet time.Duration, fn
 			return ctx.Err()
 		}
 		switch {
-		case errors.Is(got.err, io.EOF):
+		case errors.Is(err, io.EOF):
 			return nil
-		case got.err != nil:
-			return &StreamError{Cause: got.err}
+		case err != nil:
+			return &StreamError{Cause: err}
 		case len(pending) > maxPending:
 			return &StreamError{Cause: errors.New("an event longer than this client reads")}
 		}
-		timer.Reset(quiet)
 	}
 }
 
