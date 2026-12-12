@@ -99,14 +99,43 @@ func TestGetVerifiesBeforeWriting(t *testing.T) {
 			if err := get(ptr("-")); err != nil || out.String() != body {
 				t.Errorf("stdout: %v, %q", err, out)
 			}
+			if err := os.WriteFile("copy", []byte("previous contents"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod("copy", 0o644); err != nil {
+				t.Fatal(err)
+			}
 			r.JSON = false
 			if err := get(ptr("copy")); err != nil || !strings.Contains(out.String(), "SHA-256 checked") {
 				t.Errorf("save: %v, %q", err, out)
+			}
+			if info, err := os.Stat("copy"); err != nil {
+				t.Fatal(err)
+			} else if info.Mode().Perm() != 0o600 {
+				t.Errorf("overwritten file mode %04o, want 0600", info.Mode().Perm())
 			}
 			if b, err := os.ReadFile("copy"); err != nil || string(b) != body {
 				t.Errorf("file: %v, %q", err, b)
 			}
 		})
+	}
+}
+
+func TestFailedDownloadKeepsTheOldFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "copy")
+	if err := os.WriteFile(path, []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	partial := io.MultiReader(strings.NewReader("partial"), iotest.ErrReader(io.ErrUnexpectedEOF))
+	if err := saveDownload(path, true, partial); err == nil {
+		t.Fatal("expected a failed copy")
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != "original" {
+		t.Errorf("old file: %q, %v", b, err)
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 1 {
+		t.Errorf("unexpected files: %v, %v", files, err)
 	}
 }
 

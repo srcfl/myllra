@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -107,20 +108,13 @@ func getFile(ctx context.Context, r *cmdenv.Run, c *client.Client, a FileArgs) (
 		}
 		return cmdenv.Done, nil
 	}
-	path, flag := LocalFileName(got.Name, a.ID), os.O_EXCL
+	path := LocalFileName(got.Name, a.ID)
 	if a.Output != nil {
-		path, flag = *a.Output, os.O_TRUNC
+		path = *a.Output
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|flag, 0o600)
-	if errors.Is(err, fs.ErrExist) {
+	err = saveDownload(path, a.Output != nil, bytes.NewReader(body))
+	if a.Output == nil && errors.Is(err, fs.ErrExist) {
 		return cmdenv.Done, cmdenv.Failf("%s is there already; give another path with -o PATH", path)
-	}
-	if err == nil {
-		_, err = f.Write(body)
-		err = errors.Join(err, f.Close())
-		if err != nil && a.Output == nil {
-			_ = os.Remove(path)
-		}
 	}
 	if err != nil {
 		return cmdenv.Done, cmdenv.Failf("could not write %s: %s", path, rustcompat.IOError(err))
@@ -131,6 +125,32 @@ func getFile(ctx context.Context, r *cmdenv.Run, c *client.Client, a FileArgs) (
 		}).String())
 	}
 	return cmdenv.Done, r.Emit(fmt.Sprintf("saved file %d to %s (%s, SHA-256 checked)\n", a.ID, path, render.Size(int64(len(body)))))
+}
+
+// Only -o may replace a file. Write beside it so the old file stays
+// intact until the private copy has been closed successfully.
+func saveDownload(path string, replace bool, src io.Reader) error {
+	var f *os.File
+	var err error
+	if replace {
+		f, err = os.CreateTemp(filepath.Dir(path), ".myllra-*")
+	} else {
+		f, err = os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	}
+	if err != nil {
+		return err
+	}
+	if err = f.Chmod(0o600); err == nil {
+		_, err = io.Copy(f, src)
+	}
+	err = errors.Join(err, f.Close())
+	if err == nil && replace {
+		err = os.Rename(f.Name(), path)
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
+	}
+	return err
 }
 
 // LocalFileName is where myllra file get writes a file without -o: its name as the server gave
