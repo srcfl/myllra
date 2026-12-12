@@ -585,3 +585,27 @@ func TestATargetSaysWhereItsAddressCameFrom(t *testing.T) {
 		t.Fatal(got, msg)
 	}
 }
+
+func TestPrivateWriteDoesNotExtendALongFileName(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, strings.Repeat("x", 240))
+	if err := WritePrivateBytes(path, []byte("first")); err != nil {
+		t.Fatal(err)
+	}
+	if err := WritePrivateBytes(path, []byte("second")); err != nil {
+		t.Fatal(err)
+	}
+	if read(t, path) != "second" {
+		t.Fatal("file was not replaced")
+	}
+	blocked := filepath.Join(dir, "folder")
+	if err := os.Mkdir(blocked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if WritePrivateBytes(blocked, nil) == nil {
+		t.Fatal("expected rename over a folder to fail")
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 2 {
+		t.Fatal("temporary file left behind")
+	}
+}
