@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/srcfl/myllra/internal/api"
@@ -155,4 +156,19 @@ func TestDeliveryStoppingAndAGoneCallerEndTheHold(t *testing.T) {
 	dlvWantEnd(t, done, holdStopped)
 	// Once stopping, a hold ends at once.
 	dlvWantEnd(t, dlvHold(context.Background(), s, 0, time.Time{}), holdStopped)
+}
+
+func TestDeliveryOldNotificationsDoNotPostponeTheRecheck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &Service{Deps: Deps{Hub: db.NewHub()}}
+		start := time.Now()
+		done := dlvHold(t.Context(), s, 10, time.Time{})
+		for range 2 {
+			time.Sleep(10 * time.Second)
+			s.Hub.Bump(10)
+		}
+		if end := <-done; end != holdLookAgain || time.Since(start) != RecheckEvery {
+			t.Fatalf("hold ended with %d after %s, want a recheck after %s", end, time.Since(start), RecheckEvery)
+		}
+	})
 }

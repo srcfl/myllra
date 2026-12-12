@@ -58,7 +58,7 @@ internal/jose              JWT/JWKS: verify, the one JWKS cache
 internal/core              every operation as a method on *core.Service; Caller, Admin, Actor
 
 ── server edges: transports, never SQL of their own ─────────────────────────────────────
-internal/httpx             read bodies/queries/paths, write JSON and errors
+internal/httpx             read bodies/queries/paths, write JSON, errors and server-sent events
 internal/web               landing page, assets, shared page shell
 internal/auth              who is calling: key, broker token, external OAuth, admin token
 internal/extoauth          external OAuth 2.1 validation
@@ -205,7 +205,10 @@ also return the same error. For `db.IsUniqueViolation` (23505), map the error to
 `*client.Error` whose `Error()` gives the Rust one-line text.
 
 **Context.** `ctx` is the first parameter of anything that does I/O. The 35-second request limit
-is a context deadline set by middleware. Streams (`/api/v1/stream`, MCP GET) are exempt. Reading
+is a context deadline set by middleware. The setup of `/api/v1/stream`, `/api/v1/feed` and MCP GET has the same limit. Each SSE
+write has up to 35 seconds to flush, and a feed ends after 15 minutes. A stream with
+`ack=true` acks only flushed messages, once per batch or on exit. A final cursor write may
+outlive a disconnect by up to 10 seconds. Reading
 a request body does not watch the context, so the middleware also makes the deadline the
 connection's read deadline while a body is still coming (`httpapi/body.go`); never set
 `http.Server.ReadTimeout`, which would cut the streams off. Held waits watch the Hub, `ctx`, and
@@ -347,7 +350,7 @@ it is a change of SPEC.md first.
       `detail` JSON has sorted keys exactly as serde_json wrote it, and `verify` recomputes the
       chain the same way.
 - [ ] **Timing.**
-  - Wait holds at most 25 s and rechecks every 30 s (the code; SPEC.md gets fixed).
+  - Wait holds at most 25 s. Streams recheck every 30 s even if a notification is lost.
   - Claims last 60 s to 24 h. Leases last 60 s to 86 400 s.
   - Webhook back-off goes from 5 s up to 15 min.
   - Shutdown drains for 8 s, then closes the pool within 1 s.
