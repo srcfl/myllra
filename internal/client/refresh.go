@@ -67,11 +67,14 @@ func (s *RefreshSource) Renew(ctx context.Context, used string) (string, int64, 
 	if !ok {
 		return "", 0, failf("%s no longer holds a key for %s; %s", s.ConfigPath, render.CleanLine(s.Agent), signInAgain())
 	}
+	if s.server != nil && (file.URL == nil || !SameServer(*s.server, *file.URL)) {
+		return "", 0, failf("the server in %s changed; check the address and restart the command", s.ConfigPath)
+	}
 	if entry.Key != "" && entry.Key != used {
 		// Another command renewed it while this one waited for the lock.
 		return entry.Key, deref(entry.ExpiresAt), nil
 	}
-	if entry.RefreshToken == nil || entry.ClientID == nil || entry.TokenEndpoint == nil {
+	if !entry.CanRefresh() {
 		return "", 0, failf("the sign-in has run out; %s", signInAgain())
 	}
 	tokens, fail := refreshGrant(ctx, *entry.TokenEndpoint, *entry.ClientID, *entry.RefreshToken)

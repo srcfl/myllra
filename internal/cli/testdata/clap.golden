@@ -278,8 +278,12 @@ exit: 0
 --- stdout
 Check a key (or sign in via browser OAuth) and save credentials in the config file
 
-Without --key or --oauth, reads the key from standard input, which must be a pipe or a
-file, not a terminal, so the key never shows on screen. The file is written with mode 0600.
+To sign in with a browser, run myllra login --url URL --oauth. Over SSH, add --no-browser.
+To save a key, run myllra login --url URL < keyfile. Login reads a pipe or file when
+neither --key nor --oauth is given. It ignores MYLLRA_KEY and refuses terminal input.
+
+Credentials are written with mode 0600 to MYLLRA_CONFIG, or to myllra/config.toml
+under XDG_CONFIG_HOME (default ~/.config). Use --agent HANDLE to check the identity.
 
 Usage: myllra login [OPTIONS]
 
@@ -337,8 +341,12 @@ exit: 0
 --- stdout
 Check a key (or sign in via browser OAuth) and save credentials in the config file
 
-Without --key or --oauth, reads the key from standard input, which must be a pipe or a
-file, not a terminal, so the key never shows on screen. The file is written with mode 0600.
+To sign in with a browser, run myllra login --url URL --oauth. Over SSH, add --no-browser.
+To save a key, run myllra login --url URL < keyfile. Login reads a pipe or file when
+neither --key nor --oauth is given. It ignores MYLLRA_KEY and refuses terminal input.
+
+Credentials are written with mode 0600 to MYLLRA_CONFIG, or to myllra/config.toml
+under XDG_CONFIG_HOME (default ~/.config). Use --agent HANDLE to check the identity.
 
 Usage: myllra login [OPTIONS]
 

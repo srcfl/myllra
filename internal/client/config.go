@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
-	"math/rand/v2"
 	"os"
 	"sort"
 	"strconv"
@@ -184,6 +183,7 @@ func (f *FileConfig) keyFor(expected *string, path string) (*found, error) {
 // RefreshSource is where a key that can be renewed lives: the config file and the agent's table
 // in it. It is the TokenSource of a login (see refresh.go).
 type RefreshSource struct {
+	server     *string // address in the config when the client started
 	ConfigPath string
 	Agent      string
 	// ExpiresAt is when the token the file held at the start stops working, if the file says.
@@ -254,16 +254,25 @@ func ExpectedAgent(flag *string, env cmdenv.Env) (*string, error) {
 	if !ok {
 		return nil, nil
 	}
-	handle := asciiLower(strings.TrimSpace(raw))
-	shaped := handle != "" && len(handle) <= 32 && !strings.HasPrefix(handle, "-")
-	for i := 0; shaped && i < len(handle); i++ {
-		c := handle[i]
-		shaped = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'
-	}
-	if !shaped {
+	handle := AgentHandle(strings.TrimSpace(raw))
+	if handle == "" {
 		return nil, failf("%s is not an agent's handle; --agent and MYLLRA_AGENT take one, such as fredrik-claude", rustcompat.Debug(raw))
 	}
 	return &handle, nil
+}
+
+// AgentHandle returns a lowercase handle or "" if raw is not a handle.
+func AgentHandle(raw string) string {
+	if raw == "" || len(raw) > 32 || raw[0] == '-' {
+		return ""
+	}
+	handle := asciiLower(raw)
+	for _, c := range handle {
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+			return ""
+		}
+	}
+	return handle
 }
 
 // ConfigPath is where the config file lives: $MYLLRA_CONFIG, else
@@ -338,14 +347,12 @@ func ReadFile(path string) (FileConfig, error) {
 	}
 	md, err := toml.Decode(string(text), &cfg)
 	if err != nil {
-		// Only the short message: a full error may quote the line, and that line may hold the
-		// key.
+		// Even a short parser error can quote input from the credentials file.
 		var perr toml.ParseError
-		message := err.Error()
-		if errors.As(err, &perr) {
-			message = perr.Message
+		if errors.As(err, &perr) && perr.Position.Line > 0 {
+			return FileConfig{}, failf("%s is not valid TOML: check line %d", path, perr.Position.Line)
 		}
-		return FileConfig{}, failf("%s is not valid TOML: %s", path, message)
+		return FileConfig{}, failf("%s is not valid TOML: check field types (url and key must be strings, expires_at an integer)", path)
 	}
 	// serde requires key in each agent's table; BurntSushi would leave it empty.
 	for handle := range cfg.Agents {
@@ -393,7 +400,7 @@ func AgentTarget(g *cmdenv.Global, env cmdenv.Env) (Target, error) {
 				if got != nil {
 					key, hasKey = got.key, true
 					if got.refreshable && got.agent != nil {
-						refresh = &RefreshSource{ConfigPath: path, Agent: *got.agent, ExpiresAt: got.expiresAt}
+						refresh = &RefreshSource{server: file.URL, ConfigPath: path, Agent: *got.agent, ExpiresAt: got.expiresAt}
 					}
 					if agent == nil {
 						agent = got.agent
@@ -475,46 +482,33 @@ func UnixNow() int64 { return time.Now().Unix() }
 // WritePrivateBytes writes a file only its owner can read (0600), through a temporary file and
 // a rename, creating the folder (0700). Its error prints as Rust's io::Error did.
 func WritePrivateBytes(path string, b []byte) error {
-	dir, name, _ := splitLast(path)
-	switch {
-	case !strings.Contains(strings.TrimRight(path, "/"), "/"):
+	dir, _, _ := splitLast(path)
+	if dir == "" {
 		dir = "."
-	case dir == "" && strings.HasPrefix(path, "/"):
-		dir = "/"
-	}
-	if name == "" {
-		name = "file"
+		if strings.HasPrefix(path, "/") {
+			dir = "/"
+		}
 	}
 	if err := rustcompat.CreateDirAll(dir, 0o700); err != nil {
 		return err
 	}
-	temp := rustcompat.JoinPath(dir, fmt.Sprintf(".%s.%016x.tmp", name, rand.Uint64()))
-	err := writeNewPrivate(temp, b)
-	if err == nil {
-		err = os.Rename(temp, path)
-	}
+	f, err := os.CreateTemp(dir, ".myllra-*.tmp")
 	if err != nil {
-		// Best effort: the temp file may hold keys and should not linger.
-		_ = os.Remove(temp)
 		return rustcompat.WrapIO(err)
 	}
-	return nil
-}
-
-func writeNewPrivate(path string, b []byte) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if _, err = f.Write(b); err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Rename(f.Name(), path)
+	}
 	if err != nil {
-		return err
+		_ = os.Remove(f.Name())
 	}
-	if _, err := f.Write(b); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return err
-	}
-	return f.Close()
+	return rustcompat.WrapIO(err)
 }
 
 // Session is the session label: --session, else MYLLRA_SESSION, else
