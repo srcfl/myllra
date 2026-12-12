@@ -357,7 +357,7 @@ func TestAKeyFromABrowserSignInCanBeRenewedAndAPlainOneCannot(t *testing.T) {
 		"[agents.fredrik-claude]\n"+
 		"key = \"myllra_sk_z\"\n")
 	oauth, _ := target(t, env, nil, nil, ptr("fredrik-cli"))
-	want := &RefreshSource{ConfigPath: path, Agent: "fredrik-cli", ExpiresAt: ptr(int64(1700000000))}
+	want := &RefreshSource{server: ptr("http://file"), ConfigPath: path, Agent: "fredrik-cli", ExpiresAt: ptr(int64(1700000000))}
 	if oauth.Token != "myllra_oa_x" || !reflect.DeepEqual(oauth.Refresh, want) {
 		t.Fatal(oauth.Refresh)
 	}
