@@ -183,6 +183,7 @@ func (f *FileConfig) keyFor(expected *string, path string) (*found, error) {
 // RefreshSource is where a key that can be renewed lives: the config file and the agent's table
 // in it. It is the TokenSource of a login (see refresh.go).
 type RefreshSource struct {
+	server     *string // address in the config when the client started
 	ConfigPath string
 	Agent      string
 	// ExpiresAt is when the token the file held at the start stops working, if the file says.
@@ -399,7 +400,7 @@ func AgentTarget(g *cmdenv.Global, env cmdenv.Env) (Target, error) {
 				if got != nil {
 					key, hasKey = got.key, true
 					if got.refreshable && got.agent != nil {
-						refresh = &RefreshSource{ConfigPath: path, Agent: *got.agent, ExpiresAt: got.expiresAt}
+						refresh = &RefreshSource{server: file.URL, ConfigPath: path, Agent: *got.agent, ExpiresAt: got.expiresAt}
 					}
 					if agent == nil {
 						agent = got.agent

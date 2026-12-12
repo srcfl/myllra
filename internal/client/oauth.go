@@ -435,6 +435,9 @@ func tokenRequest(ctx context.Context, tokenEndpoint, clientID string, params []
 	if strings.TrimSpace(*parsed.AccessToken) == "" {
 		return nil, &tokenFailure{message: "OAuth token endpoint returned an empty access_token"}
 	}
+	if !visibleASCII(*parsed.AccessToken) || strings.ContainsAny(*parsed.AccessToken, " \t") {
+		return nil, &tokenFailure{message: "OAuth token endpoint returned an invalid access_token"}
+	}
 	tokens := &OAuthTokens{AccessToken: *parsed.AccessToken, ClientID: clientID, TokenEndpoint: tokenEndpoint}
 	if parsed.RefreshToken != nil && strings.TrimSpace(*parsed.RefreshToken) != "" {
 		tokens.RefreshToken = parsed.RefreshToken

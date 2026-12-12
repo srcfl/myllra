@@ -353,3 +353,37 @@ func TestALockThatIsHeldWaitsAsLongAsTheContextLets(t *testing.T) {
 	}
 	again()
 }
+
+func TestRenewalDoesNotAdoptAnotherServersLogin(t *testing.T) {
+	s := newSignInServer(t)
+	path, env := signedIn(t, s, true, nil)
+	target, err := AgentTarget(&cmdenv.Global{}, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A running listener may outlive the file it started from.
+	for _, address := range []string{"https://other.example", ""} {
+		next := FileConfig{URL: &address, Agents: map[string]AgentKey{"fredrik-cli": {Key: "replacement"}}}
+		if err := WriteFile(path, &next); err != nil {
+			t.Fatal(err)
+		}
+		if token, _, err := target.Refresh.Renew(t.Context(), target.Token); token != "" || err == nil {
+			t.Fatal("renewal adopted a key from a different config")
+		}
+	}
+	if len(s.seen()) != 0 {
+		t.Fatal("unexpected network request")
+	}
+}
+
+func TestRefreshDoesNotStoreAnUnusableAccessToken(t *testing.T) {
+	s := newSignInServer(t)
+	path, env := signedIn(t, s, true, nil)
+	before := read(t, path)
+	s.me = append(s.me, errorReply(401, "unauthorized", "expired"))
+	s.tokens = append(s.tokens, newTokens("bad\nvalue", "unused"))
+	err := me(t, env)
+	if err == nil || strings.Contains(err.Error(), "bad") || read(t, path) != before {
+		t.Fatal("expected a safe error and an unchanged config")
+	}
+}
