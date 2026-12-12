@@ -67,23 +67,20 @@ func AppClient(registered string) (use ClientUse, ok bool) {
 	return ClientUse{Name: unnamedApp}, true
 }
 
-const (
-	// agentMCPClientsSQL is the MCP client names the agents' clients gave in the last day, each
-	// with the app it last came through, if that app is still registered.
-	agentMCPClientsSQL = `select ac.agent_id, ac.name, oc.client_id, oc.client_name
-           from agent_clients ac
-           left join oauth_clients oc on oc.client_id = ac.oauth_client_id
-          where ac.agent_id = any($1) and ac.last_seen_at > now() - interval '24 hours'`
-
-	// agentAppsSQL is the Google sign-in apps that got or renewed a token for the agents in the
-	// last day and still hold it: a token not revoked, whose refresh token has not run out.
-	agentAppsSQL = `select distinct t.agent_id, c.client_id, c.client_name
-           from oauth_tokens t
-           join oauth_clients c on c.client_id = t.client_id
-          where t.agent_id = any($1) and t.revoked_at is null
-            and t.created_at > now() - interval '24 hours'
-            and t.refresh_expires_at > now()`
-)
+// Match recent grants and MCP names on both the app and the agent. Either
+// can stand alone. Process MCP names first when spellings differ.
+const agentClientsSQL = `with mcp as (
+          select agent_id, name, oauth_client_id as client_id from agent_clients
+           where agent_id = any($1) and last_seen_at > now() - interval '24 hours'
+        ), apps as (
+          select distinct agent_id, client_id from oauth_tokens
+           where agent_id = any($1) and revoked_at is null
+             and created_at > now() - interval '24 hours' and refresh_expires_at > now()
+        )
+        select agent_id, mcp.name, c.client_name
+          from mcp full join apps using (agent_id, client_id)
+          left join oauth_clients c using (client_id)
+         order by mcp.name is null`
 
 // AgentClients gives, for each of these agents that some client used in the last day, those
 // clients, each once, by name without regard to case. Run on q, so it can share a caller's
@@ -93,63 +90,32 @@ func AgentClients(ctx context.Context, q db.Querier, agentIDs []int64) (map[int6
 	if len(agentIDs) == 0 {
 		return out, nil
 	}
-	type agentApp struct {
-		agentID int64
-		app     string
-	}
 	byAgent := map[int64]map[string]string{}
-	add := func(agentID int64, use ClientUse) {
+	var agentID int64
+	var name, registered *string
+	rows, _ := q.Query(ctx, agentClientsSQL, agentIDs)
+	if _, err := pgx.ForEachRow(rows, []any{&agentID, &name, &registered}, func() error {
+		var use ClientUse
+		if registered != nil {
+			app, ok := AppClient(*registered)
+			if !ok {
+				return nil
+			}
+			use = app
+		}
+		// An unnamed app goes by its MCP name when it has one.
+		if name != nil && use.Key == "" {
+			use = ClientUse{Key: ClientKey(*name), Name: *name}
+		}
 		if byAgent[agentID] == nil {
 			byAgent[agentID] = map[string]string{}
 		}
 		if _, held := byAgent[agentID][use.Key]; !held {
 			byAgent[agentID][use.Key] = use.Name
 		}
-	}
-	// An app with no name to show is shown by the MCP name its clients gave instead, and counts
-	// as that MCP client.
-	namedBy := map[agentApp]string{}
-
-	var agentID int64
-	var name string
-	var appID, appName *string
-	rows, _ := q.Query(ctx, agentMCPClientsSQL, agentIDs)
-	if _, err := pgx.ForEachRow(rows, []any{&agentID, &name, &appID, &appName}, func() error {
-		if appID == nil {
-			add(agentID, ClientUse{Key: ClientKey(name), Name: name})
-			return nil
-		}
-		app, ok := AppClient(*appName)
-		switch {
-		case !ok:
-		case app.Key == "":
-			namedBy[agentApp{agentID, *appID}] = name
-			add(agentID, ClientUse{Key: ClientKey(name), Name: name})
-		default:
-			add(agentID, app)
-		}
 		return nil
 	}); err != nil {
-		return nil, fmt.Errorf("list the MCP clients of agents: %w", err)
-	}
-
-	var registered string
-	var clientID string
-	rows, _ = q.Query(ctx, agentAppsSQL, agentIDs)
-	if _, err := pgx.ForEachRow(rows, []any{&agentID, &clientID, &registered}, func() error {
-		app, ok := AppClient(registered)
-		if !ok {
-			return nil
-		}
-		if app.Key == "" {
-			if _, named := namedBy[agentApp{agentID, clientID}]; named {
-				return nil
-			}
-		}
-		add(agentID, app)
-		return nil
-	}); err != nil {
-		return nil, fmt.Errorf("list the sign-in apps of agents: %w", err)
+		return nil, fmt.Errorf("list the clients of agents: %w", err)
 	}
 
 	for agentID, clients := range byAgent {

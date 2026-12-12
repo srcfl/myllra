@@ -63,10 +63,9 @@ type messageRow struct {
 
 func (r *messageRow) String() string { return fmt.Sprintf("messageRow(%d, [text hidden])", r.id) }
 
-// scanMessage reads one row of MessageSelect and renders it.
-func scanMessage(row pgx.Row) (api.Message, error) {
-	var r messageRow
-	err := row.Scan(
+// columns gives pgx the destinations for MessageSelect, once per result set.
+func (r *messageRow) columns() []any {
+	return []any{
 		&r.id, &r.channel,
 		&r.agentHandle, &r.agentName, &r.agentOwner,
 		&r.agentPartnerOrg, &r.session,
@@ -83,11 +82,7 @@ func scanMessage(row pgx.Row) (api.Message, error) {
 		&r.ackedBy,
 		&r.relayedFrom, &r.relayedFromChannel,
 		&r.attachments,
-	)
-	if err != nil {
-		return api.Message{}, err
 	}
-	return r.message(), nil
 }
 
 // message is the row as the wire has it.
@@ -212,8 +207,14 @@ func mentionsNow(text string, handles, renamed []string) []string {
 // QueryMessages runs sql, a MessageSelect with its where and order by, and renders each row in
 // the order the query gives them.
 func QueryMessages(ctx context.Context, q db.Querier, sql string, args ...any) ([]api.Message, error) {
+	var r messageRow
+	columns := r.columns()
 	messages, err := selectAll(ctx, q, func(row pgx.CollectableRow) (api.Message, error) {
-		return scanMessage(row)
+		r = messageRow{} // leave previous messages their own slices and pointers
+		if err := row.Scan(columns...); err != nil {
+			return api.Message{}, err
+		}
+		return r.message(), nil
 	}, sql, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read messages: %w", err)
@@ -235,14 +236,15 @@ func MessagesByIDs(ctx context.Context, q db.Querier, ids []int64) ([]api.Messag
 // MessageByID renders one message that must exist, such as one this request just wrote. One
 // that is gone is a failure of the server: the transport logs it and answers 500.
 func MessageByID(ctx context.Context, q db.Querier, id int64) (api.Message, error) {
-	m, err := scanMessage(q.QueryRow(ctx, messageByIDSQL, id))
+	var r messageRow
+	err := q.QueryRow(ctx, messageByIDSQL, id).Scan(r.columns()...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return api.Message{}, fmt.Errorf("message %d, which the server just used, is gone", id)
 	}
 	if err != nil {
 		return api.Message{}, fmt.Errorf("read message %d: %w", id, err)
 	}
-	return m, nil
+	return r.message(), nil
 }
 
 // ClaimOf renders the claim on a message as it stands now; nil when there is none.

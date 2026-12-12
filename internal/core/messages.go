@@ -468,13 +468,13 @@ func (r readScope) endingAt(edge int64) readScope {
 // given, at most limit, in the scope's order.
 func (r readScope) readSQL(text *string, limit int64) (string, []any) {
 	var args []any
-	sql := MessageSelect + " where " + r.where(&args)
+	where := r.where(&args)
 	if text != nil {
 		args = append(args, *text)
-		sql += fmt.Sprintf(" and strpos(lower(m.text), lower($%d)) > 0", len(args))
+		where += fmt.Sprintf(" and strpos(lower(m.text), lower($%d)) > 0", len(args))
 	}
 	args = append(args, limit)
-	return sql + fmt.Sprintf(" order by m.id %s limit $%d", r.order(), len(args)), args
+	return MessageSelect + " where " + where + fmt.Sprintf(" order by m.id %s limit $%d", r.order(), len(args)), args
 }
 
 // nonBlank is s trimmed, or nil when nothing is left.
