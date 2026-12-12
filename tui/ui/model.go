@@ -435,16 +435,34 @@ func (m *Model) send() tea.Cmd {
 
 // takeBack puts a message that was not sent back where it was written.
 func (m *Model) takeBack() tea.Cmd {
-	if strings.TrimSpace(m.input.Value()) != "" {
-		if m.state.Failed == 0 {
-			return nil
+	var failed *chat.Pending
+	for i := range slices.Backward(m.page.Pending) {
+		if m.page.Pending[i].Problem != "" {
+			failed = &m.page.Pending[i]
+			break
 		}
+	}
+	if failed == nil {
+		return nil
+	}
+	// All traffic and the underlying channel can both show a message
+	// addressed to a person. Editing it here could change who receives it.
+	to := failed.To
+	if !slices.ContainsFunc(m.state.Conversations, func(c chat.Conversation) bool { return c.Target == to }) {
+		return m.say(true, "the original conversation is no longer available")
+	}
+	if to == m.at && (m.input.Value() != "" || m.reply != 0) {
 		return m.say(true, "send or delete what you are writing first")
 	}
-	p, ok := m.client.TakeBack(m.at)
+	if d := m.drafts[to]; to != m.at && (d.text != "" || d.replyTo != 0) {
+		return m.say(true, "there is already a draft in the original conversation")
+	}
+	p, ok := m.client.TakeBackID(failed.ClientID)
 	if !ok {
 		return nil
 	}
+	m.open(to)
+	m.toast = ""
 	m.input.SetValue(p.Typed)
 	m.reply = 0
 	if p.ReplyTo != nil && !strings.HasPrefix(strings.TrimSpace(p.Typed), "/reply") {
