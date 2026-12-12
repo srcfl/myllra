@@ -210,7 +210,7 @@ func (c *Client) Messages(t Target) Page {
 	name := t.Name
 	if t.Kind != Channel {
 		name, _ = c.store.shallowest()
-		p.Loading = len(c.store.channels) == 0
+		p.Loading = c.store.me == nil
 		for _, ch := range c.store.channels {
 			p.Loading = p.Loading || !c.store.spans[ch.Name].loaded
 		}

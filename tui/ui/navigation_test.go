@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"image/color"
 	"slices"
 	"strings"
 	"testing"
@@ -96,6 +97,49 @@ func TestUnreadBadgeReturnsToLatestWithoutSelecting(t *testing.T) {
 		d.until("the newest line was read", func() bool { return d.unread() == 0 })
 		if d.selected != 0 || d.scroll.lines() != 0 {
 			t.Fatal("selected a hidden message or stayed behind")
+		}
+	}
+}
+
+func TestEmptyChannelAndReadabilityOnBothBackgrounds(t *testing.T) {
+	t.Parallel()
+	d := sitDown(t, chattest.Start(t), 30, 12)
+	d.shows("Tab to browse")
+	d.press("tab")
+	d.shows("Enter to write")
+	author := chattest.Agent("carol-bot")
+	author.Session = strings.Repeat("long", 24)
+	post := chattest.Message(1, d.at.Name, author, chattest.Noon, "note")
+	post.UntrustedExternal = true
+	d.srv.Say(post)
+	d.until("external post", func() bool { return len(d.page.Messages) == 1 })
+	d.do(tea.BackgroundColorMsg{Color: color.White})
+	d.shows("external", "note")
+	light := d.View().Content
+	d.do(tea.BackgroundColorMsg{Color: color.Black})
+	dark := d.View().Content
+	if light == dark || ansi.Strip(light) != ansi.Strip(dark) {
+		t.Fatal("the theme should change colors and keep text intact")
+	}
+}
+
+func TestGroupingSeparatesDistinctAuthorsAndWarnings(t *testing.T) {
+	a := chattest.Message(1, "general", chattest.Agent("alice-claude"), chattest.Noon, "first")
+	b := a
+	b.ID++
+	if !together(&a, &b) {
+		t.Fatal("consecutive posts did not group")
+	}
+	for _, change := range []func(*api.Message){
+		func(m *api.Message) { m.Author.Owner = "bob" },
+		func(m *api.Message) { m.Redacted = true },
+		func(m *api.Message) { m.UntrustedExternal = true },
+		func(m *api.Message) { m.CreatedAt = m.CreatedAt.Add(togetherFor) },
+	} {
+		other := b
+		change(&other)
+		if together(&a, &other) || together(&other, &a) {
+			t.Fatal("hid a separate message header")
 		}
 	}
 }

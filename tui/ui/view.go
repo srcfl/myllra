@@ -155,6 +155,16 @@ func (m *Model) link() string {
 
 // footer is a note, else why the server does not answer, else the keys.
 func (m *Model) footer() string {
+	if m.toast == "" && m.state.Link.State != chat.Offline && m.state.Failed > 0 {
+		where := "see All traffic"
+		for _, p := range m.page.Pending {
+			if p.Problem != "" {
+				where = "ctrl+x edit   ctrl+r retry"
+				break
+			}
+		}
+		return fit(" "+m.theme.trouble.Render(fmt.Sprintf("%d unsent", m.state.Failed))+"   "+where, m.width)
+	}
 	if m.toast == "" && m.state.Link.State != chat.Offline && m.mode == browsing && m.selected != 0 && m.thread == nil && m.jump == nil && !m.help {
 		if msg := m.client.Message(m.selected); msg != nil {
 			// A grouped message has no timestamp or id of its own on screen.
@@ -306,12 +316,18 @@ func (m *Model) body() []string {
 
 func (m *Model) empty() string {
 	switch {
+	case m.state.Link.State == chat.Offline:
+		return "offline · still trying"
+	case m.page.LoadingOlder:
+		return "◌ loading older messages"
 	case m.page.Loading:
 		return "◌ loading"
 	case m.page.More:
-		return "nothing here in what is loaded; PgUp loads older messages"
+		return "PgUp loads older messages"
+	case m.at.Kind == chat.All:
+		return "no posts yet · Tab to browse"
 	}
-	return "nothing here yet"
+	return "no posts yet · Enter to write"
 }
 
 // start is the line above the oldest message.
