@@ -98,6 +98,15 @@ var allowed = map[string][]string{
 		"internal/keeper", "internal/server"}),
 	"cmd/myllra": {"internal/cli", "internal/cli/cmdenv"},
 
+	// myllra-tui, a module of its own in tui/: the client knows the wire and no screen, the screen
+	// draws the client, and the command signs in as the command line does. Nothing of myllra may
+	// import them, and they never reach the server or internal/cli, which holds it.
+	"tui/chat":           {"internal/api", "internal/client", "internal/render"},
+	"tui/ui":             {"internal/api", "internal/render", "tui/chat"},
+	"tui/cmd/myllra-tui": {"internal/cli/cmdenv", "internal/client", "internal/version", "tui/chat", "tui/ui"},
+	// A fake server for the tests of both packages.
+	"tui/chattest": {"internal/api", "internal/client", "internal/testkit/fake"},
+
 	"internal/archtest": nil,
 }
 

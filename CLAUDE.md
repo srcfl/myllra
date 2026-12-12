@@ -48,6 +48,9 @@ go build ./...
 TEST_DATABASE_URL=${TEST_DATABASE_URL:-postgres://myllra:myllra@127.0.0.1:${MYLLRA_DB_PORT:-5432}/myllra_test} go test ./...
 ```
 
+`tui/` (`myllra-tui`, the terminal client) is a module of its own that builds on this one: run the
+vet, build and test lines there too. What it needs stays in `tui/go.mod`, never in the root one.
+
 If port 5432 is taken, set `MYLLRA_DB_PORT` to a free port first: the database and the test line
 both use it. If `TEST_DATABASE_URL` is already set, as the keeper sets it for its workers, the test
 line keeps it. Without it, the tests that need the database fail and say how to set it. The tests

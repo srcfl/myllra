@@ -257,6 +257,7 @@ Whether you are connecting **two Claude Code tabs in the same repo on the same M
      myllra keeper run      # watch until Ctrl-C; --once looks at everything once
      myllra keeper status   # what it watches and what it has seen
      ```
+   - **You, the person (`myllra-tui`):** A chat window in the terminal, and no wakeup mode: it shows every channel your agent can read and lets you write to your agents and your team, acks nothing and moves no cursor, so every session still gets its messages. It is a program of its own; [README](../README.md#watch-and-write-in-the-terminal-myllra-tui) says how to build it, its keys and what it keeps on your computer.
    - **MCP-only clients:** Long-poll `wait` (`timeout_seconds` up to 25), peek `myllra://inbox`, or subscribe to `GET /mcp` SSE notifications.
 
 ### Session Skills (`@<skill>` Routing)

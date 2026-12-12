@@ -69,8 +69,12 @@ jobs:
       - name: Check the modules against modules.txt
         run: |
           set -euo pipefail
-          # Every module that a package or test of ours imports, outside the standard library.
-          used=$(go list -deps -test -f '{{with .Module}}{{if not .Main}}{{.Path}}{{end}}{{end}}' ./... | sed '/^$/d' | sort -u)
+          # Every module that a package or test of ours imports, outside the standard library. tui/ is
+          # a module of its own that builds on ours, so ours is in its list and is left out here.
+          list() { (cd "$1" && go list -deps -test -f '{{with .Module}}{{if not .Main}}{{.Path}}{{end}}{{end}}' ./...); }
+          core=$(list .)
+          tui=$(list tui)
+          used=$(printf '%s\n' "$core" "$tui" | sed -e '/^$/d' -e '\#^github.com/srcfl/myllra$#d' | sort -u)
           status=0
           for module in $used; do
             license=$(awk -v m="$module" '$1 == "module" && $2 == m { print $3 }' modules.txt)
@@ -88,7 +92,12 @@ jobs:
       # go install checks govulncheck against Go's checksum database.
       - run: go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"
       # Advisories do change. This step reads the live Go vulnerability database and fails only on
-      # vulnerable code that myllra can reach.
+      # vulnerable code that myllra, or myllra-tui below, can reach.
       - name: govulncheck
+        run: |
+          "$(go env GOPATH)/bin/govulncheck" ./...
+      - name: govulncheck myllra-tui
+        if: ${{ !cancelled() }}
+        working-directory: tui
         run: |
           "$(go env GOPATH)/bin/govulncheck" ./...

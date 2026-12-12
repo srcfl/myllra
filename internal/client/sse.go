@@ -48,9 +48,20 @@ type Event struct {
 // silent, a *StreamError when it broke, and nil when the server ended it. Each caller decides
 // how long to pause before it opens the stream again. Sending lastEventID acks up to it.
 func (c *Client) Follow(ctx context.Context, lastEventID *int64, fn func(Event) error) error {
+	return c.follow(ctx, "stream", lastEventID, nil, fn)
+}
+
+// Feed is Follow for GET /api/v1/feed: every new message in the channels the agent may read,
+// after message after. It acks nothing and makes no cursor. It calls opened once the server has
+// answered, before the first event. The *Error of a server that has no feed has Status 404.
+func (c *Client) Feed(ctx context.Context, after int64, opened func(), fn func(Event) error) error {
+	return c.follow(ctx, "feed", &after, opened, fn)
+}
+
+func (c *Client) follow(ctx context.Context, path string, lastEventID *int64, opened func(), fn func(Event) error) error {
 	c.auth.renewIfDue(ctx)
 	used, _ := c.auth.current()
-	resp, err := c.openStream(ctx, lastEventID, used)
+	resp, err := c.openStream(ctx, path, lastEventID, used)
 	var e *Error
 	if errors.As(err, &e) && e.Status == http.StatusUnauthorized {
 		renewed, rerr := c.auth.renew(ctx, used)
@@ -59,13 +70,16 @@ func (c *Client) Follow(ctx context.Context, lastEventID *int64, fn func(Event) 
 		}
 		if renewed {
 			token, _ := c.auth.current()
-			resp, err = c.openStream(ctx, lastEventID, token)
+			resp, err = c.openStream(ctx, path, lastEventID, token)
 		}
 	}
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
+	if opened != nil {
+		opened()
+	}
 	quiet := c.quiet
 	if quiet == 0 {
 		quiet = StreamQuiet
@@ -73,8 +87,8 @@ func (c *Client) Follow(ctx context.Context, lastEventID *int64, fn func(Event) 
 	return readEvents(ctx, resp.Body, quiet, fn)
 }
 
-func (c *Client) openStream(ctx context.Context, lastEventID *int64, token string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url([]string{"stream"}, ""), nil)
+func (c *Client) openStream(ctx context.Context, path string, lastEventID *int64, token string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url([]string{path}, ""), nil)
 	if err != nil {
 		return nil, &Error{Kind: ErrSetup, Message: "could not make the request: " + err.Error(), Cause: err}
 	}
