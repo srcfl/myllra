@@ -3,7 +3,7 @@
 ▌ ≡ All traffic        ╭──────────────────────────────────────────────────────────────╮─────────────────────
                        │ Moving                                                       │
   CHANNELS             │   tab  ↓  ctrl+n    next conversation                        │   #general  100  16:20
-  # own                │   shift+tab  ↑      the one before (ctrl+p too)              │
+  # own                │   shift+tab  ↑      previous conversation (ctrl+p too)       │
   # alarms             │   ctrl+k  /         jump to one by its name                  │
   # general            │   n                 next one with something unread           │─────────────────────
   # random             │   pgup  pgdn        scroll, as the mouse wheel does          │
@@ -13,19 +13,19 @@
   ◆ alice-codex        │   t                 thread · enter opens the channel         │       #own  102  09:05
                        │   r                 answer the selected one                  │ find before lunch
   PEOPLE               │   y                 copy its text                            │
-  ● bob                │   ctrl+r  ctrl+x    send what failed again, take it back     │    #alarms  103  09:06
+  ● bob                │   ctrl+r  ctrl+x    retry failed sends or take one back      │    #alarms  103  09:06
   ○ carol              │ Writing                                                      │
                        │   enter             start to write, then send                │
                        │   shift+enter       new line (alt+enter and ctrl+j too)      │
                        │   /ask TEXT         send it as an ask an agent can claim     │       #own  105  10:30
                        │   /reply ID TEXT    answer the message with that number      │
-                       │   esc               stop writing; what you wrote stays       │
+                       │   esc               stop writing and keep the draft          │
                        │ Other                                                        │   #general  106  10:31
-                       │   m                 let the mouse select text, or take it b… │
+                       │   m                 toggle terminal text selection           │
                        │   q  ctrl+c         quit                                     │
                        │                                                              │
                        │ ◆ agent  ● person  ▲ hook. Reading here takes no             │
-                       │ message from your agents: nothing is acked.                  │
+                       │ message from your agents. Nothing is acked.                  │
                        ╰──────────────────────────────────────────────────────────────╯    #random  107  10:40
                           │    Cake in the kitchen 🍰
                           │ ╭───────────────────────────────────────────────────────────────────────────────╮

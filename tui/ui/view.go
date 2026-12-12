@@ -102,10 +102,14 @@ func (m *Model) View() tea.View {
 
 func (m *Model) unread() int { return m.state.Conversations[0].Unread }
 
+func overlayPosition(width, height, w, h int) (x, y int) {
+	return max((width-w)/2, 0), max((height-h)/3, 0)
+}
+
 // over draws box on top of the screen, in its middle, and puts the cursor in it.
 func (m *Model) over(v *tea.View, box string) {
 	w, h := lipgloss.Size(box)
-	x, y := max((m.width-w)/2, 0), max((m.height-h)/3, 0)
+	x, y := overlayPosition(m.width, m.height, w, h)
 	canvas := lipgloss.NewCanvas(m.width, m.height)
 	canvas.Compose(lipgloss.NewCompositor(lipgloss.NewLayer(v.Content), lipgloss.NewLayer(box).X(x).Y(y).Z(1)))
 	v.Content, v.Cursor = canvas.Render(), nil
@@ -392,7 +396,8 @@ func (m *Model) jumpBox() string {
 	th, width := m.theme, min(56, m.width-6)
 	m.jump.input.SetWidth(width - 1)
 	rows := []string{m.jump.input.View(), th.rule.Render(strings.Repeat("─", width))}
-	for i := range m.jump.found {
+	start, end := m.jumpRange()
+	for i := start; i < end; i++ {
 		c := &m.jump.found[i]
 		mark, st := m.mark(c)
 		lead, name := "  ", lipgloss.NewStyle()
@@ -409,38 +414,4 @@ func (m *Model) jumpBox() string {
 		rows = append(rows, th.dim.Render("  nothing has that name"))
 	}
 	return m.frame(rows, width)
-}
-
-func (m *Model) helpBox() string {
-	th := m.theme
-	entry := func(keys, does string) string { return "  " + th.unread.Render(fit(keys, 18)) + does }
-	rows := []string{
-		th.title.Render("Moving"),
-		entry("tab  ↓  ctrl+n", "next conversation"),
-		entry("shift+tab  ↑", "the one before (ctrl+p too)"),
-		entry("ctrl+k  /", "jump to one by its name"),
-		entry("n", "next one with something unread"),
-		entry("pgup  pgdn", "scroll, as the mouse wheel does"),
-		entry("g  G", "oldest that is loaded, newest"),
-		th.title.Render("Messages"),
-		entry("k  j", "select the one above, below"),
-		entry("t", "thread · enter opens the channel"),
-		entry("r", "answer the selected one"),
-		entry("y", "copy its text"),
-		entry("ctrl+r  ctrl+x", "send what failed again, take it back"),
-		th.title.Render("Writing"),
-		entry("enter", "start to write, then send"),
-		entry("shift+enter", "new line (alt+enter and ctrl+j too)"),
-		entry("/ask TEXT", "send it as an ask an agent can claim"),
-		entry("/reply ID TEXT", "answer the message with that number"),
-		entry("esc", "stop writing; what you wrote stays"),
-		th.title.Render("Other"),
-		entry("m", "let the mouse select text, or take it back"),
-		entry("q  ctrl+c", "quit"),
-	}
-	if m.height >= len(rows)+5 {
-		rows = append(rows, "", th.dim.Render("◆ agent  ● person  ▲ hook. Reading here takes no"), th.dim.Render("message from your agents: nothing is acked."))
-	}
-	// On a low window the end is cut rather than the screen broken.
-	return m.frame(rows[:min(len(rows), m.height-3)], min(60, m.width-6))
 }

@@ -42,22 +42,64 @@ func (m *Model) jumpKey(k tea.KeyPressMsg) tea.Cmd {
 		m.jump = nil
 		m.look()
 	case "enter":
-		m.jump = nil
-		if len(j.found) > 0 {
-			m.open(j.found[j.at].Target)
-		}
-		m.look()
+		m.chooseJump()
 	case "up", "ctrl+p", "shift+tab":
 		j.at = max(j.at-1, 0)
 	case "down", "ctrl+n", "tab":
 		j.at = min(j.at+1, max(len(j.found)-1, 0))
 	default:
-		var cmd tea.Cmd
-		j.input, cmd = j.input.Update(k)
-		j.find(m.state.Conversations)
-		return cmd
+		return m.editJump(k)
 	}
 	return nil
+}
+
+func (m *Model) editJump(msg tea.Msg) tea.Cmd {
+	var cmd tea.Cmd
+	m.jump.input, cmd = m.jump.input.Update(msg)
+	m.jump.find(m.state.Conversations)
+	return cmd
+}
+
+func (m *Model) chooseJump() {
+	j := m.jump
+	m.jump = nil
+	if len(j.found) > 0 {
+		m.open(j.found[j.at].Target)
+	}
+	m.look()
+}
+
+// Keep the highlighted target when a new message changes the unread order.
+func (j *jump) refresh(list []chat.Conversation) {
+	old, at := j.found, j.at
+	j.find(list)
+	if len(old) > 0 {
+		for i, c := range j.found {
+			if c.Target == old[at].Target {
+				j.at = i
+				break
+			}
+		}
+	}
+}
+
+// jumpRange is shared by drawing and mouse hit testing.
+func (m *Model) jumpRange() (int, int) {
+	return visibleRange(m.jump.at, len(m.jump.found), max(1, min(jumpRows, m.height-4)))
+}
+
+func (m *Model) jumpClick(at tea.Mouse) {
+	start, end := m.jumpRange()
+	width := min(56, m.width-6) + 4 // border and padding
+	x, y := overlayPosition(m.width, m.height, width, 4+max(end-start, 1))
+	row := at.Y - y - 3
+	if at.X > x && at.X < x+width-1 && row >= 0 && row < end-start {
+		m.jump.at = start + row
+		m.chooseJump()
+	} else if at.X < x || at.X >= x+width || at.Y < y || at.Y >= y+4+max(end-start, 1) {
+		m.jump = nil
+		m.look()
+	}
 }
 
 // find fills the box with the conversations that fit what is typed, the best first: one that starts
@@ -72,7 +114,7 @@ func (j *jump) find(list []chat.Conversation) {
 	var hits []hit
 	for _, c := range list {
 		rank := fits(strings.ToLower(c.Label), typed)
-		if r := fits(strings.ToLower(c.About), typed); rank < 0 && r >= 0 && r < 2 {
+		if rank < 0 && strings.Contains(strings.ToLower(c.About), typed) {
 			rank = 3
 		}
 		if rank >= 0 {
@@ -83,7 +125,7 @@ func (j *jump) find(list []chat.Conversation) {
 		return cmp.Or(cmp.Compare(a.rank, b.rank), -cmp.Compare(min(a.c.Unread, 1), min(b.c.Unread, 1)))
 	})
 	j.found, j.at = nil, 0
-	for _, h := range hits[:min(len(hits), jumpRows)] {
+	for _, h := range hits {
 		j.found = append(j.found, h.c)
 	}
 }
