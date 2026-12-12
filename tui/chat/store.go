@@ -19,6 +19,8 @@ type span struct {
 	// Whole: the channel has nothing older than Oldest.
 	Whole bool `json:"whole"`
 
+	olderFailed bool // wait for the person to scroll again before retrying
+
 	loaded bool // there is something to show, if only from the cache
 	fresh  bool // read from the server since the start
 	older  bool // a read for older messages is under way

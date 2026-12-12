@@ -115,6 +115,29 @@ func TestDayDividerAfterMidnight(t *testing.T) {
 	}
 }
 
+func TestFailedPageWaitsForAnotherScroll(t *testing.T) {
+	srv := chattest.Start(t, talk(65)...)
+	d := sitDown(t, srv, 110, 30)
+	d.goTo("general")
+	srv.SetDown(true)
+	d.press("g")
+	for deadline := time.Now().Add(soon); d.client.Messages(d.at).LoadingOlder; {
+		if time.Now().After(deadline) {
+			t.Fatal("older page did not finish")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	srv.SetDown(false)
+	d.run(d.refresh())
+	d.shows("could not load older messages", "PgUp to retry older messages")
+	d.do(clockMsg{})
+	if p := d.client.Messages(d.at); p.LoadingOlder || len(p.Messages) != 50 {
+		t.Fatal("a refresh retried a failed page without a new scroll")
+	}
+	d.press("pgup")
+	d.until("a new scroll retries the page", func() bool { return len(d.page.Messages) == 65 })
+}
+
 func TestResizeBurstKeepsOnlyTheLatestSize(t *testing.T) {
 	m := benchScreen(80)
 	var timers []tea.Msg

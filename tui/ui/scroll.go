@@ -59,9 +59,11 @@ func (m *Model) scrollBy(n int) tea.Cmd {
 	s, height := &m.scroll, m.bodyHeight()
 	s.to = max(s.to+n, 0)
 	if s.to > 0 {
-		if n := m.measure(s.to + height); n < s.to+height {
-			s.to = max(n-height, 0)
-			m.client.Older(m.at)
+		if total := m.measure(s.to + height); total < s.to+height {
+			s.to = max(total-height, 0)
+			if n > 0 {
+				m.client.Older(m.at)
+			}
 		}
 	}
 	if far := float64(2 * height); s.at < float64(s.to)-far {

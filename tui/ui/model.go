@@ -235,8 +235,8 @@ func (m *Model) refresh() tea.Cmd {
 	}
 	m.look()
 	// Keep loading while the top is in view, so that scrolling back meets no wall.
-	if height := m.scroll.to + m.bodyHeight(); m.page.More && !m.page.LoadingOlder && m.scroll.to > 0 &&
-		m.measure(height+1) <= height {
+	height := m.scroll.to + m.bodyHeight()
+	if m.page.More && !m.page.LoadingOlder && !m.page.OlderFailed && m.scroll.to > 0 && m.measure(height+1) <= height {
 		m.client.Older(m.at)
 	}
 	return tea.Batch(said, m.glide())

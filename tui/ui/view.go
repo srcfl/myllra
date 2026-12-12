@@ -375,6 +375,8 @@ func (m *Model) start() string {
 		text = "◌ loading older messages"
 	case m.page.Loading:
 		text = "◌ loading"
+	case m.page.OlderFailed:
+		text = "PgUp to retry older messages"
 	case m.page.More:
 		text = "PgUp loads older messages"
 	}
