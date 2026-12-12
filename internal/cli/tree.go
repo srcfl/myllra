@@ -234,8 +234,10 @@ func commandTree() *argv.Command {
 						About: "Download a file, check its SHA-256, and write it",
 						LongHelp: "Download a file, check its SHA-256, and write it\n" +
 							"\n" +
-							"Without -o, writes it under its own name in this directory, and never over a file that is\n" +
-							"there. With -o -, writes it to standard output.",
+							"Without -o, saves in this directory and refuses to overwrite an existing file.\n" +
+							"A hidden or empty name becomes file-ID. Use -o PATH to choose a path and replace\n" +
+							"any file there. With --json, a saved file prints its id, path, sha256 and size.\n" +
+							"Use -o - to write just the file bytes to standard output, even with --json.",
 						Args: []argv.Arg{
 							idPos("id"),
 							{ID: "output", Long: "output", Short: 'o', ValueName: "PATH",
