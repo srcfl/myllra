@@ -83,15 +83,16 @@ type Client struct {
 	olderOf                      chan string
 	done                         chan struct{}
 
-	mu     sync.Mutex
-	store  store
-	outbox []*Pending
-	focus  Target
-	link   Link
-	legacy bool // the feed returned 404
-	notice Notice
-	saved  bool // the cache has all there is
-	whoAt  time.Time
+	mu      sync.Mutex
+	store   store
+	outbox  []*Pending
+	posting *Pending // the one POST that may be visible before it answers
+	focus   Target
+	link    Link
+	legacy  bool // the feed returned 404
+	notice  Notice
+	saved   bool // the cache has all there is
+	whoAt   time.Time
 }
 
 // LinkState is how the client gets what is new.
@@ -484,6 +485,9 @@ func (c *Client) readNew(ctx context.Context, channel string) error {
 			return err
 		}
 		c.mu.Lock()
+		if len(page) < newSize {
+			c.confirmPage(page)
+		}
 		all := c.store.takeNewer(channel, page, newSize)
 		c.changed()
 		c.mu.Unlock()
@@ -501,6 +505,7 @@ func (c *Client) readNewest(ctx context.Context, channel string) error {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.confirmPage(page)
 	if c.store.takeNewest(channel, page, pageSize) {
 		c.changed()
 	}
