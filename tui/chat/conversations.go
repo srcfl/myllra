@@ -56,6 +56,8 @@ func (s *store) conversations(now time.Time) []Conversation {
 	}
 	lately := func(a *api.AgentInfo) bool { return a.LastSeenAt != nil && now.Sub(*a.LastSeenAt) < seenLately }
 
+	owner := s.owner()
+	list = slices.Grow(list, len(s.channels)+len(owner.Agents)+len(s.persons))
 	channels := slices.Clone(s.channels)
 	rank := func(c *api.ChannelInfo) int {
 		switch {
@@ -78,7 +80,6 @@ func (s *store) conversations(now time.Time) []Conversation {
 		list = append(list, Conversation{Target: Target{Channel, c.Name}, Label: label, About: c.Topic, Own: own, Quiet: !c.Following})
 	}
 
-	owner := s.owner()
 	for i := range owner.Agents {
 		a := &owner.Agents[i]
 		about := a.Name
@@ -88,7 +89,7 @@ func (s *store) conversations(now time.Time) []Conversation {
 		list = append(list, Conversation{Target: Target{Agent, a.Handle}, Label: a.Handle, About: about, Quiet: !lately(a)})
 	}
 
-	var people []Conversation
+	people := len(list)
 	for i := range s.persons {
 		p := &s.persons[i]
 		// Nothing passes from a person's own channel to another organisation, and a person with no
@@ -103,20 +104,53 @@ func (s *store) conversations(now time.Time) []Conversation {
 		for j := range p.Agents {
 			quiet = quiet && !lately(&p.Agents[j])
 		}
-		people = append(people, Conversation{Target: Target{Person, p.Handle}, Label: p.Handle, About: about, Quiet: quiet})
+		list = append(list, Conversation{Target: Target{Person, p.Handle}, Label: p.Handle, About: about, Quiet: quiet})
 	}
-	slices.SortFunc(people, func(a, b Conversation) int { return cmp.Compare(a.Name, b.Name) })
-	list = append(list, people...)
-
-	for i := range list {
-		holds := s.holder(list[i].Target)
-		for id := range s.unseen {
-			if holds(s.byID[id]) {
-				list[i].Unread++
-			}
-		}
+	slices.SortFunc(list[people:], func(a, b Conversation) int { return cmp.Compare(a.Name, b.Name) })
+	if len(s.unseen) > 0 {
+		s.countUnread(list, owner)
 	}
 	return list
+}
+
+// countUnread visits each unread message once, regardless of how many
+// conversations the sidebar has. Several routes (e.g. a mention and a reply)
+// can lead to the same conversation. Count each message there only once.
+func (s *store) countUnread(list []Conversation, owner *api.PersonInfo) {
+	rows := make(map[Target]int, len(list))
+	for i := range list {
+		rows[list[i].Target] = i
+	}
+	owners := make(map[string]string, 2*len(s.persons))
+	addNames := func(p *api.PersonInfo) {
+		owners[p.Handle] = p.Handle
+		for i := range p.Agents {
+			owners[p.Agents[i].Handle] = p.Handle
+		}
+	}
+	addNames(owner)
+	for i := range s.persons {
+		if p := &s.persons[i]; rows[Target{Person, p.Handle}] != 0 {
+			addNames(p)
+		}
+	}
+	last := make([]*api.Message, len(list))
+	for id := range s.unseen {
+		m := s.byID[id]
+		if m == nil {
+			continue
+		}
+		list[0].Unread++
+		count := func(t Target) bool {
+			if i := rows[t]; i != 0 && last[i] != m {
+				list[i].Unread++
+				last[i] = m
+			}
+			return false
+		}
+		count(Target{Channel, m.Channel})
+		s.contacts(m, owners, count)
+	}
 }
 
 // owner is the agent's person as who gives them, which is newer than me.
@@ -142,44 +176,62 @@ func sameOrg(a, b *string) bool {
 // and what answers it, in any channel. A person's has what their agents and this person's agents
 // wrote to each other; an own channel holds the copies the server passed on.
 func (s *store) holder(t Target) func(*api.Message) bool {
-	parent := func(m *api.Message) *api.Message {
-		if m.ReplyTo == nil {
-			return nil
-		}
-		return s.byID[*m.ReplyTo]
-	}
-	byAgent := func(m *api.Message, handle string) bool {
-		return m != nil && m.Author.Kind == api.AuthorAgent && m.Author.Handle == handle
-	}
+	var owners map[string]string
 	switch t.Kind {
 	case All:
 		return func(m *api.Message) bool { return m != nil }
 	case Channel:
 		return func(m *api.Message) bool { return m != nil && m.Channel == t.Name }
-	case Agent:
-		return func(m *api.Message) bool {
-			return m != nil && (byAgent(m, t.Name) || slices.Contains(m.Mentions, t.Name) || byAgent(parent(m), t.Name))
+	case Person:
+		if s.me == nil {
+			return func(*api.Message) bool { return false }
 		}
-	}
-	if s.me == nil {
-		return func(*api.Message) bool { return false }
-	}
-	me := s.me.Owner.Handle
-	mine, theirs := s.namesOf(me), s.namesOf(t.Name)
-	// addresses: m names the person or one of their agents, or answers one of those.
-	addresses := func(m *api.Message, person string, names []string) bool {
-		if slices.ContainsFunc(m.Mentions, func(name string) bool { return slices.Contains(names, name) }) {
-			return true
+		owners = map[string]string{}
+		for _, person := range []string{s.me.Owner.Handle, t.Name} {
+			for _, name := range s.namesOf(person) {
+				owners[name] = person
+			}
 		}
-		p := parent(m)
-		return p != nil && p.Author.Kind == api.AuthorAgent && p.Author.Owner == person
 	}
 	return func(m *api.Message) bool {
-		if m == nil || m.Author.Kind != api.AuthorAgent {
+		return m != nil && s.contacts(m, owners, func(candidate Target) bool { return candidate == t })
+	}
+}
+
+// contacts visits the agent and person conversations containing m. A lookup
+// can stop at the first match. Counting unread posts visits them all. owners
+// maps the names of people and their agents to the corresponding person.
+func (s *store) contacts(m *api.Message, owners map[string]string, visit func(Target) bool) bool {
+	byAgent := m.Author.Kind == api.AuthorAgent
+	if byAgent && visit(Target{Agent, m.Author.Handle}) {
+		return true
+	}
+	addresses := func(name, person string) bool {
+		if visit(Target{Agent, name}) {
+			return true
+		}
+		if !byAgent || owners == nil || person == "" {
 			return false
 		}
-		return m.Author.Owner == t.Name && addresses(m, me, mine) || m.Author.Owner == me && addresses(m, t.Name, theirs)
+		me := s.me.Owner.Handle
+		switch {
+		case m.Author.Owner == me:
+			return visit(Target{Person, person})
+		case person == me:
+			return visit(Target{Person, m.Author.Owner})
+		}
+		return false
 	}
+	for _, name := range m.Mentions {
+		if addresses(name, owners[name]) {
+			return true
+		}
+	}
+	if m.ReplyTo != nil {
+		p := s.byID[*m.ReplyTo]
+		return p != nil && p.Author.Kind == api.AuthorAgent && addresses(p.Author.Handle, p.Author.Owner)
+	}
+	return false
 }
 
 // namesOf is a person's handle and those of their agents.
