@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/srcfl/myllra/internal/api"
+	"github.com/srcfl/myllra/internal/limits"
 	"github.com/srcfl/myllra/internal/testkit"
 )
 
@@ -145,5 +146,45 @@ func TestTheFeedNeedsAKey(t *testing.T) {
 	srv := testkit.Start(t)
 	if res := srv.Anon().Open(t, "feed", nil); res.StatusCode != http.StatusUnauthorized {
 		t.Errorf("without a key it answered %d", res.StatusCode)
+	}
+}
+
+// A feed and a delivery stream share the same per-agent limit. A disconnected
+// reader frees its slot even when it left unread events, and can resume by id.
+func TestFeedDisconnectFreesASlotAndResumes(t *testing.T) {
+	t.Parallel()
+	srv := testkit.Start(t)
+	a := srv.PersonWithAgent(t, "alice", "alice-a").Session("watch")
+	first := open(t, a)
+	for i := 1; i < limits.MaxSSEStreamsPerAgent; i++ {
+		open(t, a)
+	}
+	if res := a.Open(t, "stream", nil); res.StatusCode != http.StatusTooManyRequests || res.Header.Get("Retry-After") == "" {
+		t.Fatalf("stream at the feed limit answered %d, want 429 with Retry-After", res.StatusCode)
+	}
+	seen := a.Say(t, "own", "seen")
+	nextIs(t, first, seen)
+	missed := a.Say(t, "own", "missed")
+	first.Close()
+
+	var resumed *testkit.Events
+	if !testkit.Eventually(soon, func() bool {
+		res := a.Open(t, "feed", map[string]string{"Last-Event-ID": strconv.FormatInt(seen.ID, 10)})
+		if res.StatusCode == http.StatusTooManyRequests {
+			res.Body.Close()
+			return false
+		}
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("reconnect answered %d", res.StatusCode)
+		}
+		resumed = testkit.ReadEvents(t, res)
+		return true
+	}) {
+		t.Fatal("the disconnected feed kept its slot")
+	}
+	nextIs(t, resumed, missed)
+	nextIs(t, resumed, a.Say(t, "own", "live"))
+	if srv.HasCursor(t, "alice-a", "watch") {
+		t.Error("reconnecting made a cursor")
 	}
 }

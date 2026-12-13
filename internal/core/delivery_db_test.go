@@ -560,6 +560,19 @@ func dlvEventually(t *testing.T, what string, ok func() bool) {
 	}
 }
 
+// dlvStream lets the test receive each send and observe when the stream stops.
+func dlvStream(s *core.Service, ctx context.Context, c *core.Caller, start int64, ack bool, out chan<- api.Message) {
+	defer close(out)
+	s.RunStream(ctx, c, start, ack, func(m api.Message) bool {
+		select {
+		case out <- m:
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	})
+}
+
 func dlvReceive(t *testing.T, out <-chan api.Message) api.Message {
 	t.Helper()
 	select {
@@ -585,7 +598,7 @@ func TestDlvAStreamSendsWhatComesAndAcksWhenAsked(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(w.ctx)
 	out := make(chan api.Message)
-	go w.s.RunStream(ctx, sibling, start, true, out)
+	go dlvStream(w.s, ctx, sibling, start, true, out)
 	note := w.say(pia, own, "news", dlvMsg{})
 	w.hub.Bump(note)
 	if m := dlvReceive(t, out); m.ID != note || !slices.Equal(m.Why, []api.Why{api.WhyOwn}) {
@@ -628,7 +641,7 @@ func TestDlvAStreamAckOutlivesTheClient(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(w.ctx)
 	out := make(chan api.Message)
-	go w.s.RunStream(ctx, sibling, start, true, out)
+	go dlvStream(w.s, ctx, sibling, start, true, out)
 	note := w.say(pia, own, "news", dlvMsg{})
 	w.hub.Bump(note)
 	if m := dlvReceive(t, out); m.ID != note {
@@ -654,7 +667,7 @@ func TestDlvAStreamWithoutAckSkipsAheadOnlyOnceTheClientCaughtUp(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := make(chan api.Message, 8)
-	go w.s.RunStream(w.ctx, sibling, start, false, out)
+	go dlvStream(w.s, w.ctx, sibling, start, false, out)
 	t.Cleanup(w.hub.Stop)
 
 	note := w.say(pia, own, "for pia-b", dlvMsg{})
@@ -683,7 +696,7 @@ func TestDlvAStreamEndsWhenTheServerStops(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := make(chan api.Message)
-	go w.s.RunStream(w.ctx, pia, start, false, out)
+	go dlvStream(w.s, w.ctx, pia, start, false, out)
 	time.Sleep(100 * time.Millisecond)
 	w.hub.Stop()
 	select {

@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/netip"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/srcfl/myllra/internal/api"
@@ -538,10 +537,6 @@ func incoming(s *surface, w http.ResponseWriter, r *http.Request) error {
 
 // ---- the event stream -----------------------------------------------------------------------
 
-// streamKeepAlive is how often a quiet stream gets a comment, so proxies that close idle
-// connections keep it open.
-const streamKeepAlive = 15 * time.Second
-
 // stream is GET /api/v1/stream: the caller's messages as server-sent events, each
 //
 //	id: <id>
@@ -566,14 +561,14 @@ func stream(s *surface, w http.ResponseWriter, r *http.Request) error {
 	if !free {
 		return apierr.RateLimited(10)
 	}
-	start, err := s.svc.OpenStream(setup, c, lastEventID(r.Header))
+	defer release()
+	start, err := s.svc.OpenStream(setup, c, httpx.LastEventID(r.Header))
 	if err != nil {
-		release()
 		return err
 	}
 
-	sendEvents(r.Context(), w, r, release, func(ctx context.Context, out chan<- api.Message) {
-		s.svc.RunStream(ctx, c, start, q.Ack != nil && *q.Ack, out)
+	httpx.ServeEvents(r.Context(), w, r.Method, sseMessage, func(ctx context.Context, send func(api.Message) bool) {
+		s.svc.RunStream(ctx, c, start, q.Ack != nil && *q.Ack, send)
 	})
 	return nil
 }
@@ -596,94 +591,17 @@ func feed(s *surface, w http.ResponseWriter, r *http.Request) error {
 	if !free {
 		return apierr.RateLimited(10)
 	}
-	start, err := s.svc.OpenFeed(setup, c, lastEventID(r.Header))
+	defer release()
+	start, err := s.svc.OpenFeed(setup, c, httpx.LastEventID(r.Header))
 	if err != nil {
-		release()
 		return err
 	}
 	ctx, stop := context.WithTimeout(r.Context(), feedFor)
 	defer stop()
-	sendEvents(ctx, w, r, release, func(ctx context.Context, out chan<- api.Message) {
-		s.svc.RunFeed(ctx, c, start, out)
+	httpx.ServeEvents(ctx, w, r.Method, sseMessage, func(ctx context.Context, send func(api.Message) bool) {
+		s.svc.RunFeed(ctx, c, start, send)
 	})
 	return nil
-}
-
-// sendEvents answers r with the messages run sends, as server-sent events, until run closes out,
-// ctx ends or the client goes. It calls release once run has returned.
-func sendEvents(ctx context.Context, w http.ResponseWriter, r *http.Request, release func(), run func(context.Context, chan<- api.Message)) {
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.WriteHeader(http.StatusOK)
-	if r.Method == http.MethodHead {
-		release() // axum dropped the body of a HEAD, and the stream with it
-		return
-	}
-	ctx, stop := context.WithCancel(ctx)
-	out := make(chan api.Message, 64)
-	go func() {
-		defer release()
-		run(ctx, out)
-	}()
-	pump(ctx, w, out, streamKeepAlive)
-	stop()
-	// Let the stream finish its last send, whatever it was doing, and close out.
-	go func() {
-		for range out {
-		}
-	}()
-}
-
-// pump writes each message from out as an event, and a keep-alive comment after every quiet
-// spell, until out is closed, ctx ends or the client cannot be written to.
-func pump(ctx context.Context, w http.ResponseWriter, out <-chan api.Message, every time.Duration) {
-	rc := http.NewResponseController(w)
-	if rc.Flush() != nil {
-		return
-	}
-	quiet := time.NewTimer(every)
-	defer quiet.Stop()
-	for {
-		var frame []byte
-		select {
-		case m, open := <-out:
-			if !open {
-				return
-			}
-			frame = sseMessage(m)
-		case <-quiet.C:
-			frame = []byte(":\n\n")
-		case <-ctx.Done():
-			return
-		}
-		if _, err := w.Write(frame); err != nil {
-			return
-		}
-		if rc.Flush() != nil {
-			return
-		}
-		quiet.Reset(every)
-	}
-}
-
-// lastEventID is the Last-Event-ID header as a number. One that is not a number is ignored, as
-// if the client sent none.
-func lastEventID(h http.Header) *int64 {
-	v, present := h["Last-Event-Id"]
-	if !present || len(v) == 0 {
-		return nil
-	}
-	// http::HeaderValue::to_str: visible ASCII and tabs only.
-	for i := 0; i < len(v[0]); i++ {
-		if c := v[0][i]; (c < 0x20 || c > 0x7e) && c != '\t' {
-			return nil
-		}
-	}
-	id, err := strconv.ParseInt(strings.Trim(v[0], " \t"), 10, 64)
-	if err != nil {
-		return nil
-	}
-	return &id
 }
 
 // sseMessage is one message as an event, framed as axum's Sse wrote it. The JSON escapes its own

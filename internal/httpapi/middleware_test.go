@@ -8,11 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/srcfl/myllra/internal/httpx"
@@ -297,4 +299,65 @@ func TestFailuresAreClassifiedOnce(t *testing.T) {
 	if w := do(s, "GET", "/own-deadline", nil); w.Code != 503 {
 		t.Fatal(w.Code, w.Body.String())
 	}
+}
+
+type flushFailure struct{ *httptest.ResponseRecorder }
+
+func (flushFailure) FlushError() error { return io.ErrClosedPipe }
+
+func TestStreamSeesFlushFailureThroughMiddleware(t *testing.T) {
+	w := flushFailure{httptest.NewRecorder()}
+	var flushErr error
+	s := surfaceWith(t, nil, route{method: "GET", pattern: "/events", stream: true,
+		handle: func(_ *surface, w http.ResponseWriter, _ *http.Request) error {
+			flushErr = http.NewResponseController(w).Flush()
+			return nil
+		}})
+	s.serve(w, httptest.NewRequest("GET", "/events", nil))
+	if !errors.Is(flushErr, io.ErrClosedPipe) {
+		t.Errorf("flush returned %v, want the connection's error", flushErr)
+	}
+	if w.Result().Header.Get("Cache-Control") != "no-store" {
+		t.Error("flush skipped the response headers")
+	}
+}
+
+// Writes block until the peer reads from the other end of the pipe.
+type blockedResponse struct {
+	*httptest.ResponseRecorder
+	conn net.Conn
+}
+
+func (w blockedResponse) SetWriteDeadline(d time.Time) error { return w.conn.SetWriteDeadline(d) }
+func (w blockedResponse) Write(p []byte) (int, error)        { return w.conn.Write(p) }
+
+// A download can keep making progress long after the handler has finished.
+func TestSlowFileDownloadOutlivesRequestDeadline(t *testing.T) {
+	const chunk = 32 << 10
+	body := bytes.Repeat([]byte("abcd"), chunk) // four chunks over 40 seconds
+	s := surfaceWith(t, nil, route{method: "GET", pattern: "/api/v1/files/{id}/content",
+		handle: func(_ *surface, w http.ResponseWriter, _ *http.Request) error {
+			httpx.WriteFile(w, "example.bin", "application/octet-stream", "", body)
+			return nil
+		}})
+	synctest.Test(t, func(t *testing.T) {
+		server, client := net.Pipe()
+		defer client.Close()
+		w := blockedResponse{httptest.NewRecorder(), server}
+		go func() {
+			defer server.Close()
+			s.serve(w, httptest.NewRequest(http.MethodGet, "/api/v1/files/1/content", nil))
+		}()
+		got := make([]byte, len(body))
+		for i := 0; i < len(got); i += chunk {
+			time.Sleep(10 * time.Second)
+			if n, err := io.ReadFull(client, got[i:i+chunk]); err != nil {
+				t.Fatalf("download stopped after %d of %d bytes: %v", i+n, len(body), err)
+			}
+		}
+		synctest.Wait()
+		if w.Code != http.StatusOK || !bytes.Equal(got, body) {
+			t.Fatalf("status %d, complete download %v", w.Code, bytes.Equal(got, body))
+		}
+	})
 }
