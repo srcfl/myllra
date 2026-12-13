@@ -44,6 +44,10 @@ var routeStopWords = routingWords(
 	// Swedish
 	"och", "att", "som", "för", "med", "till", "den", "det", "en", "ett", "på", "av", "om", "är",
 	"jag", "min", "din", "vill", "ska", "kan", "har", "skicka", "hanterar",
+	// Forms of "kunna" (can): "kunde inte laga det själv" tied @johan-projektoren, whose
+	// description says "per kund/site", because "kund" (customer) plus the ending "e" is "kunde"
+	// (routing miss #98).
+	"kunde", "kunna", "kunnat",
 	// Swedish pronouns and particles: a description such as "Vet du inte vem…, fråga mig" must not
 	// win a route on filler words that any Swedish message carries (ask #161).
 	"du", "dig", "mig", "mej", "dej", "vi", "oss", "ni", "de", "dem", "han", "hon", "sig", "mitt",
