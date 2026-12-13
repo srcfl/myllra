@@ -374,6 +374,24 @@ func TestAnAgentThatMatchedOnlyTheWinnersWordsIsNoRival(t *testing.T) {
 // is reports whether an optional text is there and says want.
 func is(got *string, want string) bool { return got != nil && *got == want }
 
+func TestAFormOfKunnaIsNoMatchForKund(t *testing.T) {
+	// Routing miss #98: "kunde inte laga det själv" matched "kund" in "per kund/site" of
+	// [removed]
+	agents := []routeAgent{
+		routeSampleAgent(1, "johan-robot", "[removed]", true),
+		routeSampleAgent(2, "johan-agent", "[removed]", false),
+	}
+	resp, id := classifyCandidates("johan", "Johan Example", "johan", agents,
+		"[removed]", nil)
+	routeWant(t, resp, id, api.RouteFallbackDefault, "johan-robot", 1)
+	if s := routeScoreOf(t, resp, "johan-agent"); s != 0 {
+		t.Fatalf("[removed] %d", s)
+	}
+	// A real customer word still matches.
+	resp, id = classifyCandidates("johan", "Johan Example", "johan", agents, "Offert till kunden", nil)
+	routeWant(t, resp, id, api.RouteMatched, "johan-agent", 2)
+}
+
 func TestAWordIsPartOfALongerOneOnlyBeforeAnEndingOrAWord(t *testing.T) {
 	for _, tc := range []struct {
 		a, b string
