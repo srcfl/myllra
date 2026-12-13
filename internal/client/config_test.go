@@ -205,6 +205,12 @@ func TestAKeyFromAFlagOrTheEnvironmentKeepsTheNameTheCallerGave(t *testing.T) {
 	}
 }
 
+func TestHandlesAreLoweredInASCIIOnly(t *testing.T) {
+	if got := asciiLower("Fredrik-Claude-ÅÄÖ"); got != "fredrik-claude-ÅÄÖ" {
+		t.Error(got)
+	}
+}
+
 func TestAnAgentThatIsNoHandleIsRefused(t *testing.T) {
 	none := envOf()
 	if got, err := ExpectedAgent(nil, none); got != nil || err != nil {
@@ -298,6 +304,28 @@ func TestABrokenFileIsAnErrorThatDoesNotQuoteTheKey(t *testing.T) {
 	}
 }
 
+func TestConfigDiagnosticsOmitInputEvenWhenTheParserQuotesIt(t *testing.T) {
+	for name, input := range map[string]string{
+		"duplicate field": "marker = 1\nmarker = 2",
+		"bare value":      "[agents.alice]\nkey = 123marker",
+		"wrong type":      "[agents.marker]\nkey = 42",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, path := fileEnv(t, input)
+			_, err := ReadFile(path)
+			if err == nil || strings.Contains(err.Error(), "marker") {
+				t.Fatal("expected a diagnostic without any config text")
+			}
+			if name != "wrong type" && !strings.Contains(err.Error(), "line 2") {
+				t.Fatal("missing line number for a syntax error")
+			}
+			if !strings.HasPrefix(err.Error(), path+" is not valid TOML: ") {
+				t.Fatal("missing config file location")
+			}
+		})
+	}
+}
+
 func TestAdminTokenComesOnlyFromItsVariable(t *testing.T) {
 	_, path := fileEnv(t, "url = \"http://file\"\nkey = \"agent-key\"\n")
 	env := envOf("MYLLRA_CONFIG", path, "MYLLRA_KEY", "agent-key")
@@ -329,7 +357,7 @@ func TestAKeyFromABrowserSignInCanBeRenewedAndAPlainOneCannot(t *testing.T) {
 		"[agents.fredrik-claude]\n"+
 		"key = \"myllra_sk_z\"\n")
 	oauth, _ := target(t, env, nil, nil, ptr("fredrik-cli"))
-	want := &RefreshSource{ConfigPath: path, Agent: "fredrik-cli", ExpiresAt: ptr(int64(1700000000))}
+	want := &RefreshSource{server: ptr("http://file"), ConfigPath: path, Agent: "fredrik-cli", ExpiresAt: ptr(int64(1700000000))}
 	if oauth.Token != "myllra_oa_x" || !reflect.DeepEqual(oauth.Refresh, want) {
 		t.Fatal(oauth.Refresh)
 	}
@@ -555,5 +583,29 @@ func TestATargetSaysWhereItsAddressCameFrom(t *testing.T) {
 	}
 	if got, msg := target(t, env, ptr("http://flag"), nil, nil); got.URLFrom != URLFromFlag || got.URL != "http://flag" {
 		t.Fatal(got, msg)
+	}
+}
+
+func TestPrivateWriteDoesNotExtendALongFileName(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, strings.Repeat("x", 240))
+	if err := WritePrivateBytes(path, []byte("first")); err != nil {
+		t.Fatal(err)
+	}
+	if err := WritePrivateBytes(path, []byte("second")); err != nil {
+		t.Fatal(err)
+	}
+	if read(t, path) != "second" {
+		t.Fatal("file was not replaced")
+	}
+	blocked := filepath.Join(dir, "folder")
+	if err := os.Mkdir(blocked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if WritePrivateBytes(blocked, nil) == nil {
+		t.Fatal("expected rename over a folder to fail")
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 2 {
+		t.Fatal("temporary file left behind")
 	}
 }

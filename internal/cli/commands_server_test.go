@@ -335,6 +335,35 @@ func TestLoginSettlesAKeyFromAnOlderLogin(t *testing.T) {
 	}
 }
 
+func TestLoginNeedsAValidAgentBeforeWriting(t *testing.T) {
+	for _, handle := range []string{"", "-invalid", "two words", "a/b", strings.Repeat("x", 33)} {
+		f := fake.Start(t)
+		f.Reply("GET", "/api/v1/me", 200, meAs(handle))
+		r, out, path := loginRun(t, f)
+		before, _ := os.ReadFile(path)
+		_, err := Login(t.Context(), r, LoginArgs{})
+		after, readErr := os.ReadFile(path)
+		if err == nil || !strings.Contains(err.Error(), "agent handle") || out.Len() != 0 ||
+			readErr != nil || string(after) != string(before) || len(f.Seen()) != 1 {
+			t.Errorf("handle %q: expected failure before any write or legacy lookup", handle)
+		}
+	}
+}
+
+func TestLoginKeepsAnUnnamedKeyWhenTheLookupHasNoHandle(t *testing.T) {
+	f := fake.Start(t)
+	f.Reply("GET", "/api/v1/me", 200, meAs("alice-cli"))
+	f.Reply("GET", "/api/v1/me", 200, api.Me{})
+	r, _, path := loginRun(t, f)
+	if _, err := Login(t.Context(), r, LoginArgs{}); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := client.ReadFile(path)
+	if err != nil || cfg.Key == nil || *cfg.Key != olderKey || len(cfg.Agents) != 1 || cfg.Agents["alice-cli"].Key != testKey {
+		t.Fatal("expected the old key to remain unnamed beside the new agent")
+	}
+}
+
 func TestLoginRefusesAKeyThatIsNotTheAgentTheRunNames(t *testing.T) {
 	f := fake.Start(t)
 	f.Reply("GET", "/api/v1/me", 200, meAs("fredrik-claude"))
@@ -444,8 +473,11 @@ func TestLoginKeepsATokenRenewedWhileItWaitedForTheBrowser(t *testing.T) {
 		done <- err
 	}()
 	waitUntil(t, "the login to ask for the code", func() bool { return strings.Contains(notes.String(), "paste it here") })
-	renewal := &client.RefreshSource{ConfigPath: path, Agent: "fredrik-agy"}
-	if _, _, err := renewal.Renew(t.Context(), "myllra_oa_agy-old"); err != nil {
+	bridge, err := client.AgentTarget(&cmdenv.Global{ActingAs: ptr("fredrik-agy")}, r.Env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := bridge.Refresh.Renew(t.Context(), bridge.Token); err != nil {
 		t.Fatal(err)
 	}
 	fmt.Fprintln(paste, "the-code")

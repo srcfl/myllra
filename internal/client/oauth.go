@@ -435,6 +435,9 @@ func tokenRequest(ctx context.Context, tokenEndpoint, clientID string, params []
 	if strings.TrimSpace(*parsed.AccessToken) == "" {
 		return nil, &tokenFailure{message: "OAuth token endpoint returned an empty access_token"}
 	}
+	if !visibleASCII(*parsed.AccessToken) || strings.ContainsAny(*parsed.AccessToken, " \t") {
+		return nil, &tokenFailure{message: "OAuth token endpoint returned an invalid access_token"}
+	}
 	tokens := &OAuthTokens{AccessToken: *parsed.AccessToken, ClientID: clientID, TokenEndpoint: tokenEndpoint}
 	if parsed.RefreshToken != nil && strings.TrimSpace(*parsed.RefreshToken) != "" {
 		tokens.RefreshToken = parsed.RefreshToken
@@ -669,13 +672,13 @@ func waitForLocalOrPasted(ctx context.Context, listener *net.TCPListener, lines 
 
 func waitForCallback(ctx context.Context, listener *net.TCPListener, expectedState string, timeout time.Duration) (string, error) {
 	deadline := time.Now().Add(timeout)
+	_ = listener.SetDeadline(deadline)
 	stop := context.AfterFunc(ctx, func() { _ = listener.SetDeadline(time.Now()) })
 	defer stop()
 	for {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		_ = listener.SetDeadline(deadline)
 		conn, err := listener.Accept()
 		if err != nil {
 			switch {
@@ -686,7 +689,11 @@ func waitForCallback(ctx context.Context, listener *net.TCPListener, expectedSta
 			}
 			return "", failf("OAuth callback accept failed: %s", rustcompat.IOError(err))
 		}
+		now := time.Now()
+		_ = conn.SetDeadline(now.Add(min(socketReadTimeout, deadline.Sub(now))))
+		stopRead := context.AfterFunc(ctx, func() { conn.Close() })
 		code, done, err := answerCallback(conn, expectedState)
+		stopRead()
 		conn.Close()
 		if done {
 			return code, err
@@ -697,29 +704,20 @@ func waitForCallback(ctx context.Context, listener *net.TCPListener, expectedSta
 // answerCallback reads one request to the loopback listener and answers it. done is false for
 // a request that was not the callback (a favicon, a stray connection).
 func answerCallback(conn net.Conn, expectedState string) (code string, done bool, err error) {
-	raw, err := readHTTPRequest(conn)
-	if err != nil {
-		return "", false, nil
-	}
-	method, target, ok := parseRequestLine(raw)
-	if !ok {
+	req, err := http.ReadRequest(bufio.NewReader(io.LimitReader(conn, maxCallbackBytes)))
+	if err != nil || !strings.HasPrefix(req.RequestURI, "/") {
 		writeHTTPResponse(conn, 400, "Bad Request", htmlPage("Bad Request", "Malformed OAuth callback request."))
 		return "", false, nil
 	}
-	if method != "GET" {
+	if req.Method != http.MethodGet {
 		writeHTTPResponse(conn, 405, "Method Not Allowed", htmlPage("Method Not Allowed", "Expected GET callback."))
 		return "", false, nil
 	}
-	u, err := parseURL("http://127.0.0.1" + target)
-	if err != nil {
-		writeHTTPResponse(conn, 400, "Bad Request", htmlPage("Bad Request", "Invalid callback URL."))
-		return "", false, nil
-	}
-	if u.EscapedPath() != "/callback" {
+	if req.URL.EscapedPath() != "/callback" {
 		writeHTTPResponse(conn, 404, "Not Found", htmlPage("Not Found", "Waiting for /callback."))
 		return "", false, nil
 	}
-	code, cerr := extractCallbackParams(u.RawQuery, expectedState)
+	code, cerr := extractCallbackParams(req.URL.RawQuery, expectedState)
 	if cerr != nil {
 		writeHTTPResponse(conn, 400, "Bad Request", htmlPage("Myllra sign-in failed", cerr.htmlDetail()))
 		return "", true, cerr.fail()
@@ -727,38 +725,6 @@ func answerCallback(conn net.Conn, expectedState string) (code string, done bool
 	writeHTTPResponse(conn, 200, "OK", htmlPage("Signed in to Myllra",
 		"Authentication succeeded. You may close this tab and return to your terminal."))
 	return code, true, nil
-}
-
-func readHTTPRequest(conn net.Conn) (string, error) {
-	_ = conn.SetReadDeadline(time.Now().Add(socketReadTimeout))
-	buf := make([]byte, 0, 1024)
-	chunk := make([]byte, 1024)
-	for {
-		n, err := conn.Read(chunk)
-		buf = append(buf, chunk[:n]...)
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return "", err
-		}
-		if bytes.Contains(buf, []byte("\r\n\r\n")) || bytes.Contains(buf, []byte("\n\n")) || len(buf) >= maxCallbackBytes {
-			break
-		}
-	}
-	return rustcompat.Lossy(buf), nil
-}
-
-func parseRequestLine(raw string) (method, target string, ok bool) {
-	lines := rustLines(raw)
-	if len(lines) == 0 {
-		return "", "", false
-	}
-	parts := strings.Fields(lines[0])
-	if len(parts) < 2 || !strings.HasPrefix(parts[1], "/") {
-		return "", "", false
-	}
-	return parts[0], parts[1], true
 }
 
 func writeHTTPResponse(conn net.Conn, status int, reason, body string) {
