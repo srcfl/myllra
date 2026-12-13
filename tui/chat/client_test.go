@@ -23,7 +23,7 @@ const soon = 10 * time.Second
 var (
 	general = Target{Channel, "general"}
 	own     = Target{Channel, "own-alice"}
-	quick   = Timing{List: 10 * time.Millisecond, ListLive: 20 * time.Millisecond, SendPause: time.Millisecond, Save: 10 * time.Millisecond}
+	quick   = Timing{Reconnect: 10 * time.Millisecond, List: 10 * time.Millisecond, ListLive: 20 * time.Millisecond, SendPause: time.Millisecond, Save: 10 * time.Millisecond}
 	// onlyFeed reads the channel list once, so whatever comes later came through the feed.
 	onlyFeed = Timing{List: time.Hour, ListLive: time.Hour, Refresh: time.Hour, SendPause: time.Millisecond}
 )

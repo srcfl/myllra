@@ -24,6 +24,7 @@ type span struct {
 	loaded bool // there is something to show, if only from the cache
 	fresh  bool // read from the server since the start
 	older  bool // a read for older messages is under way
+	pushed int  // new messages since the last check of the memory limit
 }
 
 // store is what the client knows. Its caller holds the lock. A message in it never changes: one
@@ -60,7 +61,8 @@ func (s *store) setChannels(channels []api.ChannelInfo) {
 		}
 		if c.LastMessageID != nil {
 			s.top = max(s.top, *c.LastMessageID)
-		} else {
+		} else if s.spans[c.Name].Newest == 0 {
+			// A list requested before the first push can still say empty.
 			*s.spans[c.Name] = span{loaded: true, fresh: true, Whole: true}
 		}
 	}
@@ -179,13 +181,11 @@ func (s *store) takeNewest(channel string, page []api.Message, limit int) bool {
 	return s.add(page) || changed
 }
 
-// takeNewer takes what came after the span's newest message. It reports false, and takes nothing,
-// when the page is full: more may have come than is worth catching up with, so the caller reads the
-// newest page instead.
-func (s *store) takeNewer(channel string, page []api.Message, limit int) (all bool) {
+// takeNewer takes the next page after the span's newest message.
+func (s *store) takeNewer(channel string, page []api.Message) {
 	sp := s.spans[channel]
-	if sp == nil || len(page) == limit {
-		return sp == nil
+	if sp == nil {
+		return
 	}
 	if n := len(page); n > 0 {
 		sp.Newest = max(sp.Newest, page[n-1].ID)
@@ -195,7 +195,6 @@ func (s *store) takeNewer(channel string, page []api.Message, limit int) (all bo
 	}
 	s.add(page)
 	s.trim(channel)
-	return true
 }
 
 func (s *store) takeOlder(channel string, page []api.Message, limit int) {

@@ -20,10 +20,11 @@
 //
 // # How it stays up to date
 //
-// The feed is what makes it quick, and the channel list what makes it right. The list says for every
-// channel which message is its newest, and a channel that has one the client lacks is read. While the
-// feed is open that happens every half minute, as a net under it; while it is not, every two seconds.
-// A server that has no feed is therefore no special case: the client only stays at two seconds.
+// The first channel list gives the starting id for the feed. Even when a page read or a post
+// sees a higher id, reconnects resume from the last event taken. A new channel, a reconnect
+// or a call to Refresh prompts a fresh look at the list. While the feed is down the client
+// checks for new messages every two seconds. A live client checks the list and the channel
+// in view every 30 seconds for changes such as new membership, claims and redactions.
 //
 // # What it keeps on disk
 //

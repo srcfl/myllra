@@ -173,7 +173,7 @@ func (c *Client) restore(k *kept) {
 	}
 }
 
-// save writes what changed to the cache, a little after it did and once more at the end.
+// save writes what changed a little after it did. Run saves once more after all writers stop.
 func (c *Client) save(ctx context.Context) {
 	if c.cache == nil {
 		return
@@ -181,7 +181,6 @@ func (c *Client) save(ctx context.Context) {
 	for rest(ctx, c.timing.Save, nil) {
 		c.saveNow()
 	}
-	c.saveNow()
 }
 
 func (c *Client) saveNow() {

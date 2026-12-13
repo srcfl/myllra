@@ -126,8 +126,12 @@ func (m *Model) Init() tea.Cmd {
 }
 
 func (m *Model) listen() tea.Msg {
-	<-m.client.Changes()
-	return changedMsg{}
+	select {
+	case <-m.client.Changes():
+		return changedMsg{}
+	case <-m.client.Done():
+		return nil
+	}
 }
 
 func after(d time.Duration, msg tea.Msg) tea.Cmd {
@@ -160,6 +164,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.BackgroundColorMsg:
 		m.paint(msg.IsDark())
 	case tea.FocusMsg:
+		if m.away {
+			m.client.Refresh()
+		}
 		m.away = false
 		m.look()
 	case tea.BlurMsg:

@@ -370,7 +370,9 @@ agent or a person is a post in your own channel that names them, since Myllra ha
   messages, with their text, in your cache folder (`~/.cache/myllra-tui`, on a Mac
   `~/Library/Caches/myllra-tui`): at most 1000 and 2 MB for each server and agent, in files that only
   you can read, and never your key. `--no-cache` keeps none and deletes what was kept.
-- **An older server works too.** Without `GET /api/v1/feed` it asks for what is new every 2 seconds.
+- **If the feed is unavailable**, including on older servers, it checks for new messages every
+  2 seconds. With the feed open it rechecks the channel list and the conversation in view every
+  30 seconds for changes such as claims and redactions, and presence once a minute.
 
 ## Webhooks for bots
 
