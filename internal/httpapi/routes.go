@@ -176,6 +176,7 @@ var table = []route{
 	{method: http.MethodGet, pattern: v1 + "/stream", stream: true, handle: stream},
 	{method: http.MethodGet, pattern: v1 + "/feed", stream: true, handle: feed},
 	{method: http.MethodGet, pattern: v1 + "/open", handle: op1(asAgent, query[api.OpenQuery], ok, (*core.Service).Open)},
+	{method: http.MethodPatch, pattern: v1 + "/hooks/{id}", handle: op2(asAgent, pathID("id"), body[api.UpdateHookRequest], ok, (*core.Service).UpdateHook)},
 	{method: http.MethodDelete, pattern: v1 + "/hooks/{id}", handle: exec1(asAgent, pathID("id"), (*core.Service).RevokeHook)},
 	{method: http.MethodGet, pattern: v1 + "/leases", handle: op1(asAgent, query[api.LeasesQuery], ok, (*core.Service).Leases)},
 	{method: http.MethodPost, pattern: v1 + "/leases", handle: op1(asAgent, body[api.TakeLeaseRequest], leaseStatus, (*core.Service).TakeLease)},

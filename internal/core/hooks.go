@@ -41,7 +41,43 @@ const (
            join agents a on a.id = h.created_by
           where h.id = $1`
 	revokeHookSQL = "update hooks set revoked_at = now() where id = $1 and revoked_at is null"
-	liveHookSQL   = `select id, channel_id, ask, expect_every_secs is not null
+	// changeableHookSQL is what changing live hook $1 needs to know, as revocableHookSQL for
+	// revoking it, and whether it expects posts now. It holds the hook's row until the change is
+	// written, so that two changes at once see each other. No key changes, so the lock is the
+	// kind that lets a post to the hook go on: writing a message only needs the hook to stay.
+	changeableHookSQL = `select agent_can_see_channel($3, $2, c.id, c.kind, c.owner_id, c.restricted) as visible,
+                (a.owner_id = $2) as same_owner,
+                (h.expect_every_secs is not null) as expects
+           from hooks h
+           join channels c on c.id = h.channel_id
+           join agents a on a.id = h.created_by
+          where h.id = $1 and h.revoked_at is null
+            for no key update of h`
+	// changeHookSQL writes what hook $1 expects from now on. $2 is expect_every in seconds: null
+	// leaves the interval as it is, 0 takes it away with all that hangs on it, and any other
+	// value starts the hook's time now, as making it did. A silence the server has spoken for
+	// stays spoken for: only the hook's own post ends it. $3 says whether a quiet text was sent
+	// and $4 is that text, empty to take it away.
+	changeHookSQL = `update hooks
+            set expect_every_secs = case when $2::integer is null then expect_every_secs else nullif($2::integer, 0) end,
+                expected_by = case when $2::integer is null then expected_by
+                                   when $2::integer = 0 then null
+                                   else now() + $2::integer * interval '1 second' end,
+                expect_since = case when $2::integer is null then expect_since
+                                    when $2::integer = 0 then null
+                                    else now() end,
+                quiet_since = case when $2::integer = 0 then null else quiet_since end,
+                quiet_text = case when $2::integer = 0 then null
+                                  when $3::boolean then nullif($4::text, '')
+                                  else quiet_text end
+          where id = $1`
+	hookInfoSQL = `select h.id, c.name, h.name, h.ask, a.handle, h.created_at, h.last_used_at,
+                h.expect_every_secs, h.expected_by, h.quiet_since, h.quiet_text
+           from hooks h
+           join channels c on c.id = h.channel_id
+           join agents a on a.id = h.created_by
+          where h.id = $1`
+	liveHookSQL = `select id, channel_id, ask, expect_every_secs is not null
                     from hooks where token_hash = $1 and revoked_at is null`
 	// openHookAskSQL is the newest ask of hook $1 with key $2 that is still open.
 	openHookAskSQL = `select m.id from messages m
@@ -218,6 +254,72 @@ func (s *Service) RevokeHook(ctx context.Context, c *Caller, id int64) error {
 		return nil
 	}
 	return apierr.NotFound(fmt.Sprintf("No live hook %d that you can see.", id))
+}
+
+// UpdateHook is PATCH /api/v1/hooks/{id}: what a live hook expects from now on, with the address
+// it has. Who may revoke a hook may change it, and a hook that is revoked, unknown or in a channel
+// the caller does not see is 404. The answer is the hook as it stands, without its address.
+func (s *Service) UpdateHook(ctx context.Context, c *Caller, id int64, req api.UpdateHookRequest) (api.HookResponse, error) {
+	if err := c.RequireScope("hooks"); err != nil {
+		return api.HookResponse{}, err
+	}
+	if req.ExpectEvery == nil && req.QuietText == nil {
+		return api.HookResponse{}, apierr.Invalid("Nothing to change; send expect_every, quiet_text or both.")
+	}
+	takesAway := req.ExpectEvery != nil && *req.ExpectEvery == 0
+	if !takesAway {
+		if err := rules.HookSeconds(req.ExpectEvery, "expect_every"); err != nil {
+			return api.HookResponse{}, err
+		}
+	}
+	if req.QuietText != nil && *req.QuietText != "" {
+		// It is posted as the hook one day, so it follows the rules for a post now.
+		if err := rules.Text(*req.QuietText); err != nil {
+			return api.HookResponse{}, err
+		}
+		if err := RefuseSecrets(*req.QuietText); err != nil {
+			return api.HookResponse{}, err
+		}
+	}
+	if err := limitHit(s.rateLimits().HookCreates, c.AgentID); err != nil {
+		return api.HookResponse{}, err
+	}
+	var hook api.HookInfo
+	err := s.DB.InTx(ctx, func(tx pgx.Tx) error {
+		var visible, sameOwner, expects bool
+		err := tx.QueryRow(ctx, changeableHookSQL, id, c.OwnerID, c.AgentID).Scan(&visible, &sameOwner, &expects)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && !visible) {
+			return apierr.NotFound(fmt.Sprintf("No live hook %d that you can see.", id))
+		}
+		if err != nil {
+			return fmt.Errorf("find hook %d: %w", id, err)
+		}
+		if !sameOwner {
+			return apierr.Forbidden("Only an agent of the person whose agent made this hook may change it.")
+		}
+		if req.QuietText != nil && (takesAway || (req.ExpectEvery == nil && !expects)) {
+			return apierr.Invalid("quiet_text is what the hook says when a post is late; it needs a hook that expects posts, so send expect_every with it.")
+		}
+		var text string
+		if req.QuietText != nil {
+			text = *req.QuietText
+		}
+		if _, err := tx.Exec(ctx, changeHookSQL, id, req.ExpectEvery, req.QuietText != nil, text); err != nil {
+			return fmt.Errorf("change hook %d: %w", id, err)
+		}
+		err = tx.QueryRow(ctx, hookInfoSQL, id).Scan(&hook.ID, &hook.Channel, &hook.Name, &hook.Ask, &hook.CreatedBy,
+			&hook.CreatedAt, &hook.LastUsedAt, &hook.ExpectEvery, &hook.ExpectedBy, &hook.QuietSince, &hook.QuietText)
+		if err != nil {
+			return fmt.Errorf("read hook %d back: %w", id, err)
+		}
+		return nil
+	})
+	if err != nil {
+		return api.HookResponse{}, err
+	}
+	hook.CreatedAt = hook.CreatedAt.UTC()
+	hook.LastUsedAt, hook.ExpectedBy, hook.QuietSince = timeInUTC(hook.LastUsedAt), timeInUTC(hook.ExpectedBy), timeInUTC(hook.QuietSince)
+	return api.HookResponse{Hook: hook}, nil
 }
 
 // HookPost is POST /in/{token}: one message from the hook, written through the publish pipeline.

@@ -286,6 +286,7 @@ func hookArgs(m *argv.Matches) HookArgs {
 		NoAsk:       m.Flag("no_ask"),
 		ExpectEvery: argv.Opt[uint32](m, "expect_every"),
 		QuietText:   argv.Opt[string](m, "quiet_text"),
+		NoExpect:    m.Flag("no_expect"),
 		ID:          id(m),
 	}
 }

@@ -38,6 +38,7 @@ func TestTheEmbeddedMigrationsResolveAsSqlxDid(t *testing.T) {
 		"webhook wake", "audit actor", "person asks", "oauth agent choice", "messages by hook",
 		"gate author owner now", "oauth retention", "agent handle history", "agent clients",
 		"hook resolve", "hook expect", "attachments", "attachment retention", "session status",
+		"hook expect since",
 	}
 	if len(list) != len(want) {
 		t.Fatalf("%d migrations, want %d", len(list), len(want))

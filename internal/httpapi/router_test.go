@@ -40,6 +40,7 @@ var addedSinceThePort = map[[2]string]bool{
 	{http.MethodDelete, "/api/v1/channels/{channel}"}:                      true,
 	{http.MethodDelete, "/api/v1/admin/channels/{channel}"}:                true,
 	{http.MethodDelete, "/api/v1/agents/{handle}"}:                         true,
+	{http.MethodPatch, "/api/v1/hooks/{id}"}:                               true,
 	{http.MethodPut, "/api/v1/agents/{handle}/default"}:                    true,
 	{http.MethodPost, "/api/v1/agents/{handle}/rename"}:                    true,
 	{http.MethodGet, "/api/v1/channels/{channel}/files"}:                   true,
