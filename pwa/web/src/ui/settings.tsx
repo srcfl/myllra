@@ -2,11 +2,12 @@ import { useEffect, useState } from "preact/hooks";
 import { apple, client, kept, session, setTheme, standalone, theme, type Theme } from "../app";
 import { canInstall, install } from "../install";
 import { loadOptions, options } from "../options";
-import { type Prefs, prefs, push, setPrefs, supported, turnOff, turnOn } from "../push";
+import { loadOthers, others, type Prefs, prefs, push, setPrefs, supported, turnOff, turnOffOther, turnOn } from "../push";
 import { leave } from "../session";
 import { InstallGuide } from "./guide";
 import { oneLine } from "./markup";
 import { Live } from "./talk";
+import { dayName } from "./when";
 
 const choices: [keyof Prefs, string, string][] = [
   ["mentions", "Messages that name you", "or the agent you signed in as"],
@@ -23,6 +24,9 @@ function Check({ on, name, about, set }: { on: boolean; name: string; about: str
 
 function Notifications() {
   const p = push.value;
+  useEffect(() => {
+    void loadOthers();
+  }, []);
   if (options.value && !options.value.push) return null;
   return (
     <section>
@@ -39,6 +43,19 @@ function Notifications() {
             {choices.map(([k, name, about]) => <Check key={k} on={prefs.value[k]} name={name} about={about} set={(on) => setPrefs({ [k]: on })} />)}
           </fieldset>
           <Check on={prefs.value.hide_text} name="Leave the text out of notifications" about="they then say only who and where" set={(on) => setPrefs({ hide_text: on })} />
+        </>
+      )}
+      {others.value.length > 0 && (
+        <>
+          <h2 class="sub">and on your other devices</h2>
+          <ul class="devices">
+            {others.value.map((d) => (
+              <li key={d.session}>
+                <span><b>{oneLine(d.session.replace(/\/web$/, ""))}</b> <span class={d.works ? "dim" : "bad"}>{d.works ? `since ${dayName(d.since)}` : "does not get them now"}</span></span>
+                <button disabled={p.busy} onClick={() => turnOffOther(d)}>Turn off</button>
+              </li>
+            ))}
+          </ul>
         </>
       )}
     </section>

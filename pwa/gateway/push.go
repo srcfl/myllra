@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/srcfl/myllra/internal/api"
 	"github.com/srcfl/myllra/internal/jsonx"
@@ -75,15 +76,15 @@ func dead(h *api.WebhookInfo) bool {
 	return h.Failures > 0 && h.LastError != nil && (*h.LastError == "HTTP 410" || *h.LastError == "HTTP 401")
 }
 
-// removeWebhooks takes away the webhook of the request's device, when mine is set, and those of
+// removeWebhooks takes away the webhook of the device whose session has this label, and those of
 // devices that are gone.
-func (g *Gateway) removeWebhooks(ctx context.Context, s session, r *http.Request, mine bool) error {
+func (g *Gateway) removeWebhooks(ctx context.Context, s session, r *http.Request, label string) error {
 	list, err := g.webhooks(ctx, s, r)
 	if err != nil {
 		return err
 	}
 	for i := range list {
-		if h := &list[i]; dead(h) || mine && h.Session == r.Header.Get(api.SessionHeader) {
+		if h := &list[i]; dead(h) || h.Session == label {
 			req, err := g.upstream(ctx, http.MethodDelete, "/webhooks/"+strconv.FormatInt(h.ID, 10), nil, s, r)
 			if err != nil {
 				return err
@@ -97,8 +98,16 @@ func (g *Gateway) removeWebhooks(ctx context.Context, s session, r *http.Request
 	return nil
 }
 
-// pushStatus is GET /push/status: the key a browser subscribes with, and whether this device is set
-// up. The app asks at each start, and sets itself up again when something is missing.
+// otherDevice is another device of the same agent's that is told of messages.
+type otherDevice struct {
+	Session string    `json:"session"`
+	Since   time.Time `json:"since"`
+	// Works is false while its notes do not get there.
+	Works bool `json:"works"`
+}
+
+// pushStatus is GET /push/status: the key a browser subscribes with, whether this device is set up,
+// and which others are. The app asks at each start, and sets itself up again when something is missing.
 func (g *Gateway) pushStatus(w http.ResponseWriter, r *http.Request) {
 	s, err := g.session(w, r)
 	if err != nil {
@@ -112,13 +121,16 @@ func (g *Gateway) pushStatus(w http.ResponseWriter, r *http.Request) {
 		g.pushFailed(w, err)
 		return
 	}
-	on := false
+	on, others := false, []otherDevice{}
 	for i := range list {
-		if h := &list[i]; h.Session == r.Header.Get(api.SessionHeader) && !dead(h) {
+		switch h := &list[i]; {
+		case h.Session != r.Header.Get(api.SessionHeader):
+			others = append(others, otherDevice{Session: h.Session, Since: h.CreatedAt, Works: h.Failures == 0})
+		case !dead(h):
 			on = true
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"key": g.cfg.Push.Vapid().PublicKey(), "on": on})
+	writeJSON(w, http.StatusOK, map[string]any{"key": g.cfg.Push.Vapid().PublicKey(), "on": on, "others": others})
 }
 
 type subscribeRequest struct {
@@ -171,7 +183,7 @@ func (g *Gateway) pushSubscribe(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "invalid", "The browser's subscription is too long to keep.")
 		return
 	}
-	if err := g.removeWebhooks(ctx, s, r, true); err != nil {
+	if err := g.removeWebhooks(ctx, s, r, r.Header.Get(api.SessionHeader)); err != nil {
 		g.pushFailed(w, err)
 		return
 	}
@@ -190,16 +202,27 @@ func (g *Gateway) pushSubscribe(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"key": g.cfg.Push.Vapid().PublicKey(), "on": true})
 }
 
-// pushUnsubscribe is POST /push/unsubscribe.
+// pushUnsubscribe is POST /push/unsubscribe: this device hears no more, or the one that {"session"}
+// names, such as a phone that was lost.
 func (g *Gateway) pushUnsubscribe(w http.ResponseWriter, r *http.Request) {
 	s, err := g.session(w, r)
 	if err != nil {
 		g.refuse(w, err)
 		return
 	}
+	var body struct {
+		Session string `json:"session"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		fail(w, http.StatusBadRequest, "invalid", "Name the device as JSON, or send nothing.")
+		return
+	}
+	if body.Session == "" {
+		body.Session = r.Header.Get(api.SessionHeader)
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), passTimeout)
 	defer cancel()
-	if err := g.removeWebhooks(ctx, s, r, true); err != nil {
+	if err := g.removeWebhooks(ctx, s, r, body.Session); err != nil {
 		g.pushFailed(w, err)
 		return
 	}

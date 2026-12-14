@@ -179,6 +179,20 @@ func TestANoteReachesTheBrowserAndOnlyWhenItShould(t *testing.T) {
 		t.Errorf("%+v", got)
 	}
 
+	// A second device sees the first, and may turn it off.
+	tablet := s.phone(t, "ipad-3c4d").withKey(key)
+	var seen struct {
+		On     bool
+		Others []struct {
+			Session string
+			Works   bool
+		}
+	}
+	tablet.want(200, "GET", "/push/status", nil, &seen)
+	if seen.On || len(seen.Others) != 1 || seen.Others[0].Session != "iphone-1a2b/web" || !seen.Others[0].Works {
+		t.Errorf("%+v", seen)
+	}
+
 	// Signing out takes the webhook away, and with it the notes.
 	p.want(204, "POST", "/auth/logout", map[string]any{}, nil)
 	var hooks api.WebhooksResponse

@@ -114,11 +114,14 @@ export class Row extends Component<RowProps> {
             ? <a class="file" data-out href={`/api/v1/files/${f.id}/content`} onClick={(e) => download(e, f.id, f.name)}>▤ {oneLine(f.name)} <span class="dim">{size(f.size)}</span></a>
             : <p class="file dim">▤ {oneLine(f.name)} · {oneLine(f.state)}</p>
         ))}
-        <div class="acts"><button onClick={() => on.reply(m)} title="Answer (r)">Answer</button></div>
+        {selected && <div class="acts"><button onClick={() => on.reply(m)}>Answer</button>{!m.redacted && <button onClick={() => copy(said(m))}>Copy</button>}</div>}
       </li>
     );
   }
 }
+
+const copy = (text: string) =>
+  navigator.clipboard.writeText(text).then(() => (client.value!.notice.value = { text: "Copied.", bad: false }), () => {});
 
 /** A file comes with the session's label, which a plain link cannot send. */
 async function download(e: MouseEvent, id: number, name: string) {
