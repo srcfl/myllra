@@ -62,3 +62,11 @@ description = "Made-up PEM blocks (not keys) in the case list of the Rust build'
 condition = "AND"
 targetRules = ["private-key"]
 paths = ['''^internal/rules/testdata/leaves-oracle/cases\.py$''']
+
+[[allowlists]]
+description = "The public example keys of RFC 8291 (appendix A) in the web app's push tests"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''^pwa/push/push_test\.go$''']
+regexes = ['''BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzOR[A-Za-z0-9_-]*''', '''BTBZMqHH6r4Tts7J_aSIgg''']
+
