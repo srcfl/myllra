@@ -22,13 +22,17 @@ type Server interface {
 	Feed(ctx context.Context, after int64, opened func(), fn func(client.Event) error) error
 }
 
-// chatSession ends the label of every session that a person writes in.
-const chatSession = "tui"
+const (
+	// chatSession ends the label of every session that a person writes in here.
+	chatSession = "tui"
+	// webSession ends it in the web app (pwa/).
+	webSession = "web"
+)
 
 // SessionLabel is the session a person writes in when they name none: the label the command line
 // would use here, with /tui after it.
 func SessionLabel(base string) string {
-	if FromPerson(base) {
+	if endsIn(base, chatSession) {
 		return base
 	}
 	suffix := "/" + chatSession
@@ -41,7 +45,12 @@ func SessionLabel(base string) string {
 // FromPerson reports whether a session's label says that a person writes in it. The label is the
 // client's own word and proves nothing, so a frontend shows the agent and the session beside it.
 func FromPerson(session string) bool {
-	return session == chatSession || strings.HasSuffix(session, "/"+chatSession)
+	return endsIn(session, chatSession) || endsIn(session, webSession)
+}
+
+// endsIn reports whether name is the last part of a session's label.
+func endsIn(session, name string) bool {
+	return session == name || strings.HasSuffix(session, "/"+name)
 }
 
 // hasNoFeed reports whether err is the answer of a server without GET /api/v1/feed.

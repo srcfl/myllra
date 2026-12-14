@@ -516,6 +516,11 @@ func TestSessionLabel(t *testing.T) {
 		len([]rune(long)) != api.MaxSessionChars || !FromPerson(long) || FromPerson("laptop/shop") {
 		t.Errorf("got %q and %q", SessionLabel("laptop/shop"), long)
 	}
+	// The web app's sessions are a person's too, but not one to write in here: Myllra would hide what
+	// each of the two writes from the other.
+	if !FromPerson("iphone-3f2a/web") || !FromPerson("web") || FromPerson("laptop/cobweb") || SessionLabel("iphone-3f2a/web") != "iphone-3f2a/web/tui" {
+		t.Error("the web app's sessions are not told apart")
+	}
 }
 
 // The interface is the promise that nothing is acked: a call that has a cursor must not slip in.
