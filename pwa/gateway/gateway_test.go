@@ -4,8 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
-	"crypto/ecdh"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -24,6 +22,7 @@ import (
 	"github.com/srcfl/myllra/internal/api"
 	"github.com/srcfl/myllra/internal/jsonx"
 	"github.com/srcfl/myllra/pwa/push"
+	"github.com/srcfl/myllra/pwa/push/pushtest"
 )
 
 const (
@@ -703,20 +702,10 @@ func TestFeedComesAsItHappens(t *testing.T) {
 	}
 }
 
-func subscription(t *testing.T, endpoint string) string {
-	t.Helper()
-	key, err := ecdh.P256().GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return fmt.Sprintf(`{"endpoint":%q,"keys":{"p256dh":%q,"auth":%q}}`, endpoint, b64.EncodeToString(key.PublicKey().Bytes()), b64.EncodeToString(make([]byte, 16)))
-}
-
 func TestPush(t *testing.T) {
 	m := startMyllra(t)
-	taken, answer := 0, 201
-	browser := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { taken++; w.WriteHeader(answer) }))
-	defer browser.Close()
+	browser := pushtest.StartService(t)
+	taken := func() int { return len(browser.Notes()) }
 	a := start(t, m)
 	a.status(a.get("/push/status"), 401)
 	a.status(a.post("/auth/key", `{"key":"`+goodKey+`"}`), 204)
@@ -746,16 +735,16 @@ func TestPush(t *testing.T) {
 	if on() {
 		t.Error("on before it was turned on")
 	}
-	body := `{"hello":true,"prefs":{"mentions":true,"external":true},"subscription":` + subscription(t, browser.URL+"/x") + `}`
-	answer = 410
+	body := `{"hello":true,"prefs":{"mentions":true,"external":true},"subscription":` + string(pushtest.NewBrowser(t).Subscription(t, browser.URL+"/x")) + `}`
+	browser.Answer(410)
 	a.status(a.post("/push/subscribe", body), 502)
 	if len(m.created) != 0 {
 		t.Error("set up a device that cannot be reached")
 	}
-	answer = 201
+	browser.Answer(201)
 	a.status(a.post("/push/subscribe", body), 200)
-	if !on() || taken != 2 || !slices.Equal(ids(), []int64{1, 3, 101}) {
-		t.Errorf("taken %d, webhooks %v", taken, ids())
+	if !on() || taken() != 2 || !slices.Equal(ids(), []int64{1, 3, 101}) {
+		t.Errorf("taken %d, webhooks %v", taken(), ids())
 	}
 	made := m.created[0]
 	token := strings.TrimPrefix(*made.Authorization, "Bearer ")
@@ -769,8 +758,8 @@ func TestPush(t *testing.T) {
 
 	// Again, as after a change of what to be told of: the one before goes.
 	a.status(a.post("/push/subscribe", strings.Replace(body, `"hello":true,`, "", 1)), 200)
-	if taken != 2 || !slices.Equal(ids(), []int64{1, 3, 102}) {
-		t.Errorf("taken %d, webhooks %v", taken, ids())
+	if taken() != 2 || !slices.Equal(ids(), []int64{1, 3, 102}) {
+		t.Errorf("taken %d, webhooks %v", taken(), ids())
 	}
 	m.hooks[2].Failures, m.hooks[2].LastError = 1, &gone
 	if on() {
