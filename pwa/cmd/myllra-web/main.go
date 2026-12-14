@@ -23,7 +23,7 @@ import (
 
 const usage = `myllra-web serves Myllra's web app.
 
-  myllra-web            serve, with the settings in pwa/README.md
+  myllra-web serve      serve, with the settings in pwa/README.md; so does no command at all
   myllra-web vapid      make a key pair for notifications
   myllra-web version    show the version
 `
@@ -39,7 +39,7 @@ func main() {
 
 func run(ctx context.Context, args []string, env func(string) string, out, logs io.Writer) error {
 	switch {
-	case len(args) == 0:
+	case len(args) == 0, args[0] == "serve":
 		return serve(ctx, env, logs)
 	case args[0] == "version":
 		_, err := fmt.Fprintln(out, "myllra-web", version.Version)

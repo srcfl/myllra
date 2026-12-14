@@ -101,6 +101,7 @@ func (m *myllra) api(w http.ResponseWriter, r *http.Request) {
 		m.mu.Unlock()
 		defer m.mu.Lock()
 		w.Header().Set("Content-Type", "text/event-stream")
+		w.(http.Flusher).Flush() // at once, as Myllra does
 		for e := range m.events {
 			_, _ = io.WriteString(w, e)
 			w.(http.Flusher).Flush()
@@ -519,7 +520,7 @@ func TestSignIn(t *testing.T) {
 	m := startMyllra(t)
 	a := start(t, m)
 	var options map[string]any
-	if err := json.Unmarshal([]byte(text(t, a.get("/auth/options"))), &options); err != nil || options["oauth"] != true || options["key"] != true || options["push"] != true || options["portal"] != "https://myllra.example/portal" {
+	if err := json.Unmarshal([]byte(text(t, a.get("/auth/options"))), &options); err != nil || options["signed_in"] != false || options["oauth"] != true || options["key"] != true || options["push"] != true || options["portal"] != "https://myllra.example/portal" {
 		t.Errorf("%v %v", options, err)
 	}
 	if got := a.signIn("?next=/c/general/41"); got != "/c/general/41" {
@@ -527,6 +528,9 @@ func TestSignIn(t *testing.T) {
 	}
 	if _, ok := a.jar[flowCookie]; ok {
 		t.Error("the flow's cookie stays")
+	}
+	if got := text(t, a.get("/auth/options")); !strings.Contains(got, `"signed_in":true`) {
+		t.Errorf("after signing in: %s", got)
 	}
 	a.status(a.get("/api/v1/me"), 200)
 	if _, h := m.last(); h.Get("Authorization") != "Bearer access-1" {
@@ -674,7 +678,6 @@ func TestFeedComesAsItHappens(t *testing.T) {
 	req.Header.Set(api.SessionHeader, device)
 	req.Header.Set("Last-Event-ID", "41")
 	req.AddCookie(&http.Cookie{Name: sessionCookie, Value: a.jar[sessionCookie]})
-	go func() { m.events <- "id: 42\ndata: {}\n\n" }()
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -684,7 +687,11 @@ func TestFeedComesAsItHappens(t *testing.T) {
 		t.Errorf("%v", resp.Header)
 	}
 	lines := bufio.NewReader(resp.Body)
-	for _, want := range []string{"id: 42\n", "data: {}\n", "\n"} {
+	// Something comes before anything has happened, or a proxy may hold the whole answer back.
+	for i, want := range []string{":\n", "\n", "id: 42\n", "data: {}\n", "\n"} {
+		if i == 2 {
+			m.events <- "id: 42\ndata: {}\n\n"
+		}
 		if got, err := lines.ReadString('\n'); got != want || err != nil {
 			t.Fatalf("%q %v", got, err)
 		}
