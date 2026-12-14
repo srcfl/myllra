@@ -19,13 +19,13 @@ import (
 )
 
 // TestInABrowser runs the command in MYLLRA_WEB_E2E, in the folder of the web app, beside a server
-// with a team on it: `npm run e2e` runs Playwright that way, and scripts/lighthouse.mjs measures.
-// MYLLRA_WEB_E2E_MESSAGES is how many messages the team has written. The command gets the app's
-// address and a key in its environment, and the address of a control server that speaks for the team:
+// with a team on it: `npm run e2e` runs Playwright that way, and `npm run measure` takes the times.
+// MYLLRA_WEB_E2E_MESSAGES is how many messages the team has written. The command gets APP_URL,
+// SERVER_URL and an agent's APP_KEY in its environment, and CONTROL_URL, which speaks for the team:
 //
 //	POST /say  {"agent","channel","text","ask","reply_to"}  answers with the message
 //	POST /talk {"channel","texts"}  many messages, by agents no test looks for
-//	POST /person {"handle"}  a new person with an agent of their own, and the agent's key
+//	POST /person {"handle"}  a new person with two agents: the "key" of the default one, and the "other"
 //	POST /restart  the Myllra server goes away and comes back, as at a deploy
 func TestInABrowser(t *testing.T) {
 	command := os.Getenv("MYLLRA_WEB_E2E")
@@ -133,7 +133,7 @@ func TestInABrowser(t *testing.T) {
 		var in struct{ Handle string }
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		s.CreatePerson(t, in.Handle)
-		answer(w, map[string]string{"key": agent(in.Handle+"-laptop", in.Handle)})
+		answer(w, map[string]string{"key": agent(in.Handle+"-laptop", in.Handle), "other": agent(in.Handle+"-lab", in.Handle)})
 	})
 	mux.HandleFunc("POST /restart", func(w http.ResponseWriter, _ *http.Request) {
 		s.Shutdown(t)
@@ -153,7 +153,7 @@ func TestInABrowser(t *testing.T) {
 			cmd.Env = append(cmd.Env, v)
 		}
 	}
-	cmd.Env = append(cmd.Env, "APP_URL="+s.App, "APP_KEY="+key, "CONTROL_URL="+control.URL)
+	cmd.Env = append(cmd.Env, "APP_URL="+s.App, "APP_KEY="+key, "SERVER_URL="+s.URL, "CONTROL_URL="+control.URL)
 	if err := cmd.Run(); err != nil {
 		t.Fatalf("%s: %v", command, err)
 	}

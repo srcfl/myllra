@@ -55,7 +55,7 @@ code, pre, kbd, .tag, .who, .meta, .link, .count, h2, .name, .about, .divider, .
 
 /* The frame. --height is what a phone's keyboard leaves. */
 .app { height: var(--height, 100dvh); display: flex; flex-direction: column; padding: 0 var(--right) 0 var(--left); }
-.app > section, .chats { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; position: relative; }
+.app > main, .chats { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; position: relative; }
 .scroll { flex: 1; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--rule) transparent; }
 .top { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: var(--top) 14px 0; border-bottom: 1px solid var(--rule); flex: none; }
 .top h1 { font: 600 15px var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: 8px; }
@@ -141,7 +141,7 @@ code, pre, kbd, .tag, .who, .meta, .link, .count, h2, .name, .about, .divider, .
 .toast { position: fixed; left: 50%; translate: -50%; bottom: calc(88px + var(--bottom)); width: max-content; max-width: min(560px, calc(100vw - 24px)); display: flex; align-items: center; background: var(--text); color: var(--bg); font: 13.5px var(--sans); border: 0; border-radius: 10px; padding: 4px 4px 4px 14px; z-index: 5; animation: rise .12s; box-shadow: 0 4px 18px #0004; } .toast.warn { border-left: 4px solid var(--signal); } .toast .icon:hover { background: none; } .toast.ready { padding: 12px 16px; bottom: auto; top: calc(58px + var(--top)); }
 @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
 .splash { height: 100dvh; display: grid; place-content: center; justify-items: center; gap: 14px; color: var(--dim); } .splash .mark { width: 64px; height: 64px; color: var(--text); }
-.signin { height: var(--height, 100dvh); overflow: auto; display: grid; padding: 24px; } .signin > div { margin: auto; width: min(380px, 100%); display: grid; gap: 14px; justify-items: start; } .signin .mark { width: 56px; height: 56px; } .signin h1 { font: 650 26px var(--mono); } .signin form, .signin .line { width: 100%; } .signin .line { display: flex; gap: 8px; margin-top: 6px; } .signin input { flex: 1; min-width: 0; font: 16px var(--mono); padding: 10px 12px; border: 1px solid var(--rule); border-radius: 8px; background: var(--raised); } .signin label { font-size: 13px; color: var(--dim); }
+.signin { height: var(--height, 100dvh); overflow: auto; display: grid; padding: 24px; } .signin > div { margin: 10vh auto auto; width: min(380px, 100%); display: grid; gap: 14px; justify-items: start; } .signin .mark { width: 56px; height: 56px; } .signin h1 { font: 650 26px var(--mono); } .signin form, .signin .line { width: 100%; } .signin .line { display: flex; gap: 8px; margin-top: 6px; } .signin input { flex: 1; min-width: 0; font: 16px var(--mono); padding: 10px 12px; border: 1px solid var(--rule); border-radius: 8px; background: var(--raised); } .signin label { font-size: 13px; color: var(--dim); }
 
 /* A wide screen shows the list beside the conversation, and more on one line. */
 .wide { display: none; }
@@ -150,7 +150,7 @@ code, pre, kbd, .tag, .who, .meta, .link, .count, h2, .name, .about, .divider, .
   .chats { flex: 0 0 264px; border-right: 1px solid var(--rule); }
   .chats .entry { min-height: 32px; } .chats .about { display: none; } .entry .name { max-width: none; flex: 1; }
   .hints { display: flex; gap: 2px; border-top: 1px solid var(--rule); padding: 6px 8px; font-size: 12px; } .hints > * { border: 0; color: var(--dim); text-decoration: none; padding: 5px 6px; border-radius: 6px; font-size: 12px; } .hints > :hover { background: var(--hover); color: var(--text); }
-  .back, .talk .top .link { display: none; }
+  .back, main .top .link { display: none; }
   .wide { display: inline; }
   .inner, .composer .line, .replying, .composer > .bad { max-width: 980px; } .meta .id { display: inline; }
   .top { padding-left: 16px; } .row { padding-left: 14px; padding-right: 18px; }

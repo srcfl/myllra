@@ -142,5 +142,5 @@ export function together(a: Message, b: Message): boolean {
 }
 
 export function Divider({ children, fresh }: { children: ComponentChildren; fresh?: boolean }) {
-  return <li class={fresh ? "divider fresh" : "divider"} role="separator"><span>{children}</span></li>;
+  return <li class={fresh ? "divider fresh" : "divider"}><span>{children}</span></li>;
 }

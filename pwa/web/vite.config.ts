@@ -16,6 +16,6 @@ export default defineConfig({
       output: { entryFileNames: (c) => (c.name === "sw" ? "sw.js" : "assets/[name]-[hash].js") },
     },
   },
-  server: { port: 5173, strictPort: true, proxy: Object.fromEntries(["/api", "/auth", "/push"].map((p) => [p, gateway])) },
+  server: { host: "127.0.0.1", port: 5173, strictPort: true, proxy: Object.fromEntries(["/api", "/auth", "/push"].map((p) => [p, gateway])) },
   test: { include: ["test/**/*.test.{ts,tsx}"], environment: "node" },
 });

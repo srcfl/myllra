@@ -229,7 +229,7 @@ export function Talk({ target, message, row }: { target: Target; message?: numbe
   const whereOf = (m: Message) => (target.kind === "channel" ? "" : m.channel === s.me?.own_channel ? "own" : "#" + oneLine(m.channel));
   const waiting = list.filter((m) => s.unseen.has(m.id)).length;
   return (
-    <section class="talk" aria-label={row?.label ?? target.name}>
+    <main class="talk" aria-label={row?.label ?? target.name}>
       <header class="top">
         <button class="icon back" aria-label="Back to the list" onClick={back}>‹</button>
         <h1>{row?.kind === "channel" && !row.own ? "#" : ""}{oneLine(row?.label ?? target.name)}</h1>
@@ -267,7 +267,7 @@ export function Talk({ target, message, row }: { target: Target; message?: numbe
       <p class="unseen" aria-live="polite">{heard.current}</p>
       {!low && <button class="down" onClick={bottom}>↓ {waiting ? `${waiting} new` : "newest"}</button>}
       <Composer target={target} own={!!row?.own} reply={reply} onReply={setReply} onSent={bottom} box={box} />
-    </section>
+    </main>
   );
 }
 

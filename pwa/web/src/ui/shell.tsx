@@ -115,7 +115,7 @@ export function App() {
   document.title = (c.store.unseen.size ? `(${c.store.unseen.size}) ` : "") + "Myllra";
   return (
     <div class={`app at-${view}`} onClick={follow}>
-      {(desk || view === "home") && <Chats list={list} path={path} />}
+      {desk ? <Chats list={list} path={path} /> : view === "home" && <main><Chats list={list} path={path} /></main>}
       {at && <Talk key={path} target={at.target} message={at.message} row={list.find((x) => pathOf(x) === path)} />}
       {view === "settings" && <Settings />}
       {view === "asks" && <Asks />}

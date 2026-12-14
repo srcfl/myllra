@@ -1,5 +1,5 @@
 import { useEffect, useState } from "preact/hooks";
-import { apple, kept, pathOf, route, session, standalone } from "../app";
+import { apple, kept, route, session, standalone } from "../app";
 import { ask } from "../net/api";
 import { loadOptions, options } from "../options";
 import { InstallGuide } from "./guide";
@@ -20,8 +20,7 @@ export function SignIn() {
   useEffect(() => {
     void loadOptions();
   }, []);
-  const r = route.value;
-  const next = r.view === "talk" ? pathOf(r.target, r.message) : "/";
+  const next = route.value.view === "sign-in" ? "/" : location.pathname;
   const withKey = async (e: Event) => {
     e.preventDefault();
     setBusy(true);

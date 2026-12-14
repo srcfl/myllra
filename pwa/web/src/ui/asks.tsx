@@ -4,6 +4,7 @@ import { ask } from "../net/api";
 import type { Message } from "../net/types";
 import { oneLine, said } from "./markup";
 import { askState, nameOf } from "./message";
+import { Live } from "./talk";
 import { clock, dayName } from "./when";
 
 /** The open asks that concern this agent. Taking one on is an agent's work, so here they only show. */
@@ -17,8 +18,8 @@ export function Asks() {
   useEffect(load, []);
   const me = client.value?.store.me;
   return (
-    <section class="page" aria-label="Open asks">
-      <header class="top"><h1>Open asks</h1></header>
+    <main class="page" aria-label="Open asks">
+      <header class="top"><h1>Open asks</h1><Live /></header>
       <div class="scroll">
         {problem && <p class="bad">{problem} <button onClick={load}>Try again</button></p>}
         {!list && !problem && <p class="dim">Loading …</p>}
@@ -39,6 +40,6 @@ export function Asks() {
           })}
         </ul>
       </div>
-    </section>
+    </main>
   );
 }

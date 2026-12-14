@@ -1,5 +1,5 @@
 import { render } from "preact";
-import { applyTheme, go } from "./app";
+import { applyTheme, go, phase } from "./app";
 import { work } from "./install";
 import { begin } from "./session";
 import { App } from "./ui/shell";
@@ -25,8 +25,8 @@ if (view) {
 const root = document.getElementById("app")!;
 const started = begin();
 // What was kept from the last time is there within a few milliseconds: better to wait for it than to
-// show an empty screen first.
-void Promise.race([started, new Promise((done) => setTimeout(done, 150))]).finally(() => {
+// show an empty screen first. Someone who has to sign in waits for nothing.
+void Promise.race([started, new Promise((done) => setTimeout(done, phase.value === "out" ? 0 : 150))]).finally(() => {
   root.textContent = "";
   render(<App />, root);
 });

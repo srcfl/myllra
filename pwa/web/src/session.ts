@@ -3,6 +3,7 @@
 import { effect } from "@preact/signals";
 import { client, go, kept, phase, session } from "./app";
 import { ask, httpServer, Problem } from "./net/api";
+import { loadOptions, options } from "./options";
 import { forget, repair, tidy } from "./push";
 import { Client } from "./store/client";
 import { Db } from "./store/db";
@@ -11,13 +12,20 @@ import { Tabs } from "./tabs";
 let db: Db | null = null;
 
 export async function begin() {
-  const opened = Db.open();
+  const opened = Db.open().then(async (db) => {
+    // What is left of someone who is gone from here goes too.
+    if (!kept.get("signed in")) await db?.clear();
+    return db;
+  });
   // A sign-in that ran out leaves the cache: what was not sent goes out once the same agent is back.
   const returning = kept.get("signing in") || (kept.get("signed in") && !kept.get("signed out"));
   // Someone who was never here sees the way in at once, while the server is asked.
-  if (!returning) phase.value = "out";
+  if (!returning) {
+    phase.value = "out";
+    await loadOptions();
+    if (options.value && !options.value.signed_in) return;
+  }
   db = await opened;
-  if (!kept.get("signed in")) await db?.clear();
   const saved = returning ? await db?.load() : null;
   const tabs = new Tabs();
   const c = new Client(httpServer(session()), { db, share: tabs.share });
@@ -41,6 +49,9 @@ export async function begin() {
         if (before !== now) {
           if (before) dropDrafts();
           kept.set("signed in", now);
+          const { owner, agent } = c.store.me;
+          if (!agent.is_default && owner.default_agent)
+            c.notice.value = { text: `You signed in as ${agent.handle}. Messages to @${owner.handle} reach ${owner.default_agent}, so you are not told of those here. Settings says more.`, bad: true };
         }
         kept.set("signing in", null);
         kept.set("signed out", null);

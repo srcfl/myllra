@@ -2,6 +2,8 @@ import { signal } from "@preact/signals";
 
 /** What the gateway offers: GET /auth/options. */
 export interface Options {
+  /** The browser has a sign-in, good or not. */
+  signed_in: boolean;
   oauth: boolean;
   key: boolean;
   push: boolean;

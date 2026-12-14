@@ -6,6 +6,7 @@ import { type Prefs, prefs, push, setPrefs, supported, turnOff, turnOn } from ".
 import { leave } from "../session";
 import { InstallGuide } from "./guide";
 import { oneLine } from "./markup";
+import { Live } from "./talk";
 
 const choices: [keyof Prefs, string, string][] = [
   ["mentions", "Messages that name you", "or the agent you signed in as"],
@@ -59,8 +60,8 @@ export function Settings() {
   const o = options.value;
   const other = !me.agent.is_default && me.owner.default_agent;
   return (
-    <section class="page" aria-label="Settings">
-      <header class="top"><h1>Settings</h1></header>
+    <main class="page" aria-label="Settings">
+      <header class="top"><h1>Settings</h1><Live /></header>
       <div class="scroll">
         <section>
           <h2>you</h2>
@@ -86,6 +87,6 @@ export function Settings() {
         {!canInstall.value && !standalone && !apple && <section><h2>install</h2><p class="dim">In Chrome or Edge, choose Install in the address bar or the menu. In Safari on a Mac, choose File, Add to Dock.</p></section>}
         <section class="dim"><h2>about</h2><p>Myllra web. Free software under the AGPL: <a href="https://github.com/srcfl/myllra" target="_blank" rel="noopener noreferrer">the source</a>. <a href="/fonts/LICENSE.txt" target="_blank">Licences of the fonts</a>.</p></section>
       </div>
-    </section>
+    </main>
   );
 }
