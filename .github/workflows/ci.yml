@@ -1,5 +1,5 @@
 # Checks every pull request and every push to main: format, go.mod, vet and the tests against
-# Postgres, for myllra and for myllra-tui, and that the image builds and runs. A push to main that passes moves the branch launch,
+# Postgres, for myllra, for myllra-tui and for the web app, and that the image builds and runs. A push to main that passes moves the branch launch,
 # which the launcher builds the team's Myllra from. Actions are pinned by commit SHA, with the
 # version in a comment; Dependabot updates both.
 name: CI
@@ -114,6 +114,77 @@ jobs:
       - run: GOOS=darwin GOARCH=arm64 go vet ./...
       - run: go build ./...
       - run: go test ./...
+
+  # myllra-web, the web app and its gateway, in pwa/: a module of its own too, and like tui a job that
+  # launch does not wait for. The size step holds the app to its budgets (pwa/README.md).
+  pwa:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        # Keep equal to the db image in compose.yaml.
+        image: postgres:17-bookworm@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7
+        env:
+          POSTGRES_USER: myllra
+          POSTGRES_PASSWORD: myllra
+          POSTGRES_DB: myllra_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U myllra -d myllra_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      TEST_DATABASE_URL: postgres://myllra:myllra@127.0.0.1:5432/myllra_test
+      CGO_ENABLED: "0"
+    defaults:
+      run:
+        working-directory: pwa
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: pwa/go.mod
+          check-latest: true
+          cache-dependency-path: pwa/go.sum
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: pwa/web/package-lock.json
+      # The gateway must build without the app, as it does for who works on the Go part alone.
+      - run: go mod tidy -diff
+      - run: go mod verify
+      - run: go vet ./...
+      - run: go build ./...
+      # Exactly what the lock file names, and no package's install script runs.
+      - run: npm ci --ignore-scripts
+        working-directory: pwa/web
+      - run: npm run typecheck
+        working-directory: pwa/web
+      - run: npm test
+        working-directory: pwa/web
+      - run: npm run build
+        working-directory: pwa/web
+      - run: npm run size
+        working-directory: pwa/web
+      - run: go test ./...
+      - run: npx playwright install --with-deps chromium
+        working-directory: pwa/web
+      - run: npm run e2e
+        working-directory: pwa/web
+      - run: docker build --tag myllra-web --file Dockerfile ..
+      # With no Myllra behind it, it still starts and serves the app.
+      - name: Run the image
+        run: |
+          set -euo pipefail
+          docker run --detach --name web --publish 127.0.0.1:8788:8788 \
+            --env MYLLRA_WEB_UPSTREAM=http://127.0.0.1:1 --env MYLLRA_WEB_PUBLIC_URL=http://127.0.0.1:8788 \
+            --env MYLLRA_WEB_SECRET="$(openssl rand -hex 32)" myllra-web
+          curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:8788/healthz
+          curl -fsS http://127.0.0.1:8788/ | grep -q '<title>Myllra</title>' || { docker logs web; exit 1; }
 
   image:
     runs-on: ubuntu-24.04
