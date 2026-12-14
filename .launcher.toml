@@ -1,19 +1,17 @@
-# How Sourceful's launcher runs Myllra instances: one deployment each, all from this file and the
-# branch `launch` (see deploy/instance.py). The launcher reads this file at the deployment's git_ref
-# on every deploy. Schema: docs/APP-SPEC.md in srcfl/srcful-launcher.
-#
-# Only what is the same for every instance is here. What belongs to one instance is set on its
-# deployment: its hosts (`update_deployment(slug, hosts=[...])`) and MYLLRA_PUBLIC_URL and
-# MYLLRA_CANONICAL_URL (`set_env_bulk`), all by `deploy/instance.py sync`. The launcher's default host,
-# <slug>.launch.sourceful.dev, always answers too.
+# Deploy branch for the web app's gateway (pwa/): Sourceful's launcher reads this file at the
+# deployment's git_ref. Not for main: main's .launcher.toml runs the server. What belongs to one
+# deployment (its host, MYLLRA_WEB_PUBLIC_URL, MYLLRA_WEB_UPSTREAM and the secrets) is set on the
+# deployment itself, never here.
 
-[images.myllra]
+[images.web]
 context = "."
-dockerfile = "Dockerfile"
+dockerfile = "pwa/Dockerfile"
 
 [components.web]
-image = "myllra"
-port = 8787
+image = "web"
+port = 8788
 health = "/healthz"
-# MYLLRA_RELEASES_URL is where the server reads the newest release, which it tells clients to update to.
-env = { MYLLRA_RELEASES_URL = "https://api.github.com/repos/srcfl/myllra/releases/latest" }
+args = ["serve"]
+# One gateway per address: renewed sign-ins are kept in its memory.
+singleton = true
+read_only_root = true
