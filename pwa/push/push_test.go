@@ -1,13 +1,9 @@
 package push
 
 import (
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/elliptic"
-	"crypto/hkdf"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -19,12 +15,12 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/srcfl/myllra/internal/api"
 	"github.com/srcfl/myllra/internal/jsonx"
+	"github.com/srcfl/myllra/pwa/push/pushtest"
 )
 
 var noon = time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
@@ -36,40 +32,14 @@ func must[T any](v T, err error) T {
 	return v
 }
 
-// browser is the other end: it holds the keys that only a browser has.
-type browser struct {
-	private *ecdh.PrivateKey
-	auth    []byte
-}
-
-func newBrowser() browser {
-	auth := make([]byte, 16)
-	_, _ = rand.Read(auth)
-	return browser{must(ecdh.P256().GenerateKey(rand.Reader)), auth}
-}
-
-func (b browser) subscription(endpoint string) Subscription {
-	s := Subscription{Endpoint: endpoint}
-	s.Keys.P256dh = b64.EncodeToString(b.private.PublicKey().Bytes())
-	s.Keys.Auth = b64.EncodeToString(b.auth)
-	return s
-}
-
-// open decrypts a push message as a browser does.
-func (b browser) open(t *testing.T, body []byte) []byte {
+// subscriptionOf is what browser b gives an app, as the app sends it on.
+func subscriptionOf(t *testing.T, b pushtest.Browser, endpoint string) Subscription {
 	t.Helper()
-	salt, size := body[:16], int(body[20])
-	from := must(ecdh.P256().NewPublicKey(body[21 : 21+size]))
-	shared := must(b.private.ECDH(from))
-	info := "WebPush: info\x00" + string(b.private.PublicKey().Bytes()) + string(from.Bytes())
-	ikm := must(hkdf.Key(sha256.New, shared, b.auth, info, 32))
-	key := must(hkdf.Key(sha256.New, ikm, salt, "Content-Encoding: aes128gcm\x00", 16))
-	nonce := must(hkdf.Key(sha256.New, ikm, salt, "Content-Encoding: nonce\x00", 12))
-	plain, err := must(cipher.NewGCM(must(aes.NewCipher(key)))).Open(nil, nonce, body[21+size:], nil)
-	if err != nil {
+	var s Subscription
+	if err := json.Unmarshal(b.Subscription(t, endpoint), &s); err != nil {
 		t.Fatal(err)
 	}
-	return plain[:len(plain)-1]
+	return s
 }
 
 // The example of RFC 8291, section 5 and appendix A, to the byte.
@@ -90,14 +60,14 @@ func TestEncryptGivesTheExampleOfTheRFC(t *testing.T) {
 }
 
 func TestEncryptTakesUpToOneRecord(t *testing.T) {
-	b := newBrowser()
-	s := b.subscription("https://fcm.googleapis.com/x")
+	b := pushtest.NewBrowser(t)
+	s := subscriptionOf(t, b, "https://fcm.googleapis.com/x")
 	full := make([]byte, MaxPayload)
 	body, err := encrypt(&s, full)
 	if err != nil || len(body) != recordSize {
 		t.Fatalf("%d bytes, %v", len(body), err)
 	}
-	if got := b.open(t, body); len(got) != MaxPayload {
+	if got := b.Open(t, body); len(got) != MaxPayload {
 		t.Errorf("the browser read %d bytes", len(got))
 	}
 	if _, err := encrypt(&s, make([]byte, MaxPayload+1)); err == nil {
@@ -106,7 +76,7 @@ func TestEncryptTakesUpToOneRecord(t *testing.T) {
 }
 
 func TestOnlyPushServicesAreSentTo(t *testing.T) {
-	b := newBrowser()
+	b := pushtest.NewBrowser(t)
 	for endpoint, ok := range map[string]bool{
 		"https://web.push.apple.com/QGuQyavXutnMH":                       true,
 		"https://fcm.googleapis.com/fcm/send/abc:def":                    true,
@@ -127,17 +97,17 @@ func TestOnlyPushServicesAreSentTo(t *testing.T) {
 		"":                                                               false,
 		"https://fcm.googleapis.com/" + strings.Repeat("a", maxEndpoint): false,
 	} {
-		s := b.subscription(endpoint)
+		s := subscriptionOf(t, b, endpoint)
 		if got := s.Check(false) == nil; got != ok {
 			t.Errorf("%.60s: taken %v, want %v", endpoint, got, ok)
 		}
 	}
-	s := b.subscription("https://fcm.googleapis.com/x")
+	s := subscriptionOf(t, b, "https://fcm.googleapis.com/x")
 	s.Keys.Auth = "c2hvcnQ"
 	if s.Check(false) == nil {
 		t.Error("took a short auth secret")
 	}
-	s = b.subscription("https://fcm.googleapis.com/x")
+	s = subscriptionOf(t, b, "https://fcm.googleapis.com/x")
 	s.Keys.P256dh = b64.EncodeToString(append([]byte{4}, make([]byte, 64)...))
 	if s.Check(false) == nil {
 		t.Error("took a point that is not on the curve")
@@ -146,7 +116,7 @@ func TestOnlyPushServicesAreSentTo(t *testing.T) {
 
 func TestSealedGrantsOpenOnlyUnderTheirSecret(t *testing.T) {
 	now, next, other := must(NewKeys("the secret now")), must(NewKeys("a newer secret", "the secret now")), must(NewKeys("someone else's"))
-	g := Grant{Subscription: newBrowser().subscription("https://fcm.googleapis.com/x"), Prefs: Prefs{Mentions: true}, Owner: "alice", At: noon}
+	g := Grant{Subscription: subscriptionOf(t, pushtest.NewBrowser(t), "https://fcm.googleapis.com/x"), Prefs: Prefs{Mentions: true}, Owner: "alice", At: noon}
 	token, secret, err := now.Seal(g)
 	if err != nil {
 		t.Fatal(err)
@@ -350,37 +320,14 @@ func TestWordingOfNotes(t *testing.T) {
 	}
 }
 
-// service is a browser's push service.
-type service struct {
-	*httptest.Server
-	mu     sync.Mutex
-	got    []*http.Request
-	bodies [][]byte
-	answer int
-}
-
-func startService(t *testing.T) *service {
-	s := &service{answer: http.StatusCreated}
-	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		s.got, s.bodies = append(s.got, r), append(s.bodies, body)
-		w.Header().Set("Location", "http://127.0.0.1:1/elsewhere")
-		w.WriteHeader(s.answer)
-	}))
-	t.Cleanup(s.Close)
-	return s
-}
-
 func TestHook(t *testing.T) {
-	svc, b := startService(t), newBrowser()
+	svc, b := pushtest.StartService(t), pushtest.NewBrowser(t)
 	private, _, _ := NewVapidKey()
 	keys := must(NewKeys("the gateway's secret"))
 	var log strings.Builder
 	h := &Hook{Keys: keys, Sender: NewSender(must(NewVapid(private, "https://example.com")), true), App: "https://app.example",
 		Log: slog.New(slog.NewTextHandler(&log, nil)), Now: func() time.Time { return noon }}
-	token, secret, err := keys.Seal(Grant{Subscription: b.subscription(svc.URL + "/send/private-path"), Prefs: Prefs{Mentions: true}, Owner: "alice", At: noon.Add(-time.Hour)})
+	token, secret, err := keys.Seal(Grant{Subscription: subscriptionOf(t, b, svc.URL+"/send/private-path"), Prefs: Prefs{Mentions: true}, Owner: "alice", At: noon.Add(-time.Hour)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -403,10 +350,10 @@ func TestHook(t *testing.T) {
 	if got := post(nil); got != http.StatusNoContent {
 		t.Fatalf("%d", got)
 	}
-	if len(svc.got) != 1 {
-		t.Fatalf("%d notes were sent, want one", len(svc.got))
+	if len(svc.Notes()) != 1 {
+		t.Fatalf("%d notes were sent, want one", len(svc.Notes()))
 	}
-	r := svc.got[0]
+	r := svc.Notes()[0]
 	for name, want := range map[string]string{"Content-Encoding": "aes128gcm", "Urgency": "high", "Topic": "m41", "Ttl": "86400"} {
 		if got := r.Header.Get(name); got != want {
 			t.Errorf("%s: %q, want %q", name, got, want)
@@ -416,7 +363,7 @@ func TestHook(t *testing.T) {
 		t.Error("it does not say who sends")
 	}
 	const want = `{"web_push":8030,"notification":{"title":"bob-claude in #general","body":"@alice hello","navigate":"https://app.example/c/general/41","tag":"m41","silent":false}}`
-	if got := string(b.open(t, svc.bodies[0])); got != want {
+	if got := string(b.Open(t, svc.Notes()[0].Body)); got != want {
 		t.Errorf("the browser reads %s", got)
 	}
 
@@ -435,12 +382,12 @@ func TestHook(t *testing.T) {
 			t.Errorf("%s: %d", name, got)
 		}
 	}
-	if len(svc.got) != 1 {
+	if len(svc.Notes()) != 1 {
 		t.Error("a refused post sent a note")
 	}
 
 	for answer, want := range map[int]int{201: 204, 400: 204, 413: 204, 307: 204, 403: 410, 404: 410, 410: 410, 429: 503, 500: 503} {
-		svc.answer = answer
+		svc.Answer(answer)
 		if got := post(nil); got != want {
 			t.Errorf("the push service says %d: %d, want %d", answer, got, want)
 		}
@@ -457,7 +404,7 @@ func TestHook(t *testing.T) {
 func TestSendChecksTheServiceAgain(t *testing.T) {
 	private, _, _ := NewVapidKey()
 	s := NewSender(must(NewVapid(private, "https://example.com")), false)
-	sub := newBrowser().subscription("http://127.0.0.1:1/x")
+	sub := subscriptionOf(t, pushtest.NewBrowser(t), "http://127.0.0.1:1/x")
 	if err := s.Send(t.Context(), &sub, &Note{Title: "x"}); !errors.Is(err, ErrGone) {
 		t.Errorf("%v", err)
 	}
