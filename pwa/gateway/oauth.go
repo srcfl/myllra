@@ -240,8 +240,10 @@ func (g *Gateway) signInOptions(w http.ResponseWriter, r *http.Request) {
 	if u, err := url.Parse(page); err == nil && page != "" {
 		server, portal = u, u.Scheme+"://"+u.Host+"/portal"
 	}
+	// Whether the browser has a sign-in, good or not: without one the app need not ask Myllra anything.
+	_, none := r.Cookie(sessionCookie)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"oauth": page != "", "key": g.cfg.KeyLogin, "push": g.cfg.Push != nil, "server": server.Host, "portal": portal, "reachable": err == nil,
+		"signed_in": none == nil, "oauth": page != "", "key": g.cfg.KeyLogin, "push": g.cfg.Push != nil, "server": server.Host, "portal": portal, "reachable": err == nil,
 	})
 }
 

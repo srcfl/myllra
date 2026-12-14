@@ -179,6 +179,11 @@ func (g *Gateway) feed(w http.ResponseWriter, r *http.Request) {
 	// Some proxies hold an answer back to fill a buffer unless told not to.
 	h.Set("X-Accel-Buffering", "no")
 	w.WriteHeader(resp.StatusCode)
+	if resp.StatusCode == http.StatusOK {
+		// And some hold even the head back until there is something after it, which on a quiet feed is
+		// a while. A line like this is a comment, which says nothing to who reads the feed.
+		_, _ = io.WriteString(w, ":\n\n")
+	}
 	out := http.NewResponseController(w)
 	_ = out.Flush()
 	buf := make([]byte, 32<<10)
