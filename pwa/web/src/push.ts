@@ -52,7 +52,31 @@ async function tell(sub: PushSubscription, hello: boolean) {
   kept.set("push at", sub.endpoint);
 }
 
-const status = async (): Promise<{ key: string; on: boolean }> => (await ask(session(), "/push/status")).json();
+/** Another device that the same agent's messages are told on. */
+export interface Device {
+  session: string;
+  since: string;
+  works: boolean;
+}
+
+export const others = signal<Device[]>([]);
+
+async function status(): Promise<{ key: string; on: boolean; others: Device[] }> {
+  const s = await (await ask(session(), "/push/status")).json();
+  others.value = s.others;
+  return s;
+}
+
+/** Looks which other devices there are. Not knowing is no problem to speak of. */
+export const loadOthers = () => status().then(() => {}, () => {});
+
+/** Ends the notifications of another device, such as one that was lost. */
+export const turnOffOther = (d: Device) =>
+  working(async () => {
+    await ask(session(), "/push/unsubscribe", { session: d.session });
+    others.value = others.value.filter((x) => x !== d);
+    return push.value.on;
+  });
 
 async function working(f: () => Promise<boolean>) {
   push.value = { ...push.value, busy: true, problem: "" };

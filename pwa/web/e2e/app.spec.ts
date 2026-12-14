@@ -180,6 +180,23 @@ test("reads back, and the place holds while new messages come", async ({ page })
   await expect(row(page, fresh)).toBeInViewport();
 });
 
+test("notifications on another device show, and can be turned off from here", async ({ page }) => {
+  await signIn(page, "/settings");
+  const status = { key: "x", on: false, others: [{ session: "iphone-1a2b/web", since: new Date().toISOString(), works: true }] };
+  let asked = "";
+  await page.route("**/push/status", (r) => r.fulfill({ json: status }));
+  await page.route("**/push/unsubscribe", (r) => {
+    asked = r.request().postData() ?? "";
+    return r.fulfill({ status: 204 });
+  });
+  await page.reload();
+  const device = page.getByRole("listitem").filter({ hasText: "iphone-1a2b" });
+  await expect(device).toContainText("since today");
+  await device.getByRole("button", { name: "Turn off" }).click();
+  await expect(device).toHaveCount(0);
+  expect(JSON.parse(asked)).toEqual({ session: "iphone-1a2b/web" });
+});
+
 test("a push shows a note, and a tap on it opens the message", async ({ page, context, browserName }) => {
   test.skip(browserName !== "chromium", "only Chromium lets a test deliver a push");
   await context.grantPermissions(["notifications"]);

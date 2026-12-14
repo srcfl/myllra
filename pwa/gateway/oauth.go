@@ -383,7 +383,7 @@ func (g *Gateway) logout(w http.ResponseWriter, r *http.Request) {
 	if s, err := g.session(w, r); err == nil && g.cfg.Push != nil {
 		ctx, cancel := context.WithTimeout(r.Context(), authTimeout)
 		defer cancel()
-		if err := g.removeWebhooks(ctx, s, r, true); err != nil {
+		if err := g.removeWebhooks(ctx, s, r, r.Header.Get(api.SessionHeader)); err != nil {
 			g.cfg.Log.Warn("webhook not removed at sign-out", "reason", err.Error())
 		}
 	}

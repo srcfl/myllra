@@ -772,10 +772,24 @@ func TestPush(t *testing.T) {
 	if on() {
 		t.Error("says on although the browser gave it up")
 	}
+	// The other device shows, and can be turned off from here: it may be lost.
+	if got := text(t, a.get("/push/status")); !strings.Contains(got, `"session":"tablet-1/web"`) || !strings.Contains(got, `"works":false`) || strings.Contains(got, "laptop/shop") {
+		t.Errorf("%s", got)
+	}
+	m.hooks[2].Failures = 0
+	a.status(a.post("/push/unsubscribe", `{"session":"tablet-1/web"}`), 204)
+	if !slices.Equal(ids(), []int64{1, 102}) || !on() {
+		t.Errorf("webhooks %v", ids())
+	}
+	a.status(a.post("/push/unsubscribe", `{"session":"laptop/shop"}`), 204)
+	a.status(a.post("/push/unsubscribe", `nonsense`), 400)
+	if !slices.Equal(ids(), []int64{1, 102}) {
+		t.Errorf("another program's webhook went: %v", ids())
+	}
 	a.status(a.post("/push/unsubscribe", ""), 204)
 	a.status(a.post("/push/subscribe", body), 200)
 	a.status(a.post("/auth/logout", ""), 204)
-	if !slices.Equal(ids(), []int64{1, 3}) || len(a.jar) != 0 {
+	if !slices.Equal(ids(), []int64{1}) || len(a.jar) != 0 {
 		t.Errorf("after signing out: webhooks %v, cookies %v", ids(), a.jar)
 	}
 	if strings.Contains(a.log.String(), browser.URL) {
