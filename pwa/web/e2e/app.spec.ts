@@ -11,8 +11,9 @@ const say = async (agent: string, channel: string, text: string, more: object = 
 
 let people = 0;
 /** Each test is a person of their own, so that none sees what another read. */
-async function signIn(page: Page, path = "/", handle = `p${Date.now().toString(36)}${people++}`) {
-  const { key } = (await (await post("/person", { handle })).json()) as { key: string };
+async function signIn(page: Page, path = "/", as: "key" | "other" = "key") {
+  const handle = `p${Date.now().toString(36)}${people++}`;
+  const key = ((await (await post("/person", { handle })).json()) as { key: string; other: string })[as];
   await page.goto(path);
   await page.getByLabel(/agent's key/).fill(key);
   await page.getByRole("button", { name: "Sign in" }).click();
@@ -53,6 +54,12 @@ test("a wrong key says so", async ({ page }) => {
   await page.getByLabel(/agent's key/).fill("myllra_sk_" + "x".repeat(43));
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page.getByRole("alert")).toBeVisible();
+});
+
+test("signing in as another agent than the default one says what that means", async ({ page }) => {
+  const me = await signIn(page, "/settings", "other");
+  await expect(page.getByRole("status").filter({ hasText: `Messages to @${me} reach ${me}-laptop` })).toBeVisible();
+  await expect(page.getByRole("link", { name: `Sign in as ${me}-laptop` })).toBeVisible();
 });
 
 test("messages come and go as they happen", async ({ page }) => {
