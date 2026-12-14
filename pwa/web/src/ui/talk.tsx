@@ -7,10 +7,12 @@ import { Composer } from "./composer";
 import { clean, oneLine, said } from "./markup";
 import { Divider, nameOf, Row, Text, together } from "./message";
 import { dayName, sameDay } from "./when";
+import { heightFrom, near, windowAt } from "./window";
 
-/** How many rows are in the page at first, and how many more each time the person nears the top. */
+/** How many rows are in the page at first. Then the window follows the screen. */
 const firstRows = 80;
-const moreRows = 60;
+/** More than this are too many, also when no one scrolls. */
+const mostRows = 400;
 
 const links: Record<Link, [string, string]> = {
   starting: ["connecting", ""], connecting: ["connecting", ""], live: ["live", "ok"], polling: ["checking now and then", "ok"], offline: ["offline", "bad"], "signed-out": ["signed out", "bad"],
@@ -23,6 +25,9 @@ export function Live() {
   const [word, tone] = links[c?.link ?? "starting"];
   return <span class={`link ${tone}`} role="status" title={c?.problem}><i />{word}</span>;
 }
+
+/** Whether a list shows its end, and so goes along with what comes. */
+const isLow = (el: Element) => el.scrollTop > -60;
 
 /** The app's keys, which do nothing while the person writes. */
 const writing = (e: KeyboardEvent) => e.target instanceof HTMLElement && e.target.matches("input, textarea, select, [contenteditable]");
@@ -37,31 +42,59 @@ export function Talk({ target, message, row }: { target: Target; message?: numbe
 
   const scroller = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
-  const [rows, setRows] = useState(firstRows);
+  const [, draw] = useState(0);
   const [selected, setSelected] = useState(0);
   const [reply, setReply] = useState<Message | null>(null);
   const [low, setLow] = useState(true);
   /** The first message that was new when the person came here, or that came while they looked away. */
   const fresh = useRef(0);
-  const wanted = useRef(message ?? 0);
+  const allSeen = useRef(true);
 
   const firstUnseen = s.unseen.size ? list.find((m) => s.unseen.has(m.id))?.id ?? 0 : 0;
-  if (firstUnseen && (!fresh.current || (!s.unseen.has(fresh.current) && (document.hidden || !low)))) fresh.current = firstUnseen;
+  // It stays where it is until all that came with it was seen.
+  if (firstUnseen && (!fresh.current || (allSeen.current && (document.hidden || !low)))) fresh.current = firstUnseen;
+  allSeen.current = !firstUnseen;
 
-  // The rows in the page: the newest, and as far back as the person went. What is new always shows.
-  let from = Math.max(0, list.length - rows);
-  if (fresh.current) {
-    const i = list.findIndex((m) => m.id === fresh.current);
-    if (i >= 0 && i - 5 < from) from = Math.max(0, i - 5);
+  // The rows in the page, as the ids of the first and the last: 0 is as many as at first, and the end
+  // of the list, also as it grows. aim is the row to show next, 0 the end; until it shows, the window
+  // is around it.
+  const span = useRef({ first: 0, last: 0 }).current;
+  const aim = useRef<{ id: number; block: ScrollLogicalPosition } | null | undefined>(undefined);
+  // Start where the new messages do, when they fill more than the screen.
+  if (aim.current === undefined) aim.current = fresh.current && !message ? { id: fresh.current, block: "start" } : null;
+  const put = (from: number, to: number) => {
+    span.first = list[from]?.id ?? 0;
+    span.last = to < list.length ? list[to - 1]!.id : 0;
+  };
+  const rows = (): [number, number] => {
+    let to = span.last ? list.findIndex((m) => m.id > span.last) : -1;
+    if (to < 0) to = list.length;
+    const from = span.first ? list.findIndex((m) => m.id >= span.first) : -1;
+    return [from < 0 || from >= to ? Math.max(0, to - firstRows) : from, to];
+  };
+  let [from, to] = rows();
+  if (aim.current?.id) {
+    const i = list.findIndex((m) => m.id === aim.current!.id);
+    if (i >= 0 && (i < from || i >= to)) {
+      put(Math.max(0, i - 30), Math.min(list.length, i + 50));
+      [from, to] = rows();
+    }
   }
-  if (selected) {
-    const i = list.findIndex((m) => m.id === selected);
-    if (i >= 0 && i - 5 < from) from = Math.max(0, i - 5);
-  }
-  const shown = list.slice(from);
-  const above = from > 0 ? "more" : c.above(target);
+  const shown = list.slice(from, to);
+  const above = from > 0 ? "reading" : c.above(target);
 
-  useEffect(() => c.lookAt(target), []);
+  // What the rows took when they were in the page. Those below the window are one empty row as high.
+  const heights = useRef(new Map<number, number>()).current;
+  const width = useRef(0);
+  const height = (i: number) => heights.get(list[i]!.id);
+  const gap = useRef<HTMLLIElement>(null);
+
+  useEffect(() => {
+    c.lookAt(target);
+    return () => {
+      s.readingBack = false;
+    };
+  }, []);
 
   // Said aloud by a screen reader: the newest message someone else wrote since the person came here.
   const heard = useRef("");
@@ -78,14 +111,42 @@ export function Talk({ target, message, row }: { target: Target; message?: numbe
     const el = scroller.current;
     if (!el || document.hidden || !s.unseen.size) return;
     const end = el.getBoundingClientRect().bottom;
-    const ids: number[] = [];
     const items = el.querySelectorAll<HTMLElement>("li[data-id]");
-    let seen = false;
-    for (let i = items.length - 1; i >= 0; i--) {
-      seen ||= items[i]!.getBoundingClientRect().top < end - 8;
-      if (seen) ids.push(Number(items[i]!.dataset.id));
-    }
-    c.seen(ids);
+    let i = items.length - 1;
+    while (i >= 0 && items[i]!.getBoundingClientRect().top >= end - 8) i--;
+    if (i < 0) return;
+    const newest = Number(items[i]!.dataset.id);
+    c.seen(list.filter((m) => m.id <= newest && s.unseen.has(m.id)).map((m) => m.id));
+  };
+
+  /** Moves the window along when the screen nears an end of it, and reads older messages when there
+   * are no more here. */
+  const fit = (scrolled: boolean) => {
+    const el = scroller.current!;
+    const screen = el.getBoundingClientRect();
+    const over = el.scrollHeight + el.scrollTop - el.clientHeight;
+    const end = gap.current!.getBoundingClientRect();
+    const atTop = from > 0 && over < near;
+    const atEnd = to < list.length && end.top - screen.bottom < near;
+    if (atTop || atEnd || to - from > mostRows) {
+      if (width.current !== el.clientWidth) heights.clear();
+      width.current = el.clientWidth;
+      // With what stands between a row and the one above it. The first has nothing above to tell.
+      let last = 0;
+      el.querySelectorAll<HTMLElement>("li[data-id]").forEach((row, i) => {
+        const { bottom } = row.getBoundingClientRect();
+        if (i) heights.set(Number(row.dataset.id), bottom - last);
+        last = bottom;
+      });
+      let [first, after] = windowAt(list.length, height, end.bottom - screen.bottom, el.clientHeight);
+      // The heights of rows not seen yet are a guess, so go on at least a little.
+      if (atTop) first = Math.max(0, Math.min(first, from - 20));
+      if (atEnd) after = Math.min(list.length, Math.max(after, to + 20));
+      if (first !== from || after !== to) {
+        put(first, after);
+        draw((n) => n + 1);
+      }
+    } else if (above === "more" && over < (scrolled ? near : 200)) void c.older(target);
   };
 
   // The list hangs from its lower end (column-reverse), so older rows above move nothing. A new one
@@ -93,7 +154,8 @@ export function Talk({ target, message, row }: { target: Target; message?: numbe
   // page still has the rows of the last time here: this is the first one on the screen.
   const held = useRef<{ row: Element; top: number } | null>(null);
   held.current = null;
-  if (!low && scroller.current) {
+  // Where it is now, as low is only known once the browser has told of the scroll.
+  if (!aim.current && scroller.current && !isLow(scroller.current)) {
     const top = scroller.current.getBoundingClientRect().top;
     for (const row of scroller.current.querySelectorAll("li[data-id]")) {
       const at = row.getBoundingClientRect();
@@ -103,28 +165,36 @@ export function Talk({ target, message, row }: { target: Target; message?: numbe
     }
   }
   useLayoutEffect(() => {
+    const el = scroller.current!;
     const was = held.current;
-    if (was?.row.isConnected) {
+    const to = aim.current;
+    aim.current = null;
+    if (to) {
+      if (to.id) el.querySelector(to.block === "start" ? ".divider.fresh" : `li[data-id="${to.id}"]`)?.scrollIntoView({ block: to.block });
+      else el.scrollTop = 0;
+    } else if (was?.row.isConnected) {
       const moved = was.row.getBoundingClientRect().top - was.top;
-      if (moved) scroller.current!.scrollTop += moved;
+      // Less than this is rounding, and each write would stop a scroll that still glides.
+      if (Math.abs(moved) >= 1) el.scrollTop += moved;
     }
     see();
+    fit(false);
   });
 
-  // Start where the new messages do, when they fill more than the screen.
   useLayoutEffect(() => {
-    if (fresh.current && !wanted.current) scroller.current!.querySelector(".divider.fresh")?.scrollIntoView({ block: "start" });
     const visible = () => !document.hidden && see();
     document.addEventListener("visibilitychange", visible);
     return () => document.removeEventListener("visibilitychange", visible);
   }, []);
 
-  const show = (id: number) => requestAnimationFrame(() => scroller.current?.querySelector(`li[data-id="${id}"]`)?.scrollIntoView({ block: "center" }));
+  const show = (id: number, block: ScrollLogicalPosition = "center") => {
+    aim.current = { id, block };
+    draw((n) => n + 1);
+  };
 
   // A link to one message: read back to it, and show it.
   useEffect(() => {
     if (!message) return;
-    wanted.current = message;
     let stay = true;
     void (async () => {
       for (let i = 0; i < 100 && stay && !s.spans.has(target.name); i++) await new Promise((r) => setTimeout(r, 100));
@@ -141,31 +211,19 @@ export function Talk({ target, message, row }: { target: Target; message?: numbe
     };
   }, [message]);
 
-  const older = () => {
-    if (from > 0) setRows(list.length - from + moreRows);
-    else if (above === "more" || above === "failed") {
-      setRows(shown.length + moreRows);
-      void c.older(target);
-    }
-  };
-  // A page too short to scroll could never ask for more.
-  useEffect(() => {
-    const el = scroller.current!;
-    if (above === "more" && el.scrollHeight <= el.clientHeight + 200) older();
-  });
-
+  const older = () => void c.older(target);
   const onScroll = () => {
-    const el = scroller.current!;
-    const down = el.scrollTop > -60;
+    const down = isLow(scroller.current!);
+    s.readingBack = !down;
     if (down !== low) setLow(down);
-    if (down && rows > firstRows * 3) setRows(firstRows);
-    if (above === "more" && el.scrollHeight + el.scrollTop - el.clientHeight < 800) older();
     see();
+    fit(true);
   };
   const bottom = () => {
     fresh.current = 0;
     setSelected(0);
-    scroller.current!.scrollTop = 0;
+    span.first = span.last = 0;
+    show(0, "end");
   };
 
   const on = useRef({
@@ -194,8 +252,7 @@ export function Talk({ target, message, row }: { target: Target; message?: numbe
     const next = list[at < 0 ? list.length - 1 : Math.min(Math.max(at + by, 0), list.length - 1)];
     if (!next) return;
     setSelected(next.id);
-    if (at + by < 3) older();
-    requestAnimationFrame(() => scroller.current?.querySelector(`li[data-id="${next.id}"]`)?.scrollIntoView({ block: "nearest" }));
+    show(next.id, "nearest");
   };
   const keys = useRef<(e: KeyboardEvent) => void>(() => {});
   keys.current = (e) => {
@@ -246,7 +303,7 @@ export function Talk({ target, message, row }: { target: Target; message?: numbe
           </div>
           <ol aria-label="Messages">
             {shown.map((m, i) => {
-              const before = shown[i - 1];
+              const before = list[from + i - 1];
               const day = !before || !sameDay(before.created_at, m.created_at);
               const isNew = m.id === fresh.current;
               return [
@@ -256,6 +313,7 @@ export function Talk({ target, message, row }: { target: Target; message?: numbe
                   where={whereOf(m)} selected={m.id === selected} mine={mine} on={on} />,
               ];
             })}
+            <li ref={gap} aria-hidden="true" style={{ height: `${heightFrom(to, list.length, height)}px` }} />
             {pending.map((p) => <Waiting key={p.clientId} p={p} mine={mine} onEdit={(p) => {
               box.current!.value = p.typed;
               box.current!.dispatchEvent(new Event("input", { bubbles: true }));

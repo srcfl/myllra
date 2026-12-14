@@ -14,7 +14,7 @@
     "build": "vite build && node scripts/finish.mjs",
     "size": "node scripts/size.mjs",
     "e2e": "cd .. && MYLLRA_WEB_E2E=\"npx playwright test\" go test ./acceptance -run InABrowser -count=1 -v -timeout 20m",
-    "measure": "cd .. && MYLLRA_WEB_E2E=\"node scripts/measure.mjs\" MYLLRA_WEB_E2E_MESSAGES=3000 go test ./acceptance -run InABrowser -count=1 -v -timeout 20m"
+    "measure": "cd .. && MYLLRA_WEB_E2E=\"node scripts/measure.mjs\" MYLLRA_WEB_E2E_MESSAGES=5000 go test ./acceptance -run InABrowser -count=1 -v -timeout 20m"
   },
   "dependencies": {
     "@preact/signals": "2.12.0",
