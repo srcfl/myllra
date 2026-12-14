@@ -107,6 +107,13 @@ var allowed = map[string][]string{
 	// A fake server for the tests of both packages.
 	"tui/chattest": {"internal/api", "internal/client", "internal/testkit/fake"},
 
+	// myllra-web, a module of its own in pwa/: the web app's gateway and its notifications. It knows
+	// the wire and how to make an outgoing TLS connection, and nothing of the server.
+	"pwa/push":           {"internal/api", "internal/tlsx"},
+	"pwa/gateway":        {"internal/api", "internal/jsonx", "internal/tlsx", "internal/version", "pwa/push"},
+	"pwa/web":            nil,
+	"pwa/cmd/myllra-web": {"internal/version", "pwa/gateway", "pwa/push", "pwa/web"},
+
 	"internal/archtest": nil,
 }
 
@@ -121,7 +128,7 @@ func TestImportDirection(t *testing.T) {
 			return err
 		}
 		if d.IsDir() {
-			if name := d.Name(); path != root && (strings.HasPrefix(name, ".") || name == "target" || name == "bin" || name == "testdata") {
+			if name := d.Name(); path != root && (strings.HasPrefix(name, ".") || name == "target" || name == "bin" || name == "testdata" || name == "node_modules") {
 				return filepath.SkipDir
 			}
 			return nil
