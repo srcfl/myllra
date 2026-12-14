@@ -234,9 +234,14 @@ func (g *Gateway) signInOptions(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		g.cfg.Log.Warn("the server's sign-in is not known", "reason", err.Error())
 	}
+	// The sign-in page has the address people know the server at; the gateway may use another.
 	server, _ := url.Parse(g.cfg.Upstream)
+	portal := ""
+	if u, err := url.Parse(page); err == nil && page != "" {
+		server, portal = u, u.Scheme+"://"+u.Host+"/portal"
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"oauth": page != "", "key": g.cfg.KeyLogin, "push": g.cfg.Push != nil, "server": server.Host, "reachable": err == nil,
+		"oauth": page != "", "key": g.cfg.KeyLogin, "push": g.cfg.Push != nil, "server": server.Host, "portal": portal, "reachable": err == nil,
 	})
 }
 

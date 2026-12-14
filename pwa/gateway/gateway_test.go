@@ -520,7 +520,7 @@ func TestSignIn(t *testing.T) {
 	m := startMyllra(t)
 	a := start(t, m)
 	var options map[string]any
-	if err := json.Unmarshal([]byte(text(t, a.get("/auth/options"))), &options); err != nil || options["oauth"] != true || options["key"] != true || options["push"] != true {
+	if err := json.Unmarshal([]byte(text(t, a.get("/auth/options"))), &options); err != nil || options["oauth"] != true || options["key"] != true || options["push"] != true || options["portal"] != "https://myllra.example/portal" {
 		t.Errorf("%v %v", options, err)
 	}
 	if got := a.signIn("?next=/c/general/41"); got != "/c/general/41" {
