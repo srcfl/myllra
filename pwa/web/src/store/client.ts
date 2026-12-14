@@ -89,6 +89,8 @@ export class Client {
   private readonly now: () => number;
   private readonly db: Db | null;
   private readonly share: (s: Shared) => void;
+  /** The server has said in this run who is signed in. */
+  private known = false;
   private whoAt = -Infinity;
   /** The last message the feed gave: where it goes on. Nothing else may move it, since a page or the
    * answer to a post can run ahead of the feed. */
@@ -282,6 +284,10 @@ export class Client {
       s.me = me;
       s.persons = persons;
       this.whoAt = this.now();
+      if (!this.known) {
+        this.known = true;
+        void this.sendAll();
+      }
     }
     s.setChannels(channels);
     let after = 0;
@@ -604,7 +610,9 @@ export class Client {
 
   /** Posts what is in the outbox, one after the other, so that messages arrive as they were written. */
   private async sendAll() {
-    if (this.sending) return;
+    // Not before the server has said who is signed in: what waits may have been written as another
+    // agent, and must not go out in this one's name.
+    if (this.sending || !this.known) return;
     this.sending = true;
     try {
       for (let p; !this.stopped && (p = this.outbox.find((p) => !p.problem)); ) {
@@ -650,6 +658,7 @@ export class Client {
       } catch (e) {
         if (!(e instanceof Problem) || !e.transient || i + 1 >= sendTries || this.stopped) throw e;
         await new Promise((done) => setTimeout(done, this.time.sendPause * 2 ** i));
+        if (this.stopped) throw e;
       }
     }
   }

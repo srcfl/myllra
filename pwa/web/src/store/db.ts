@@ -33,10 +33,15 @@ const done = <T>(r: IDBRequest<T>) =>
     r.onerror = () => bad(r.error);
   });
 
+/**
+ * Ends a transaction that has all its requests. Said outright, as a browser may drop one it still
+ * waits to hear more of when the page goes: the last save is made just as the app is put away.
+ */
 const complete = (t: IDBTransaction) =>
   new Promise<void>((ok, bad) => {
     t.oncomplete = () => ok();
     t.onerror = t.onabort = () => bad(t.error);
+    t.commit();
   });
 
 /** Every method survives a browser that gives no storage: the app then only starts slower. */

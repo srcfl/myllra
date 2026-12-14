@@ -385,6 +385,32 @@ test("another agent starts from nothing", async () => {
   expect((await db!.load())!.messages).toHaveLength(0);
 });
 
+test("what one agent left unsent never goes out in the name of another", async () => {
+  const f = new Fake();
+  const db = await Db.open("unsent");
+  const a = await run(f, { db });
+  f.onPost = () => {
+    throw gone;
+  };
+  a.send(general, "from alice-claude");
+  await until("tried", () => f.posts.length > 0);
+  await a.save();
+  a.stop();
+  f.onPost = null;
+  f.posts = [];
+  f.agent = "alice-codex";
+  const b = client(f, { db });
+  b.restore(await db!.load());
+  expect(b.outbox).toHaveLength(1);
+  b.lead(true);
+  b.start();
+  await until("live", () => b.link === "live");
+  await new Promise((r) => setTimeout(r, 30));
+  expect(f.posts).toEqual([]);
+  expect(b.outbox).toEqual([]);
+  expect((await db!.load())!.outbox).toEqual([]);
+});
+
 test("a browser without storage works all the same", async () => {
   const real = globalThis.indexedDB;
   Object.defineProperty(globalThis, "indexedDB", { value: undefined, configurable: true });
