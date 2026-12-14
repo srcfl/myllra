@@ -90,22 +90,33 @@ try {
   }
   console.log(`\nFrom another agent's post to the message on the screen (median of 15): ${ms(median(live))}`);
 
-  // Reading far back: how long the frames get, and what the page holds.
-  const frames = await page.evaluate(async () => {
+  // Reading far back, in the view of all channels: first what must come from the server, then, from the
+  // newest again, what is here already.
+  const back = () => page.evaluate(async () => {
     const el = document.querySelector(".talk .scroll");
     const times = [];
+    const ids = new Set();
     let last = performance.now();
-    for (let i = 0; i < 300; i++) {
-      el.scrollTop -= 300;
+    for (let still = 0, at = 1; still < 200; ) {
+      el.scrollTop -= 400;
+      still = el.scrollTop === at ? still + 1 : 0;
+      at = el.scrollTop;
       await new Promise((r) => requestAnimationFrame(r));
       const now = performance.now();
-      times.push(now - last);
-      last = now;
+      if (!still) times.push(now - last);
+      for (const li of document.querySelectorAll("li[data-id]")) ids.add(li.dataset.id);
+      last = performance.now();
     }
-    return { times, rows: document.querySelectorAll("li[data-id]").length };
+    times.sort((a, b) => a - b);
+    return { rows: ids.size, middle: times[times.length >> 1], slow: times[Math.floor(times.length * 0.99)], worst: times.at(-1) };
   });
-  const sorted = frames.times.sort((a, b) => a - b);
-  console.log(`Scrolling back through ${frames.rows} messages: a frame takes ${ms(sorted[150])} in the middle, ${ms(sorted[285])} at the 95th of 100`);
+  await page.goto(app + "/all");
+  await page.locator("li[data-id]").first().waitFor();
+  await back();
+  await page.evaluate(() => (document.querySelector(".talk .scroll").scrollTop = 0));
+  await page.waitForTimeout(500);
+  const f = await back();
+  console.log(`Scrolling back through ${f.rows} messages that are loaded: a frame takes ${ms(f.middle)} in the middle, ${ms(f.slow)} at the 99th of 100, ${ms(f.worst)} at worst`);
   await cdp.send("Performance.enable");
   await cdp.send("HeapProfiler.collectGarbage");
   const { metrics } = await cdp.send("Performance.getMetrics");

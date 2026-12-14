@@ -65,6 +65,8 @@ export class Store {
   /** Messages newer than startId that no one has had on the screen. */
   unseen = new Set<number>();
   startId = 0;
+  /** The person reads further back: nothing is dropped from under their eyes. */
+  readingBack = false;
   /** The newest id there is, as far as the client has heard. */
   top = 0;
 
@@ -188,7 +190,7 @@ export class Store {
   }
 
   private trim(channel: string) {
-    if (this.messages.length <= keepInMemory) return;
+    if (this.readingBack || this.messages.length <= keepInMemory) return;
     const mine = this.messages.filter((m) => m.channel === channel);
     if (mine.length <= keepInMemory * 1.1) return;
     const first = mine[mine.length - keepInMemory]!.id;

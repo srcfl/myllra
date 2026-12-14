@@ -150,18 +150,43 @@ test("a deploy of the server loses nothing", async ({ page }) => {
   await expect(row(page, after)).toHaveCount(1, { timeout: 15_000 });
 });
 
+/** Goes to the newest message, as a conversation opens where the new ones begin. */
+const toTheEnd = (page: Page, text: string) =>
+  expect(async () => {
+    await page.keyboard.press("Shift+G");
+    await expect(row(page, text)).toBeInViewport({ timeout: 500 });
+  }).toPass();
+
+test("a conversation opens where the new messages begin, and only what was on the screen counts as seen", async ({ page, isMobile }) => {
+  await signIn(page, "/c/general");
+  const day = unique("busy day");
+  await post("/talk", { channel: "design", texts: Array.from({ length: 150 }, (_, i) => `line ${i} of a ${day}${"\nwith one line more".repeat(i % 4)}`) });
+  if (isMobile) await page.getByRole("button", { name: "Back to the list" }).click();
+  const entry = page.getByRole("link", { name: /^# ?design/ });
+  await expect(entry).toContainText("line 149");
+  await entry.click();
+  await expect(page.locator(".divider.fresh")).toBeInViewport();
+  await expect(row(page, `line 0 of a ${day}`)).toBeInViewport();
+  const waiting = async () => Number(/(\d+) new/.exec((await page.locator(".down").textContent()) ?? "")?.[1]);
+  expect(await waiting()).toBeGreaterThan(100);
+  expect(await waiting()).toBeLessThan(150);
+  await page.locator(".down").click();
+  await expect(row(page, `line 149 of a ${day}`)).toBeInViewport();
+  await expect(page.locator(".down")).toHaveCount(0);
+});
+
 test("reads back, and the place holds while new messages come", async ({ page }) => {
   await signIn(page, "/c/general");
   const day = unique("long day");
   await post("/talk", { channel: "deploys", texts: Array.from({ length: 130 }, (_, i) => `line ${i} of a ${day}${"\nwith one line more".repeat(i % 4)}`) });
   await page.goto("/c/deploys");
   const scroller = page.locator(".talk .scroll");
-  await expect(row(page, `line 129 of a ${day}`)).toBeVisible();
+  await toTheEnd(page, `line 129 of a ${day}`);
   // Up until the oldest shows.
   await expect(async () => {
     await scroller.evaluate((el) => el.scrollTo(0, -el.scrollHeight));
     await expect(page.getByText("This is where it begins.")).toBeInViewport({ timeout: 200 });
-  }).toPass();
+  }).toPass({ intervals: [50] });
   await scroller.evaluate((el) => el.scrollTo(0, -800));
   await page.waitForTimeout(200);
   const at = () => page.evaluate(() => {
@@ -177,6 +202,68 @@ test("reads back, and the place holds while new messages come", async ({ page })
   expect(after[0]).toBe(before[0]);
   expect(Math.abs(after[1] - before[1])).toBeLessThan(3);
   await page.getByRole("button", { name: /1 new/ }).click();
+  await expect(row(page, fresh)).toBeInViewport();
+});
+
+test("a long conversation keeps few rows in the page, and skips none", async ({ page }) => {
+  test.slow();
+  await signIn(page, "/c/design");
+  const day = unique("long read");
+  await post("/talk", { channel: "design", texts: Array.from({ length: 600 }, (_, i) => `line ${i} of a ${day}${"\nwith one line more".repeat((i * 7) % 12)}`) });
+  await page.goto("/c/design");
+  await toTheEnd(page, `line 599 of a ${day}`);
+  // Scrolls a part of the screen at a time, as far as it goes, and notes which lines were on the screen.
+  const read = (way: 1 | -1) => page.evaluate(async ([way, day]) => {
+    const el = document.querySelector(".talk .scroll")!;
+    const seen: number[] = [];
+    let most = 0;
+    let blank = 0;
+    for (let still = 0, at = 1; still < 60; ) {
+      if (most) el.scrollTop += way * 500;
+      await new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
+      still = el.scrollTop === at ? still + 1 : 0;
+      at = el.scrollTop;
+      const { top, bottom } = el.getBoundingClientRect();
+      const rows = [...el.querySelectorAll("li[data-id]")];
+      most = Math.max(most, rows.length);
+      const there = rows.filter((r) => r.getBoundingClientRect().bottom > top && r.getBoundingClientRect().top < bottom);
+      if (!there.length) blank++;
+      for (const r of way < 0 ? there.reverse() : there) {
+        const n = r.textContent!.includes(day as string) ? Number(/line (\d+) of/.exec(r.textContent!)![1]) : -1;
+        if (n >= 0 && !seen.includes(n)) seen.push(n);
+      }
+    }
+    return { seen, most, blank };
+  }, [way, day] as const);
+  const all = Array.from({ length: 600 }, (_, i) => i);
+  const up = await read(-1);
+  expect(up.seen).toEqual([...all].reverse());
+  expect(up.blank).toBe(0);
+  expect(up.most).toBeLessThan(250);
+
+  // The place holds when something new comes far below the rows in the page.
+  const first = () => page.evaluate(() => {
+    const li = [...document.querySelectorAll<HTMLElement>("li[data-id]")].find((li) => li.getBoundingClientRect().top > 200)!;
+    return [li.dataset.id, Math.round(li.getBoundingClientRect().top)] as const;
+  });
+  const before = await first();
+  const fresh = unique("news far below");
+  await say("bob-desk", "design", fresh);
+  await expect(page.getByRole("button", { name: /1 new/ })).toBeVisible();
+  const after = await first();
+  expect(after[0]).toBe(before[0]);
+  expect(Math.abs(after[1] - before[1])).toBeLessThan(3);
+
+  const down = await read(1);
+  expect(down.seen).toEqual(all);
+  expect(down.blank).toBe(0);
+  expect(down.most).toBeLessThan(250);
+  await expect(page.getByRole("button", { name: /newest|new$/ })).toHaveCount(0);
+
+  // And at once from the top to the end.
+  await page.keyboard.press("g");
+  await page.waitForTimeout(300);
+  await page.keyboard.press("Shift+G");
   await expect(row(page, fresh)).toBeInViewport();
 });
 

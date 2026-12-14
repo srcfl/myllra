@@ -104,4 +104,15 @@ describe("pages", () => {
     expect(s.messages.length).toBeLessThanOrEqual(keepInMemory * 1.1 + 1);
     expect(s.spans.get("general")).toMatchObject({ oldest: s.messages[0]!.id, whole: false });
   });
+  test("while someone reads further back, nothing goes", async () => {
+    const f = new Fake();
+    f.many("general", 1);
+    const s = await filled(f);
+    s.readingBack = true;
+    for (let i = 0; i < keepInMemory * 1.2; i++) s.takeEvent(f.say("general", "x", { silent: true }));
+    expect(s.messages[0]!.id).toBe(1);
+    s.readingBack = false;
+    s.takeEvent(f.say("general", "x", { silent: true }));
+    expect(s.messages).toHaveLength(keepInMemory);
+  });
 });

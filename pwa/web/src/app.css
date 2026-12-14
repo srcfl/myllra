@@ -85,9 +85,6 @@ code, pre, kbd, .tag, .who, .meta, .link, .count, h2, .name, .about, .divider, .
 .inner { padding-bottom: 10px; }
 .edge { text-align: center; font-size: 12px; color: var(--dim); padding: 14px; min-height: 48px; }
 .row { position: relative; padding: 10px 14px 0 12px; border-left: 2px solid transparent; transition: transform .12s; }
-/* Rows far up are laid out only when they come near. Not the newest: the first guess at a height is
-   wrong, and below what the person reads that moves the text under their eyes. */
-.row { contain-intrinsic-size: auto 64px; } ol > .row:nth-last-child(n + 80) { content-visibility: auto; }
 .row.joined { padding-top: 2px; }
 .row.selected { background: var(--chosen); border-left-color: var(--signal); }
 .row.external { border-left-color: var(--bad); }
