@@ -278,6 +278,21 @@ var wordEndings = routingWords(
 	"ade", "are", "ars", "ast", "ats", "ens", "era", "ers", "est", "ets", "ing", "ors",
 )
 
+// inflections are the two-letter endings of Swedish nouns (mötet, möten, möter, kunderna).
+var inflections = routingWords("en", "et", "er", "ar", "or", "na")
+
+// sameStem reports two tokens that are one word in two forms: the same stem of at least 3
+// characters and then two different inflections, as mötet (the meeting) and möten (meetings)
+// (routing miss #841).
+func sameStem(a, b string) bool {
+	ra, rb := []rune(a), []rune(b)
+	if len(ra) != len(rb) || len(ra) < 5 {
+		return false
+	}
+	n := len(ra) - 2
+	return slices.Equal(ra[:n], rb[:n]) && inflections[string(ra[n:])] && inflections[string(rb[n:])]
+}
+
 // isCompoundMatch reports two different tokens of at least 4 characters where the longer holds
 // the shorter as a part of it: followed by nothing, by an ending, by a word of 4 characters or
 // more, or by what is not a letter, as bergkvaraprojektet holds bergkvara, kundportalen portal,
@@ -287,6 +302,9 @@ var wordEndings = routingWords(
 func isCompoundMatch(a, b string) bool {
 	if a == b || utf8.RuneCountInString(a) < 4 || utf8.RuneCountInString(b) < 4 {
 		return false
+	}
+	if sameStem(a, b) {
+		return true
 	}
 	part, word := a, b
 	if len(part) > len(word) {

@@ -392,6 +392,17 @@ func TestAFormOfKunnaIsNoMatchForKund(t *testing.T) {
 	routeWant(t, resp, id, api.RouteMatched, "johan-projektoren", 2)
 }
 
+// routing miss #841: "Evify-mötet" asked for the meetings agent whose description says "möten".
+func TestRoutesTheDefiniteFormOfAWordToThePluralInADescription(t *testing.T) {
+	agents := []routeAgent{
+		routeSampleAgent(1, "fredrik-navet", "Navet tar emot: besök, möten, kalender, avtal.", true),
+		routeSampleAgent(2, "fredrik-lodkolven", "Kodningsbot", false),
+	}
+	resp, id := classifyCandidates("fredrik", "Fredrik", "fredrik", agents,
+		"Jag är med på Evify-mötet i morgon men har ingen inbjudan i kalendern", nil)
+	routeWant(t, resp, id, api.RouteMatched, "fredrik-navet", 1)
+}
+
 func TestAWordIsPartOfALongerOneOnlyBeforeAnEndingOrAWord(t *testing.T) {
 	for _, tc := range []struct {
 		a, b string
@@ -407,6 +418,12 @@ func TestAWordIsPartOfALongerOneOnlyBeforeAnEndingOrAWord(t *testing.T) {
 		{"incident", "incidenterna", true},
 		{"projekt", "solparksprojekt", true},
 		{"kontor", "kontoret", true},
+		{"mötet", "möten", true},
+		{"bilen", "biler", true},
+		{"plan", "plats", false},
+		{"mötet", "mötet", false},
+		{"staten", "stater", true},
+		{"hotel", "hotell", false},
 		{"claude", "claude-1", true},
 		{"scada", "scada2", true},
 		{"sista", "assistant", false},
