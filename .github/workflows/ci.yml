@@ -13,8 +13,9 @@ on:
 permissions:
   contents: read
 
-# A new push to a pull request cancels its older run. Runs on main finish, so every commit there has
-# a result.
+# A new push to a pull request cancels its older run. A run on main that has started finishes, and
+# the next waits for it. GitHub keeps only the newest waiting run and cancels the others, so of
+# several pushes in a row some commits get no result of their own; the newest holds their changes.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -66,12 +67,32 @@ jobs:
       - run: go mod tidy -diff
       - run: go mod verify
       - run: go vet ./...
-      # macOS builds only in a release; this finds a file that does not compile there before a tag.
-      - run: GOOS=darwin GOARCH=arm64 go vet ./...
       - run: go build ./...
       - run: go test ./...
       # The scripts that run the instances on the launcher and on the Myllra host (standard library only).
       - run: python3 -m unittest deploy/instance_test.py deploy/fleet_redeploy_test.py deploy/host_test.py deploy/myllra_host_test.py
+
+  # macOS builds only in a release; this finds a file that does not compile there before a tag. Its
+  # own job so that it runs beside go, not after it; launch and host wait for both.
+  macos:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # This file is in the cache's key so that the job has a cache of its own: with go's key, the
+      # job that ends first would save the cache for both, without what the other one built.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+          cache-dependency-path: |
+            go.sum
+            .github/workflows/ci.yml
+      - run: GOOS=darwin GOARCH=arm64 go vet ./...
 
   # myllra-tui, the terminal client, a module of its own in tui/ that builds on the one above. Its own
   # job, which launch does not wait for: the server does not hold it, so a mistake in it turns the run
@@ -138,7 +159,7 @@ jobs:
   # takes pushes that have not passed CI yet, so only a commit that passes moves launch.
   launch:
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
-    needs: [go, image]
+    needs: [go, macos, image]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -304,7 +325,7 @@ jobs:
   # MYLLRA_AWS_DEPLOY_ROLE, which may only push this image and run the SSM document myllra-deploy.
   host:
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.MYLLRA_AWS_DEPLOY_ROLE != ''
-    needs: [go, image]
+    needs: [go, macos, image]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     permissions:
