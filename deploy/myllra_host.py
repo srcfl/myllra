@@ -16,8 +16,8 @@ network, ends TLS for every address and passes each one to its organisation's co
 
 A deploy never stops an organisation: it starts the new image next to the running one, on the
 organisation's other port (blue and green), waits for /healthz, points Caddy at it, and only then
-stops the old container. If the new one is not healthy, the old one keeps serving and the deploy
-fails.
+stops the old container. If the new one is not healthy, or Caddy does not take its new settings, the
+old one keeps serving and the deploy fails.
 
 Where things live, none of it on this machine alone:
   SSM parameter /myllra/host        the shared settings (registry, database host, images)
@@ -57,6 +57,10 @@ REGION = os.environ.get("AWS_REGION", "eu-north-1")
 
 class Failed(Exception):
     pass
+
+
+class CaddyUnsure(Failed):
+    """Caddy took neither its new settings nor its old ones back, so which it runs is not known."""
 
 
 # ---------------------------------------------------------------- pure parts (tested)
@@ -263,12 +267,15 @@ def routes(orgs: List[dict]) -> Dict[str, int]:
     return out
 
 
-def write_caddy(cfg: dict, table: Dict[str, int]) -> None:
-    text = caddyfile(table)
+def put_caddyfile(text: str) -> None:
     tmp = CADDYFILE + ".new"
     with open(tmp, "w") as f:
         f.write(text)
     os.replace(tmp, CADDYFILE)
+
+
+def load_caddy(cfg: dict) -> None:
+    """Has Caddy run what the Caddyfile says: a reload, or a start when it does not run."""
     if running(CADDY):
         # Graceful: open connections finish on the old config.
         sh(["docker", "exec", CADDY, "caddy", "reload", "--config", "/etc/caddy/Caddyfile", "--force"])
@@ -278,6 +285,29 @@ def write_caddy(cfg: dict, table: Dict[str, int]) -> None:
             "-v", f"{ROOT}/caddy:/etc/caddy:ro", "-v", "myllra-caddy-data:/data", "-v", "myllra-caddy-config:/config",
             "--log-driver", "awslogs", "--log-opt", f"awslogs-region={REGION}", "--log-opt", "awslogs-group=/myllra/caddy",
             cfg["caddy_image"]])
+
+
+def write_caddy(cfg: dict, table: Dict[str, int]) -> None:
+    """Points Caddy at the ports in table. If Caddy does not take them, the old Caddyfile comes back,
+    so that a later start of Caddy does not read the refused one, and Caddy loads it again. Fails
+    with CaddyUnsure when that fails too, and otherwise with Failed: Caddy then runs as before."""
+    before = None
+    if os.path.exists(CADDYFILE):
+        with open(CADDYFILE) as f:
+            before = f.read()
+    put_caddyfile(caddyfile(table))
+    try:
+        load_caddy(cfg)
+    except Failed as e:
+        if before is None:
+            os.remove(CADDYFILE)
+            raise
+        put_caddyfile(before)
+        try:
+            load_caddy(cfg)
+        except Failed as again:
+            raise CaddyUnsure(f"{e}; and with the old Caddyfile back: {again}") from e
+        raise
 
 
 def ensure_db(cfg: dict, name: str, secrets: Dict[str, str]) -> None:
@@ -339,9 +369,14 @@ def wait_healthy(port: int, cname: str, timeout: int = 120) -> None:
 
 
 def roll(cfg: dict, org: dict, image: str, orgs: List[dict]) -> None:
-    """Start the new container next to the old one, switch Caddy, then stop the old one."""
+    """Start the new container next to the old one, switch Caddy, then stop the old one. The active
+    color changes only once Caddy sends to the new one: the next roll removes the container of the
+    other color first, and that must never be the one that serves."""
     name = org["name"]
     old = active_color(name)
+    if old:
+        # Both may be up if this roll fails, and then only this file says which one serves.
+        set_active(name, old)
     new = other(old) if old else COLORS[0]
     cname = container(name, new)
     start(cfg, org, new, image)
@@ -350,15 +385,28 @@ def roll(cfg: dict, org: dict, image: str, orgs: List[dict]) -> None:
     except Failed:
         sh(["docker", "rm", "-f", cname], check=False)
         raise
-    set_active(name, new)
     table = routes(orgs)
     table[org["host"]] = port_of(org, new)
-    write_caddy(cfg, table)
+    try:
+        write_caddy(cfg, table)
+    except CaddyUnsure:
+        # Caddy may send to either one, so both stay up.
+        raise
+    except Failed:
+        sh(["docker", "rm", "-f", cname], check=False)
+        raise
+    set_active(name, new)
     if old:
         # The server answers held waits and streams before it exits.
         sh(["docker", "stop", "-t", "30", container(name, old)], check=False)
         sh(["docker", "rm", "-f", container(name, old)], check=False)
     print(f"{name}: {org['host']} runs {image.rsplit(':', 1)[-1][:12]} ({new})")
+
+
+def set_image(sha: str) -> None:
+    with open(f"{STATE}/image.new", "w") as f:
+        f.write(sha + "\n")
+    os.replace(f"{STATE}/image.new", f"{STATE}/image")
 
 
 def cmd_deploy(sha: str) -> None:
@@ -369,12 +417,14 @@ def cmd_deploy(sha: str) -> None:
     ecr_login(cfg)
     image = f"{cfg['registry']}:{sha}"
     sh(["docker", "pull", "-q", image])
-    with open(f"{STATE}/image.new", "w") as f:
-        f.write(sha + "\n")
-    os.replace(f"{STATE}/image.new", f"{STATE}/image")
     orgs = load_orgs()
-    for org in orgs:
+    if not orgs:
+        set_image(sha)
+    for i, org in enumerate(orgs):
         roll(cfg, org, image, orgs)
+        if i == 0:
+            # The canary runs it. `up` starts this image, so it is never one the canary refused.
+            set_image(sha)
     sh(["docker", "image", "prune", "-af", "--filter", "until=168h"], check=False)
 
 
