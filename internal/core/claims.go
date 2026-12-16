@@ -71,16 +71,22 @@ returning message_id
 // again.
 //
 // Messages are append-only, so a closed ask stays in the index messages_open_asks for good; only
-// claims and person_acks say it is closed. The CTE is materialized so that these anti-joins drop
-// the closed asks first. Without it the planner ran the checks of who may see an ask, function
-// calls per row, on every ask ever posted.
-const openAsksSQL = `with open_asks as materialized (
-select m.id, m.channel_id, m.mention_agents, m.mention_persons, m.mention_skills
+// claims and person_acks say it is closed. So open_ids finds the ids of the open asks from that
+// index alone, and open_asks reads only their messages: with the columns asked for in the first
+// step, the database read the row of every ask ever posted. Both are materialized so that the
+// closed asks go first. Without that the planner ran the checks of who may see an ask, function
+// calls per row, on every one of them.
+const openAsksSQL = `with open_ids as materialized (
+select m.id
   from messages m
  where m.ask and m.redacted_at is null
    and not exists (select 1 from claims d where d.message_id = m.id
                     and (d.done_at is not null or d.answered_at is not null))
-   and not exists (select 1 from person_acks pk where pk.message_id = m.id))
+   and not exists (select 1 from person_acks pk where pk.message_id = m.id)
+), open_asks as materialized (
+select m.id, m.channel_id, m.mention_agents, m.mention_persons, m.mention_skills
+  from messages m
+ where m.id = any(array(select id from open_ids)))
 `
 
 // openForCallerSQL is true when the open ask m, a row of open_asks, is one that wait would hand
