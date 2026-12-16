@@ -109,8 +109,9 @@ func TestDlvHeldWaitsLookOncePerWakeUpAndWriteTheirCursorWhenTheyEnd(t *testing.
 	all, updates = all-allBefore, updates-updatesBefore
 	t.Logf("%d held waits, %d posts for none of them: %d statements, %d updates (%.1f statements per wait per post)",
 		dlvHeld, dlvPosts, all, updates, float64(all)/dlvHeld/dlvPosts)
-	if updates != 0 || all > 2*dlvHeld*dlvPosts {
-		t.Errorf("%d statements and %d updates; want at most %d and none", all, updates, 2*dlvHeld*dlvPosts)
+	// The wake-up named the newest id, so the look itself is the one statement.
+	if updates != 0 || all > dlvHeld*dlvPosts {
+		t.Errorf("%d statements and %d updates; want at most %d and none", all, updates, dlvHeld*dlvPosts)
 	}
 	for _, c := range sessions {
 		if got := w.cursor(c); got != start {
@@ -176,7 +177,7 @@ func TestDlvHeldStreamsWriteTheirCursorAtMostOnceAMinute(t *testing.T) {
 		t.Errorf("%d updates for the first post and %d after; want %d and none",
 			firstUpdates-updatesBefore, updates-firstUpdates, dlvHeld)
 	}
-	if got, most := all-firstAll, int64(2*dlvHeld*(dlvPosts-1)); got > most {
+	if got, most := all-firstAll, int64(dlvHeld*(dlvPosts-1)); got > most {
 		t.Errorf("%d statements for the later posts; want at most %d", got, most)
 	}
 
@@ -193,6 +194,57 @@ func TestDlvHeldStreamsWriteTheirCursorAtMostOnceAMinute(t *testing.T) {
 	for _, c := range sessions {
 		if got := w.cursor(c); got != newest {
 			t.Errorf("%s: the cursor is %d after the stream, want %d", c.Session, got, newest)
+		}
+	}
+}
+
+// The next message lands at any moment of the one before: while its look runs, while it is sent,
+// while its ack is written. None may wait for the recheck, which comes after 30 s.
+func TestDlvMessagesInQuickSuccessionAllWakeTheirHolders(t *testing.T) {
+	w := newDlvWorld(t)
+	p, own := w.person("pia")
+	pia := w.agent("pia-a", p)
+	sibling := w.agent("pia-b", p)
+	waiter := dlvSession(sibling, "waits")
+	start, err := w.s.OpenStream(w.ctx, sibling, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.wait(waiter, api.WaitQuery{Timeout: new(uint64)}) // makes its cursor
+	const posts = 200
+	streamed, fed, waited := make(chan api.Message, posts), make(chan api.Message, posts), make(chan api.Message, posts)
+	go dlvStream(w.s, w.ctx, sibling, start, true, streamed)
+	go w.s.RunFeed(w.ctx, sibling, start, func(m api.Message) bool { fed <- m; return true })
+	go func() {
+		timeout, ack := uint64(20), true
+		for n := 0; n < posts; {
+			got, err := w.s.Wait(w.ctx, waiter, api.WaitQuery{Timeout: &timeout, Ack: &ack})
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			for _, m := range got.Messages {
+				waited <- m
+			}
+			n += len(got.Messages)
+		}
+	}()
+	t.Cleanup(w.hub.Stop)
+	var ids []int64
+	for i := range posts {
+		id := w.say(pia, own, "news", dlvMsg{})
+		w.hub.Bump(id)
+		ids = append(ids, id)
+		// Now and then let one of them catch up, so the posts meet every state of each.
+		if i%7 == 0 {
+			time.Sleep(time.Duration(i%5) * time.Millisecond)
+		}
+	}
+	for name, out := range map[string]chan api.Message{"stream": streamed, "feed": fed, "wait": waited} {
+		for _, id := range ids {
+			if m := dlvReceive(t, out); m.ID != id {
+				t.Fatalf("the %s gave %d, want %d", name, m.ID, id)
+			}
 		}
 	}
 }

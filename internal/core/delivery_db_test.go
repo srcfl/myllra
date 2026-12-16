@@ -687,6 +687,38 @@ func TestDlvAStreamWithoutAckSkipsAheadOnlyOnceTheClientCaughtUp(t *testing.T) {
 	dlvEventually(t, "the cursor skips to the newest id", func() bool { return w.cursor(sibling) == more })
 }
 
+// Another server on the same database may take the client's ack. This stream hears of it from the
+// cursor alone, and must not send what the client acked there.
+func TestDlvAStreamSkipsWhatTheClientAckedThroughAnotherServer(t *testing.T) {
+	w := newDlvWorld(t)
+	p, own := w.person("pia")
+	pia := w.agent("pia-a", p)
+	sibling := w.agent("pia-b", p)
+	start, err := w.s.OpenStream(w.ctx, sibling, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make(chan api.Message, 8)
+	go dlvStream(w.s, w.ctx, sibling, start, false, out)
+	t.Cleanup(w.hub.Stop)
+	w.hub.Bump(w.say(pia, own, "first", dlvMsg{}))
+	dlvReceive(t, out)
+
+	acked := w.say(pia, own, "acked elsewhere", dlvMsg{})
+	w.exec(`update cursors set acked_id = $3 where agent_id = $1 and session = $2`, sibling.AgentID, sibling.Session, acked)
+	w.hub.Bump(acked)
+	both := w.say(pia, own, "acked elsewhere too", dlvMsg{})
+	fresh := w.say(pia, own, "not acked", dlvMsg{})
+	w.exec(`update cursors set acked_id = $3 where agent_id = $1 and session = $2`, sibling.AgentID, sibling.Session, both)
+	w.hub.Bump(fresh)
+	if m := dlvReceive(t, out); m.ID != fresh {
+		t.Errorf("sent %d, which the client had acked; want %d", m.ID, fresh)
+	}
+	if len(out) != 0 {
+		t.Errorf("sent %d more", len(out))
+	}
+}
+
 func TestDlvAStreamEndsWhenTheServerStops(t *testing.T) {
 	w := newDlvWorld(t)
 	p, _ := w.person("pia")

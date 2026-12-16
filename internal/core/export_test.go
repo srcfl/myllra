@@ -1,8 +1,9 @@
 package core
 
-// The delivery look's two ways, for tests that hold one against the other.
+// The delivery look's ways, for tests that hold one against the other.
 const (
 	ScanSQL = scanSQL
+	OneSQL  = oneSQL
 	SeekSQL = seekSQL
 )
 

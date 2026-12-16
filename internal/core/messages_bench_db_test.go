@@ -50,6 +50,18 @@ func BenchmarkMessages(b *testing.B) {
 			}
 		})
 	}
+	// The look of a wake-up, over the newest message alone.
+	for _, look := range []struct{ name, sql string }{{"Scan", core.ScanSQL}, {"One", core.OneSQL}} {
+		b.Run("WakeUp/"+look.name, func(b *testing.B) {
+			r := core.ReaderOf(c)
+			top := int64(tr.Messages)
+			for b.Loop() {
+				if _, err := d.Pool.Exec(ctx, look.sql, top-1, r.AgentID, r.OwnerID, r.Session, top, int64(21), true); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
 	for _, tc := range []struct{ name, text string }{
 		{"Plain", "ready"},
 		{"Mention", "@p2-claude ready"},
