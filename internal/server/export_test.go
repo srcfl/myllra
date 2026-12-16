@@ -24,3 +24,11 @@ func StartWith(ctx context.Context, cfg Config, log *slog.Logger,
 func NewTLSListener(inner net.Listener, config *tls.Config, log *slog.Logger) net.Listener {
 	return newTLSListener(inner, config, log)
 }
+
+// ServeOn serves on l as Start does, and waits as Serve does: until stop closes or l fails.
+func ServeOn(l net.Listener, log *slog.Logger, stop <-chan struct{}) error {
+	r := &Running{log: log, http: &http.Server{}, served: make(chan struct{})}
+	defer r.http.Close()
+	go r.serve(l)
+	return r.wait(stop)
+}

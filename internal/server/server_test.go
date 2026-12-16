@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -369,6 +370,64 @@ func TestServeRefusesABadEnvironmentBeforeItStarts(t *testing.T) {
 	err = server.Serve(context.Background(), env(map[string]string{"LOG_LEVEL": "error"}))
 	if err == nil || err.Error() != "DATABASE_URL is not set; point it at the Postgres database" {
 		t.Fatalf("%v", err)
+	}
+}
+
+// failingListener fails each Accept with the next of errs, then waits until it is closed.
+type failingListener struct {
+	net.Listener
+	errs chan error
+}
+
+func (l failingListener) Accept() (net.Conn, error) {
+	select {
+	case err := <-l.errs:
+		return nil, &net.OpError{Op: "accept", Net: "tcp", Err: err}
+	default:
+		return l.Listener.Accept()
+	}
+}
+
+// A listener that fails for good ends the process, so that it is started again; one that is out
+// of open files for a moment does not.
+func TestServingEndsWhenTheListenerFailsForGood(t *testing.T) {
+	for _, tc := range []struct {
+		fails syscall.Errno
+		ends  bool
+	}{{syscall.ENOMEM, true}, {syscall.EMFILE, false}} {
+		t.Run(tc.fails.Error(), func(t *testing.T) {
+			inner, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			l := failingListener{inner, make(chan error, 1)}
+			l.errs <- tc.fails
+			stop := make(chan struct{})
+			ended := make(chan error, 1)
+			go func() { ended <- server.ServeOn(l, slog.New(slog.DiscardHandler), stop) }()
+			if tc.ends {
+				select {
+				case err := <-ended:
+					if !errors.Is(err, tc.fails) {
+						t.Errorf("ended with %v, want %v", err, tc.fails)
+					}
+				case <-time.After(5 * time.Second):
+					t.Error("still waiting for a signal after the listener failed")
+					close(stop)
+				}
+				return
+			}
+			// It answers again after the failure, and a stop is no failure.
+			res, err := http.Get("http://" + inner.Addr().String() + "/")
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			close(stop)
+			if err := <-ended; err != nil {
+				t.Errorf("a stop gave %v", err)
+			}
+		})
 	}
 }
 
