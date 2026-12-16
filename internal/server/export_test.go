@@ -32,3 +32,6 @@ func ServeOn(l net.Listener, log *slog.Logger, stop <-chan struct{}) error {
 	go r.serve(l)
 	return r.wait(stop)
 }
+
+// LimitMemory sets the soft memory limit from the first of files there is.
+var LimitMemory = limitMemory
