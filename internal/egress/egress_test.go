@@ -10,9 +10,11 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/srcfl/myllra/internal/version"
@@ -351,4 +353,52 @@ func TestReasons(t *testing.T) {
 	if got := Reason(&connectError{errors.New("tls: bad certificate")}); got != "could not connect" {
 		t.Errorf("a TLS failure: %q", got)
 	}
+}
+
+// A host's address that never answers leaves time for the next one, every address has its try, and
+// none gets longer than is left.
+func TestADeadAddressLeavesTimeForTheNext(t *testing.T) {
+	dead, live := netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("192.0.2.2")
+	connect := func(ctx context.Context, ip netip.Addr) (net.Conn, error) {
+		if ip == live {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			conn, other := net.Pipe()
+			_ = other.Close()
+			return conn, nil
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), ConnectTimeout)
+		defer cancel()
+		started := time.Now()
+		conn, err := firstToAnswer(ctx, []netip.Addr{dead, live}, connect)
+		if err != nil {
+			t.Fatalf("the live address got no try: %v", err)
+		}
+		_ = conn.Close()
+		if took := time.Since(started); took != ConnectTimeout/2 {
+			t.Errorf("the dead address took %v of %v", took, ConnectTimeout)
+		}
+
+		// An address gets leastTry even when its share is less, and the whole stays in its time.
+		started = time.Now()
+		ctx, cancel = context.WithTimeout(context.Background(), ConnectTimeout)
+		defer cancel()
+		var tries []time.Duration
+		_, err = firstToAnswer(ctx, []netip.Addr{dead, dead, dead, dead}, func(ctx context.Context, ip netip.Addr) (net.Conn, error) {
+			at := time.Now()
+			defer func() { tries = append(tries, time.Since(at)) }()
+			return connect(ctx, ip)
+		})
+		if !errors.Is(err, context.DeadlineExceeded) || time.Since(started) != ConnectTimeout {
+			t.Errorf("%v after %v", err, time.Since(started))
+		}
+		if want := []time.Duration{leastTry, leastTry, time.Second}; !slices.Equal(tries, want) {
+			t.Errorf("the tries took %v, not %v", tries, want)
+		}
+	})
 }

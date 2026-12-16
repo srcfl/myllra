@@ -229,7 +229,7 @@ func (d *dialer) tls(ctx context.Context, network, addr string) (net.Conn, error
 }
 
 // dial finds the host's addresses, keeps the public ones unless local, and connects to the first
-// that answers.
+// that answers (firstToAnswer).
 func (d *dialer) dial(ctx context.Context, network, addr string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -248,9 +248,28 @@ func (d *dialer) dial(ctx context.Context, network, addr string) (net.Conn, erro
 		}
 	}
 	var nd net.Dialer
+	return firstToAnswer(ctx, ips, func(ctx context.Context, ip netip.Addr) (net.Conn, error) {
+		return nd.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+	})
+}
+
+// leastTry is the least time an address gets to answer, if that much is left: what net.Dialer
+// gives each address of a name.
+const leastTry = 2 * time.Second
+
+// firstToAnswer connects to ips one after the other and gives the first connection. Each address
+// gets an equal share of the time ctx has left, so that one that never answers leaves time for the
+// next. If none answers, the error is the first address's.
+func firstToAnswer(ctx context.Context, ips []netip.Addr, connect func(context.Context, netip.Addr) (net.Conn, error)) (net.Conn, error) {
 	var first error
-	for _, ip := range ips {
-		conn, err := nd.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+	for i, ip := range ips {
+		try, cancel := ctx, context.CancelFunc(func() {})
+		if end, ok := ctx.Deadline(); ok {
+			share := time.Until(end) / time.Duration(len(ips)-i)
+			try, cancel = context.WithTimeout(ctx, max(share, leastTry))
+		}
+		conn, err := connect(try, ip)
+		cancel()
 		if err == nil {
 			return conn, nil
 		}
