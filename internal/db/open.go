@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"errors"
+	"strings"
 	"syscall"
 	"time"
 
@@ -45,6 +46,9 @@ func openWith(ctx context.Context, url string, size int32, acquireTimeout time.D
 	cfg.MaxConnLifetime = 30 * time.Minute
 	cfg.MaxConnIdleTime = 10 * time.Minute
 	cfg.ConnConfig.Tracer = acquireLimit{timeout: acquireTimeout}
+	if !setsIdleInTransaction(cfg.ConnConfig.RuntimeParams) {
+		cfg.AfterConnect = endIdleTransactions
+	}
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, err
@@ -62,6 +66,29 @@ func openWith(ctx context.Context, url string, size int32, acquireTimeout time.D
 		return nil, err
 	}
 	return &DB{Pool: pool}, nil
+}
+
+// idleInTransaction is Postgres's setting for how long a transaction may wait for its next
+// statement before Postgres ends it, with its connection.
+const idleInTransaction = "idle_in_transaction_session_timeout"
+
+// endIdleTransactions sets idleInTransaction to 30 seconds on a new connection of the pool; by
+// default there is no limit. No transaction here waits for anything but the database, so one that
+// stays idle belongs to a server whose machine or network went away. It may hold the writers' lock
+// (messages_in_order), and no one can post until it ends.
+//
+// It is a statement, not a parameter of the connection's startup: a pooler in front of the
+// database may refuse a startup parameter it does not know. It goes past pgx's tracer, so that the
+// tests that count a request's statements count only those.
+func endIdleTransactions(ctx context.Context, conn *pgx.Conn) error {
+	return conn.PgConn().Exec(ctx, "set "+idleInTransaction+" = '30s'").Close()
+}
+
+// setsIdleInTransaction reports whether the database URL sets idleInTransaction itself, by its name
+// or in options (-c); then that value stands.
+func setsIdleInTransaction(params map[string]string) bool {
+	_, named := params[idleInTransaction]
+	return named || strings.Contains(params["options"], idleInTransaction)
 }
 
 // Connect opens one connection of its own, outside any pool, trying again as Open does for
