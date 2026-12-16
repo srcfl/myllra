@@ -24,19 +24,20 @@ import (
 //  4. the limits on the body: 64 KiB, and the same 35 seconds to come (body.go).
 //
 // The router matches before all of them, so each knows the route: the log names its pattern,
-// the headers leave /healthz cacheable, and streams are neither buffered nor cut off.
+// the headers leave /healthz and the fonts and icons cacheable, and streams are neither buffered
+// nor cut off.
 
 // serve runs one request through the middleware and its endpoint.
 func (s *surface) serve(w http.ResponseWriter, r *http.Request) {
 	deadline := time.Now().Add(s.timeout)
 	f := s.router.lookup(r.Method, r.URL.EscapedPath())
-	pattern, ep, stream := "-", endpoint(noRoute), false
+	pattern, ep, stream, cacheable := "-", endpoint(noRoute), false, false
 	limit := int64(httpx.MaxBodyBytes)
 	if f.res != nil {
 		pattern = f.res.pattern
 		ep = wrongMethod(f.res.allow)
 		if f.route != nil {
-			ep, stream = f.route.handle, f.route.stream
+			ep, stream, cacheable = f.route.handle, f.route.stream, f.route.cacheable
 			setPathValues(r, f.params)
 			switch {
 			case f.route.upload:
@@ -49,7 +50,7 @@ func (s *surface) serve(w http.ResponseWriter, r *http.Request) {
 	s.svc.Metrics.TotalRequests.Add(1)
 
 	hw := &headerHook{ResponseWriter: w}
-	hw.before = append(hw.before, securityHeaders(pattern == "/healthz", s.svc.Clients), s.requestLog(r.Method, pattern))
+	hw.before = append(hw.before, securityHeaders(pattern == "/healthz", cacheable, s.svc.Clients), s.requestLog(r.Method, pattern))
 	if settle := limitBody(w, r, deadline, limit); settle != nil {
 		hw.before = append(hw.before, settle)
 	}
@@ -194,9 +195,10 @@ func (h *headerHook) Unwrap() http.ResponseWriter { return h.ResponseWriter }
 // securityHeaders go on every answer and replace any the handler set: nosniff, no referrer, no
 // framing, the server's version under its name and under the name CLIs from before the rename
 // read, what it tells clients about theirs (the newest release, the oldest it supports, its
-// address when it knows it), and no-store everywhere but /healthz.
-func securityHeaders(healthz bool, clients *core.ClientPolicy) func(http.Header, int) {
-	return func(h http.Header, _ int) {
+// address when it knows it), and no-store everywhere but on /healthz and on a cacheable file that
+// is there (200).
+func securityHeaders(healthz, cacheable bool, clients *core.ClientPolicy) func(http.Header, int) {
+	return func(h http.Header, status int) {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("X-Frame-Options", "DENY")
@@ -208,7 +210,7 @@ func securityHeaders(healthz bool, clients *core.ClientPolicy) func(http.Header,
 		if canonical := clients.CanonicalURL(); canonical != nil {
 			h.Set(api.CanonicalURLHeader, *canonical)
 		}
-		if !healthz {
+		if !healthz && (!cacheable || status != http.StatusOK) {
 			h.Set("Cache-Control", "no-store")
 		}
 	}

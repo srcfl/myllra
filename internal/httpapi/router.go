@@ -32,7 +32,10 @@ type route struct {
 	// and 64 KiB more, for the form's other fields.
 	upload     bool
 	uploadForm bool
-	handle     endpoint
+	// cacheable marks a file that is the same for everyone and holds nothing of anyone's: its
+	// handler says how long a cache may keep it.
+	cacheable bool
+	handle    endpoint
 }
 
 // resource is everything the table has for one pattern.

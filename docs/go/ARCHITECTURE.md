@@ -315,7 +315,7 @@ it is a change of SPEC.md first.
 - [ ] **Headers on every response.**
   - `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`.
   - `Myllra-Version` and `Myller-Version`.
-  - `Cache-Control: no-store` everywhere except `/healthz`.
+  - `Cache-Control: no-store` everywhere except `/healthz`, the fonts and the icons.
   - The pages keep their CSP, including the script hash of `/oauth/cli-callback`.
 - [ ] **Extract texts.** The body, path, query and unreadable-body texts of `extract.rs`. An
       all-whitespace body counts as `{}` where the route takes an optional body.

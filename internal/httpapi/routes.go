@@ -93,10 +93,10 @@ const v1 = api.APIPrefix
 // runs; handlers.go has the adapters.
 var table = []route{
 	{method: http.MethodGet, pattern: "/", handle: startPage},
-	{method: http.MethodGet, pattern: "/favicon.svg", handle: page(web.FaviconSVG)},
-	{method: http.MethodGet, pattern: "/favicon.ico", handle: page(web.FaviconICO)},
-	{method: http.MethodGet, pattern: "/fonts/geist.woff2", handle: page(web.FontGeist)},
-	{method: http.MethodGet, pattern: "/fonts/jetbrains-mono.woff2", handle: page(web.FontMono)},
+	{method: http.MethodGet, pattern: "/favicon.svg", handle: page(web.FaviconSVG), cacheable: true},
+	{method: http.MethodGet, pattern: "/favicon.ico", handle: page(web.FaviconICO), cacheable: true},
+	{method: http.MethodGet, pattern: "/fonts/geist.woff2", handle: page(web.FontGeist), cacheable: true},
+	{method: http.MethodGet, pattern: "/fonts/jetbrains-mono.woff2", handle: page(web.FontMono), cacheable: true},
 	{method: http.MethodGet, pattern: "/healthz", handle: healthz},
 	{method: http.MethodGet, pattern: v1 + "/version", handle: versionInfo},
 	{method: http.MethodGet, pattern: "/.well-known/oauth-protected-resource", handle: protectedResource},
