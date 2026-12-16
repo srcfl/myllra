@@ -5,10 +5,13 @@ package webhooks
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -590,4 +593,41 @@ func TestAWakeTheAgentDoesNotAnswerShowsOnTheWebhookAndInWho(t *testing.T) {
 	if since := first(t, fa).UnansweredSince; since != nil {
 		t.Fatalf("still unanswered since %v after the agent posted", since)
 	}
+}
+
+// A server that stops in mid-post gives the webhook back before it closes its pool, so the next
+// server posts the same messages at once and not only when the lease runs out.
+func TestARestartInMidPostDeliversAtOnce(t *testing.T) {
+	t.Parallel()
+	srv := testkit.Start(t)
+	fa, fb, _ := cast(t, srv)
+	started, posts := make(chan struct{}, 4), atomic.Int32{}
+	rx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The server sees that the other side hung up only once it has read the body.
+		_, _ = io.Copy(io.Discard, r.Body)
+		first := posts.Add(1) == 1
+		started <- struct{}{}
+		if first {
+			<-r.Context().Done()
+		}
+	}))
+	t.Cleanup(rx.Close)
+	makeWebhook(t, fa.Session("bot"), rx.URL)
+	fb.Say(t, "own", "cut off")
+	arrives := func(what string, within time.Duration) {
+		t.Helper()
+		select {
+		case <-started:
+		case <-time.After(within):
+			t.Fatalf("%s did not come within %v", what, within)
+		}
+	}
+	arrives("the first post", soon)
+	stopping := time.Now()
+	srv.Shutdown(t)
+	if took := time.Since(stopping); took >= 10*time.Second {
+		t.Fatalf("the stop took %v", took)
+	}
+	srv.Restart(t)
+	arrives("the same post from the next server", soon)
 }

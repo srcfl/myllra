@@ -28,7 +28,8 @@ const (
 	// DefaultPort is PORT when unset.
 	DefaultPort = 8787
 	// DrainTimeout is how long requests in flight may run after a stop; CloseTimeout how long
-	// the pool may take to close. Together they stay inside the 10 seconds SPEC.md allows.
+	// the workers and the pool may take to finish after that. Together they stay inside the
+	// 10 seconds SPEC.md allows.
 	DrainTimeout = 8 * time.Second
 	CloseTimeout = db.CloseTimeout
 )

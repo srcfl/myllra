@@ -368,6 +368,16 @@ func (s *Service) WebhookAuthorization(h *LeasedWebhook) (*string, error) {
 	return &auth, nil
 }
 
+// ReleaseWebhook lets go of a lease that ends without a result, so that the next round need not
+// wait until it runs out. The cursor, the failures and the pause stay as they were.
+func (s *Service) ReleaseWebhook(ctx context.Context, h *LeasedWebhook) error {
+	if _, err := s.DB.Pool.Exec(ctx, "update webhooks set leased_until = null where id = $1 and leased_until = $2",
+		h.ID, h.leasedUntil); err != nil {
+		return fmt.Errorf("release webhook %d: %w", h.ID, err)
+	}
+	return nil
+}
+
 // WebhookDelivered records a post that worked: the session's cursor moves past last, the session
 // counts as seen, and the webhook counts as healthy and lets go of its lease. When the post held
 // an ask that woke the agent (woke), that becomes the wake to answer, unless an older one is

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -148,6 +149,16 @@ func (w *world) eventually(what string, ok func() bool) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+}
+
+// webhook makes pia's webhook to the receiver.
+func (w *world) webhook() int64 {
+	w.t.Helper()
+	made, err := w.s.CreateWebhook(w.ctx, w.pia, api.CreateWebhookRequest{URL: w.url})
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return made.Webhook.ID
 }
 
 func (w *world) cursor(session string) int64 {
@@ -341,6 +352,114 @@ func TestTheWorkerStopsWithTheServer(t *testing.T) {
 	}
 }
 
+// A post cut off as the server stops gives its webhook back at once, with the cursor where it was,
+// so that the next server need not wait until the lease runs out.
+func TestAPostCutOffByAStopFreesTheWebhook(t *testing.T) {
+	w := newWorld(t)
+	id := w.webhook()
+	start := w.cursor(api.DefaultSession)
+	posts := stalledPosts{started: make(chan struct{}, 1), release: make(chan struct{})}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		outbound.NewWorker(w.s, &http.Client{Transport: posts}).Run(w.ctx)
+	}()
+	w.say("cut off", true)
+	select {
+	case <-posts.started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no post started")
+	}
+	if w.hook(id).leased == nil {
+		t.Fatal("the webhook is not leased during the post")
+	}
+	w.hub.Stop()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the worker went on after the server stopped")
+	}
+	if h := w.hook(id); h.leased != nil || h.failures != 0 || h.nextTry != nil || h.delivered != nil {
+		t.Fatalf("after the stop: %+v", h)
+	}
+	if got := w.cursor(api.DefaultSession); got != start {
+		t.Fatalf("the cursor moved from %d to %d", start, got)
+	}
+}
+
+// A round that cannot look for messages gives the webhook back, and the next round delivers.
+func TestARoundThatCannotLookFreesTheWebhook(t *testing.T) {
+	w := newWorld(t)
+	failed := make(chan struct{}, 16)
+	w.s.Log = slog.New(tells{slog.DiscardHandler, failed})
+	id := w.webhook()
+	w.say("not now", true)
+	if _, err := w.db.Pool.Exec(w.ctx, "alter table channels rename to channels_away"); err != nil {
+		t.Fatal(err)
+	}
+	w.run(true)
+	select {
+	case <-failed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the round did not fail")
+	}
+	if h := w.hook(id); h.leased != nil || h.failures != 0 {
+		t.Fatalf("after the failed look: %+v", h)
+	}
+	if _, err := w.db.Pool.Exec(w.ctx, "alter table channels_away rename to channels"); err != nil {
+		t.Fatal(err)
+	}
+	w.say("there again", true)
+	w.receive()
+}
+
+// A release that comes after the lease went to another holder changes nothing.
+func TestALateReleaseLeavesTheNextLease(t *testing.T) {
+	w := newWorld(t)
+	id := w.webhook()
+	late, err := w.s.LeaseWebhook(w.ctx, id)
+	if err != nil || late == nil {
+		t.Fatal(late, err)
+	}
+	if _, err := w.db.Pool.Exec(w.ctx, "update webhooks set leased_until = now() - interval '1 second' where id = $1", id); err != nil {
+		t.Fatal(err)
+	}
+	next, err := w.s.LeaseWebhook(w.ctx, id)
+	if err != nil || next == nil {
+		t.Fatal(next, err)
+	}
+	if err := w.s.ReleaseWebhook(w.ctx, late); err != nil {
+		t.Fatal(err)
+	}
+	if w.hook(id).leased == nil {
+		t.Fatal("a late release took the next holder's lease")
+	}
+	if err := w.s.ReleaseWebhook(w.ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	if w.hook(id).leased != nil {
+		t.Fatal("the holder could not let go")
+	}
+}
+
+// tells is a log handler that says on failed when a webhook round failed.
+type tells struct {
+	slog.Handler
+	failed chan struct{}
+}
+
+func (tells) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h tells) Handle(_ context.Context, r slog.Record) error {
+	if r.Message == "a webhook round failed" {
+		select {
+		case h.failed <- struct{}{}:
+		default:
+		}
+	}
+	return nil
+}
+
 // Hold every delivery slot without starting a network goroutine for the test receiver.
 type stalledPosts struct {
 	started chan struct{}
@@ -400,13 +519,21 @@ func TestWorkerBoundsQueuedWorkAndStopsWhenAllSlotsAreBusy(t *testing.T) {
 	case <-deadline:
 		t.Fatal("queue stopped making progress")
 	}
+	const leased = "select count(*) from webhooks where leased_until is not null"
+	if got := w.id(leased); got != slots {
+		t.Errorf("%d webhooks are leased for %d slots", got, slots)
+	}
 	w.hub.Stop()
 	select {
 	case <-done:
 	case <-deadline:
 		t.Fatal("worker did not cancel its posts and abandon the queue")
 	}
-	if len(stalled.started) != 0 || w.id("select count(*) from webhooks where leased_until is not null") != slots {
+	if len(stalled.started) != 0 {
 		t.Error("queued webhooks started while all delivery slots were busy")
+	}
+	// The posts cut off gave their webhooks back, and nothing in the queue took one.
+	if got := w.id(leased); got != 0 {
+		t.Errorf("%d webhooks are still leased after the stop", got)
 	}
 }
