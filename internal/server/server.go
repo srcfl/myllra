@@ -403,6 +403,7 @@ func Serve(ctx context.Context, get api.Lookup) error {
 	if err != nil {
 		return err
 	}
+	limitMemory(get, cgroupLimits, log)
 	running, err := Start(ctx, cfg, log)
 	if err != nil {
 		return err
