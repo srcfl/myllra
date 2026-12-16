@@ -70,8 +70,12 @@ func installRelease(ctx context.Context, exe string) error {
 	cmd := exec.CommandContext(ctx, exe, "update")
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
+	// The limit kills myllra update alone. The sh and gh it started hold its output, and without
+	// this the keeper's loop would wait for them, for as long as a download hangs.
+	cmd.WaitDelay = ghWaitDelay
 	err := cmd.Run()
-	if err == nil {
+	if err == nil || errors.Is(err, exec.ErrWaitDelay) {
+		// With ErrWaitDelay it exited 0, and only a process it left still holds its output.
 		return nil
 	}
 	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
