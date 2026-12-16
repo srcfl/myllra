@@ -44,7 +44,8 @@ organisation in turn, the lowest `order` first, so the first is the canary:
 1. start the new image on the organisation's other port (blue and green: `port` and `port + 1`);
 2. wait for `/healthz` to answer `{"ok":true}`; if it does not, remove the new container, keep the
    old one serving, and fail the deploy;
-3. point Caddy at the new port; Caddy reloads without dropping open connections;
+3. point Caddy at the new port; Caddy reloads without dropping open connections. If it refuses, put
+   its old settings back, remove the new container, keep the old one serving, and fail the deploy;
 4. stop the old container, which answers its held waits and streams before it exits.
 
 So a deploy never stops an organisation. The job runs only while the repository variable

@@ -1,6 +1,11 @@
+import contextlib
 import importlib.util
+import io
+import os
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location("myllra_host", Path(__file__).with_name("myllra_host.py"))
 h = importlib.util.module_from_spec(spec)
@@ -99,6 +104,131 @@ class Caddy(unittest.TestCase):
 
     def test_no_orgs(self):
         self.assertNotIn("reverse_proxy", h.caddyfile({}))
+
+
+class Machine:
+    """A host without Docker: which containers are up, what Caddy runs, and what is down for users."""
+
+    def __init__(self, test, orgs=(ORG,)):
+        d = tempfile.TemporaryDirectory()
+        test.addCleanup(d.cleanup)
+        self.state, self.file = d.name, os.path.join(d.name, "Caddyfile")
+        self.orgs = [dict(o) for o in orgs]
+        self.up, self.images, self.loaded = set(), {}, ""
+        self.reloads = []  # what the next reloads do: True works, False fails; then all work
+        self.sick = set()  # images that never answer /healthz
+        self.outages = []
+        for name, value in {"STATE": self.state, "CADDYFILE": self.file, "sh": self.sh, "start": self.start,
+                            "running": lambda c: c in self.up, "wait_healthy": self.wait_healthy,
+                            "host_config": lambda: {"registry": "ecr/myllra", "caddy_image": "caddy"},
+                            "load_orgs": lambda: self.orgs, "ensure_files": lambda cfg: None,
+                            "ecr_login": lambda cfg: None, "ensure_db": lambda *a: None,
+                            "org_secrets": lambda name: {}}.items():
+            p = mock.patch.object(h, name, value)
+            p.start()
+            test.addCleanup(p.stop)
+
+    def serving(self, org=ORG):
+        """The container Caddy sends org's users to, or None."""
+        for color in h.COLORS:
+            if f"127.0.0.1:{h.port_of(org, color)} " in self.loaded:
+                return h.container(org["name"], color)
+        return None
+
+    def sh(self, args, stdin=None, check=True):
+        if args[:2] in (["docker", "rm"], ["docker", "stop"]):
+            if args[-1] in [self.serving(o) for o in self.orgs]:
+                self.outages.append(args[-1])
+            self.up.discard(args[-1])
+        elif args[:2] == ["docker", "exec"] or (args[:2] == ["docker", "run"] and h.CADDY in args):
+            if self.reloads and not self.reloads.pop(0):
+                raise h.Failed("caddy refused")
+            self.up.add(h.CADDY)
+            self.loaded = Path(self.file).read_text()
+        return ""
+
+    def start(self, cfg, org, color, image):
+        self.sh(["docker", "rm", "-f", h.container(org["name"], color)])
+        self.up.add(h.container(org["name"], color))
+        self.images[h.container(org["name"], color)] = image
+
+    def wait_healthy(self, port, cname, timeout=120):
+        if self.images[cname] in self.sick:
+            raise h.Failed("not healthy")
+
+    def run(self, *argv):
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return h.main(list(argv))
+
+    def image(self):
+        path = Path(self.state, "image")
+        return path.read_text().strip() if path.exists() else None
+
+
+A, B, C = "a" * 40, "b" * 40, "c" * 40
+BLUE, GREEN = "myllra-acme-co-blue", "myllra-acme-co-green"
+
+
+class Roll(unittest.TestCase):
+    def test_each_deploy_takes_the_other_color(self):
+        m = Machine(self)
+        for sha, color in ((A, BLUE), (B, GREEN), (C, BLUE)):
+            self.assertEqual(m.run("deploy", sha), 0)
+            self.assertEqual((m.serving(), m.up, m.image()), (color, {color, h.CADDY}, sha))
+        self.assertEqual(m.outages, [])
+
+    def test_a_refused_reload_leaves_the_old_one_serving(self):
+        m = Machine(self)
+        m.run("deploy", A)
+        before = Path(m.file).read_text()
+        m.reloads = [False]
+        self.assertEqual(m.run("deploy", B), 1)
+        self.assertEqual((m.serving(), m.up), (BLUE, {BLUE, h.CADDY}))
+        self.assertEqual(Path(m.file).read_text(), before)
+        # The next deploy, of an image that does not work, must not touch what serves either.
+        m.sick = {f"ecr/myllra:{C}"}
+        self.assertEqual(m.run("deploy", C), 1)
+        self.assertEqual((m.serving(), m.up, m.outages), (BLUE, {BLUE, h.CADDY}, []))
+        self.assertEqual(m.run("deploy", B), 0)
+        self.assertEqual((m.serving(), m.up, m.outages), (GREEN, {GREEN, h.CADDY}, []))
+
+    def test_both_stay_up_when_caddy_takes_neither_file(self):
+        m = Machine(self)
+        m.run("deploy", A)
+        # A machine without the file that says which color serves.
+        m.run("deploy", B)
+        os.remove(os.path.join(m.state, "acme-co.active"))
+        m.reloads = [False, False]
+        self.assertEqual(m.run("deploy", C), 1)
+        self.assertEqual((m.serving(), m.up), (GREEN, {BLUE, GREEN, h.CADDY}))
+        self.assertEqual(m.run("deploy", C), 0)
+        self.assertEqual((m.serving(), m.up, m.outages), (BLUE, {BLUE, h.CADDY}, []))
+
+    def test_a_first_roll_that_caddy_refuses_leaves_nothing_behind(self):
+        m = Machine(self)
+        m.reloads = [False]
+        self.assertEqual(m.run("deploy", A), 1)
+        self.assertEqual((m.up, m.image(), os.path.exists(m.file)), (set(), None, False))
+        self.assertFalse(os.path.exists(os.path.join(m.state, "acme-co.active")))
+        self.assertEqual(m.run("deploy", A), 0)
+        self.assertEqual(m.serving(), BLUE)
+
+    def test_up_starts_the_last_image_the_canary_ran(self):
+        new = {"name": "new-co", "host": "new-co.myllra.io", "port": 9120, "order": 9}
+        m = Machine(self)
+        m.run("deploy", A)
+        m.sick = {f"ecr/myllra:{B}"}
+        self.assertEqual(m.run("deploy", B), 1)
+        self.assertEqual(m.image(), A)
+        m.orgs.append(new)
+        self.assertEqual(m.run("up", "new-co"), 0)
+        self.assertEqual(m.images["myllra-new-co-blue"], f"ecr/myllra:{A}")
+        self.assertEqual((m.serving(), m.serving(new), m.outages), (BLUE, "myllra-new-co-blue", []))
+
+    def test_a_deploy_without_organisations_keeps_the_image_for_the_first(self):
+        m = Machine(self, orgs=())
+        self.assertEqual(m.run("deploy", A), 0)
+        self.assertEqual(m.image(), A)
 
 
 class Main(unittest.TestCase):
