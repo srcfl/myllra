@@ -1048,6 +1048,51 @@ func TestOnlyTheHolderReleasesItsLeaseAndAnAdminAny(t *testing.T) {
 	}
 }
 
+// An admin's release waits for a take that is under way instead of holding the lease the take
+// renews. The transaction here goes through the steps of TakeLease in their order, with the
+// release coming in between: the lock, the audit entry of a lapsed lease, the renewal.
+func TestAnAdminsReleaseAndARenewalAtOnceDoNotDeadlock(t *testing.T) {
+	w := newClaimsWorld(t)
+	ann := w.personWithAgent("ann", "ann-a")
+	lease := w.took(ann, "db-1")
+
+	take, err := w.db.Pool.Begin(w.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = take.Rollback(w.ctx) }()
+	if err := db.XactLock(w.ctx, take, db.LeasesLock); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.WriteAudit(w.ctx, take, core.AgentActor(ann), "lease.lapsed", "old", map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+
+	released := make(chan error, 1)
+	go func() { released <- w.s.AdminReleaseLease(w.ctx, core.NewAdmin(nil), lease.ID) }()
+	for waiting, deadline := int64(0), time.Now().Add(10*time.Second); waiting == 0; {
+		if time.Now().After(deadline) {
+			t.Fatal("the release never waited for the take")
+		}
+		time.Sleep(10 * time.Millisecond)
+		waiting = w.id(`select count(*) from pg_stat_activity
+		                 where datname = current_database() and wait_event_type = 'Lock'`)
+	}
+
+	if _, err := take.Exec(w.ctx, "update leases set renewed_at = now() where id = $1", lease.ID); err != nil {
+		t.Errorf("the renewal: %v", err)
+	}
+	if err := take.Commit(w.ctx); err != nil {
+		t.Errorf("the take: %v", err)
+	}
+	if err := <-released; err != nil {
+		t.Errorf("the release: %v", err)
+	}
+	if n := w.id("select count(*) from leases where id = $1", lease.ID); n != 0 {
+		t.Error("the released lease is still there")
+	}
+}
+
 // a_lease_runs_out_on_its_own_and_so_does_a_removed_agents
 func TestALeaseRunsOutOnItsOwnAndSoDoesARemovedAgents(t *testing.T) {
 	w := newClaimsWorld(t)

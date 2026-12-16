@@ -354,6 +354,12 @@ func (s *Service) ReleaseLease(ctx context.Context, c *Caller, which LeaseRef) (
 // not, written to the audit log as the operator's.
 func (s *Service) AdminReleaseLease(ctx context.Context, a Admin, id int64) error {
 	return s.DB.InTx(ctx, func(tx pgx.Tx) error {
+		// First, as TakeLease and ReleaseLease do: a take writes the audit entries of lapsed leases
+		// before it renews its own, so a release that held that row and waited to write its own
+		// entry would deadlock with it.
+		if err := db.XactLock(ctx, tx, db.LeasesLock); err != nil {
+			return fmt.Errorf("take the leases lock: %w", err)
+		}
 		var resource string
 		var agentID int64
 		err := tx.QueryRow(ctx, adminDeleteLeaseSQL, id).Scan(&resource, &agentID)
