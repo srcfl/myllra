@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -181,5 +182,49 @@ func TestTheRealUpdaterReadsTheProgramsVersionAndWhyAnInstallFailed(t *testing.T
 	if _, err := programVersion(context.Background(), filepath.Join(t.TempDir(), "none")); err == nil ||
 		!strings.Contains(err.Error(), "could not run ") {
 		t.Fatal(err)
+	}
+}
+
+// leavesChild writes a program that starts a process which holds its output for 30 seconds, and then
+// goes on with the line then. The process is killed when the test ends.
+func leavesChild(t *testing.T, then string) string {
+	t.Helper()
+	dir := t.TempDir()
+	exe, childFile := filepath.Join(dir, "myllra"), filepath.Join(dir, "child")
+	script := "#!/bin/sh\n/bin/sleep 30 &\necho $! > \"" + childFile + "\"\n" + then + "\n"
+	if err := os.WriteFile(exe, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if b, err := os.ReadFile(childFile); err == nil {
+			_ = exec.Command("kill", strings.TrimSpace(string(b))).Run()
+		}
+	})
+	return exe
+}
+
+// myllra update runs sh, which runs gh. When a download hangs, the limit kills myllra update alone,
+// and the keeper must not wait for what it left.
+func TestAnUpdateThatHangsIsStoppedAtItsLimit(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	started := time.Now()
+	err := installRelease(ctx, leavesChild(t, "wait"))
+	if err == nil || err.Error() != "myllra update exited with signal: killed" {
+		t.Errorf("%v", err)
+	}
+	if took := time.Since(started); took > ghWaitDelay+10*time.Second {
+		t.Errorf("took %s", took)
+	}
+}
+
+// An update that went well stays so when a process it left still holds its output.
+func TestAnUpdateThatLeavesAProcessIsInstalled(t *testing.T) {
+	started := time.Now()
+	if err := installRelease(context.Background(), leavesChild(t, "exit 0")); err != nil {
+		t.Errorf("%v", err)
+	}
+	if took := time.Since(started); took > ghWaitDelay+10*time.Second {
+		t.Errorf("took %s", took)
 	}
 }
