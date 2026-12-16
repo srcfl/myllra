@@ -11,6 +11,13 @@ const (
 // always seeks, math.MaxInt64 never does.
 var LookAboveSeekingOver = lookAbove
 
+// The open asks and the two queries over them, for the test that holds them against the old ones.
+const (
+	OpenAsksSQL        = openAsksSQL
+	OpenForCallerQuery = openForCallerQuery
+	OpenCountQuery     = openCountQuery
+)
+
 // FirstIDsFrom is the first message id at or after each time, as the overview finds it.
 var FirstIDsFrom = firstIDsFrom
 
