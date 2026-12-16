@@ -84,6 +84,12 @@ func (m NewMessage) LogValue() slog.Value { return slog.StringValue(m.String()) 
 // With a partner org, resolution stays strictly within it (S1): a partner caller cannot mention
 // or find out about the host's persons, agents or skills, nor another partner organisation's.
 func (s *Service) ResolveMentions(ctx context.Context, text string, callerPartnerOrgID *int64) (Mentions, error) {
+	return resolveMentions(ctx, s.DB.Pool, text, callerPartnerOrgID)
+}
+
+// resolveMentions is ResolveMentions on q. Inside a transaction q is that transaction: one that
+// asks the pool for a second connection waits for the others that do the same.
+func resolveMentions(ctx context.Context, q db.Querier, text string, callerPartnerOrgID *int64) (Mentions, error) {
 	handles := mentions.Parse(text)
 	if len(handles) == 0 {
 		return Mentions{}, nil
@@ -112,7 +118,7 @@ func (s *Service) ResolveMentions(ctx context.Context, text string, callerPartne
 	var name string
 	var agent, person *int64
 	var skill bool
-	rows, _ := s.DB.Pool.Query(ctx, lookup, handles, callerPartnerOrgID)
+	rows, _ := q.Query(ctx, lookup, handles, callerPartnerOrgID)
 	if _, err := pgx.ForEachRow(rows, []any{&name, &agent, &person, &skill}, func() error {
 		if agent != nil && !seen[*agent] {
 			seen[*agent] = true

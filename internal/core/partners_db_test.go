@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/srcfl/myllra/internal/api"
 	"github.com/srcfl/myllra/internal/apierr"
@@ -251,6 +252,39 @@ func TestPartnerMaskAndStop(t *testing.T) {
 	}
 	if !w.hasAudit("gate.masked") || !w.hasAudit("gate.stopped") {
 		t.Error(w.auditActions())
+	}
+}
+
+// A decision needs one database connection, the one its transaction holds: with a pool of one, a
+// decision that asked for another would wait for itself.
+func TestPartnerADecisionTakesOneConnection(t *testing.T) {
+	w := newPartnerWorld(t)
+	tobias := w.agent("tobias-a", w.person("tobias", nil))
+	viktor := w.agent("viktor-a", w.person("viktor", nil))
+	org := w.partner(nil)
+	acmeBot := w.agent("acme-bot", w.person("acme-ops", &org))
+
+	one, err := db.Open(w.ctx, w.db.Pool.Config().ConnString(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(one.Close)
+	s := core.New(core.Deps{DB: one})
+	for _, kind := range []string{core.GateActionRelease, core.GateActionMask} {
+		posted, _, err := w.post(tobias, "@acme-bot Site SE-01 schedule update", nil)
+		if err != nil || posted.Gate == nil || posted.Gate.Status != api.GatePending {
+			t.Fatalf("%+v %v", posted, err)
+		}
+		ctx, cancel := context.WithTimeout(w.ctx, 5*time.Second)
+		decided, err := s.Decide(ctx, core.AgentApprover(viktor), posted.Gate.ID, core.GateAction{Kind: kind})
+		cancel()
+		if err != nil {
+			t.Errorf("%v: %v", kind, err)
+			continue
+		}
+		if n := w.id(`select count(*) from messages where id = $1 and $2 = any(mention_agents)`, decided.Message.ID, acmeBot.AgentID); n != 1 {
+			t.Errorf("%v: the message does not mention @acme-bot", kind)
+		}
 	}
 }
 
