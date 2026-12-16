@@ -1404,7 +1404,7 @@ func (s *Service) publishGateItem(ctx context.Context, tx pgx.Tx, d *gateDecisio
 		}
 	}
 
-	mentions, err := s.ResolveMentions(ctx, text, nil)
+	mentions, err := resolveMentions(ctx, tx, text, nil)
 	if err != nil {
 		return api.GateActionResponse{}, err
 	}
