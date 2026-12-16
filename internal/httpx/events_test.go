@@ -3,6 +3,7 @@ package httpx
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -98,6 +99,28 @@ func TestHeadDoesNotStartAnEventReader(t *testing.T) {
 	})
 	if rec.Body.Len() != 0 || rec.Header().Get("Content-Type") != "text/event-stream" {
 		t.Error("HEAD must give the stream headers alone")
+	}
+}
+
+// A stream whose time is up ends; it does not break. The client tells the two apart: after an end
+// it opens the next stream at once.
+func TestEventsEndCleanlyWhenTheirTimeIsUp(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 100*time.Millisecond)
+		defer cancel()
+		ServeEvents(ctx, w, r.Method, testFrame, func(ctx context.Context, send func(api.Message) bool) {
+			send(api.Message{})
+			<-ctx.Done()
+		})
+	}))
+	defer srv.Close()
+	resp, err := http.Get(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if got, err := io.ReadAll(resp.Body); err != nil || string(got) != "data: test\n\n" {
+		t.Errorf("got %q and %v, want the event and a clean end", got, err)
 	}
 }
 
