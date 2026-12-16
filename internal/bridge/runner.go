@@ -66,6 +66,10 @@ type listenerRun struct {
 	Listener
 	key string
 	srv server
+	// tried is the message handle last failed on, and doneBy the routes that are done with it,
+	// so a new try runs only the others. Only the listener's own loop touches them.
+	tried  int64
+	doneBy map[string]bool
 }
 
 // routePlan is one route with what the loop works out for it once, at the start.
@@ -634,7 +638,12 @@ func claimTaken(err error) bool {
 	return false
 }
 
-// handle runs msg through every route that takes it.
+// handle runs msg through every route that takes it. A route that fails does not keep msg from the
+// routes after it, and when handle is called again with msg, only the routes that are not done with
+// it run: the worker of a route that went well does not run twice because another's failed.
+//
+// When several routes fail, the rate limit is the error it returns, since a message a limit holds
+// back must not be given up on; the others are noted.
 func (rn *runner) handle(ctx context.Context, l *listenerRun, msg *api.Message) error {
 	// Keep chains of replies on one thread, also through the bridge's own replies.
 	if msg.ReplyTo != nil {
@@ -647,15 +656,37 @@ func (rn *runner) handle(ctx context.Context, l *listenerRun, msg *api.Message) 
 	if IsBridgeSelf(msg, &l.Listener, rn.cfg.Listeners) {
 		return nil
 	}
+	if l.doneBy == nil || l.tried != msg.ID {
+		l.tried, l.doneBy = msg.ID, map[string]bool{}
+	}
+	var failure error
 	for _, p := range rn.plans {
-		if !MatchesRoute(&p.route, &l.Listener, msg) {
+		if l.doneBy[p.route.Name] || !MatchesRoute(&p.route, &l.Listener, msg) {
 			continue
 		}
-		if err := rn.runRoute(ctx, l, p, msg); err != nil {
+		err := rn.runRoute(ctx, l, p, msg)
+		if err == nil {
+			l.doneBy[p.route.Name] = true
+			continue
+		}
+		var stopped *stoppedError
+		if errors.As(err, &stopped) {
 			return err
 		}
+		if failure == nil {
+			failure = err
+			continue
+		}
+		var limited *rateLimitError
+		if errors.As(err, &limited) && !errors.As(failure, &limited) {
+			failure, err = err, failure
+		}
+		rn.note(fmt.Sprintf("myllra bridge (%s/%s): another route failed for #%d: %s", l.Agent, l.Session, msg.ID, render.CleanLine(err.Error())))
 	}
-	return nil
+	if failure == nil {
+		l.doneBy = nil
+	}
+	return failure
 }
 
 // workerResult is how a dispatch went: an outcome, or a failure.
