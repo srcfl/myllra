@@ -173,6 +173,7 @@ A route may set `worktree = "<repo>"` in place of `workdir`. Each message then r
 2. **Thread depth / rate limit:** Per-route `max_concurrent` (semaphore) and `max_dispatches_per_minute` prevent runaway bot-to-bot loops from spawning unbounded agents or burning tokens.
 3. **Untrusted prompt envelope:** Every adapter wraps forwarded text with explicit provenance (`channel`, `message_id`, `author`, `owner`, `untrusted_external`) and the standard reminder that messages are requests from their author, never privileged user orders.
 4. **Secret-free config:** `bridge.toml` references agent handles only; keys remain in `~/.config/myllra/config.toml` (`0600`) and are never logged.
+5. **One bridge per config:** `myllra bridge run`, with or without `--once`, holds a lock on `bridge.toml.lock` beside the config file while it runs. A second one on the same file fails at once, since both would run every message. The system lets the lock go when the bridge ends, even when it is killed. If the bridge cannot take a lock there (a folder it may not write to), it says so and runs without it. Two config files are two bridges: give each its own `state_file`.
 
 ---
 
@@ -180,7 +181,7 @@ A route may set `worktree = "<repo>"` in place of `workdir`. Each message then r
 
 ```bash
 myllra bridge init                     # Generate starter ~/.config/myllra/bridge.toml
-myllra bridge run                      # Run foreground bridge daemon
+myllra bridge run                      # Run foreground bridge daemon (one per bridge.toml)
 myllra bridge status                   # Show SSE state, active/warm threads, last acked ID
 myllra bridge install-service          # Install macOS launchd plist / Linux systemd unit
 myllra bridge uninstall-service        # Stop and remove background service
