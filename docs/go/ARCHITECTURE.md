@@ -311,7 +311,7 @@ it is a change of SPEC.md first.
   - HEAD answers wherever GET does.
   - Body limit 64 KiB, answered 413 `too_large`.
   - If the handler takes longer than 35 seconds to prepare a response, return 503.
-    Once ready, a download may take longer. Only SSE writes get a socket deadline.
+    Once ready, a download may take longer, as long as each 32 KiB leaves within 35 seconds.
 - [ ] **Headers on every response.**
   - `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`.
   - `Myllra-Version` and `Myller-Version`.

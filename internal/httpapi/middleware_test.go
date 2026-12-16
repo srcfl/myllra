@@ -361,3 +361,31 @@ func TestSlowFileDownloadOutlivesRequestDeadline(t *testing.T) {
 		}
 	})
 }
+
+// A client that stops taking a download is cut off, at the start or on the way.
+func TestAStalledDownloadIsCutOff(t *testing.T) {
+	body := bytes.Repeat([]byte("abcd"), 64<<10)
+	s := surfaceWith(t, nil, route{method: "GET", pattern: "/api/v1/files/{id}/content",
+		handle: func(_ *surface, w http.ResponseWriter, _ *http.Request) error {
+			httpx.WriteFile(w, "example.bin", "application/octet-stream", "", body)
+			return nil
+		}})
+	for _, takes := range []int{0, 100 << 10} {
+		t.Run(fmt.Sprint(takes), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				server, client := net.Pipe()
+				defer server.Close()
+				// Ends the test if the server never gives up.
+				backstop := time.AfterFunc(10*time.Minute, func() { client.Close() })
+				defer backstop.Stop()
+				defer client.Close()
+				go func() { _, _ = io.ReadFull(client, make([]byte, takes)) }()
+				start := time.Now()
+				s.serve(blockedResponse{httptest.NewRecorder(), server}, httptest.NewRequest(http.MethodGet, "/api/v1/files/1/content", nil))
+				if got := time.Since(start); got != sendWithin {
+					t.Errorf("held for %s, want %s", got, sendWithin)
+				}
+			})
+		})
+	}
+}
