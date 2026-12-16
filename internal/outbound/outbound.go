@@ -27,10 +27,11 @@ const (
 	recheckEvery = FirstPause
 	// maxConcurrent is how many webhooks one process posts to at a time.
 	maxConcurrent = 16
-	// releaseTimeout bounds letting go of a lease: less than the second the server's workers have
-	// left once it has stopped.
-	releaseTimeout = 500 * time.Millisecond
 )
+
+// releaseTimeout bounds letting go of a lease: less than the second the server's workers have left
+// once it has stopped. The tests give it longer, so that a busy machine does not fail them.
+var releaseTimeout = 500 * time.Millisecond
 
 // Wakes reports whether a delivered message wakes the agent for an answer: an open ask that
 // names it, its person, a skill of its session, is in its own channel, or answers this session.
