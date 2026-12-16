@@ -233,6 +233,10 @@ func TestAnswersMatchTheRustBuild(t *testing.T) {
 			// The one difference net/http does not let us remove: it writes its own reason phrase,
 			// and for 413 that is not hyper's. No client reads it.
 			wantText = strings.Replace(wantText, "HTTP/1.1 413 Payload Too Large\n", "HTTP/1.1 413 Request Entity Too Large\n", 1)
+			// A browser may now keep the fonts and icons; the Rust build said no-store.
+			if strings.HasPrefix(tc.target, "/fonts/") || strings.HasPrefix(tc.target, "/favicon.") {
+				wantText = strings.Replace(wantText, "\ncache-control: no-store\n", "\ncache-control: "+web.AssetCacheControl+"\n", 1)
+			}
 			if got != wantText {
 				t.Fatalf("got\n%s\n\nwant\n%s", clip(got), clip(wantText))
 			}

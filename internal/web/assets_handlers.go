@@ -25,9 +25,8 @@ func FontMono(w http.ResponseWriter, r *http.Request) {
 	serveAsset(w, "assets/fonts/jetbrains-mono.woff2", "font/woff2")
 }
 
-// AssetCacheControl is what the asset handlers ask for. The REST middleware sets no-store on
-// every response but /healthz after the handler, as the Rust build did, so what goes on the wire
-// is no-store; this stays so the handlers say the same as landing.rs.
+// AssetCacheControl lets a browser keep an asset for a day, so that it does not fetch the fonts
+// again for each page. The addresses carry no version: a changed asset can take that day to show.
 const AssetCacheControl = "public, max-age=86400"
 
 func serveAsset(w http.ResponseWriter, name, contentType string) {

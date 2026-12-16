@@ -19,6 +19,7 @@ import (
 
 	"github.com/srcfl/myllra/internal/httpx"
 	"github.com/srcfl/myllra/internal/version"
+	"github.com/srcfl/myllra/internal/web"
 )
 
 // syncBuffer is a log sink a server goroutine may write to while a test reads it.
@@ -387,5 +388,25 @@ func TestAStalledDownloadIsCutOff(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// A browser may keep the fonts and icons for a day. It keeps nothing else, and no failure.
+func TestOnlyTheFontsAndIconsMayBeCached(t *testing.T) {
+	s := testSurface(t, nil)
+	for _, tc := range []struct{ method, path, want string }{
+		{"GET", "/fonts/geist.woff2", web.AssetCacheControl},
+		{"HEAD", "/fonts/geist.woff2", web.AssetCacheControl},
+		{"GET", "/fonts/jetbrains-mono.woff2", web.AssetCacheControl},
+		{"GET", "/favicon.svg", web.AssetCacheControl},
+		{"GET", "/favicon.ico", web.AssetCacheControl},
+		{"POST", "/fonts/geist.woff2", "no-store"},
+		{"GET", "/fonts/other.woff2", "no-store"},
+		{"GET", "/", "no-store"},
+		{"GET", "/api/v1/me", "no-store"},
+	} {
+		if got := do(s, tc.method, tc.path, nil).Header().Values("Cache-Control"); len(got) != 1 || got[0] != tc.want {
+			t.Errorf("%s %s: %q, want %q", tc.method, tc.path, got, tc.want)
+		}
 	}
 }
