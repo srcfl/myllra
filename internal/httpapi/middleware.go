@@ -121,6 +121,14 @@ func (b *bufferedWriter) Write(p []byte) (int, error) {
 	return b.body.Write(p)
 }
 
+// An answer goes out in pieces of sendPiece bytes, and each must leave within sendWithin. So a
+// client that takes nothing is cut off, and no longer holds the answer in memory, while a slow
+// one may take as long as it needs, from about 1 KB a second.
+const (
+	sendPiece  = 32 << 10
+	sendWithin = 35 * time.Second
+)
+
 func (b *bufferedWriter) sendTo(w http.ResponseWriter) {
 	status := b.status
 	if status == 0 {
@@ -131,8 +139,20 @@ func (b *bufferedWriter) sendTo(w http.ResponseWriter) {
 	if status != http.StatusNoContent && status != http.StatusNotModified && w.Header().Get("Content-Length") == "" {
 		w.Header().Set("Content-Length", strconv.Itoa(b.body.Len()))
 	}
+	// The last deadline also holds for what net/http sends after this returns, and net/http
+	// takes it off the connection before the next request.
+	conn := http.NewResponseController(w)
+	_ = conn.SetWriteDeadline(time.Now().Add(sendWithin))
 	w.WriteHeader(status)
-	_, _ = w.Write(b.body.Bytes())
+	for rest := b.body.Bytes(); len(rest) > 0; {
+		n, err := w.Write(rest[:min(sendPiece, len(rest))])
+		if err != nil {
+			return
+		}
+		if rest = rest[n:]; len(rest) > 0 {
+			_ = conn.SetWriteDeadline(time.Now().Add(sendWithin))
+		}
+	}
 }
 
 // headerHook calls each of before once, in order, just before the status line goes out.
