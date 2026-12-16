@@ -27,6 +27,9 @@ const (
 	recheckEvery = FirstPause
 	// maxConcurrent is how many webhooks one process posts to at a time.
 	maxConcurrent = 16
+	// releaseTimeout bounds letting go of a lease: less than the second the server's workers have
+	// left once it has stopped.
+	releaseTimeout = 500 * time.Millisecond
 )
 
 // Wakes reports whether a delivered message wakes the agent for an answer: an open ask that
@@ -71,8 +74,8 @@ func NewWorker(svc *core.Service, client *http.Client) *Worker {
 	return &Worker{svc: svc, client: client, local: svc.WebhooksLocal}
 }
 
-// Run delivers until ctx ends or the server stops. A post cut off then goes again later, once
-// its lease runs out: the cursor moves only after a 2xx.
+// Run delivers until ctx ends or the server stops. A post cut off then goes again from the next
+// server, so its messages may come twice: the cursor moves only after a 2xx.
 func (w *Worker) Run(ctx context.Context) {
 	ctx, cancel := context.WithCancel(ctx)
 	var jobs sync.WaitGroup
@@ -152,10 +155,15 @@ func (w *Worker) round(ctx context.Context, id int64) error {
 		}
 		found, err := w.svc.WebhookLook(ctx, hook, Batch)
 		if err != nil {
+			w.release(ctx, hook)
 			return err
 		}
 		if len(found.Messages) == 0 {
-			return w.svc.WebhookQuiet(ctx, hook, found.Top)
+			err := w.svc.WebhookQuiet(ctx, hook, found.Top)
+			if err != nil {
+				w.release(ctx, hook)
+			}
+			return err
 		}
 		body := api.WebhookDelivery{
 			WebhookID: id,
@@ -166,15 +174,16 @@ func (w *Worker) round(ctx context.Context, id int64) error {
 		}
 		if why := w.post(ctx, hook, &body); why != "" {
 			if ctx.Err() != nil {
-				// Cut off as the server stops: no failure of the address's. The lease runs out
-				// and the same messages go again.
+				// Cut off as the server stops: no failure of the address's. The same messages go
+				// again from the next server.
+				w.release(ctx, hook)
 				return ctx.Err()
 			}
 			failures := hook.Failures
 			if failures < ^uint32(0) {
 				failures++
 			}
-			return w.svc.WebhookFailed(ctx, hook, why, PauseAfter(failures))
+			return w.recorded(ctx, hook, w.svc.WebhookFailed(ctx, hook, why, PauseAfter(failures)))
 		}
 		var woke *int64
 		for i := range found.Messages {
@@ -183,12 +192,33 @@ func (w *Worker) round(ctx context.Context, id int64) error {
 				break
 			}
 		}
-		if err := w.svc.WebhookDelivered(ctx, hook, found.Messages[len(found.Messages)-1].ID, woke); err != nil {
+		if err := w.recorded(ctx, hook, w.svc.WebhookDelivered(ctx, hook, found.Messages[len(found.Messages)-1].ID, woke)); err != nil {
 			return err
 		}
 		if !found.More {
 			return nil
 		}
+	}
+}
+
+// recorded gives back err, what came of writing down a post's result. When the write failed as the
+// server stops, it lets go of the lease. When it failed otherwise, the lease stays until it runs
+// out: the post went out, and without a pause on record the same messages would go every few
+// seconds for as long as the writes fail.
+func (w *Worker) recorded(ctx context.Context, hook *core.LeasedWebhook, err error) error {
+	if err != nil && ctx.Err() != nil {
+		w.release(ctx, hook)
+	}
+	return err
+}
+
+// release lets go of the lease of a round that ends without a result, also when ctx has ended. If
+// that fails, the lease runs out by itself.
+func (w *Worker) release(ctx context.Context, hook *core.LeasedWebhook) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
+	defer cancel()
+	if err := w.svc.ReleaseWebhook(ctx, hook); err != nil {
+		w.svc.Log.Warn("could not let go of a webhook", "webhook", hook.ID, "error", err.Error())
 	}
 }
 

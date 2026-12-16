@@ -222,7 +222,7 @@ func listenTCP(ctx context.Context, bind netip.AddrPort) (net.Listener, error) {
 }
 
 // Shutdown stops taking requests, lets the ones in flight finish (8 s, then cuts them off),
-// answers held waits at once, stops the workers and closes the pool. Done within 10 seconds; a
+// answers held waits at once, stops the workers and then closes the pool. Done within 10 seconds; a
 // ctx that ends first cuts the 8 seconds short. Calls after the first do nothing.
 func (r *Running) Shutdown(ctx context.Context) {
 	r.stopOnce.Do(func() { r.shutdown(ctx) })
@@ -246,8 +246,9 @@ func (r *Running) shutdown(ctx context.Context) {
 
 	closed := make(chan struct{})
 	go func() {
-		r.db.Pool.Close()
+		// The workers first: the webhook worker still lets go of what it was posting.
 		r.workers.Wait()
+		r.db.Pool.Close()
 		close(closed)
 	}()
 	wait := time.NewTimer(CloseTimeout)
@@ -255,7 +256,7 @@ func (r *Running) shutdown(ctx context.Context) {
 	select {
 	case <-closed:
 	case <-wait.C:
-		r.log.Warn("the database pool did not close within 1 second")
+		r.log.Warn("the workers and the database pool did not finish within 1 second")
 	}
 }
 

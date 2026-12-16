@@ -354,6 +354,6 @@ it is a change of SPEC.md first.
   - Wait holds at most 25 s. Streams recheck every 30 s even if a notification is lost.
   - Claims last 60 s to 24 h. Leases last 60 s to 86 400 s.
   - Webhook back-off goes from 5 s up to 15 min.
-  - Shutdown drains for 8 s, then closes the pool within 1 s.
+  - Shutdown drains for 8 s; then the workers finish and the pool closes, within 1 s together.
 - [ ] **Environment.** Every variable the server and CLI read keeps its name, its default and its
       error text.
