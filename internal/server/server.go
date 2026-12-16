@@ -54,8 +54,10 @@ type Running struct {
 	http *http.Server
 	hub  *db.Hub
 	db   *db.DB
-	// served is closed once the HTTP server stopped serving.
+	// served is closed once the HTTP server stopped serving; failed, set before that, is why,
+	// when it stopped by itself.
 	served chan struct{}
+	failed error
 	// stopWorkers ends the LISTEN and the workers (webhooks, the purge, attachments, quiet
 	// hooks); workers is done once they returned.
 	stopWorkers context.CancelFunc
@@ -190,13 +192,29 @@ func start(ctx context.Context, cfg Config, log *slog.Logger, build assembler) (
 	if tlsConfig != nil {
 		served = newTLSListener(socket, tlsConfig, log)
 	}
-	go func() {
-		defer close(r.served)
-		if err := r.http.Serve(served); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Error("the HTTP server failed", "error", err.Error())
-		}
-	}()
+	go r.serve(served)
 	return r, nil
+}
+
+// serve answers the requests that come in on l, until Shutdown or until l fails for good.
+func (r *Running) serve(l net.Listener) {
+	defer close(r.served)
+	if err := r.http.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		r.log.Error("the HTTP server failed", "error", err.Error())
+		r.failed = fmt.Errorf("the HTTP server failed: %w", err)
+	}
+}
+
+// wait returns nil once stop closes, or why the HTTP server stopped by itself. net/http goes on
+// after a failure that passes, such as too many open files; after any other the process would
+// live on and answer no one.
+func (r *Running) wait(stop <-chan struct{}) error {
+	select {
+	case <-stop:
+		return nil
+	case <-r.served:
+		return r.failed
+	}
 }
 
 // migratePool runs the migrations on a connection of the pool, as sqlx's Migrator::run(&pool)
@@ -368,6 +386,9 @@ func seconds(n uint64) time.Duration {
 //
 // The signals are caught only once the server is up, as the Rust build did: one that comes
 // during the start ends the process at once. A second one during the stop is ignored.
+//
+// When the HTTP server fails by itself, Serve stops the rest and returns why, so that the process
+// ends and whatever runs it can start it again.
 func Serve(ctx context.Context, get api.Lookup) error {
 	level, ok := get("LOG_LEVEL")
 	if !ok || !utf8.ValidString(level) {
@@ -389,11 +410,11 @@ func Serve(ctx context.Context, get api.Lookup) error {
 	stop, release := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer release()
 	log.Info("listening", "addr", running.Addr.String())
-	<-stop.Done()
+	failed := running.wait(stop.Done())
 	log.Info("stopping")
 	running.Shutdown(context.Background())
 	log.Info("stopped")
-	return nil
+	return failed
 }
 
 // Migrate is myllra migrate: the migrations against DATABASE_URL, then exit.
