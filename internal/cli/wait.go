@@ -163,7 +163,7 @@ func waitLoop(ctx context.Context, r *cmdenv.Run, c waitClient, a WaitArgs, cloc
 		if b == nil {
 			return cmdenv.Done, cmdenv.Failf("the wait response needs a messages list with an id for each message; nothing was acked")
 		}
-		return deliver(ctx, r, c, b.text, b.upTo, a.NoAck)
+		return deliver(ctx, r, c, b.text, b.upTo, a.NoAck, clock)
 	}
 }
 
@@ -227,22 +227,40 @@ func rawBatch(body string) *printBatch {
 // trimEnd is Rust's str::trim_end.
 func trimEnd(s string) string { return strings.TrimRightFunc(s, unicode.IsSpace) }
 
-// deliver prints, flushes, and only then acks.
-func deliver(ctx context.Context, r *cmdenv.Run, c acker, text string, upTo int64, noAck bool) (cmdenv.Outcome, error) {
-	if err := r.Emit(text); err != nil {
-		return cmdenv.Done, cmdenv.Failf("%s; nothing was acked", err)
+// deliver prints, flushes, and only then acks. An ack that fails because the server was not there is
+// tried once more after a pause: the messages are out, and without the ack they would come again.
+func deliver(ctx context.Context, r *cmdenv.Run, c acker, text string, upTo int64, noAck bool, clock timing) (cmdenv.Outcome, error) {
+	if err := printed(r, text); err != nil {
+		return cmdenv.Done, err
 	}
 	if noAck {
 		return cmdenv.Done, nil
 	}
-	if _, err := c.Ack(ctx, upTo); err != nil {
-		return cmdenv.Done, cmdenv.Failf("printed the messages but could not ack up to %d, so they will come again: %s", upTo, err)
+	_, err := c.Ack(ctx, upTo)
+	if transient(err) && clock.sleep(ctx, firstRetryPause) == nil {
+		_, err = c.Ack(ctx, upTo)
+	}
+	if err != nil {
+		return cmdenv.Done, ackFailed(upTo, err)
 	}
 	return cmdenv.Done, nil
 }
 
-// listenLoop prints each message the stream sends, and acks it. When the stream breaks it opens
-// it again from the last message it printed (Last-Event-ID, which acks up to there).
+// printed writes text and flushes it. Its failure says that no ack went out.
+func printed(r *cmdenv.Run, text string) error {
+	if err := r.Emit(text); err != nil {
+		return cmdenv.Failf("%s; nothing was acked", err)
+	}
+	return nil
+}
+
+func ackFailed(upTo int64, err error) error {
+	return cmdenv.Failf("printed the messages but could not ack up to %d, so they will come again: %s", upTo, err)
+}
+
+// listenLoop prints each message the stream sends, and acks it. When the stream breaks, or the
+// server is not there for an ack, it opens the stream again from the last message it printed
+// (Last-Event-ID, which acks up to there).
 func listenLoop(ctx context.Context, r *cmdenv.Run, c listenClient, clock timing) (cmdenv.Outcome, error) {
 	var last *int64
 	err := followStream(ctx, r, c, clock, streamPolicy{
@@ -257,12 +275,19 @@ func listenLoop(ctx context.Context, r *cmdenv.Run, c listenClient, clock timing
 		} else {
 			out = render.WaitHeader(1, false) + render.Message(&ev.Message)
 		}
-		if _, err := deliver(ctx, r, c, out, ev.ID, false); err != nil {
+		if err := printed(r, out); err != nil {
 			return err
 		}
 		id := ev.ID
 		last = &id
-		return nil
+		_, err := c.Ack(ctx, id)
+		switch {
+		case err == nil:
+			return nil
+		case transient(err):
+			return &reopenStream{fmt.Sprintf("could not ack up to %d: %s", id, err)}
+		}
+		return ackFailed(id, err)
 	})
 	return cmdenv.Done, err
 }
@@ -280,17 +305,25 @@ type stopFollowing struct{ err error }
 
 func (s *stopFollowing) Error() string { return s.err.Error() }
 
+// reopenStream is what each returns to have the stream opened again, and why.
+type reopenStream struct{ why string }
+
+func (s *reopenStream) Error() string { return s.why }
+
 // followStream follows the stream until ctx ends, each fails, or the stream cannot be opened for
-// a reason policy gives up on. It opens the stream again when it ends or breaks, after a pause
-// that grows while it fails to open. Each try that fails says so on standard error.
+// a reason policy gives up on. It opens the stream again when it ends or breaks, or each returns a
+// reopenStream, after a pause that grows while it fails to open. Each try that fails says so on
+// standard error.
 func followStream(ctx context.Context, r *cmdenv.Run, c followClient, clock timing, policy streamPolicy, each func(client.Event) error) error {
 	pause := newRetryPause()
 	for {
 		err := c.Follow(ctx, policy.from(), func(ev client.Event) error {
-			if err := each(ev); err != nil {
-				return &stopFollowing{err}
+			err := each(ev)
+			var reopen *reopenStream
+			if err == nil || errors.As(err, &reopen) {
+				return err
 			}
-			return nil
+			return &stopFollowing{err}
 		})
 		var (
 			stop    *stopFollowing

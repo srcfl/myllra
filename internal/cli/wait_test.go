@@ -93,6 +93,8 @@ type svcWaits struct {
 	acks    []int64
 	printed []string
 	ackErr  error
+	// ackErrs fail the first acks, in turn, before ackErr counts.
+	ackErrs []error
 }
 
 func (f *svcWaits) Wait(_ context.Context, q *api.WaitQuery) (client.Reply[api.WaitResponse], error) {
@@ -110,6 +112,11 @@ func (f *svcWaits) Wait(_ context.Context, q *api.WaitQuery) (client.Reply[api.W
 func (f *svcWaits) Ack(_ context.Context, upTo int64) (client.Reply[api.AckResponse], error) {
 	f.acks = append(f.acks, upTo)
 	f.printed = append(f.printed, f.out.String())
+	if len(f.ackErrs) > 0 {
+		err := f.ackErrs[0]
+		f.ackErrs = f.ackErrs[1:]
+		return client.Reply[api.AckResponse]{}, err
+	}
 	if f.ackErr != nil {
 		return client.Reply[api.AckResponse]{}, f.ackErr
 	}
@@ -391,6 +398,43 @@ func TestAFailedAckIsAnErrorAfterTheOutput(t *testing.T) {
 	}
 }
 
+// An ack that met a server that was not there goes once more, after a pause; the messages are
+// printed once. A refusal is final at once.
+func TestAnAckTheServerWasNotThereForIsTriedOnceMore(t *testing.T) {
+	down := &client.Error{Kind: client.ErrStatus, Status: 502}
+	refused := &client.Error{Kind: client.ErrStatus, Status: 403}
+	for _, c := range []struct {
+		name   string
+		fails  []error
+		acks   int
+		failed error
+	}{
+		{"back for the second", []error{down}, 2, nil},
+		{"not back", []error{down, down}, 2, down},
+		{"refused", []error{refused}, 1, refused},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r, out, _ := svcRun(true)
+			clock := newSvcClock()
+			reply := waitReply(false, waitMessage(4, "hi"))
+			f := &svcWaits{clock: clock, out: out, answers: []waitAnswer{{reply: reply}}, ackErrs: c.fails}
+			_, err := waitLoop(context.Background(), r, f, WaitArgs{}, clock)
+			if c.failed == nil && err != nil {
+				t.Errorf("%v", err)
+			}
+			if c.failed != nil && (err == nil || err.Error() != "printed the messages but could not ack up to 4, so they will come again: "+c.failed.Error()) {
+				t.Errorf("%v", err)
+			}
+			if len(f.acks) != c.acks || len(clock.slept) != c.acks-1 {
+				t.Errorf("acks %v, slept %v", f.acks, clock.slept)
+			}
+			if out.String() != reply.Body {
+				t.Errorf("printed %q", out)
+			}
+		})
+	}
+}
+
 // svcBrokenPipe is standard output with nobody reading it.
 type svcBrokenPipe struct{}
 
@@ -460,6 +504,8 @@ type svcStream struct {
 	from     []*int64
 	acks     []int64
 	printed  []string
+	// ackErrs fail the first acks, in turn.
+	ackErrs []error
 }
 
 // svcStreamSession is one opening of the stream: the events it sends, then how it ends.
@@ -487,6 +533,11 @@ func (f *svcStream) Follow(ctx context.Context, lastEventID *int64, fn func(clie
 func (f *svcStream) Ack(_ context.Context, upTo int64) (client.Reply[api.AckResponse], error) {
 	f.acks = append(f.acks, upTo)
 	f.printed = append(f.printed, f.out.String())
+	if len(f.ackErrs) > 0 {
+		err := f.ackErrs[0]
+		f.ackErrs = f.ackErrs[1:]
+		return client.Reply[api.AckResponse]{}, err
+	}
 	return client.Reply[api.AckResponse]{Value: api.AckResponse{Cursor: upTo}}, nil
 }
 
@@ -570,6 +621,38 @@ func TestListenSaysWhyItReconnectsAndGivesUpOnARefusal(t *testing.T) {
 	}
 	if !reflect.DeepEqual(clock.slept, []time.Duration{time.Second, 2 * time.Second, time.Second, time.Second}) {
 		t.Fatalf("slept %v", clock.slept)
+	}
+}
+
+// The server goes away between a message and its ack: listen opens the stream again from that
+// message, which acks it, and goes on. An ack the server refuses still ends it.
+func TestListenGoesOnAfterAnAckTheServerWasNotThereFor(t *testing.T) {
+	r, out, errOut := svcRun(true)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	clock := newSvcClock()
+	down := &client.Error{Kind: client.ErrStatus, Status: 502}
+	refused := &client.Error{Kind: client.ErrStatus, Status: 403}
+	one, two := svcEvent(5, "one"), svcEvent(6, "two")
+	f := &svcStream{cancel: cancel, out: out, ackErrs: []error{down, refused}, sessions: []svcStreamSession{
+		{events: []client.Event{one}},
+		{events: []client.Event{two}},
+	}}
+	_, err := listenLoop(ctx, r, f, clock)
+	if err == nil || err.Error() != "printed the messages but could not ack up to 6, so they will come again: "+refused.Error() {
+		t.Errorf("%v", err)
+	}
+	if want := one.Body + "\n" + two.Body + "\n"; out.String() != want {
+		t.Errorf("printed %q, want %q", out, want)
+	}
+	if len(f.from) != 2 || f.from[0] != nil || f.from[1] == nil || *f.from[1] != 5 {
+		t.Errorf("opened %d streams: %v", len(f.from), f.from)
+	}
+	if want := "myllra: stream closed, reconnecting: could not ack up to 5: " + down.Error() + "\n"; errOut.String() != want {
+		t.Errorf("%q, want %q", errOut, want)
+	}
+	if !reflect.DeepEqual(clock.slept, []time.Duration{time.Second}) {
+		t.Errorf("slept %v", clock.slept)
 	}
 }
 
