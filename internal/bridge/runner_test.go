@@ -1229,6 +1229,91 @@ func TestAMessageWhoseWorkerKeepsFailingIsTriedWithGrowingPausesThenSkipped(t *t
 	}
 }
 
+// Two routes take #8 and one of them cannot run it. The other runs it once, whichever comes first,
+// and #8 is skipped for the failing route alone.
+func TestARouteThatIsDoneWithAMessageDoesNotRunItAgain(t *testing.T) {
+	good, bad := Route{Name: "good", Adapter: AdapterHerdr}, Route{Name: "bad", Adapter: AdapterHerdr}
+	for _, c := range []struct {
+		name   string
+		routes []Route
+		// limited: bad is held by its rate limit, in place of a worker that fails.
+		limited bool
+		want    []string
+	}{
+		{"the second fails", []Route{good, bad}, false, []string{"good", "bad", "bad", "bad", "bad", "bad"}},
+		{"the first fails", []Route{bad, good}, false, []string{"bad", "good", "bad", "bad", "bad", "bad"}},
+		{"the second is held back", []Route{good, bad}, true, []string{"good"}},
+		{"the first is held back", []Route{bad, good}, true, []string{"good"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newLoopHarness(c.routes...)
+			var mu sync.Mutex
+			var ran []string
+			h.rn.dispatch = func(_ context.Context, req DispatchRequest) (DispatchOutcome, *DispatchFailure) {
+				mu.Lock()
+				defer mu.Unlock()
+				ran = append(ran, req.Route.Name)
+				if req.Route.Name == "bad" {
+					return DispatchOutcome{}, &DispatchFailure{Message: "usage limit reached"}
+				}
+				return DispatchOutcome{End: WorkerEnd{Kind: "exited", Code: boxed(int32(0))}}, nil
+			}
+			if c.limited {
+				for _, p := range h.rn.plans {
+					if p.route.Name == "bad" {
+						p.guard = newRouteGuard(1, 0)
+					}
+				}
+			}
+			for range maxFailedDispatches {
+				h.srv.streams = append(h.srv.streams, replay(nil, 8))
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			g := goTask(func() { h.rn.follow(ctx, h.l) })
+			waitUntil(t, g, "the stream after the tries", func() bool { return h.srv.opened() == maxFailedDispatches+1 })
+			cancel()
+			g.join()
+
+			if !slices.Equal(ran, c.want) {
+				t.Errorf("workers ran %v, want %v", ran, c.want)
+			}
+			// A message that a limit holds back is never given up on.
+			wantCalls := []string{"ack 8"}
+			if c.limited {
+				wantCalls = nil
+			}
+			if got := h.srv.calls(); !slices.Equal(got, wantCalls) {
+				t.Errorf("calls %q, want %q", got, wantCalls)
+			}
+		})
+	}
+}
+
+// One route fails and another is held by its rate limit: the limit is what handle returns, so the
+// message waits for it and is not skipped, and the failure is noted.
+func TestARateLimitOutweighsAnotherRoutesFailure(t *testing.T) {
+	for _, limitedFirst := range []bool{false, true} {
+		h := newLoopHarness(Route{Name: "a", Adapter: AdapterHerdr}, Route{Name: "b", Adapter: AdapterHerdr})
+		h.worker.results = []workerResult{{fail: &DispatchFailure{Message: "boom"}}}
+		at := 1
+		if limitedFirst {
+			at = 0
+		}
+		h.rn.plans[at].guard = newRouteGuard(1, 0)
+		msg := runnerMessage()
+		err := h.rn.handle(context.Background(), h.l, &msg)
+		var limited *rateLimitError
+		if !errors.As(err, &limited) {
+			t.Fatalf("limited first %v: %v", limitedFirst, err)
+		}
+		want := []string{"myllra bridge (fredrik-claude/macmini-bridge): another route failed for #10: boom"}
+		if got := h.noted(); !slices.Equal(got, want) {
+			t.Fatalf("limited first %v: notes %q", limitedFirst, got)
+		}
+	}
+}
+
 // The count of failed dispatches is per message: a message that runs after four failures leaves
 // none for the next. A route's rate limit holds a message back as long as it takes, without
 // counting as a failed dispatch.
