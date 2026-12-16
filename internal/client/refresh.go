@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"syscall"
@@ -140,17 +141,42 @@ func lockPathFor(configPath string) string {
 	return rustcompat.JoinPath(dir, name)
 }
 
-// lockFile takes an exclusive flock on path (made with mode 0600 if it is not there), waiting
-// for it as long as ctx lets. unlock lets it go. A folder it has to make gets mode 0700, as
-// WriteFile gives it: the lock sits beside the config file, and the first login takes the lock
-// before it writes the file.
-func lockFile(ctx context.Context, path string) (unlock func(), err error) {
+// ErrLocked is TryLockConfig's answer when another process holds the lock.
+var ErrLocked = errors.New("another process holds the lock")
+
+// TryLockConfig takes the same lock as LockConfig, beside any config file, but does not wait: it
+// fails with ErrLocked when another process holds it. The system lets the lock go when its process
+// ends, however it ends, and the programs that process started do not hold it.
+func TryLockConfig(configPath string) (unlock func(), err error) {
+	f, err := openLock(lockPathFor(configPath))
+	if err != nil {
+		return nil, err
+	}
+	if err := flock(f, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, ErrLocked
+		}
+		return nil, err
+	}
+	return func() { _ = f.Close() }, nil
+}
+
+// openLock opens the lock file at path, made with mode 0600 if it is not there. A folder it has to
+// make gets mode 0700, as WriteFile gives it: the lock sits beside the config file, and the first
+// login takes the lock before it writes the file.
+func openLock(path string) (*os.File, error) {
 	if dir, _, _ := splitLast(path); strings.Contains(path, "/") && dir != "" {
 		if err := rustcompat.CreateDirAll(dir, 0o700); err != nil {
 			return nil, err
 		}
 	}
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	return os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+}
+
+// lockFile takes an exclusive flock on path, waiting for it as long as ctx lets. unlock lets it go.
+func lockFile(ctx context.Context, path string) (unlock func(), err error) {
+	f, err := openLock(path)
 	if err != nil {
 		return nil, err
 	}

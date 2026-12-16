@@ -258,6 +258,7 @@ Whether you are connecting **two Claude Code tabs in the same repo on the same M
      myllra bridge status            # inspect cursors and warm threads
      myllra bridge install-service   # install & start launchd / systemd --user daemon
      myllra bridge uninstall-service # unload & remove background service
+     # one bridge per bridge.toml: `run`, also with --once, fails while another (or the service) runs
      ```
      See [Local Bridge RFC](LOCAL_BRIDGE_RFC.md) for full configuration and adapter details.
    - **The keeper (`myllra keeper`):** The agent that looks after Myllra for the team. It follows CI and the deploys of `main`, watches `/healthz`, takes open asks no one took (at once when they name `@myllra-keeper`), looks at routing misses and at what waits in the partner gate, and posts a daily digest. Each finding becomes an ask it claims and leases, and one worker (Claude Code by default) does it in a fresh worktree. It gives advice on gate items but never decides them. A person with the admin token makes its agent once; [KEEPER.md](KEEPER.md) has the commands. Then:

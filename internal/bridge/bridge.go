@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"github.com/srcfl/myllra/internal/cli/cmdenv"
 	"github.com/srcfl/myllra/internal/client"
 	"github.com/srcfl/myllra/internal/jsonx"
+	"github.com/srcfl/myllra/internal/rustcompat"
 )
 
 // The command (src/cli/bridge/mod.rs): init, run, status, install-service, uninstall-service.
@@ -42,6 +44,11 @@ func RunCommand(ctx context.Context, r *cmdenv.Run, cmd Command) (cmdenv.Outcome
 		if err != nil {
 			return cmdenv.Done, asFail(err)
 		}
+		unlock, err := onlyBridge(r, path)
+		if err != nil {
+			return cmdenv.Done, err
+		}
+		defer unlock()
 		return runBridge(ctx, r, &cfg, cmd.Once)
 	case "status":
 		return showStatus(r, cmd.Config)
@@ -51,6 +58,24 @@ func RunCommand(ctx context.Context, r *cmdenv.Run, cmd Command) (cmdenv.Outcome
 		return uninstallService(r, cmd)
 	}
 	return cmdenv.Done, cmdenv.Failf("myllra bridge has no command %s", cmd.Name)
+}
+
+// onlyBridge takes the lock that lets one bridge at a time run on the config file at path, and fails
+// when another has it: two would each run every message. unlock lets it go.
+//
+// The lock is beside the config file, not the state file: where the state goes depends on
+// XDG_STATE_HOME, which a service does not get. Where no lock can be taken (a folder the bridge may
+// not write to, a file system without locks) the bridge says so and runs without it.
+func onlyBridge(r *cmdenv.Run, path string) (unlock func(), err error) {
+	unlock, err = client.TryLockConfig(path)
+	if errors.Is(err, client.ErrLocked) {
+		return nil, cmdenv.Failf("another myllra bridge already runs on %s, maybe as a service; stop it first, or both would run every message", path)
+	}
+	if err != nil {
+		r.Note(fmt.Sprintf("myllra bridge: could not lock %s, so nothing stops a second bridge on it: %s", path, rustcompat.IOError(err)))
+		return func() {}, nil
+	}
+	return unlock, nil
 }
 
 // initConfig writes a starter bridge.toml.

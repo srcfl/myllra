@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -239,5 +241,106 @@ func TestFailuresAreOneLine(t *testing.T) {
 	var got *cmdenv.Fail
 	if !errors.As(asFail(errors.New("plain")), &got) || got.Message != "plain" {
 		t.Fatal(got)
+	}
+}
+
+// lockedBridge is a bridge.toml for one listener on a server that has nothing for it. Each wait
+// says so on waiting and is answered once answer is closed.
+func lockedBridge(t *testing.T) (path string, start func() error, waiting chan struct{}, answer chan struct{}) {
+	t.Helper()
+	waiting, answer = make(chan struct{}, 10), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/wait") {
+			http.NotFound(w, r)
+			return
+		}
+		waiting <- struct{}{}
+		select {
+		case <-answer:
+		case <-r.Context().Done():
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"messages":[],"more":false}`))
+	}))
+	t.Cleanup(srv.Close)
+	dir := t.TempDir()
+	path = filepath.Join(dir, "bridge.toml")
+	text := `url = "` + srv.URL + `"
+state_file = "` + filepath.Join(dir, "state", "bridge.json") + `"
+
+[[listeners]]
+agent = "fredrik-claude"
+session = "b"
+
+[[routes]]
+name = "r"
+adapter = "exec"
+command = ["/bin/true"]
+`
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	start = func() error {
+		r, _, _ := bridgeRun(map[string]string{"HOME": dir}, false)
+		key := "a-test-key"
+		r.Key = &key
+		_, err := RunCommand(t.Context(), r, Command{Name: "run", Config: &path, Once: true})
+		return err
+	}
+	return path, start, waiting, answer
+}
+
+func TestOnlyOneBridgeRunsOnAConfig(t *testing.T) {
+	path, start, waiting, answer := lockedBridge(t)
+	first := make(chan error, 1)
+	go func() { first <- start() }()
+	select {
+	case <-waiting:
+	case err := <-first:
+		t.Fatalf("the first bridge ended: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first bridge asked for nothing")
+	}
+
+	second := make(chan error, 1)
+	go func() { second <- start() }()
+	select {
+	case err := <-second:
+		var fail *cmdenv.Fail
+		if !errors.As(err, &fail) || !strings.Contains(fail.Message, "another myllra bridge already runs on "+path) {
+			t.Fatalf("the second bridge: %v", err)
+		}
+	case <-waiting:
+		t.Fatal("the second bridge asked the server for messages")
+	}
+	// Looking is still fine.
+	r, _, _ := bridgeRun(map[string]string{"HOME": filepath.Dir(path)}, false)
+	if _, err := RunCommand(t.Context(), r, Command{Name: "status", Config: &path}); err != nil {
+		t.Fatalf("status while a bridge runs: %v", err)
+	}
+
+	close(answer)
+	if err := <-first; err != nil {
+		t.Fatalf("the first bridge: %v", err)
+	}
+	if err := start(); err != nil {
+		t.Fatalf("a bridge after the first ended: %v", err)
+	}
+}
+
+func TestABridgeThatCannotLockSaysSoAndRuns(t *testing.T) {
+	path, _, _, _ := lockedBridge(t)
+	// A folder where the lock file should be: it cannot be opened as a file.
+	if err := os.Mkdir(path+".lock", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r, _, stderr := bridgeRun(nil, false)
+	unlock, err := onlyBridge(r, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	if !strings.Contains(stderr.String(), "could not lock "+path) {
+		t.Fatalf("%q", stderr.String())
 	}
 }

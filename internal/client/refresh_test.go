@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -350,6 +351,35 @@ func TestALockThatIsHeldWaitsAsLongAsTheContextLets(t *testing.T) {
 	again, err := lockFile(context.Background(), path)
 	if err != nil {
 		t.Fatal(err)
+	}
+	again()
+}
+
+func TestTryLockConfigDoesNotWait(t *testing.T) {
+	config := filepath.Join(t.TempDir(), "made", "bridge.toml")
+	unlock, err := TryLockConfig(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(config + ".lock"); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("%v %v", info, err)
+	}
+	if _, err := TryLockConfig(config); err != ErrLocked {
+		t.Fatalf("a lock that is held: %v", err)
+	}
+	// A program the holder started, and that outlives it, does not keep the lock.
+	child := exec.Command("sleep", "60")
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = child.Process.Kill()
+		_ = child.Wait()
+	})
+	unlock()
+	again, err := TryLockConfig(config)
+	if err != nil {
+		t.Fatalf("a lock that was let go: %v", err)
 	}
 	again()
 }
