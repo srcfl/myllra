@@ -23,10 +23,15 @@ import (
 type dlvCounter struct {
 	all, updates atomic.Int64
 	unbounded    atomic.Bool
+	// endless counts the statements of any kind that ran with no deadline.
+	endless atomic.Int64
 }
 
 func (c *dlvCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	c.all.Add(1)
+	if _, ok := ctx.Deadline(); !ok {
+		c.endless.Add(1)
+	}
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(data.SQL)), "update") {
 		c.updates.Add(1)
 		if _, ok := ctx.Deadline(); !ok {
@@ -195,6 +200,42 @@ func TestDlvHeldStreamsWriteTheirCursorAtMostOnceAMinute(t *testing.T) {
 		if got := w.cursor(c); got != newest {
 			t.Errorf("%s: the cursor is %d after the stream, want %d", c.Session, got, newest)
 		}
+	}
+}
+
+// An open stream or feed has no deadline of its own, so each of its looks needs one: a database
+// host that went silent would otherwise keep the pool's connections until TCP gave up.
+func TestDlvTheLooksOfStreamsAndFeedsHaveATimeLimit(t *testing.T) {
+	w := newDlvWorld(t)
+	p, own := w.person("pia")
+	pia := w.agent("pia-a", p)
+	sibling := w.agent("pia-b", p)
+	s, counter := w.counted()
+	start, err := s.OpenStream(w.ctx, sibling, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(w.hub.Stop)
+	counter.endless.Store(0)
+	streamed, fed := make(chan api.Message, 8), make(chan api.Message, 8)
+	go dlvStream(s, w.ctx, sibling, start, true, streamed)
+	go func() {
+		defer close(fed)
+		s.RunFeed(w.ctx, sibling, start, func(m api.Message) bool { fed <- m; return true })
+	}()
+	counter.settle(t)
+	for range 2 {
+		w.hub.Bump(w.say(pia, own, "news", dlvMsg{}))
+		dlvReceive(t, streamed)
+		dlvReceive(t, fed)
+	}
+	w.hub.Stop()
+	for range streamed {
+	}
+	for range fed {
+	}
+	if n := counter.endless.Load(); n != 0 {
+		t.Errorf("%d statements of an open stream and feed ran with no time limit", n)
 	}
 }
 

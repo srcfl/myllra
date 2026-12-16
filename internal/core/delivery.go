@@ -24,6 +24,10 @@ import (
 const RecheckEvery = 30 * time.Second
 
 const (
+	// lookTimeout is how long one look of an open stream or feed may take. They have no deadline of
+	// their own, as a request has, so without it a database host that went silent would keep
+	// every connection of the pool until TCP gave up.
+	lookTimeout = 30 * time.Second
 	// streamBatch is how many messages a stream takes from the database at a time.
 	streamBatch = 100
 	// streamSeenEvery is how often an open stream stamps its session as seen.
@@ -457,6 +461,8 @@ func (s *Service) stream(ctx context.Context, c *Caller, start int64, ack bool, 
 	// heard is 0. A wake-up's message is judged first, since most are not for this session, and the
 	// cursor read only when one is.
 	look := func(heard int64, stamp bool) (found Look, err error) {
+		ctx, looked := context.WithTimeout(ctx, lookTimeout)
+		defer looked()
 		top, read := heard, heard == 0 || stamp
 		if read {
 			if top, cursor, err = streamCursor(ctx, s.DB.Pool, c, stamp); err != nil {
