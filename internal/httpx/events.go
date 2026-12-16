@@ -20,6 +20,9 @@ func LastEventID(h http.Header) *int64 {
 	return &id
 }
 
+// endWithin is how long the end of a stream may take to go out.
+const endWithin = 5 * time.Second
+
 // ServeEvents sends REST or MCP events, with a comment after 15 quiet seconds.
 // A send succeeds only once the whole message has been flushed to the client.
 func ServeEvents(ctx context.Context, w http.ResponseWriter, method string, frame func(api.Message) []byte, run func(context.Context, func(api.Message) bool)) {
@@ -34,6 +37,10 @@ func ServeEvents(ctx context.Context, w http.ResponseWriter, method string, fram
 		_ = rc.SetWriteDeadline(deadline)
 	}
 	boundWrite()
+	// net/http writes the end of the answer once this returns. A feed ends because its time is
+	// up, and so is its write deadline then; without a new one the client would see the stream
+	// break instead of end.
+	defer func() { _ = rc.SetWriteDeadline(time.Now().Add(endWithin)) }()
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
