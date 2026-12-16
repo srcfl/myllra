@@ -60,9 +60,9 @@ type Look struct {
 	Top int64
 }
 
-// A look runs scanSQL or seekSQL, which find the same rows: the messages above $1 and at most
+// A look runs scanSQL, oneSQL or seekSQL, which find the same rows: the messages above $1 and at most
 // $5 that one session should get, with the reasons, oldest first, at most $6. $2 agent, $3
-// person, $4 session, $7 whether to include messages marked untrusted_external. Both judge each
+// person, $4 session, $7 whether to include messages marked untrusted_external. All judge each
 // message by hitSQL and hitRulesSQL, so they cannot disagree.
 //
 // Rules (SPEC.md, "Delivery"):
@@ -111,6 +111,19 @@ const hitRulesSQL = `($7 or not m.untrusted_external)
 const scanSQL = `
 ` + hitSQL + `
  where m.id > $1 and m.id <= $5
+   and ` + hitRulesSQL + `
+ order by m.id
+ limit $6
+`
+
+// oneSQL is scanSQL for a range of one message, $5, which is what nearly every wake-up brings.
+// Once there are some tens of thousands of messages, Postgres plans scanSQL anew each time, as a
+// plan for a range of any length looks dear beside one for a short range, and that takes longer
+// than the look itself. One id costs the same whichever it is, so here Postgres keeps its plan,
+// and the look takes less than half the time.
+const oneSQL = `
+` + hitSQL + `
+ where m.id > $1 and m.id = $5
    and ` + hitRulesSQL + `
  order by m.id
  limit $6
@@ -219,11 +232,14 @@ func lookUpTo(ctx context.Context, q db.Querier, r Reader, cursor, top int64, li
 	}
 	args := []any{cursor, r.AgentID, r.OwnerID, r.Session, top, int64(limit) + 1, r.AllowUntrustedExternal}
 	look := scanSQL
-	if top-cursor > seekOver {
+	switch {
+	case top-cursor > seekOver:
 		// A seek is planned for its own range each time, not cached: a plan made for any range
 		// reads the primary key over all of it to narrow each index lookup.
 		look = seekSQL
 		args = append([]any{pgx.QueryExecModeExec}, args...)
+	case top-cursor == 1:
+		look = oneSQL
 	}
 	rows, err := q.Query(ctx, look, args...)
 	if err != nil {
@@ -263,6 +279,16 @@ func lookUpTo(ctx context.Context, q db.Querier, r Reader, cursor, top int64, li
 	return Look{Messages: messages, More: more, Top: top}, nil
 }
 
+// lookHeard is LookAbove up to heard, the id a wake-up named (wakeSubscription.heard), or up to
+// the newest id, which it has to ask for, when heard is 0. Every message wakes every holder and is
+// for few of them, so the question not asked is half of what a busy server asks.
+func lookHeard(ctx context.Context, q db.Querier, r Reader, cursor, heard int64, limit uint32) (Look, error) {
+	if heard == 0 {
+		return LookAbove(ctx, q, r, cursor, limit)
+	}
+	return lookUpTo(ctx, q, r, cursor, heard, limit, seekAbove)
+}
+
 // Wait is GET /api/v1/wait: held until a message comes, the timeout runs out, or the server
 // stops, and holding no database connection meanwhile.
 func (s *Service) Wait(ctx context.Context, c *Caller, q api.WaitQuery) (api.WaitResponse, error) {
@@ -290,10 +316,10 @@ func (s *Service) Wait(ctx context.Context, c *Caller, q api.WaitQuery) (api.Wai
 	s.Metrics.ActiveWaiters.Add(1)
 	defer s.Metrics.ActiveWaiters.Add(-1)
 
+	// Subscribe before looking: a message that lands after the look still wakes us.
+	w := s.subscribe()
 	for {
-		// Subscribe before looking: a message that lands after the look still wakes us.
-		w := s.subscribe()
-		found, err := LookAbove(ctx, s.DB.Pool, reader, cursor, limit)
+		found, err := lookHeard(ctx, s.DB.Pool, reader, cursor, w.heard, limit)
 		if err != nil {
 			return api.WaitResponse{}, err
 		}
@@ -426,21 +452,41 @@ func (s *Service) stream(ctx context.Context, c *Caller, start int64, ack bool, 
 			}
 		}
 	}()
-	for {
-		// Subscribe before looking: a message that lands after the look still wakes us.
-		w := s.subscribe()
-		stamp := time.Since(stamped) >= streamSeenEvery
-		if stamp {
-			stamped = time.Now()
-		}
-		top, cursor, err := streamCursor(ctx, s.DB.Pool, c, stamp)
-		if err != nil {
-			return err
+	var cursor int64
+	// look is one look above from, up to heard, the id a wake-up named, or up to the newest id when
+	// heard is 0. A wake-up's message is judged first, since most are not for this session, and the
+	// cursor read only when one is.
+	look := func(heard int64, stamp bool) (found Look, err error) {
+		top, read := heard, heard == 0 || stamp
+		if read {
+			if top, cursor, err = streamCursor(ctx, s.DB.Pool, c, stamp); err != nil {
+				return Look{}, err
+			}
 		}
 		// A client may ack past what this stream sent, from elsewhere; go on from there.
 		cursor = max(cursor, s.held.at(session))
 		from = max(from, cursor)
-		found, err := lookUpTo(ctx, s.DB.Pool, reader, from, top, streamBatch, seekAbove)
+		found, err = lookUpTo(ctx, s.DB.Pool, reader, from, top, streamBatch, seekAbove)
+		if err != nil || read || len(found.Messages) == 0 {
+			return found, err
+		}
+		if _, cursor, err = streamCursor(ctx, s.DB.Pool, c, false); err != nil {
+			return Look{}, err
+		}
+		if cursor = max(cursor, s.held.at(session)); cursor >= found.Messages[0].ID {
+			from = cursor
+			return lookUpTo(ctx, s.DB.Pool, reader, from, top, streamBatch, seekAbove)
+		}
+		return found, nil
+	}
+	// Subscribe before looking: a message that lands after the look still wakes us.
+	w := s.subscribe()
+	for {
+		stamp := time.Since(stamped) >= streamSeenEvery
+		if stamp {
+			stamped = time.Now()
+		}
+		found, err := look(w.heard, stamp)
 		if err != nil {
 			return err
 		}
@@ -678,11 +724,17 @@ func (h *heldCursors) at(k sessionKey) int64 {
 
 // ---- holding --------------------------------------------------------------------------------
 
-// wakeSubscription is one place in the Hub's stream of wake-ups. Take it before a look, so that a
-// message that lands after the look still wakes the holder.
+// wakeSubscription is one place in the Hub's stream of wake-ups. Take it before the first look and
+// keep it: changed closes at the first wake-up after the one heard came from, so a message that
+// lands after a look still wakes the holder, whenever that look began.
 type wakeSubscription struct {
 	hub     *db.Hub
 	changed <-chan struct{}
+	// heard is the newest id the wake-up that ended the last hold named, or 0 when there is none
+	// to go by: before the first hold, after the recheck, and after a lost LISTEN connection.
+	// Postgres sends a notification once its message is committed, and ids become visible in
+	// order, so every message up to heard is there to read.
+	heard int64
 }
 
 func (s *Service) subscribe() *wakeSubscription {
@@ -726,10 +778,16 @@ func (w *wakeSubscription) hold(ctx context.Context, seen int64, deadline time.T
 		case <-w.changed:
 			var sig db.Signal
 			sig, w.changed = w.hub.Subscribe()
-			if sig.LatestID > seen || sig.LatestID == math.MaxInt64 {
+			if sig.LatestID == math.MaxInt64 {
+				w.heard = 0
+				return holdLookAgain
+			}
+			if sig.LatestID > seen {
+				w.heard = sig.LatestID
 				return holdLookAgain
 			}
 		case <-timer.C:
+			w.heard = 0
 			return holdLookAgain
 		case <-w.hub.Stopping():
 			return holdStopped

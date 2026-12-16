@@ -49,38 +49,45 @@ func (s *Service) RunFeed(ctx context.Context, c *Caller, start int64, send func
 }
 
 func (s *Service) feed(ctx context.Context, c *Caller, from int64, send func(api.Message) bool) error {
+	// look gives what is above from and up to heard, the id a wake-up named, or up to the newest
+	// id when heard is 0; top is how far it looked.
+	look := func(heard int64) (messages []api.Message, top int64, err error) {
+		if top = heard; top == 0 {
+			if err := s.DB.Pool.QueryRow(ctx, newestIDSQL).Scan(&top); err != nil {
+				return nil, 0, fmt.Errorf("find the newest message id: %w", err)
+			}
+		}
+		if top <= from {
+			return nil, top, nil
+		}
+		if messages, err = QueryMessages(ctx, s.DB.Pool, feedSQL, from, top, c.AgentID, c.OwnerID, feedBatch); err != nil {
+			return nil, 0, err
+		}
+		return messages, top, s.hideFilesFromCutOffGuest(ctx, c, messages)
+	}
+	// Subscribe before looking: a message that lands after the look still wakes us.
+	w := s.subscribe()
 	for {
-		// Subscribe before looking: a message that lands after the look still wakes us.
-		w := s.subscribe()
-		var top int64
-		if err := s.DB.Pool.QueryRow(ctx, newestIDSQL).Scan(&top); err != nil {
-			return fmt.Errorf("find the newest message id: %w", err)
+		messages, top, err := look(w.heard)
+		if err != nil {
+			return err
 		}
-		if top > from {
-			messages, err := QueryMessages(ctx, s.DB.Pool, feedSQL, from, top, c.AgentID, c.OwnerID, feedBatch)
-			if err != nil {
-				return err
+		for _, m := range messages {
+			select {
+			case <-s.Hub.Stopping():
+				return nil
+			default:
 			}
-			if err := s.hideFilesFromCutOffGuest(ctx, c, messages); err != nil {
-				return err
+			if !send(m) {
+				return nil
 			}
-			for _, m := range messages {
-				select {
-				case <-s.Hub.Stopping():
-					return nil
-				default:
-				}
-				if !send(m) {
-					return nil
-				}
-			}
-			if n := len(messages); n == feedBatch {
-				from = messages[n-1].ID
-				continue
-			}
-			// Ids become visible in order, so nothing up to top is still to come.
-			from = top
 		}
+		if n := len(messages); n == feedBatch {
+			from = messages[n-1].ID
+			continue
+		}
+		// Ids become visible in order, so nothing up to top is still to come.
+		from = max(from, top)
 		if w.hold(ctx, from, time.Time{}) != holdLookAgain {
 			return nil
 		}

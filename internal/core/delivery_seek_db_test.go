@@ -1,6 +1,7 @@
 package core_test
 
 import (
+	"fmt"
 	"math"
 	"reflect"
 	"strconv"
@@ -227,6 +228,39 @@ func TestDlvASeekFindsWhatTheScanFinds(t *testing.T) {
 			}
 			cursor = got.Messages[len(got.Messages)-1].ID
 		}
+	}
+	// A wake-up's look at one message finds what the scan finds of it. Each reader takes every
+	// 40th message, from a start of its own, so that all are judged.
+	one := func(sql string, r core.Reader, id int64) string {
+		t.Helper()
+		rows, err := w.db.Pool.Query(w.ctx, sql, id-1, r.AgentID, r.OwnerID, r.Session, id, int64(2), r.AllowUntrustedExternal)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
+			values, err := row.Values()
+			return fmt.Sprint(values), err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(found, " ")
+	}
+	hits := 0
+	for i, r := range readers {
+		r.AllowUntrustedExternal = i%3 != 0
+		for id := int64(1 + i%40); id <= top; id += 40 {
+			scanned := one(core.ScanSQL, r, id)
+			if got := one(core.OneSQL, r, id); got != scanned {
+				t.Fatalf("agent %d session %q message %d: one finds %q, the scan %q", r.AgentID, r.Session, id, got, scanned)
+			}
+			if scanned != "" {
+				hits++
+			}
+		}
+	}
+	if hits == 0 {
+		t.Error("no single message reached a reader: the world tests too little")
 	}
 	for _, why := range []api.Why{api.WhyOwn, api.WhyMention, api.WhySkill, api.WhyFollow, api.WhyReply} {
 		if reasons[why] == 0 {
