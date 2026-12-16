@@ -52,6 +52,8 @@ func (s *Service) feed(ctx context.Context, c *Caller, from int64, send func(api
 	// look gives what is above from and up to heard, the id a wake-up named, or up to the newest
 	// id when heard is 0; top is how far it looked.
 	look := func(heard int64) (messages []api.Message, top int64, err error) {
+		ctx, looked := context.WithTimeout(ctx, lookTimeout)
+		defer looked()
 		if top = heard; top == 0 {
 			if err := s.DB.Pool.QueryRow(ctx, newestIDSQL).Scan(&top); err != nil {
 				return nil, 0, fmt.Errorf("find the newest message id: %w", err)
