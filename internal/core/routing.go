@@ -41,6 +41,12 @@ var routeStopWords = routingWords(
 	// <person>-mcp agent is named and described with it, so a post about an MCP server must
 	// not tie that agent with the specialist it is about (routing miss #24).
 	"mcp",
+	// "ai" names a field, not an agent: the claude.ai product gives every agent of it "ai" in
+	// its handle and description, so a post about an AI developer ("fullstack/AI-utvecklare")
+	// tied the claude.ai agent (55 on "ai" alone, in handle and description) with the default
+	// agent meant for the Arc lead it named (42) and the route fell back ambiguous (routing
+	// miss #185).
+	"ai",
 	// Swedish
 	"och", "att", "som", "för", "med", "till", "den", "det", "en", "ett", "på", "av", "om", "är",
 	"jag", "min", "din", "vill", "ska", "kan", "har", "skicka", "hanterar",

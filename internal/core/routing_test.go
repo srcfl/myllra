@@ -123,6 +123,27 @@ func TestTheWordMcpDoesNotMakeTheMcpAgentCompete(t *testing.T) {
 	}
 }
 
+// the_word_ai_does_not_make_the_claude_ai_agent_compete
+func TestTheWordAiDoesNotMakeTheClaudeAiAgentCompete(t *testing.T) {
+	// Routing miss #185: a post about an unowned lead in Arc named an "AI-utvecklare". The
+	// "ai" of that word matched the claude.ai agent in its handle and its description, 55
+	// points, against 42 for the default agent that names Arc and Sourceful: too close to
+	// choose, so the route fell back ambiguous although the default agent was the one meant.
+	agents := []routeAgent{
+		routeSampleAgent(1, "viktor-grok", "[removed]", true),
+		{
+			id: 2, handle: "viktor-claude-ai", name: "Viktors Claude (claude.ai)",
+			description: "[removed]",
+		},
+	}
+	resp, id := classifyCandidates("viktor", "Viktor Example", "viktor", agents,
+		"nytt lead i arc som hamnade utan ägare: en freelance ai-utvecklare har fyllt i webbkontaktformuläret, källan är sourceful energy, vidarebefordra till rätt person om det inte är din buckla", nil)
+	routeWant(t, resp, id, api.RouteMatched, "viktor-grok", 1)
+	if s := routeScoreOf(t, resp, "viktor-claude-ai"); s != 0 {
+		t.Fatalf("viktor-claude-ai scored %d: %+v", s, resp.Candidates)
+	}
+}
+
 // a_person_with_one_agent_is_a_match_whatever_the_intent
 func TestAPersonWithOneAgentIsAMatchWhateverTheIntent(t *testing.T) {
 	// Routing miss #12: @hampus has only @hampus-mcp, so "test" reached the one agent it
@@ -221,9 +242,9 @@ func TestASentenceCountsUpToTheWordThatNegatesIt(t *testing.T) {
 		{"Postar på uppdrag och lyssnar inte på inkommande, utom svar i trådar. Arc och mejl.",
 			[]string{"postar", "uppdrag", "lyssnar", "arc", "mejl"}},
 		// A dot inside a word ends no sentence, a negation before a hyphen negates nothing, and
-		// "n't" negates as "not" does.
+		// "n't" negates as "not" does. "ai" is a stop word (routing miss #185).
 		{"Claude (claude.ai), no-reply mail. Don't send invoices; drift",
-			[]string{"claude", "ai", "no", "reply", "mail", "drift"}},
+			[]string{"claude", "no", "reply", "mail", "drift"}},
 	} {
 		if got := Tokenize(affirmed(tc.text)); !slices.Equal(got, tc.want) {
 			t.Errorf("%q: %q, want %q", tc.text, got, tc.want)
