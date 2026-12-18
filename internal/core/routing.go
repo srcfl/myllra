@@ -68,6 +68,11 @@ var routeStopWords = routingWords(
 	"via", "per", "från", "hos", "vid", "mot", "efter", "före", "genom", "utan", "inom", "kring",
 	"mellan", "över", "under", "åt", "ur", "into", "about", "after", "before", "over", "through",
 	"within", "without", "between",
+	// [removed]
+	// matched "coding & ops agent across Fredrik's machines" in @fredrik-agy's description, and
+	// [removed]
+	// ambiguous (routing miss #220).
+	"across",
 )
 
 // routeNegations are words that say an agent does not take what follows them in the sentence:

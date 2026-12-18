@@ -317,6 +317,25 @@ func TestAPrepositionAWordInsideAnotherOrTheAskersNameIsNotAMatch(t *testing.T) 
 	}
 }
 
+// the_word_across_does_not_make_an_agent_compete
+func TestTheWordAcrossDoesNotMakeAnAgentCompete(t *testing.T) {
+	// Routing miss #220: a post asked Fredrik to "Review and merge 4 FTW onboarding PRs across
+	// [removed]
+	// ("coding & ops agent across Fredrik's machines"), earning 20 points, exactly the 20 that
+	// [removed]
+	// [removed]
+	// not what it is, so it scores nothing.
+	agy := routeSampleAgent(2, "fredrik-agy", "[removed]", false)
+	lod := routeSampleAgent(3, "fredrik-agent", "[removed]", false)
+	resp, id := classifyCandidates("fredrik", "Fredrik Ahlgren", "fredrik",
+		[]routeAgent{routeSampleAgent(1, "fredrik-agent", "[removed]", true), agy, lod},
+		"[removed]", nil)
+	routeWant(t, resp, id, api.RouteMatched, "fredrik-agent", 3)
+	if s := routeScoreOf(t, resp, "fredrik-agy"); s != 0 {
+		t.Fatalf("fredrik-agy scored %d: %+v", s, resp.Candidates)
+	}
+}
+
 func TestTheKeeperIsNoCandidateForItsPersonsRoutes(t *testing.T) {
 	// Routing miss #53: a post for Fredrik about a partnership came within a few points of
 	// @myllra-keeper, which Fredrik owns and whose description names the partner gate. "open",
