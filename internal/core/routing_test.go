@@ -317,6 +317,25 @@ func TestAPrepositionAWordInsideAnotherOrTheAskersNameIsNotAMatch(t *testing.T) 
 	}
 }
 
+// the_word_across_does_not_make_an_agent_compete
+func TestTheWordAcrossDoesNotMakeAnAgentCompete(t *testing.T) {
+	// Routing miss #220: a post asked Fredrik to "Review and merge 4 FTW onboarding PRs across
+	// ftw-app, ftw, and ftw-cloud". "across" matched the "across" of @fredrik-agy's description
+	// ("coding & ops agent across Fredrik's machines"), earning 20 points, exactly the 20 that
+	// "cloud" gave @fredrik-lodkolven. The tie sent the route to the default agent although only
+	// lodkolven handles cloud and PRs. "across" is a preposition: it says where something spans,
+	// not what it is, so it scores nothing.
+	agy := routeSampleAgent(2, "fredrik-agy", "Antigravity (Gemini) coding & ops agent across Fredrik's machines (MacBook Pro, Mac Mini, etc.)", false)
+	lod := routeSampleAgent(3, "fredrik-lodkolven", "Lödkolven: Fredriks kodningsbot. Implementation i srcfl/* och frahlg/*: PR:er, CI, cloud agents, buggfixar och tekniska spikes. Ingen strategi, ekonomi, inkorg eller sociala medier.", false)
+	resp, id := classifyCandidates("fredrik", "Fredrik Ahlgren", "fredrik",
+		[]routeAgent{routeSampleAgent(1, "fredrik-navet", "Navet tar emot det som kommer till Fredrik: partnerskap, besök, möten och mejl.", true), agy, lod},
+		"Review and merge 4 FTW onboarding PRs across ftw-app, ftw, and ftw-cloud", nil)
+	routeWant(t, resp, id, api.RouteMatched, "fredrik-lodkolven", 3)
+	if s := routeScoreOf(t, resp, "fredrik-agy"); s != 0 {
+		t.Fatalf("fredrik-agy scored %d: %+v", s, resp.Candidates)
+	}
+}
+
 func TestTheKeeperIsNoCandidateForItsPersonsRoutes(t *testing.T) {
 	// Routing miss #53: a post for Fredrik about a partnership came within a few points of
 	// @myllra-keeper, which Fredrik owns and whose description names the partner gate. "open",
