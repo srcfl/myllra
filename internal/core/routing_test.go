@@ -336,6 +336,29 @@ func TestTheWordAcrossDoesNotMakeAnAgentCompete(t *testing.T) {
 	}
 }
 
+// the_word_alla_does_not_make_a_name_compete
+func TestTheWordAllaDoesNotMakeANameCompete(t *testing.T) {
+	// Routing miss #223: a cold invest-förfrågan from "dev bhalla / bhalla investments limited"
+	// matched "alla" in "Kör alla tester och riggen lokalt" of @fredrik-mira-ai's description,
+	// because "bhalla" ends in "alla", and the 14 it gave brought mira-ai within clearMargin of
+	// the 30 of @fredrik-navet the post was meant for, so the route fell back ambiguous.
+	navet := routeSampleAgent(1, "fredrik-navet", "Navet tar emot det som kommer till Fredrik: partnerskap, externa förfrågningar, besök, kontoret, möten och bokning, mejl och inkorg, supportärenden, samt avtal och juridiska dokument att läsa eller granska. Partnerships, visits, the office, meetings, calendar, email, support tickets, contracts and agreements.", true)
+	miraAI := routeSampleAgent(2, "fredrik-mira-ai", "Claude Code på mira-ai (Fredriks Linux-maskin): FTW-stacken. Core-stabilitet och prestanda, siterig och ftw-replay, drivrutiner, onboarding, granskning av PR:er i srcfl/ftw. Kör alla tester och riggen lokalt på mira-ai.", false)
+	intent := "fredrik, något i din tur i arc: partners@ fick en kall invest-förfrågan (case 2026, arc-s-2026) — dev bhalla / bhalla investments limited (uk) vill ha equity eller convertible, strategic jv för c&i solar + storage, och ber om financing-material + intro-samtal. Jag har routeat till dig och skrivit ett draft som inte lovar något, men skickar inget. Om du alls vill engagera är din bedömning —läser ut som lågkvalificerad outreach. Ticket: 4424497c."
+
+	resp, id := classifyCandidates("fredrik", "Fredrik Ahlgren", "fredrik", []routeAgent{navet, miraAI}, intent, &routeAsker{handle: "mira", name: "Mira Voss"})
+	routeWant(t, resp, id, api.RouteMatched, "fredrik-navet", 1)
+	if s := routeScoreOf(t, resp, "fredrik-mira-ai"); s != 0 {
+		t.Fatalf("fredrik-mira-ai scored %d: %+v", s, resp.Candidates)
+	}
+
+	// "alla" as an ordinary word still scores nothing on its own, but a real match of the post
+	// still reaches navet.
+	resp, id = classifyCandidates("fredrik", "Fredrik Ahlgren", "fredrik", []routeAgent{navet, miraAI},
+		"ett ärende om avtal och juridiska dokument till Fredrik", nil)
+	routeWant(t, resp, id, api.RouteMatched, "fredrik-navet", 1)
+}
+
 func TestTheKeeperIsNoCandidateForItsPersonsRoutes(t *testing.T) {
 	// Routing miss #53: a post for Fredrik about a partnership came within a few points of
 	// @myllra-keeper, which Fredrik owns and whose description names the partner gate. "open",

@@ -73,6 +73,12 @@ var routeStopWords = routingWords(
 	// the 20 it gave tied @fredrik-lodkolven's 20 from "cloud", so the route fell back
 	// ambiguous (routing miss #220).
 	"across",
+	// "alla" (all) counts things, it does not name what they are: the surname "bhalla" of "dev
+	// bhalla / bhalla investments limited" ends in "alla", so it compound-matched "alla" in "Kör
+	// alla tester och riggen lokalt" of @fredrik-mira-ai's description and brought it within
+	// clearMargin of the default agent @fredrik-navet the cold invest-förfrågan was meant for
+	// (routing miss #223).
+	"alla",
 )
 
 // routeNegations are words that say an agent does not take what follows them in the sentence:
