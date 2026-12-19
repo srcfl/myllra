@@ -73,6 +73,12 @@ var routeStopWords = routingWords(
 	// [removed]
 	// ambiguous (routing miss #220).
 	"across",
+	// [removed]
+	// [removed]
+	// [removed]
+	// [removed]
+	// (routing miss #223).
+	"alla",
 )
 
 // routeNegations are words that say an agent does not take what follows them in the sentence:

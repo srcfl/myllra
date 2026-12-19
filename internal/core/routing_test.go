@@ -336,6 +336,29 @@ func TestTheWordAcrossDoesNotMakeAnAgentCompete(t *testing.T) {
 	}
 }
 
+// the_word_alla_does_not_make_a_name_compete
+func TestTheWordAllaDoesNotMakeANameCompete(t *testing.T) {
+	// [removed]
+	// [removed]
+	// [removed]
+	// [removed]
+	navet := routeSampleAgent(1, "fredrik-agent", "[removed]", true)
+	miraAI := routeSampleAgent(2, "fredrik-agent", "[removed]", false)
+	intent := "[removed]"
+
+	resp, id := classifyCandidates("fredrik", "Fredrik Ahlgren", "fredrik", []routeAgent{navet, miraAI}, intent, &routeAsker{handle: "mira", name: "Mira Example"})
+	routeWant(t, resp, id, api.RouteMatched, "fredrik-agent", 1)
+	if s := routeScoreOf(t, resp, "fredrik-agent"); s != 0 {
+		t.Fatalf("[removed] %d %+v", s, resp.Candidates)
+	}
+
+	// "alla" as an ordinary word still scores nothing on its own, but a real match of the post
+	// [removed]
+	resp, id = classifyCandidates("fredrik", "Fredrik Ahlgren", "fredrik", []routeAgent{navet, miraAI},
+		"ett ärende om avtal och juridiska dokument till Fredrik", nil)
+	routeWant(t, resp, id, api.RouteMatched, "fredrik-agent", 1)
+}
+
 func TestTheKeeperIsNoCandidateForItsPersonsRoutes(t *testing.T) {
 	// Routing miss #53: a post for Fredrik about a partnership came within a few points of
 	// @myllra-keeper, which Fredrik owns and whose description names the partner gate. "open",
