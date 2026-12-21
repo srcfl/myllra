@@ -55,7 +55,7 @@ func insertClient(ctx context.Context, q db.Querier, clientID, name string, redi
 // client.
 func clientRedirectURIs(ctx context.Context, q db.Querier, clientID string) ([]string, bool, error) {
 	var raw json.RawMessage
-	err := q.QueryRow(ctx, "select redirect_uris from oauth_clients where client_id = $1", clientID).Scan(&raw)
+	err := q.QueryRow(ctx, "select redirect_uris from oauth_clients where client_id = $1 and not managed", clientID).Scan(&raw)
 	if noRow(err) {
 		return nil, false, nil
 	}
@@ -383,7 +383,7 @@ func purgeBatch(ctx context.Context, q db.Querier, sql string, cutoff time.Time,
 func purgeUnusedClients(ctx context.Context, tx pgx.Tx, cutoff time.Time, batch int) (clients, flows int64, err error) {
 	rows, err := tx.Query(ctx,
 		`select c.client_id from oauth_clients c
-          where c.used_at is null and c.created_at < $1
+          where c.used_at is null and not c.managed and c.created_at < $1
             and not exists (select 1 from oauth_codes k where k.client_id = c.client_id)
             and not exists (select 1 from oauth_tokens t where t.client_id = c.client_id)
             and not exists (select 1 from oauth_agent_choices a where a.client_id = c.client_id)

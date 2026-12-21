@@ -162,6 +162,9 @@ func (b *Broker) redeemCode(ctx context.Context, req *tokenRequest) (*tokenRespo
 		if g.clientID != clientID || g.redirectURI != redirectURI {
 			return badRequest("invalid_grant", "client_id or redirect_uri does not match the authorization code.")
 		}
+		if err := b.ensureClientEnabled(ctx, tx, clientID, redirectURI); err != nil {
+			return err
+		}
 		if res := strings.TrimSpace(deref(req.Resource)); res != "" && g.resource != nil &&
 			strings.TrimRight(res, "/") != strings.TrimRight(*g.resource, "/") {
 			return badRequest("invalid_grant", "resource does not match the authorization code.")
@@ -212,6 +215,9 @@ func (b *Broker) refresh(ctx context.Context, req *tokenRequest) (*tokenResponse
 		}
 		if cid := deref(req.ClientID); cid != "" && cid != g.clientID {
 			return badRequest("invalid_grant", "client_id does not match the refresh token.")
+		}
+		if err := b.ensureClientEnabled(ctx, tx, g.clientID, ""); err != nil {
+			return err
 		}
 		if g.revokedAt != nil {
 			if err := revokeFamily(ctx, tx, g.familyID); err != nil {

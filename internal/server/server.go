@@ -316,15 +316,17 @@ func assemble(cfg Config, deps core.Deps) (app, error) {
 	var broker *oauthbroker.Broker
 	if cfg.GoogleClientID != nil {
 		broker, err = oauthbroker.New(oauthbroker.Config{
-			ClientID:       *cfg.GoogleClientID,
-			ClientSecret:   cfg.GoogleClientSecret,
-			AllowedDomains: cfg.GoogleAllowedDomains,
-			AutoProvision:  cfg.GoogleAutoProvision,
-			IssuerURL:      cfg.GoogleIssuerURL,
-			AuthURL:        cfg.GoogleAuthURL,
-			TokenURL:       cfg.GoogleTokenURL,
-			JWKSURL:        cfg.GoogleJWKSURL,
-			PublicURL:      cfg.PublicURL,
+			ManagedClientID:    cfg.ManagedOAuthClientID,
+			ManagedRedirectURI: cfg.ManagedOAuthRedirectURI,
+			ClientID:           *cfg.GoogleClientID,
+			ClientSecret:       cfg.GoogleClientSecret,
+			AllowedDomains:     cfg.GoogleAllowedDomains,
+			AutoProvision:      cfg.GoogleAutoProvision,
+			IssuerURL:          cfg.GoogleIssuerURL,
+			AuthURL:            cfg.GoogleAuthURL,
+			TokenURL:           cfg.GoogleTokenURL,
+			JWKSURL:            cfg.GoogleJWKSURL,
+			PublicURL:          cfg.PublicURL,
 		}, svc)
 		if err != nil {
 			return app{}, err
@@ -349,6 +351,10 @@ func assemble(cfg Config, deps core.Deps) (app, error) {
 	case validator != nil:
 		metadataURL = validator.ResourceMetadataURL()
 	}
+	events, err := mcp.NewEvents(svc, cfg.MCPEventCallbackHost, broker != nil)
+	if err != nil {
+		return app{}, err
+	}
 	handler := httpapi.NewHandler(httpapi.Deps{
 		Svc:    svc,
 		Auth:   authn,
@@ -356,6 +362,7 @@ func assemble(cfg Config, deps core.Deps) (app, error) {
 		Broker: broker,
 		Portal: portal.New(broker, svc),
 		MCP: mcp.Handler(mcp.Deps{
+			Events:              events,
 			Svc:                 svc,
 			Auth:                authn,
 			PublicURL:           cfg.PublicURL,
@@ -367,6 +374,9 @@ func assemble(cfg Config, deps core.Deps) (app, error) {
 		SignInLimit:   cfg.SignInLimit,
 	})
 	a := app{handler: handler, clients: svc.Clients, workers: []func(context.Context){oauthbroker.Purger(svc), svc.AttachmentSweeper(), svc.WatchQuietHooks}}
+	if events != nil {
+		a.workers = append(a.workers, events.Run)
+	}
 	if client != nil {
 		a.workers = append(a.workers, outbound.NewWorker(svc, client).Run)
 	}

@@ -16,6 +16,7 @@ import (
 
 // exchange is one request's caller and the service that answers it.
 type exchange struct {
+	events *Events
 	svc    *core.Service
 	caller *core.Caller
 }
@@ -33,9 +34,7 @@ const methodInitialize = "initialize"
 // methodTable is every method, in the order the answer to an unknown one names them. Only
 // tools/call and resources/read touch the database.
 var methodTable = []method{
-	{methodInitialize, func(_ context.Context, _ exchange, params jsonx.Value) (any, *RPCError) {
-		return initialize(params)
-	}},
+	{methodInitialize, initializeWithEvents},
 	{"ping", func(context.Context, exchange, jsonx.Value) (any, *RPCError) {
 		return struct{}{}, nil
 	}},
@@ -62,6 +61,16 @@ var methodTable = []method{
 
 // answer answers one request.
 func answer(ctx context.Context, x exchange, name string, params jsonx.Value) (any, *RPCError) {
+	if x.events != nil {
+		switch name {
+		case "events/list":
+			return eventList(ctx, x, params)
+		case "events/subscribe":
+			return eventSubscribe(ctx, x, params)
+		case "events/unsubscribe":
+			return eventUnsubscribe(ctx, x, params)
+		}
+	}
 	for _, m := range methodTable {
 		if m.name == name {
 			return m.answer(ctx, x, params)
@@ -97,6 +106,7 @@ type initializeResult struct {
 }
 
 type serverCapabilities struct {
+	Events    *struct{}            `json:"events,omitempty"`
 	Tools     listChanged          `json:"tools"`
 	Resources resourceCapabilities `json:"resources"`
 	Prompts   listChanged          `json:"prompts"`

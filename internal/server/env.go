@@ -165,6 +165,9 @@ func FromLookup(get api.Lookup) (Config, error) {
 	}
 	cfg.OAuthAllowedDomains = env.domains("MYLLRA_OAUTH_ALLOWED_DOMAINS")
 
+	cfg.MCPEventCallbackHost = env.or("MYLLRA_MCP_EVENT_CALLBACK_HOST", "")
+	cfg.ManagedOAuthClientID = env.or("MYLLRA_MANAGED_OAUTH_CLIENT_ID", "")
+	cfg.ManagedOAuthRedirectURI = env.or("MYLLRA_MANAGED_OAUTH_REDIRECT_URI", "")
 	cfg.GoogleClientID = env.optional("MYLLRA_GOOGLE_CLIENT_ID")
 	cfg.GoogleClientSecret = env.optional("MYLLRA_GOOGLE_CLIENT_SECRET")
 	cfg.GoogleAllowedDomains = env.domains("MYLLRA_GOOGLE_ALLOWED_DOMAINS")

@@ -27,14 +27,19 @@ const (
 	UnusedClientAge = 24 * time.Hour
 )
 
+const purgeEventSubscriptionsSQL = `delete from mcp_event_subscriptions where id in (
+	select id from mcp_event_subscriptions where expires_at < $1
+	order by expires_at limit $2 for update skip locked
+)`
+
 // Purged counts the rows one Purge deleted, table by table.
 type Purged struct {
-	Flows, Choices, Codes, Sessions, Tokens, Clients int64
+	Flows, Choices, Codes, Sessions, Tokens, Clients, EventSubscriptions int64
 }
 
 // Total is every row Purged counts.
 func (p Purged) Total() int64 {
-	return p.Flows + p.Choices + p.Codes + p.Sessions + p.Tokens + p.Clients
+	return p.Flows + p.Choices + p.Codes + p.Sessions + p.Tokens + p.Clients + p.EventSubscriptions
 }
 
 // Purge deletes, as of now, what can never be used again:
@@ -65,6 +70,7 @@ func Purge(ctx context.Context, d *db.DB, now time.Time, batch int) (Purged, err
 		{purgeChoicesSQL, spent, &n.Choices},
 		{purgeCodesSQL, spent, &n.Codes},
 		{purgeSessionsSQL, spent, &n.Sessions},
+		{purgeEventSubscriptionsSQL, spent, &n.EventSubscriptions},
 		{purgeTokensSQL, now.Add(-FamilyGrace), &n.Tokens},
 	} {
 		if err := inBatches(ctx, batch, step.count, func() (int64, error) {
