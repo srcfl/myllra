@@ -223,6 +223,9 @@ func toEnv(cfg server.Config) [][2]string {
 		{"MYLLRA_GOOGLE_JWKS_URL", cfg.GoogleJWKSURL},
 	}
 	for _, opt := range []struct{ name, value string }{
+		{"MYLLRA_MCP_EVENT_CALLBACK_HOST", cfg.MCPEventCallbackHost},
+		{"MYLLRA_MANAGED_OAUTH_CLIENT_ID", cfg.ManagedOAuthClientID},
+		{"MYLLRA_MANAGED_OAUTH_REDIRECT_URI", cfg.ManagedOAuthRedirectURI},
 		{"MYLLRA_CANONICAL_URL", cfg.CanonicalURL},
 		{"MYLLRA_CLIENT_MIN", cfg.ClientMin},
 		{"MYLLRA_CLIENT_LATEST", cfg.ClientLatest},

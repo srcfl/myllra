@@ -60,6 +60,8 @@ var allowed = map[string][]string{
 	"internal/gate":     join(base, leaves, []string{"internal/apierr"}),
 	"internal/egress":   join(base, leaves, []string{"internal/apierr"}),
 	"internal/jose":     join(base, leaves, []string{"internal/apierr"}),
+	// The MCP Events wire format: the standard library alone. Only mcp imports it.
+	"internal/mcpevents": nil,
 
 	"internal/httpx": join(base, []string{"internal/apierr"}),
 	"internal/web":   {"internal/htmlx", "internal/version", "internal/jsonx"},
@@ -71,7 +73,7 @@ var allowed = map[string][]string{
 	"internal/outbound":    join(base, leaves, platform, []string{"internal/core"}),
 	"internal/oauthbroker": join(base, leaves, platform, edge, []string{"internal/core", "internal/extoauth"}),
 	"internal/portal":      join(base, leaves, platform, edge, []string{"internal/core", "internal/oauthbroker"}),
-	"internal/mcp":         join(base, leaves, platform, edge, []string{"internal/core", "internal/auth"}),
+	"internal/mcp":         join(base, leaves, platform, edge, []string{"internal/core", "internal/auth", "internal/mcpevents"}),
 	"internal/httpapi": join(base, leaves, platform, edge, []string{"internal/core", "internal/auth",
 		"internal/extoauth", "internal/oauthbroker", "internal/portal", "internal/mcp"}),
 	"internal/server": join(base, leaves, platform, edge, []string{"internal/core", "internal/auth",
