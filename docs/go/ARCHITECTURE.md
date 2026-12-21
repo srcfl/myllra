@@ -53,6 +53,8 @@ internal/incoming          a hook body into text + dedup key
 internal/gate              partner gate Layer 1, PII masking, classifier seam
 internal/egress            outbound URL checks, the SSRF-safe HTTP client
 internal/jose              JWT/JWKS: verify, the one JWKS cache
+internal/mcpevents         the MCP Events wire format: event encoding and signed callback
+                           headers, the standard library alone; only mcp imports it
 
 ── server core ─────────────────────────────────────────────────────────────────────────
 internal/core              every operation as a method on *core.Service; Caller, Admin, Actor
@@ -127,6 +129,9 @@ client → svcunit → bridge → keeper → cli → (server, for serve/migrate)
 
 tui/chat → tui/ui → tui/cmd/myllra-tui       ← api, render, client and cmdenv; nothing imports them
 ```
+
+`mcp` is the one edge that imports a leaf of its own, `mcpevents`, for the wire format of the
+MCP Events callbacks it delivers.
 
 Two rules matter most:
 
