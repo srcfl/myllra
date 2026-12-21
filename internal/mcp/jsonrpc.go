@@ -14,6 +14,7 @@ import (
 type RPCError struct {
 	Code    int64
 	Message string
+	Data    map[string]string
 }
 
 // JSON-RPC error codes.
@@ -159,8 +160,9 @@ type rpcFailure struct {
 }
 
 type rpcErrorBody struct {
-	Code    int64  `json:"code"`
-	Message string `json:"message"`
+	Code    int64             `json:"code"`
+	Message string            `json:"message"`
+	Data    map[string]string `json:"data,omitempty"`
 }
 
 func resultAnswer(id jsonx.Value, result any) rpcResult {
@@ -168,5 +170,5 @@ func resultAnswer(id jsonx.Value, result any) rpcResult {
 }
 
 func failureAnswer(id jsonx.Value, err *RPCError) rpcFailure {
-	return rpcFailure{JSONRPC: "2.0", ID: id, Error: rpcErrorBody{Code: err.Code, Message: err.Message}}
+	return rpcFailure{JSONRPC: "2.0", ID: id, Error: rpcErrorBody{Code: err.Code, Message: err.Message, Data: err.Data}}
 }

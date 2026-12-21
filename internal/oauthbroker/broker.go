@@ -57,15 +57,17 @@ const (
 
 // Config is the broker's settings (MYLLRA_GOOGLE_*). ClientSecret prints as [hidden].
 type Config struct {
-	ClientID       string
-	ClientSecret   *string
-	AllowedDomains []string
-	AutoProvision  bool
-	IssuerURL      string
-	AuthURL        string
-	TokenURL       string
-	JWKSURL        string
-	PublicURL      string
+	ManagedClientID    string
+	ManagedRedirectURI string
+	ClientID           string
+	ClientSecret       *string
+	AllowedDomains     []string
+	AutoProvision      bool
+	IssuerURL          string
+	AuthURL            string
+	TokenURL           string
+	JWKSURL            string
+	PublicURL          string
 }
 
 // String shows the settings with the client secret hidden.
@@ -96,6 +98,9 @@ type Broker struct {
 // jose.NewClient, as the Rust build made the same client for both: it gives up after 10 seconds
 // (5 to connect), says it is myllra/<version> and trusts Mozilla's roots alone.
 func New(cfg Config, svc *core.Service) (*Broker, error) {
+	if err := CheckManagedClient(cfg.ManagedClientID, cfg.ManagedRedirectURI); err != nil {
+		return nil, err
+	}
 	client := jose.NewClient()
 	return &Broker{
 		cfg:  cfg,
@@ -343,7 +348,7 @@ func (b *Broker) authorize(ctx context.Context, w http.ResponseWriter, q *author
 	if err := cleanText(redirectURI, 2048, "redirect_uri", "invalid_request"); err != nil {
 		return err
 	}
-	registered, found, err := clientRedirectURIs(ctx, b.db().Pool, clientID)
+	registered, found, err := b.authorizeClient(ctx, clientID, redirectURI)
 	if err != nil {
 		return err
 	}

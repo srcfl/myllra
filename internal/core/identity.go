@@ -27,6 +27,7 @@ type Caller struct {
 	// OAuthClientID is the Google sign-in app whose access token the request carries; "" for
 	// a key or an external OAuth token.
 	OAuthClientID string
+	OAuthFamilyID string
 	Session       string
 	Scopes        []string
 	// PartnerOrgID and PartnerOrg are nil for the host org; set when this agent's owner

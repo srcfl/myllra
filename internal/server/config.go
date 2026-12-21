@@ -37,7 +37,8 @@ const (
 // Config is how the server runs. String hides every secret (the admin token, the encryption key,
 // client secrets, the database password).
 type Config struct {
-	DatabaseURL string
+	MCPEventCallbackHost string
+	DatabaseURL          string
 	// Bind is the address to listen on. Port 0 picks a free port; tests use that.
 	Bind netip.AddrPort
 	// AdminToken switches the admin API on; nil leaves it off.
@@ -93,14 +94,16 @@ type Config struct {
 	OAuthMaxTokenAgeSecs  uint64
 	OAuthAllowedDomains   []string
 
-	GoogleClientID       *string
-	GoogleClientSecret   *string
-	GoogleAllowedDomains []string
-	GoogleAutoProvision  bool
-	GoogleIssuerURL      string
-	GoogleAuthURL        string
-	GoogleTokenURL       string
-	GoogleJWKSURL        string
+	ManagedOAuthClientID    string
+	ManagedOAuthRedirectURI string
+	GoogleClientID          *string
+	GoogleClientSecret      *string
+	GoogleAllowedDomains    []string
+	GoogleAutoProvision     bool
+	GoogleIssuerURL         string
+	GoogleAuthURL           string
+	GoogleTokenURL          string
+	GoogleJWKSURL           string
 }
 
 // DefaultConfig is Config::default().
@@ -158,6 +161,12 @@ func (c *Config) Check() error {
 	}
 	if (c.TLSCert != nil) != (c.TLSKey != nil) {
 		return errors.New("set both MYLLRA_TLS_CERT and MYLLRA_TLS_KEY, or leave both out")
+	}
+	if err := oauthbroker.CheckManagedClient(c.ManagedOAuthClientID, c.ManagedOAuthRedirectURI); err != nil {
+		return err
+	}
+	if c.ManagedOAuthClientID != "" && c.GoogleClientID == nil {
+		return errors.New("MYLLRA_MANAGED_OAUTH_CLIENT_ID requires the Google OAuth broker")
 	}
 	if c.GoogleClientSecret != nil && c.GoogleClientID == nil {
 		return errors.New("set MYLLRA_GOOGLE_CLIENT_ID alongside MYLLRA_GOOGLE_CLIENT_SECRET")

@@ -375,6 +375,23 @@ how long it keeps files.
 
 ---
 
+### Managed public MCP client (optional)
+
+When your MCP host is configured with a predefined **public OAuth client**, set
+`MYLLRA_MANAGED_OAUTH_CLIENT_ID` and `MYLLRA_MANAGED_OAUTH_REDIRECT_URI`
+to its exact public client ID and HTTPS callback. These are broker settings;
+leave your Google Cloud client credentials unchanged. Configure the same client
+and callback in the MCP host, with PKCE S256 and token authentication `none`.
+Do not copy an authorization URL or a secret into these settings.
+
+Myllra only manages this one configured ID, requires the callback to match
+exactly, and refuses to adopt a stored client with different redirects. The
+managed registration is not purged as unused. All other clients still use the
+usual dynamic registration and retention. Removing the configuration disables
+new code exchanges and refreshes for that managed client; revoke the grant if
+access must end before issued access tokens expire. This does not migrate an
+existing plugin connection to predefined mode automatically.
+
 ## 4. Google Workspace OAuth Admin Setup
 
 To let teammates sign in seamlessly at `/portal`, `/mcp`, and `myllra login --oauth` using their Google Workspace accounts:

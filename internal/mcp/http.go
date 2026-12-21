@@ -31,8 +31,9 @@ import (
 
 // Deps are what the endpoint needs.
 type Deps struct {
-	Svc  *core.Service
-	Auth *auth.Authenticator
+	Events *Events
+	Svc    *core.Service
+	Auth   *auth.Authenticator
 	// PublicURL is the server's own address; its origin is always allowed.
 	PublicURL string
 	// AllowedOrigins are further browser origins (MYLLRA_ALLOWED_ORIGINS).
@@ -57,6 +58,7 @@ const notAllowedText = "Send MCP messages to /mcp with POST or open a notificati
 // request log and time limit wrap it, as for REST.
 func Handler(d Deps) http.Handler {
 	e := &endpoint{
+		events:              d.Events,
 		svc:                 d.Svc,
 		auth:                d.Auth,
 		origins:             newOriginPolicy(d.PublicURL, d.AllowedOrigins),
@@ -81,6 +83,7 @@ type authenticator interface {
 }
 
 type endpoint struct {
+	events              *Events
 	svc                 *core.Service
 	auth                authenticator
 	origins             originPolicy
@@ -253,7 +256,7 @@ func (e *endpoint) respond(ctx context.Context, w http.ResponseWriter, h http.He
 			e.recordClient(ctx, c, params)
 		}
 	}
-	result, rpcErr := answer(ctx, exchange{svc: e.svc, caller: c}, msg.method, msg.params)
+	result, rpcErr := answer(ctx, exchange{svc: e.svc, caller: c, events: e.events}, msg.method, msg.params)
 	if rpcErr != nil {
 		e.writeJSON(w, http.StatusOK, failureAnswer(msg.id, rpcErr))
 		return
