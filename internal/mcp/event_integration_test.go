@@ -149,6 +149,11 @@ func TestDirectedAskEventPush(t *testing.T) {
 			t.Errorf("the %s tells more than the refused host: %s", where, said)
 		}
 	}
+	// As OpenAI's guide shows it, an unsubscribe has the mode and URL, but no secret.
+	unsub := map[string]any{"name": mcpevents.AskReceived, "arguments": map[string]string{}, "delivery": map[string]string{"mode": "webhook", "url": "https://callbacks.example.com/staging"}}
+	if rpc("events/subscribe", unsub)["error"] == nil {
+		t.Fatal("accepted a subscription without a signing secret")
+	}
 	first := result("events/subscribe", sub)["id"]
 	if result("events/subscribe", sub)["id"] != first {
 		t.Fatal("subscription wasn't idempotent")
@@ -175,7 +180,7 @@ func TestDirectedAskEventPush(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("directed ask did not trigger a push from the database notification")
 	}
-	result("events/unsubscribe", sub)
+	result("events/unsubscribe", unsub)
 	if got := id("select count(*) from mcp_event_subscriptions"); got != 0 {
 		t.Fatal("unsubscribe did not remove the subscription")
 	}

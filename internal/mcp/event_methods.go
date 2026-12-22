@@ -76,11 +76,12 @@ const maxHostname = 253
 
 type eventParams struct {
 	Name      string         `json:"name"`
-	Arguments map[string]any `json:"arguments"`
+	Arguments map[string]any `json:"arguments" serde:"default"`
 	Delivery  struct {
-		Mode   string `json:"mode"`
-		URL    string `json:"url"`
-		Secret string `json:"secret"`
+		Mode string `json:"mode"`
+		URL  string `json:"url"`
+		// An unsubscribe has none. A subscribe without one fails when its challenge is signed.
+		Secret string `json:"secret" serde:"default"`
 	} `json:"delivery"`
 	TTL    *int64  `json:"ttlMs"`
 	Cursor *string `json:"cursor"`
