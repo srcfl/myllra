@@ -1,11 +1,14 @@
 package mcp_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -69,6 +72,8 @@ func TestDirectedAskEventPush(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := core.New(core.Deps{DB: d, Hub: hub, Cipher: cipher, Limits: &core.Limits{}})
+	var logged bytes.Buffer
+	svc.Log = slog.New(slog.NewJSONHandler(&logged, nil))
 	events, err := mcp.NewEvents(svc, "callbacks.example.com", true)
 	if err != nil {
 		t.Fatal(err)
@@ -130,9 +135,24 @@ func TestDirectedAskEventPush(t *testing.T) {
 		t.Fatal("missing directed ask event")
 	}
 	sub := map[string]any{"name": mcpevents.AskReceived, "arguments": map[string]string{}, "delivery": map[string]string{"mode": "webhook", "url": "https://callbacks.example.com/staging", "secret": secret}}
-	bad := map[string]any{"name": mcpevents.AskReceived, "delivery": map[string]string{"mode": "webhook", "url": "https://wrong.example.org/staging", "secret": secret}}
-	if rpc("events/subscribe", bad)["error"] == nil {
+	bad := map[string]any{"name": mcpevents.AskReceived, "arguments": map[string]string{}, "delivery": map[string]string{"mode": "webhook", "url": "https://wrong.example.org/staging", "secret": secret}}
+	refused, _ := rpc("events/subscribe", bad)["error"].(map[string]any)
+	if refused == nil {
 		t.Fatal("accepted off-host callback")
+	}
+	// The operator learns the host to configure from the log or the answer, but not the path or secret.
+	for where, said := range map[string]string{"log": logged.String(), "answer": fmt.Sprint(refused["message"])} {
+		if !strings.Contains(said, "wrong.example.org") {
+			t.Errorf("the %s does not name the refused host: %s", where, said)
+		}
+		if strings.Contains(said, "/staging") || strings.Contains(said, secret) {
+			t.Errorf("the %s tells more than the refused host: %s", where, said)
+		}
+	}
+	// As OpenAI's guide shows it, an unsubscribe has the mode and URL, but no secret.
+	unsub := map[string]any{"name": mcpevents.AskReceived, "arguments": map[string]string{}, "delivery": map[string]string{"mode": "webhook", "url": "https://callbacks.example.com/staging"}}
+	if rpc("events/subscribe", unsub)["error"] == nil {
+		t.Fatal("accepted a subscription without a signing secret")
 	}
 	first := result("events/subscribe", sub)["id"]
 	if result("events/subscribe", sub)["id"] != first {
@@ -160,7 +180,7 @@ func TestDirectedAskEventPush(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("directed ask did not trigger a push from the database notification")
 	}
-	result("events/unsubscribe", sub)
+	result("events/unsubscribe", unsub)
 	if got := id("select count(*) from mcp_event_subscriptions"); got != 0 {
 		t.Fatal("unsubscribe did not remove the subscription")
 	}
