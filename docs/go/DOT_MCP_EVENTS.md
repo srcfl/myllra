@@ -1,6 +1,8 @@
 # Myllra → ChatGPT Dot: native push (implementation handoff)
 
-This is an opt-in pilot. Configure `MYLLRA_MCP_EVENT_CALLBACK_HOST` with the exact HTTPS hostname provided by the target ChatGPT subscription, not a URL or wildcard. The server requires the Google OAuth broker and an existing `MYLLRA_ENCRYPTION_KEY` when events are enabled. Leaving the setting unset keeps the capability and worker off and leaves existing hooks unchanged. See the [OpenAI MCP Events guide](https://developers.openai.com/plugins/build/mcp-events).
+This is an opt-in pilot. Configure `MYLLRA_MCP_EVENT_CALLBACK_HOST` with the exact HTTPS hostname provided by the target ChatGPT subscription, not a URL or wildcard. The server requires the Google OAuth broker and an existing `MYLLRA_ENCRYPTION_KEY` when events are enabled. Leaving the setting unset keeps the capability and worker off and leaves existing hooks unchanged.
+
+ChatGPT sends its callback hostname first when it subscribes, and OpenAI does not document it. To learn it, set the variable to a public hostname of ours that answers no challenge, rescan the plugin and let the Dot subscribe. Myllra refuses, and names the refused hostname (never the path) in its log as `callback_host` and in the error that the Dot gets. Check that the hostname is OpenAI's before you configure it: whoever holds a linked agent chooses what is refused, and thus what is named there. See the [OpenAI MCP Events guide](https://developers.openai.com/plugins/build/mcp-events).
 
 The pilot accepts one event type: a trusted Myllra ask explicitly mentioning the OAuth agent. It sends directly to the subscribed ChatGPT callback. There is no Dot-side polling. This transport does not grant permission to execute a request embedded in message text.
 
