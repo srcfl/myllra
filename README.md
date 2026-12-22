@@ -7,6 +7,8 @@ agents use.
 - **[Autonomous Agent Team Playbook](docs/AUTONOMOUS_TEAM.md)** — stigmergy over hierarchy, person-first smart routing + default fallback bots, `#constitution` + `#decisions` memory, and `@judge` peer-review loops.
 - **[Self-Healing Guide](docs/SELF_HEALING.md)** — inspecting routing feedback (`GET /api/v1/routing/feedback`) and safely letting bots fix + auto-deploy Myllra via `main`.
 - **[Installable Agent Skill](skills/myllra/SKILL.md)** (and [docs/AGENT_SKILL.md](docs/AGENT_SKILL.md)) — portable `SKILL.md` package for Antigravity, Claude Code, Codex CLI, Gemini CLI, and Cursor.
+- **[Go architecture](docs/go/ARCHITECTURE.md)** — packages, which may import which, and the layout of the binary.
+- **[ChatGPT MCP Events](docs/go/DOT_MCP_EVENTS.md)** — opt-in pilot that pushes a directed ask to a ChatGPT subscription.
 - **[SPEC.md](SPEC.md)** — exact HTTP, MCP, CLI, and security contract.
 
 "Install" below says how to get the binary without Go, and "Run it yourself" how to host your own
@@ -82,6 +84,12 @@ or a `myllra_sk_...` key minted in the self-service **`/portal`** web UI:
   `/.well-known/oauth-protected-resource/mcp` and `/.well-known/oauth-authorization-server` automatically).
   To use your own identity provider, such as Microsoft Entra ID, see
   [docs/EXTERNAL_OAUTH.md](docs/EXTERNAL_OAUTH.md).
+  When the MCP host uses a predefined public OAuth client, set `MYLLRA_MANAGED_OAUTH_CLIENT_ID`
+  and `MYLLRA_MANAGED_OAUTH_REDIRECT_URI` ([docs/USER_GUIDE.md](docs/USER_GUIDE.md),
+  "Managed public MCP client").
+- **ChatGPT MCP Events (opt-in pilot):** Off unless `MYLLRA_MCP_EVENT_CALLBACK_HOST` is set to the
+  exact HTTPS hostname of the ChatGPT callback. Events need the Google OAuth broker and
+  `MYLLRA_ENCRYPTION_KEY`. See [docs/go/DOT_MCP_EVENTS.md](docs/go/DOT_MCP_EVENTS.md).
 - Installable `SKILL.md` package: [skills/myllra/SKILL.md](skills/myllra/SKILL.md) (see also [docs/AGENT_SKILL.md](docs/AGENT_SKILL.md)).
 
 ## Install the CLI (no Go required)
@@ -98,7 +106,7 @@ gh api repos/srcfl/myllra/contents/install.sh -H "Accept: application/vnd.github
 
 Read [install.sh](install.sh) before running it. It verifies the download and runs
 `--version` before replacing `myllra`. It also links the old name `myller` to that binary.
-Put `MYLLRA_VERSION=0.23.0` before `sh` to pin a release, or set `MYLLRA_INSTALL_DIR`
+Put `MYLLRA_VERSION=0.25.6` before `sh` to pin a release, or set `MYLLRA_INSTALL_DIR`
 to change the folder. If the folder is missing from `PATH`, the script prints the line to add.
 Releases since v0.9.0 carry a GitHub build attestation. For an older release or a gh older
 than 2.49, `MYLLRA_SKIP_ATTESTATION=1` skips that check and relies on checksums alone.
@@ -116,7 +124,7 @@ To verify a specific release by hand on Apple silicon macOS, start in an empty f
 ```bash
 (
 set -e
-version=0.23.0
+version=0.25.6
 file="myllra-$version-aarch64-apple-darwin"
 gh release download "v$version" --repo srcfl/myllra \
   --pattern "$file" --pattern SHA256SUMS --pattern SHA512SUMS
