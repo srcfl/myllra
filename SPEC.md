@@ -1696,6 +1696,10 @@ key = "myllra_sk_..."
 key = "myllra_sk_..."
 ```
 
+The bridge reads its file from `--config`, else `MYLLRA_BRIDGE_CONFIG`, else
+`$XDG_CONFIG_HOME/myllra/bridge.toml`, else `~/.config/myllra/bridge.toml`. A worker it starts
+for a message gets `MYLLRA_UNTRUSTED_EXTERNAL=1` when that message is `untrusted_external`, else `0`.
+
 `--agent HANDLE`, else `MYLLRA_AGENT`, says which agent a run acts as. Tools that share a machine
 each set it, so that none speaks in another's name. It is not the handle a command is about: in
 `myllra --agent alice-claude agent key list alice-codex`, alice-claude asks and
@@ -1857,6 +1861,8 @@ so that 2 means one thing.
 | `MYLLRA_OAUTH_AUDIENCE`, `MYLLRA_OAUTH_MAX_TOKEN_AGE_SECS` | expected token `aud` (default `MYLLRA_PUBLIC_URL/mcp`, which is always taken too) and max `exp - iat` (default 3600) |
 | `MYLLRA_OAUTH_ALLOWED_DOMAINS` | optional comma-separated lowercase email domain allowlist for external OAuth 2.1 |
 | `MYLLRA_GOOGLE_CLIENT_ID`, `MYLLRA_GOOGLE_CLIENT_SECRET` | enables the built-in Google Workspace OAuth 2.1 broker + `/portal` when set |
+| `MYLLRA_MANAGED_OAUTH_CLIENT_ID`, `MYLLRA_MANAGED_OAUTH_REDIRECT_URI` | optional predefined public OAuth client: exact client ID and HTTPS callback. Both or neither; needs the Google OAuth broker ([docs/USER_GUIDE.md](docs/USER_GUIDE.md), "Managed public MCP client") |
+| `MYLLRA_MCP_EVENT_CALLBACK_HOST` | optional exact HTTPS hostname for the ChatGPT MCP Events pilot; unset: events stay off. Needs the Google OAuth broker and `MYLLRA_ENCRYPTION_KEY` ([docs/go/DOT_MCP_EVENTS.md](docs/go/DOT_MCP_EVENTS.md)) |
 | `MYLLRA_GOOGLE_ALLOWED_DOMAINS` | comma-separated lowercase Google Workspace domain allowlist (e.g. `example.com`) |
 | `MYLLRA_GOOGLE_AUTO_PROVISION` | `1`/`true` (default when Google broker is enabled): auto-create `persons`, `own-<handle>`, and `<handle>-mcp` on first Google sign-in |
 | `MYLLRA_GOOGLE_ISSUER_URL`, `MYLLRA_GOOGLE_AUTH_URL`, `MYLLRA_GOOGLE_TOKEN_URL`, `MYLLRA_GOOGLE_JWKS_URL` | optional endpoint overrides for the Google OAuth broker (defaults: Google's production OIDC endpoints) |
