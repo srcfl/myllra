@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -54,6 +55,24 @@ func (e *Events) callback(raw string) (*egress.Address, error) {
 	}
 	return egress.CheckURL(raw, false, egress.Webhook)
 }
+
+// refusedHost is the host of a callback that is not on the configured one, or "" if that is not
+// what is wrong with it. The client picks the host and does not publish it, so the operator learns
+// from this what to configure. Never the rest of the URL: its path may be all that guards the
+// callback.
+func (e *Events) refusedHost(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == e.host {
+		return ""
+	}
+	if host := u.Hostname(); len(host) <= maxHostname {
+		return host
+	}
+	return ""
+}
+
+// maxHostname is the longest name DNS has.
+const maxHostname = 253
 
 type eventParams struct {
 	Name      string         `json:"name"`
@@ -146,6 +165,11 @@ func eventSubscribe(ctx context.Context, x exchange, params jsonx.Value) (any, *
 	id := eventSubscriptionID(x, p)
 	addr, err := x.events.callback(p.Delivery.URL)
 	if err != nil {
+		if host := x.events.refusedHost(p.Delivery.URL); host != "" {
+			x.svc.Log.Warn("MCP event callback refused: not on the configured host",
+				"callback_host", host, "configured_host", x.events.host, "agent", x.caller.Handle)
+			return nil, invalidParams(fmt.Sprintf("Invalid HTTPS webhook callback: this server does not send to the host %q. Its operator sets the host in MYLLRA_MCP_EVENT_CALLBACK_HOST.", host))
+		}
 		return nil, invalidParams("Invalid HTTPS webhook callback.")
 	}
 	challengeBytes := make([]byte, 24)
