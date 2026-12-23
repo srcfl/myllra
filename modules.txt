@@ -45,6 +45,7 @@ module github.com/charmbracelet/x/term MIT
 module github.com/charmbracelet/x/termios MIT
 module github.com/charmbracelet/x/windows MIT
 module github.com/atotto/clipboard BSD-3-Clause
+module github.com/bits-and-blooms/bitset BSD-3-Clause
 module github.com/clipperhouse/displaywidth MIT
 module github.com/clipperhouse/uax29/v2 MIT
 module github.com/lucasb-eyer/go-colorful MIT
