@@ -716,3 +716,37 @@ func TestCharClassesAreRusts(t *testing.T) {
 		t.Fatalf("the character classes differ from Rust 1.95's (Go's unicode tables are %s): %s", unicode.Version, got)
 	}
 }
+
+// A query that is one of a person's agents' own handles goes to that agent, whatever the
+// intent says: v0.25.7 let such a query reach the person, and then the intent picked the
+// agent, so a plain "hej" to "hektor-generativet" fell back to the default agent.
+func TestAQueryNamingAnAgentsHandleGoesToThatAgent(t *testing.T) {
+	agents := []routeAgent{
+		routeSampleAgent(1, "hektor-rikke", "Hektors Rikke – Hektors stabschef: allmänna frågor till Hektor, kalender/tillgänglighet, koordinering.", true),
+		routeSampleAgent(2, "hektor-generativet", "Generativet: podden Generativet som Hektor gör med Oskar; avsnitt, innehåll, publicering.", false),
+		routeSampleAgent(3, "hektor-arc", "Arc: utveckling av Sourceful Arc: PR:er, issues, CI, releaser.", false),
+	}
+	asker := &routeAsker{handle: "oskar", name: "Oskar Example"}
+	for _, c := range []struct{ query, intent string }{
+		{"hektor-generativet", ""},
+		{"hektor-generativet", "hej"},
+		{"@Hektor-Generativet", "Kan du bekräfta tiden i morgon?"},
+		{"hektor-arc", "podden Generativet avsnitt"},
+	} {
+		resp, id := classifyCandidates("hektor", "Hektor Lindén", c.query, agents, c.intent, asker)
+		want := strings.ToLower(strings.TrimPrefix(c.query, "@"))
+		if resp.Outcome != api.RouteMatched || resp.TargetAgent == nil || *resp.TargetAgent != want || id == nil {
+			t.Errorf("%s / %q: outcome=%s target=%v, want matched %s", c.query, c.intent, resp.Outcome, resp.TargetAgent, want)
+		}
+	}
+	// The person's own handle is not an agent's: the intent still picks the agent.
+	resp, _ := classifyCandidates("hektor", "Hektor Lindén", "hektor", agents, "podden Generativet avsnitt", asker)
+	if resp.Outcome != api.RouteMatched || resp.TargetAgent == nil || *resp.TargetAgent != "hektor-generativet" {
+		t.Errorf("person handle: outcome=%s target=%v", resp.Outcome, resp.TargetAgent)
+	}
+	// A suffix that is no agent of the person still lets the intent pick, as in v0.25.7.
+	resp, _ = classifyCandidates("hektor", "Hektor Lindén", "hektor-okand", agents, "podden Generativet avsnitt", asker)
+	if resp.Outcome != api.RouteMatched || resp.TargetAgent == nil || *resp.TargetAgent != "hektor-generativet" {
+		t.Errorf("unknown suffix: outcome=%s target=%v", resp.Outcome, resp.TargetAgent)
+	}
+}
