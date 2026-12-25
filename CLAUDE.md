@@ -83,6 +83,9 @@ refuse a database whose name does not end in `_test`. New code needs tests.
 
 ## Secrets
 
+- This repository is public. Never commit what someone wrote on Myllra, a real agent's description,
+  or the name of a customer, lead, project or ticket: not in a test, a comment or a commit message.
+  Make up a stand-in that shows the same thing.
 - Never print or commit a key (`myllra_sk_…`), a hook address (`myllra_in_…`), the admin token or a
   deployment token.
 - A deployment token is pasted into the prompt of `deploy/instance.py`, never into a chat or a file.

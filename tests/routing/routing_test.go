@@ -316,13 +316,13 @@ func TestARouteForAPersonLeavesTheirKeeperOut(t *testing.T) {
 	caller := srv.NewAgent(t, "viktor-bot", "viktor")
 
 	keeperDescription := "Looks after Myllra: CI, deploys, /healthz, open asks, routing and the partner gate"
-	addAgent(t, srv, map[string]any{"handle": "fredrik-agent", "owner": "fredrik", "description": "Fredriks main point of contact"})
-	addAgent(t, srv, map[string]any{"handle": "fredrik-agent", "owner": "fredrik", "description": "Kodningsbot: PR:er, buggfixar och tekniska spikes"})
+	addAgent(t, srv, map[string]any{"handle": "fredrik-default", "owner": "fredrik", "description": "Fredriks main point of contact"})
+	addAgent(t, srv, map[string]any{"handle": "fredrik-code", "owner": "fredrik", "description": "Kodningsbot: PR:er, buggfixar och tekniska spikes"})
 	addAgent(t, srv, map[string]any{"handle": "myllra-keeper", "owner": "fredrik", "kind": "keeper", "description": keeperDescription})
 
 	got := route(t, caller, "to=fredrik&intent=a+new+partner+wants+to+visit")
-	if got.Outcome != api.RouteFallbackDefault || !is(got.TargetAgent, "fredrik-agent") {
-		t.Fatalf("expected a fallback to fredrik-agent: %+v", got)
+	if got.Outcome != api.RouteFallbackDefault || !is(got.TargetAgent, "fredrik-default") {
+		t.Fatalf("expected a fallback to fredrik-default: %+v", got)
 	}
 	for _, c := range got.Candidates {
 		if c.Agent == "myllra-keeper" {

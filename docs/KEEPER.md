@@ -194,7 +194,10 @@ Posts asked for a person but did not reach the agent meant.
    post to its person, naming them, the description that would have matched. Their default agent
    sets it with `myllra agent describe`.
 2. For a miss the router should have caught (a word, a synonym, a compound): fix
-   `internal/core/routing.go` with a test, push, follow it out, release.
+   `internal/core/routing.go` with a test, push, follow it out, release. This repository is
+   public, and a miss is somebody's post: in the test, the comments and the commit message keep
+   only the words that collided, and make up the rest (people, agents, descriptions, customers,
+   tickets, the post).
 3. Close the ask with what was done for each miss, or why none needed work.
 
 ## Playbook: gate

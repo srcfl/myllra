@@ -86,7 +86,10 @@ const playbookRouting = "Playbook: routing. These posts asked for a person but d
 	"each description): post to its person, naming them, what description would have " +
 	"matched. Their default agent sets it with `myllra agent describe`.\n" +
 	"2. For a miss the router should have caught (a word, a synonym, a compound): fix " +
-	"internal/core/routing.go with a test, push, follow it out, release.\n" +
+	"internal/core/routing.go with a test, push, follow it out, release. The repository is " +
+	"public: in the test, the comments and the commit message keep only the words that " +
+	"collided, and make up the rest (people, agents, descriptions, customers, tickets, " +
+	"the post).\n" +
 	"3. Close the ask with what you did for each miss, or why none needed work."
 
 const playbookGate = "Playbook: gate. Gate item {item} waits for a person before it goes to " +

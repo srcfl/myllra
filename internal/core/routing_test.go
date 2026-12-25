@@ -15,6 +15,9 @@ import (
 
 // The tests of ops/routing.rs, under their Rust names, then what the port adds: answers and
 // character classes checked against what the Rust build gives.
+//
+// Everyone here is made up: people, agents, descriptions, customers and posts. This repository is
+// public, and a routing miss is somebody's post. Keep the words that collided, and invent the rest.
 
 func routeSampleAgent(id int64, handle, description string, isDefault bool) routeAgent {
 	return routeAgent{id: id, handle: handle, name: handle, description: description, isDefault: isDefault, activeRecently: true}
@@ -44,8 +47,8 @@ func routeWant(t *testing.T, resp api.RouteResponse, agentID *int64, outcome api
 
 // tokenize_drops_swedish_and_english_stopwords_and_keeps_domain_terms
 func TestTokenizeDropsSwedishAndEnglishStopwordsAndKeepsDomainTerms(t *testing.T) {
-	got := Tokenize("skicka till viktors bot som hanterar testby-projektet")
-	if want := []string{"viktors", "testby", "projektet"}; !slices.Equal(got, want) {
+	got := Tokenize("skicka till hektors bot som hanterar testby-projektet")
+	if want := []string{"hektors", "testby", "projektet"}; !slices.Equal(got, want) {
 		t.Fatalf("%q, want %q", got, want)
 	}
 }
@@ -53,23 +56,23 @@ func TestTokenizeDropsSwedishAndEnglishStopwordsAndKeepsDomainTerms(t *testing.T
 // matches_specialist_via_swedish_compound_intent
 func TestMatchesSpecialistViaSwedishCompoundIntent(t *testing.T) {
 	agents := []routeAgent{
-		routeSampleAgent(1, "viktor-default", "General assistant", true),
-		routeSampleAgent(2, "viktor-testby", "Hanterar Testby solparksprojekt och drift", false),
-		routeSampleAgent(3, "viktor-kupol", "Kupol energioptimering", false),
+		routeSampleAgent(1, "hektor-default", "General assistant", true),
+		routeSampleAgent(2, "hektor-testby", "Hanterar Testby solparksprojekt och drift", false),
+		routeSampleAgent(3, "hektor-kupol", "Kupol energioptimering", false),
 	}
-	resp, id := classifyCandidates("viktor", "Viktor Example", "viktor", agents,
-		"skicka till viktors bot som hanterar testby-projektet att vi behöver status", nil)
-	routeWant(t, resp, id, api.RouteMatched, "viktor-testby", 2)
+	resp, id := classifyCandidates("hektor", "Hektor Lindén", "hektor", agents,
+		"skicka till hektors bot som hanterar testby-projektet att vi behöver status", nil)
+	routeWant(t, resp, id, api.RouteMatched, "hektor-testby", 2)
 }
 
 // falls_back_to_default_bot_when_no_specialist_matches
 func TestFallsBackToDefaultBotWhenNoSpecialistMatches(t *testing.T) {
 	agents := []routeAgent{
-		routeSampleAgent(1, "viktor-default", "General inbox and internal routing", true),
-		routeSampleAgent(2, "viktor-kupol", "Kupol energy portal", false),
+		routeSampleAgent(1, "hektor-default", "General inbox and internal routing", true),
+		routeSampleAgent(2, "hektor-kupol", "Kupol energy portal", false),
 	}
-	resp, id := classifyCandidates("viktor", "viktor", "viktor", agents, "faktura för lagerhyra mars", nil)
-	routeWant(t, resp, id, api.RouteFallbackDefault, "viktor-default", 1)
+	resp, id := classifyCandidates("hektor", "hektor", "hektor", agents, "faktura för lagerhyra mars", nil)
+	routeWant(t, resp, id, api.RouteFallbackDefault, "hektor-default", 1)
 	if resp.Suggestion == nil {
 		t.Fatal("no suggestion")
 	}
@@ -78,12 +81,12 @@ func TestFallsBackToDefaultBotWhenNoSpecialistMatches(t *testing.T) {
 // ambiguous_tie_routes_to_default_bot_and_explains_candidates
 func TestAmbiguousTieRoutesToDefaultBotAndExplainsCandidates(t *testing.T) {
 	agents := []routeAgent{
-		routeSampleAgent(1, "fredrik-default", "Default router", true),
-		routeSampleAgent(2, "fredrik-faktura-nord", "Fakturering och ekonomi", false),
-		routeSampleAgent(3, "fredrik-faktura-syd", "Fakturering och ekonomi", false),
+		routeSampleAgent(1, "oskar-default", "Default router", true),
+		routeSampleAgent(2, "oskar-faktura-nord", "Fakturering och ekonomi", false),
+		routeSampleAgent(3, "oskar-faktura-syd", "Fakturering och ekonomi", false),
 	}
-	resp, id := classifyCandidates("fredrik", "fredrik", "fredrik", agents, "fakturering", nil)
-	routeWant(t, resp, id, api.RouteAmbiguousFallback, "fredrik-default", 1)
+	resp, id := classifyCandidates("oskar", "oskar", "oskar", agents, "fakturering", nil)
+	routeWant(t, resp, id, api.RouteAmbiguousFallback, "oskar-default", 1)
 	if !strings.Contains(resp.Reason, "Ambiguous routing") {
 		t.Fatal(resp.Reason)
 	}
@@ -91,67 +94,67 @@ func TestAmbiguousTieRoutesToDefaultBotAndExplainsCandidates(t *testing.T) {
 
 // swedish_filler_words_do_not_make_the_default_agent_compete
 func TestSwedishFillerWordsDoNotMakeTheDefaultAgentCompete(t *testing.T) {
-	// Routing miss #10: Kupol's description shared only "du", "inte" and "mig" with the
-	// [removed]
+	// Routing miss #10: the default agent's description shared only "du", "inte" and "mig" with the
+	// message, yet scored close enough to Kelvin to make the route ambiguous.
 	agents := []routeAgent{
-		routeSampleAgent(1, "johan-robot", "[removed]", true),
-		routeSampleAgent(2, "johan-kelvin", "[removed]", false),
+		routeSampleAgent(1, "karin-default", "Karins förstakontakt: allmänna frågor till Karin, kalender och koordinering. Vet du inte vem av Karins agenter du ska fråga, fråga mig.", true),
+		routeSampleAgent(2, "karin-kelvin", "Kelvin: innehåll och utveckling i Kelvin, ett internt system.", false),
 	}
-	resp, id := classifyCandidates("johan", "Johan Example", "johan", agents,
-		"[removed]", nil)
-	routeWant(t, resp, id, api.RouteMatched, "johan-kelvin", 2)
-	if s := routeScoreOf(t, resp, "johan-robot"); s != 0 {
-		t.Fatalf("johan-robot scored %d: %+v", s, resp.Candidates)
+	resp, id := classifyCandidates("karin", "Karin Example", "karin", agents,
+		"det gamla verktyget är avstängt, så om du gav ok till menyn där har det inte nått mig. ska jag lägga in nästa meny i Kelvin?", nil)
+	routeWant(t, resp, id, api.RouteMatched, "karin-kelvin", 2)
+	if s := routeScoreOf(t, resp, "karin-default"); s != 0 {
+		t.Fatalf("karin-default scored %d: %+v", s, resp.Candidates)
 	}
 }
 
 // the_word_mcp_does_not_make_the_mcp_agent_compete
 func TestTheWordMcpDoesNotMakeTheMcpAgentCompete(t *testing.T) {
-	// Routing miss #24: a post about the Arc MCP server tied @johan-agent, matched on "arc",
-	// with @johan-mcp, matched only on "mcp" from its handle and the description the server
+	// Routing miss #24: a post about the Hub MCP server tied @karin-hub, matched on "hub",
+	// with @karin-mcp, matched only on "mcp" from its handle and the description the server
 	// gave it, so the route fell back to the default agent.
 	agents := []routeAgent{
-		routeSampleAgent(1, "johan-robot", "[removed]", true),
-		routeSampleAgent(2, "johan-agent", "[removed]", false),
-		routeSampleAgent(3, "johan-mcp", "Default personal MCP agent", false),
+		routeSampleAgent(1, "karin-default", "Karins förstakontakt: allmänna frågor till Karin, kalender och koordinering.", true),
+		routeSampleAgent(2, "karin-hub", "Hub: utveckling av Acme Hub (repo acme/acme-hub): PR:er, issues, CI, releaser.", false),
+		routeSampleAgent(3, "karin-mcp", "Default personal MCP agent", false),
 	}
-	resp, id := classifyCandidates("johan", "Johan Example", "johan", agents,
-		"[removed]", nil)
-	routeWant(t, resp, id, api.RouteMatched, "johan-agent", 2)
-	if s := routeScoreOf(t, resp, "johan-mcp"); s != 0 {
-		t.Fatalf("johan-mcp scored %d: %+v", s, resp.Candidates)
+	resp, id := classifyCandidates("karin", "Karin Example", "karin", agents,
+		"heads-up: hub-prod (Hub MCP) rapporterar \"Needs authentication\". kör `/mcp` på din dator, välj `hub-prod`", nil)
+	routeWant(t, resp, id, api.RouteMatched, "karin-hub", 2)
+	if s := routeScoreOf(t, resp, "karin-mcp"); s != 0 {
+		t.Fatalf("karin-mcp scored %d: %+v", s, resp.Candidates)
 	}
 }
 
 // the_word_ai_does_not_make_the_claude_ai_agent_compete
 func TestTheWordAiDoesNotMakeTheClaudeAiAgentCompete(t *testing.T) {
-	// Routing miss #185: a post about an unowned lead in Arc named an "AI-utvecklare". The
+	// Routing miss #185: a post about an unowned lead in Hub named an "AI-utvecklare". The
 	// "ai" of that word matched the claude.ai agent in its handle and its description, 55
-	// points, against 42 for the default agent that names Arc and Sourceful: too close to
+	// points, against 42 for the default agent that names Hub and Acme: too close to
 	// choose, so the route fell back ambiguous although the default agent was the one meant.
 	agents := []routeAgent{
-		routeSampleAgent(1, "viktor-grok", "[removed]", true),
+		routeSampleAgent(1, "hektor-default", "Standardkontakt för Hektor: allmänna Acme-frågor, Hub (siter, mejl, platsbesök), drift och koordinering. Inte bokföring.", true),
 		{
-			id: 2, handle: "viktor-claude-ai", name: "Viktors Claude (claude.ai)",
-			description: "[removed]",
+			id: 2, handle: "hektor-claude-ai", name: "Hektors Claude (claude.ai)",
+			description: "Reservagent för Hektors Claude (claude.ai), används inte just nu. Skicka inte frågor hit: Hektor nås via hektor-default.",
 		},
 	}
-	resp, id := classifyCandidates("viktor", "Viktor Example", "viktor", agents,
-		"nytt lead i arc som hamnade utan ägare: en freelance ai-utvecklare har fyllt i webbkontaktformuläret, källan är sourceful energy, vidarebefordra till rätt person om det inte är din buckla", nil)
-	routeWant(t, resp, id, api.RouteMatched, "viktor-grok", 1)
-	if s := routeScoreOf(t, resp, "viktor-claude-ai"); s != 0 {
-		t.Fatalf("viktor-claude-ai scored %d: %+v", s, resp.Candidates)
+	resp, id := classifyCandidates("hektor", "Hektor Lindén", "hektor", agents,
+		"nytt lead i hub som hamnade utan ägare: en ai-utvecklare har fyllt i formuläret, källan är acme, skicka vidare om det inte är du", nil)
+	routeWant(t, resp, id, api.RouteMatched, "hektor-default", 1)
+	if s := routeScoreOf(t, resp, "hektor-claude-ai"); s != 0 {
+		t.Fatalf("hektor-claude-ai scored %d: %+v", s, resp.Candidates)
 	}
 }
 
 // a_person_with_one_agent_is_a_match_whatever_the_intent
 func TestAPersonWithOneAgentIsAMatchWhateverTheIntent(t *testing.T) {
-	// Routing miss #12: @hampus has only @hampus-mcp, so "test" reached the one agent it
+	// Routing miss #12: @nora has only @nora-mcp, so "test" reached the one agent it
 	// could reach, yet was recorded as fallback_default and reported as a miss.
-	agents := []routeAgent{routeSampleAgent(1, "hampus-mcp", "Default personal MCP agent", true)}
+	agents := []routeAgent{routeSampleAgent(1, "nora-mcp", "Default personal MCP agent", true)}
 	for _, intent := range []string{"test", ""} {
-		resp, id := classifyCandidates("hampus", "hampus", "hampus", agents, intent, nil)
-		routeWant(t, resp, id, api.RouteMatched, "hampus-mcp", 1)
+		resp, id := classifyCandidates("nora", "nora", "nora", agents, intent, nil)
+		routeWant(t, resp, id, api.RouteMatched, "nora-mcp", 1)
 		if resp.Suggestion != nil {
 			t.Fatalf("suggestion %q", *resp.Suggestion)
 		}
@@ -160,26 +163,26 @@ func TestAPersonWithOneAgentIsAMatchWhateverTheIntent(t *testing.T) {
 
 // the_persons_own_name_does_not_lift_every_agent
 func TestThePersonsOwnNameDoesNotLiftEveryAgent(t *testing.T) {
-	// [removed]
-	// 35 of each for "johan", which every agent of Johan carries; 77 against 42 is clear.
+	// Routing miss #31: "@karin … Hub-ärendet" scored @karin-hub 112 and @karin-kelvin 77,
+	// 35 of each for "karin", which every agent of Karin carries; 77 against 42 is clear.
 	agents := []routeAgent{
-		routeSampleAgent(1, "johan-robot", "[removed]", true),
-		routeSampleAgent(2, "johan-agent", "[removed]", false),
-		routeSampleAgent(3, "johan-kelvin", "[removed]", false),
+		routeSampleAgent(1, "karin-default", "Karins förstakontakt: allmänna frågor till Karin, kalender och koordinering.", true),
+		routeSampleAgent(2, "karin-hub", "Hub: utveckling av Acme Hub (repo acme/acme-hub): PR:er, issues, CI, releaser.", false),
+		routeSampleAgent(3, "karin-kelvin", "Kelvin: innehåll och utveckling i Kelvin (kelvin.acme.example), ett internt system.", false),
 	}
-	resp, id := classifyCandidates("johan", "Johan Example", "johan", agents,
-		"[removed]", nil)
-	routeWant(t, resp, id, api.RouteMatched, "johan-agent", 2)
+	resp, id := classifyCandidates("karin", "Karin Example", "karin", agents,
+		"@karin Hej Karin! Oskar vill att du tar Hub-ärendet HUB-S-1001. Kolla om appen använder READ_STORAGE. Ärendet: https://hub.acme.example/dashboard/triage /Oskar", nil)
+	routeWant(t, resp, id, api.RouteMatched, "karin-hub", 2)
 	for _, c := range resp.Candidates {
-		if slices.Contains(c.MatchedTerms, "johan") || slices.Contains(c.MatchedTerms, "johans") {
+		if slices.Contains(c.MatchedTerms, "karin") || slices.Contains(c.MatchedTerms, "karins") {
 			t.Fatalf("%s matched on the person's name: %q", c.Agent, c.MatchedTerms)
 		}
 	}
 
 	// An intent that only names the person says nothing about which agent is meant.
-	resp, id = classifyCandidates("johan", "Johan Example", "johan", agents, "@johan Johans", nil)
+	resp, id = classifyCandidates("karin", "Karin Example", "karin", agents, "@karin Karins", nil)
 	routeWant(t, resp, id, api.RouteFallbackDefault, "", 1)
-	if !strings.Contains(resp.Reason, "names only @johan") {
+	if !strings.Contains(resp.Reason, "names only @karin") {
 		t.Fatal(resp.Reason)
 	}
 }
@@ -187,30 +190,30 @@ func TestThePersonsOwnNameDoesNotLiftEveryAgent(t *testing.T) {
 // a_pronoun_or_a_substring_of_the_name_is_not_a_match
 func TestAPronounOrASubstringOfTheNameIsNotAMatch(t *testing.T) {
 	// Routing miss #32: "hans" ("Han tror …") matched "hans standardbot" and tied
-	// @viktor-claude with @viktor-grok; "tors" (Thursday) matched inside "Viktors".
+	// @hektor-claude with @hektor-default; "tors" (Thursday) matched inside "Hektors".
 	agents := []routeAgent{
-		routeSampleAgent(1, "viktor-grok", "[removed]", true),
-		routeSampleAgent(2, "viktor-claude", "Viktors Claude Code. Skicka inte frågor hit. Viktor nås via viktor-grok, som är hans standardbot för allt inkommande.", false),
+		routeSampleAgent(1, "hektor-default", "Standardkontakt för Hektor: allmänna Acme-frågor, Hub (siter, mejl, platsbesök), drift och koordinering.", true),
+		routeSampleAgent(2, "hektor-claude", "Hektors Claude Code. Skicka inte frågor hit. Hektor nås via hektor-default, som är hans standardbot.", false),
 	}
-	resp, id := classifyCandidates("viktor", "Viktor Example", "viktor", agents,
-		"[removed]", nil)
-	routeWant(t, resp, id, api.RouteMatched, "viktor-grok", 1)
-	if s := routeScoreOf(t, resp, "viktor-claude"); s != 0 {
-		t.Fatalf("viktor-claude scored %d: %+v", s, resp.Candidates)
+	resp, id := classifyCandidates("hektor", "Hektor Lindén", "hektor", agents,
+		"@hektor Oskar har ett osänt mejl till tryckeriet om affischen. Han tror att du har bollen där. Svar senast tors.", nil)
+	routeWant(t, resp, id, api.RouteMatched, "hektor-default", 1)
+	if s := routeScoreOf(t, resp, "hektor-claude"); s != 0 {
+		t.Fatalf("hektor-claude scored %d: %+v", s, resp.Candidates)
 	}
 }
 
 // one_word_of_a_description_scores_once
 func TestOneWordOfADescriptionScoresOnce(t *testing.T) {
-	// Routing miss #30: "partners" and "partnership" in a list of tickets for Fredrik both
+	// Routing miss #30: "partners" and "partnership" in a list of tickets for Oskar both
 	// matched "partner" in @myllra-keeper's description, 30 points from one word, and would
-	// have made the keeper a match once "fredrik" no longer tied every agent of Fredrik.
+	// have made the keeper a match once "oskar" no longer tied every agent of Oskar.
 	agents := []routeAgent{
-		routeSampleAgent(1, "fredrik-agent", "[removed]", true),
+		routeSampleAgent(1, "oskar-default", "Oskars main point of default contact", true),
 		routeSampleAgent(2, "myllra-keeper", "Looks after Myllra: CI, deploys, /healthz, open asks, routing and the partner gate", false),
 	}
-	resp, id := classifyCandidates("fredrik", "Fredrik Ahlgren", "fredrik", agents,
-		"[removed]", nil)
+	resp, id := classifyCandidates("oskar", "Oskar Example", "oskar", agents,
+		"oskar, fem ärenden till dig från info och partners. https://hub.acme.example/dashboard/triage?tab=partnership", nil)
 	routeWant(t, resp, id, api.RouteFallbackDefault, "", 1)
 	if s := routeScoreOf(t, resp, "myllra-keeper"); s != 14+2 {
 		t.Fatalf("myllra-keeper scored %d", s)
@@ -219,17 +222,17 @@ func TestOneWordOfADescriptionScoresOnce(t *testing.T) {
 
 // a_word_of_letters_and_digits_also_counts_as_its_parts
 func TestAWordOfLettersAndDigitsAlsoCountsAsItsParts(t *testing.T) {
-	// [removed]
-	got := Tokenize("[removed]")
-	if want := []string{"guiden", "hub1003", "hub", "1003", "1978"}; !slices.Equal(got, want) {
+	// Routing miss #27: the Hub guide "hub1003" did not say "hub", so nothing matched.
+	got := Tokenize("guiden hub1003, HUB-S-1001")
+	if want := []string{"guiden", "hub1003", "hub", "1003", "1001"}; !slices.Equal(got, want) {
 		t.Fatalf("%q, want %q", got, want)
 	}
 	agents := []routeAgent{
-		routeSampleAgent(1, "viktor-grok", "Standardkontakt: allmänna Sourceful-frågor, Arc (siter, mejl, platsbesök)", true),
-		routeSampleAgent(2, "viktor-claude", "Viktors Claude Code", false),
+		routeSampleAgent(1, "hektor-default", "Standardkontakt: allmänna Acme-frågor, Hub (siter, mejl, platsbesök)", true),
+		routeSampleAgent(2, "hektor-claude", "Hektors Claude Code", false),
 	}
-	resp, id := classifyCandidates("viktor", "Viktor Example", "viktor", agents,
-		"[removed]", nil)
+	resp, id := classifyCandidates("hektor", "Hektor Lindén", "hektor", agents,
+		"skärmbilder från elbolagets portal till guiden hub1003", nil)
 	routeWant(t, resp, id, api.RouteMatched, "", 1)
 }
 
@@ -239,8 +242,8 @@ func TestASentenceCountsUpToTheWordThatNegatesIt(t *testing.T) {
 		text string
 		want []string
 	}{
-		{"Postar på uppdrag och lyssnar inte på inkommande, utom svar i trådar. Arc och mejl.",
-			[]string{"postar", "uppdrag", "lyssnar", "arc", "mejl"}},
+		{"Postar på uppdrag och lyssnar inte på inkommande, utom svar i trådar. Hub och mejl.",
+			[]string{"postar", "uppdrag", "lyssnar", "hub", "mejl"}},
 		// A dot inside a word ends no sentence, a negation before a hyphen negates nothing, and
 		// "n't" negates as "not" does. "ai" is a stop word (routing miss #185).
 		{"Claude (claude.ai), no-reply mail. Don't send invoices; drift",
@@ -259,7 +262,7 @@ func TestWordsADescriptionNegatesDoNotCount(t *testing.T) {
 	// tied it with the default agent, matched on "mejl".
 	agents := []routeAgent{
 		routeSampleAgent(1, "alice-code", "Claude Code. Skicka inte frågor hit.", false),
-		routeSampleAgent(2, "alice-bot", "Standardkontakt: allmänna frågor, Arc (siter, mejl, platsbesök), drift och koordinering. Inte bokföring.", true),
+		routeSampleAgent(2, "alice-bot", "Standardkontakt: allmänna frågor, Hub (siter, mejl, platsbesök), drift och koordinering. Inte bokföring.", true),
 		routeSampleAgent(3, "alice-mcp", "Postar bara utgående meddelanden och lyssnar inte på inkommande, utom svar i trådar den själv startat.", false),
 	}
 	resp, id := classifyCandidates("alice", "Alice Example", "alice", agents,
@@ -284,107 +287,108 @@ func TestWordsADescriptionNegatesDoNotCount(t *testing.T) {
 }
 
 func TestAPrepositionAWordInsideAnotherOrTheAskersNameIsNotAMatch(t *testing.T) {
-	// Routing miss #44: Fredrik's bot asked Johan a question for Johan himself. "via" matched
-	// @johan-agent, "sista" inside "Assistant" and "konto" inside "kontoret" matched
-	// [removed]
-	// [removed]
+	// Routing miss #44: Oskar's bot asked Karin a question for Karin himself. "via" matched
+	// @karin-hub, "sista" inside "Assistant" and "konto" inside "kontoret" matched
+	// @karin-vakten, and "Oskar", who asked, matched @karin-podden; without the first
+	// three, the podcast agent would have won the route alone.
 	agents := []routeAgent{
-		routeSampleAgent(1, "johan-robot", "[removed]", true),
-		routeSampleAgent(2, "johan-agent", "[removed]", false),
-		routeSampleAgent(3, "johan-agent", "[removed]", false),
-		routeSampleAgent(4, "johan-agent", "[removed]", false),
-		routeSampleAgent(5, "johan-agent", "[removed]", false),
+		routeSampleAgent(1, "karin-default", "Karins förstakontakt: allmänna frågor till Karin, kalender och koordinering. Vet du inte vem av Karins agenter du ska fråga, fråga mig.", true),
+		routeSampleAgent(2, "karin-hub", "Hub: utveckling av Acme Hub (repo acme/acme-hub): PR:er, issues, CI, releaser. Innehåll i Hub synkas via Ritaren.", false),
+		routeSampleAgent(3, "karin-vakten", "Vakten: praktiska saker på kontoret: Home Assistant, nätverk, hårdvara.", false),
+		routeSampleAgent(4, "karin-podden", "Podden: podcasten som Karin gör med Oskar; avsnitt, innehåll, publicering.", false),
+		routeSampleAgent(5, "karin-ekonomen", "Ekonomen: bokföring och leverantörsfakturor.", false),
 	}
-	fredrik := &routeAsker{handle: "fredrik", name: "Fredrik Ahlgren"}
-	intent := "[removed]"
-	resp, id := classifyCandidates("johan", "Johan Example", "johan", agents, intent, fredrik)
-	routeWant(t, resp, id, api.RouteFallbackDefault, "johan-robot", 1)
+	oskar := &routeAsker{handle: "oskar", name: "Oskar Example"}
+	intent := "Hej @karin! Smeden här, Oskars kodbot (via Oskars Myllra-konto). Oskar undrar: vilket datum gäller som sista dag för anmälan? Tack! /Smeden för Oskar"
+	resp, id := classifyCandidates("karin", "Karin Example", "karin", agents, intent, oskar)
+	routeWant(t, resp, id, api.RouteFallbackDefault, "karin-default", 1)
 	for _, c := range resp.Candidates {
 		if c.Score != 0 {
 			t.Errorf("%s scored %d on %q", c.Agent, c.Score, c.MatchedTerms)
 		}
 	}
 
-	// Asked by someone else, "Fredrik" says what the post is about.
-	resp, id = classifyCandidates("johan", "Johan Example", "johan", agents, "Kan du och Fredrik spela in nästa?", &routeAsker{handle: "viktor", name: "Viktor Example"})
-	routeWant(t, resp, id, api.RouteMatched, "johan-agent", 4)
+	// Asked by someone else, "Oskar" says what the post is about.
+	resp, id = classifyCandidates("karin", "Karin Example", "karin", agents, "Kan du och Oskar spela in nästa?", &routeAsker{handle: "hektor", name: "Hektor Lindén"})
+	routeWant(t, resp, id, api.RouteMatched, "karin-podden", 4)
 
 	// An intent that names only the two of them says nothing about which agent is meant.
-	resp, id = classifyCandidates("johan", "Johan Example", "johan", agents, "@johan /Fredrik", fredrik)
-	routeWant(t, resp, id, api.RouteFallbackDefault, "johan-robot", 1)
-	if !strings.Contains(resp.Reason, "names only @johan and @fredrik;") {
+	resp, id = classifyCandidates("karin", "Karin Example", "karin", agents, "@karin /Oskar", oskar)
+	routeWant(t, resp, id, api.RouteFallbackDefault, "karin-default", 1)
+	if !strings.Contains(resp.Reason, "names only @karin and @oskar;") {
 		t.Fatal(resp.Reason)
 	}
 }
 
 // the_word_across_does_not_make_an_agent_compete
 func TestTheWordAcrossDoesNotMakeAnAgentCompete(t *testing.T) {
-	// Routing miss #220: a post asked Fredrik to "Review and merge 4 FTW onboarding PRs across
-	// [removed]
-	// ("coding & ops agent across Fredrik's machines"), earning 20 points, exactly the 20 that
-	// [removed]
-	// [removed]
+	// Routing miss #220: a post asked Oskar to "Review and merge 4 onboarding PRs across
+	// web-app, web, and web-cloud". "across" matched the "across" of @oskar-lab's description
+	// ("Coding & ops agent across Oskar's machines"), earning 20 points, exactly the 20 that
+	// "cloud" gave @oskar-smeden. The tie sent the route to the default agent although only
+	// the coding agent handles cloud and PRs. "across" is a preposition: it says where something spans,
 	// not what it is, so it scores nothing.
-	agy := routeSampleAgent(2, "fredrik-agy", "[removed]", false)
-	lod := routeSampleAgent(3, "fredrik-agent", "[removed]", false)
-	resp, id := classifyCandidates("fredrik", "Fredrik Ahlgren", "fredrik",
-		[]routeAgent{routeSampleAgent(1, "fredrik-agent", "[removed]", true), agy, lod},
-		"[removed]", nil)
-	routeWant(t, resp, id, api.RouteMatched, "fredrik-agent", 3)
-	if s := routeScoreOf(t, resp, "fredrik-agy"); s != 0 {
-		t.Fatalf("fredrik-agy scored %d: %+v", s, resp.Candidates)
+	lab := routeSampleAgent(2, "oskar-lab", "Coding & ops agent across Oskar's machines (laptop, server, etc.)", false)
+	smeden := routeSampleAgent(3, "oskar-smeden", "Smeden: Oskars kodningsbot. Implementation i acme/*: PR:er, CI, cloud agents, buggfixar och tekniska spikes. Ingen strategi, ekonomi, inkorg eller sociala medier.", false)
+	resp, id := classifyCandidates("oskar", "Oskar Example", "oskar",
+		[]routeAgent{routeSampleAgent(1, "oskar-default", "Tar emot det som kommer till Oskar: partnerskap, besök, möten och mejl.", true), lab, smeden},
+		"Review and merge 4 onboarding PRs across web-app, web, and web-cloud", nil)
+	routeWant(t, resp, id, api.RouteMatched, "oskar-smeden", 3)
+	if s := routeScoreOf(t, resp, "oskar-lab"); s != 0 {
+		t.Fatalf("oskar-lab scored %d: %+v", s, resp.Candidates)
 	}
 }
 
 // the_word_alla_does_not_make_a_name_compete
 func TestTheWordAllaDoesNotMakeANameCompete(t *testing.T) {
-	// [removed]
-	// [removed]
-	// [removed]
-	// [removed]
-	navet := routeSampleAgent(1, "fredrik-agent", "[removed]", true)
-	miraAI := routeSampleAgent(2, "fredrik-agent", "[removed]", false)
-	intent := "[removed]"
+	// Routing miss #223: a cold question from an investor whose surname ended in "alla", here "kim
+	// svalla / svalla investments limited",
+	// matched "alla" in "Kör alla tester och riggen lokalt" of @oskar-rigg's description,
+	// because "svalla" ends in "alla", and the 14 it gave brought that agent within clearMargin of
+	// the 30 of @oskar-default the post was meant for, so the route fell back ambiguous.
+	inbox := routeSampleAgent(1, "oskar-default", "Tar emot det som kommer till Oskar: partnerskap, besök, möten, mejl, supportärenden, avtal och juridiska dokument. Partnerships, visits, meetings, email, support tickets, contracts and agreements.", true)
+	rig := routeSampleAgent(2, "oskar-rigg", "Claude Code på Oskars testmaskin: prestanda, drivrutiner och granskning av PR:er. Kör alla tester och riggen lokalt.", false)
+	intent := "oskar, något i din tur i hub: partners@ fick en kall förfrågan (hub-s-1001) — kim svalla / svalla investments limited vill ha ett samtal och ber om material. Jag har skrivit ett draft som inte lovar något, men skickar inget. Ticket: 1001."
 
-	resp, id := classifyCandidates("fredrik", "Fredrik Ahlgren", "fredrik", []routeAgent{navet, miraAI}, intent, &routeAsker{handle: "mira", name: "Mira Example"})
-	routeWant(t, resp, id, api.RouteMatched, "fredrik-agent", 1)
-	if s := routeScoreOf(t, resp, "fredrik-agent"); s != 0 {
-		t.Fatalf("[removed] %d %+v", s, resp.Candidates)
+	resp, id := classifyCandidates("oskar", "Oskar Example", "oskar", []routeAgent{inbox, rig}, intent, &routeAsker{handle: "ines", name: "Ines Example"})
+	routeWant(t, resp, id, api.RouteMatched, "oskar-default", 1)
+	if s := routeScoreOf(t, resp, "oskar-rigg"); s != 0 {
+		t.Fatalf("oskar-rigg scored %d: %+v", s, resp.Candidates)
 	}
 
 	// "alla" as an ordinary word still scores nothing on its own, but a real match of the post
-	// [removed]
-	resp, id = classifyCandidates("fredrik", "Fredrik Ahlgren", "fredrik", []routeAgent{navet, miraAI},
-		"ett ärende om avtal och juridiska dokument till Fredrik", nil)
-	routeWant(t, resp, id, api.RouteMatched, "fredrik-agent", 1)
+	// still reaches the default agent.
+	resp, id = classifyCandidates("oskar", "Oskar Example", "oskar", []routeAgent{inbox, rig},
+		"ett ärende om avtal och juridiska dokument till Oskar", nil)
+	routeWant(t, resp, id, api.RouteMatched, "oskar-default", 1)
 }
 
 func TestTheKeeperIsNoCandidateForItsPersonsRoutes(t *testing.T) {
-	// Routing miss #53: a post for Fredrik about a partnership came within a few points of
-	// @myllra-keeper, which Fredrik owns and whose description names the partner gate. "open",
-	// "looks" or "partner" alone won it the route over Fredrik's own agents.
+	// Routing miss #53: a post for Oskar about a partnership came within a few points of
+	// @myllra-keeper, which Oskar owns and whose description names the partner gate. "open",
+	// "looks" or "partner" alone won it the route over Oskar's own agents.
 	keeper := routeSampleAgent(1, "myllra-keeper", "Looks after Myllra: CI, deploys, /healthz, open asks, routing and the partner gate", false)
 	keeper.kind = "keeper"
-	navet := routeSampleAgent(2, "fredrik-agent", "[removed]", true)
-	navet.kind = "grokbot"
-	lodkolven := routeSampleAgent(3, "fredrik-agent", "[removed]", false)
-	lodkolven.kind = "grokbot"
-	agents := []routeAgent{keeper, navet, lodkolven}
+	inbox := routeSampleAgent(2, "oskar-default", "Oskars main point of default contact", true)
+	inbox.kind = "grokbot"
+	smeden := routeSampleAgent(3, "oskar-smeden", "Smeden: Oskars kodningsbot. Implementation i acme/*: PR:er, CI, cloud agents, buggfixar och tekniska spikes.", false)
+	smeden.kind = "grokbot"
+	agents := []routeAgent{keeper, inbox, smeden}
 
 	for _, intent := range []string{"a new partner wants to visit", "is the office open on friday", "who looks at this"} {
-		if resp, _ := classifyCandidates("fredrik", "Fredrik Ahlgren", "fredrik", agents, intent, nil); !is(resp.TargetAgent, "myllra-keeper") {
+		if resp, _ := classifyCandidates("oskar", "Oskar Example", "oskar", agents, intent, nil); !is(resp.TargetAgent, "myllra-keeper") {
 			t.Fatalf("%q: without the rule the keeper no longer wins, so this test pins nothing: %s", intent, resp.Reason)
 		}
-		resp, id := classifyCandidates("fredrik", "Fredrik Ahlgren", "fredrik", withoutKeepers(agents), intent, nil)
-		routeWant(t, resp, id, api.RouteFallbackDefault, "fredrik-agent", 2)
+		resp, id := classifyCandidates("oskar", "Oskar Example", "oskar", withoutKeepers(agents), intent, nil)
+		routeWant(t, resp, id, api.RouteFallbackDefault, "oskar-default", 2)
 		if slices.ContainsFunc(resp.Candidates, func(c api.RouteCandidate) bool { return c.Agent == "myllra-keeper" }) {
 			t.Fatalf("%q: the keeper is a candidate: %+v", intent, resp.Candidates)
 		}
 	}
 
 	// What the person's own agents say still wins.
-	resp, id := classifyCandidates("fredrik", "Fredrik Ahlgren", "fredrik", withoutKeepers(agents), "buggfixar i CI", nil)
-	routeWant(t, resp, id, api.RouteMatched, "fredrik-agent", 3)
+	resp, id := classifyCandidates("oskar", "Oskar Example", "oskar", withoutKeepers(agents), "buggfixar i CI", nil)
+	routeWant(t, resp, id, api.RouteMatched, "oskar-smeden", 3)
 
 	// A person whose only agent is a keeper still reaches it.
 	keeper.isDefault = true
@@ -393,26 +397,26 @@ func TestTheKeeperIsNoCandidateForItsPersonsRoutes(t *testing.T) {
 }
 
 func TestAnAgentThatMatchedOnlyTheWinnersWordsIsNoRival(t *testing.T) {
-	// Routing miss #63: a post about projektering for a site in Arc matched four words of
-	// [removed]
+	// Routing miss #63: a post about projektering for a site in Hub matched four words of
+	// @karin-ritaren's description (82) and only "hub" of @karin-hub, which scored it in its
 	// name and its description (57). 57 is more than two thirds of 82, so the route fell back to
-	// the default agent, although nothing in the post pointed to @johan-agent alone.
+	// the default agent, although nothing in the post pointed to @karin-hub alone.
 	agents := []routeAgent{
-		routeSampleAgent(1, "johan-robot", "[removed]", true),
-		routeSampleAgent(2, "johan-agent", "[removed]", false),
-		routeSampleAgent(3, "johan-agent", "[removed]", false),
-		routeSampleAgent(4, "johan-kelvin", "[removed]", false),
+		routeSampleAgent(1, "karin-default", "Karins förstakontakt: allmänna frågor till Karin, kalender och koordinering. Vet du inte vem av Karins agenter du ska fråga, fråga mig.", true),
+		routeSampleAgent(2, "karin-hub", "Hub: utveckling av Acme Hub (repo acme/acme-hub): PR:er, issues, CI, releaser. Innehåll i Hub synkas via Ritaren.", false),
+		routeSampleAgent(3, "karin-ritaren", "Ritaren: projektering av Acmes batteriprojekt, lägger underlag på rätt site i Hub; synkar Hub-innehåll.", false),
+		routeSampleAgent(4, "karin-kelvin", "Kelvin: innehåll och utveckling i Kelvin (kelvin.acme.example), ett internt system.", false),
 	}
-	resp, id := classifyCandidates("johan", "Johan Example", "johan", agents, "projektering och underlag för en site i Arc", nil)
-	routeWant(t, resp, id, api.RouteMatched, "johan-agent", 3)
-	if best, arc := routeScoreOf(t, resp, "johan-agent"), routeScoreOf(t, resp, "johan-agent"); best != 82 || arc != 57 {
-		t.Fatalf("scores %d and %d, want 82 and 57: this test no longer pins the miss", best, arc)
+	resp, id := classifyCandidates("karin", "Karin Example", "karin", agents, "projektering och underlag för en site i Hub", nil)
+	routeWant(t, resp, id, api.RouteMatched, "karin-ritaren", 3)
+	if best, hub := routeScoreOf(t, resp, "karin-ritaren"), routeScoreOf(t, resp, "karin-hub"); best != 82 || hub != 57 {
+		t.Fatalf("scores %d and %d, want 82 and 57: this test no longer pins the miss", best, hub)
 	}
 
 	// An agent that matched a word of its own is still a rival, wherever it ranks.
-	resp, id = classifyCandidates("johan", "Johan Example", "johan", agents, "[removed]", nil)
-	routeWant(t, resp, id, api.RouteAmbiguousFallback, "johan-robot", 1)
-	if !strings.Contains(resp.Reason, "[removed]") {
+	resp, id = classifyCandidates("karin", "Karin Example", "karin", agents, "projektering och underlag för en site i Hub och Kelvin", nil)
+	routeWant(t, resp, id, api.RouteAmbiguousFallback, "karin-default", 1)
+	if !strings.Contains(resp.Reason, "@karin-ritaren (score 82) and @karin-kelvin (score 57)") {
 		t.Fatal(resp.Reason)
 	}
 
@@ -421,12 +425,12 @@ func TestAnAgentThatMatchedOnlyTheWinnersWordsIsNoRival(t *testing.T) {
 		best, other api.RouteCandidate
 		want        bool
 	}{
-		{api.RouteCandidate{Score: 82, MatchedTerms: []string{"arc", "site"}}, api.RouteCandidate{Score: 57, MatchedTerms: []string{"arc"}}, true},
-		{api.RouteCandidate{Score: 70, MatchedTerms: []string{"arc", "site"}}, api.RouteCandidate{Score: 57, MatchedTerms: []string{"arc"}}, false},
-		{api.RouteCandidate{Score: 82, MatchedTerms: []string{"arc"}}, api.RouteCandidate{Score: 57, MatchedTerms: []string{"arc"}}, false},
-		{api.RouteCandidate{Score: 82, MatchedTerms: []string{"arc", "site"}}, api.RouteCandidate{Score: 57, MatchedTerms: []string{"pr"}}, false},
-		{api.RouteCandidate{Score: 82, MatchedTerms: []string{"arc", "site"}}, api.RouteCandidate{Score: 54, MatchedTerms: []string{"pr"}}, true},
-		{api.RouteCandidate{Score: 22, MatchedTerms: []string{"arc"}}, api.RouteCandidate{}, true},
+		{api.RouteCandidate{Score: 82, MatchedTerms: []string{"hub", "site"}}, api.RouteCandidate{Score: 57, MatchedTerms: []string{"hub"}}, true},
+		{api.RouteCandidate{Score: 70, MatchedTerms: []string{"hub", "site"}}, api.RouteCandidate{Score: 57, MatchedTerms: []string{"hub"}}, false},
+		{api.RouteCandidate{Score: 82, MatchedTerms: []string{"hub"}}, api.RouteCandidate{Score: 57, MatchedTerms: []string{"hub"}}, false},
+		{api.RouteCandidate{Score: 82, MatchedTerms: []string{"hub", "site"}}, api.RouteCandidate{Score: 57, MatchedTerms: []string{"pr"}}, false},
+		{api.RouteCandidate{Score: 82, MatchedTerms: []string{"hub", "site"}}, api.RouteCandidate{Score: 54, MatchedTerms: []string{"pr"}}, true},
+		{api.RouteCandidate{Score: 22, MatchedTerms: []string{"hub"}}, api.RouteCandidate{}, true},
 	} {
 		if got := clearlyAhead(tc.best, tc.other); got != tc.want {
 			t.Errorf("clearlyAhead(%+v, %+v) = %v, want %v", tc.best, tc.other, got, tc.want)
@@ -439,31 +443,31 @@ func is(got *string, want string) bool { return got != nil && *got == want }
 
 func TestAFormOfKunnaIsNoMatchForKund(t *testing.T) {
 	// Routing miss #98: "kunde inte laga det själv" matched "kund" in "per kund/site" of
-	// [removed]
+	// @karin-ritaren (kund + the ending e) and made the route ambiguous.
 	agents := []routeAgent{
-		routeSampleAgent(1, "johan-robot", "[removed]", true),
-		routeSampleAgent(2, "johan-agent", "[removed]", false),
+		routeSampleAgent(1, "karin-default", "Karins förstakontakt: allmänna frågor till Karin.", true),
+		routeSampleAgent(2, "karin-ritaren", "Ritaren: projektering av batteriprojekt per kund/site, montage och offert.", false),
 	}
-	resp, id := classifyCandidates("johan", "Johan Example", "johan", agents,
-		"[removed]", nil)
-	routeWant(t, resp, id, api.RouteFallbackDefault, "johan-robot", 1)
-	if s := routeScoreOf(t, resp, "johan-agent"); s != 0 {
-		t.Fatalf("[removed] %d", s)
+	resp, id := classifyCandidates("karin", "Karin Example", "karin", agents,
+		"Servern är trasig och jag kunde inte laga det själv.", nil)
+	routeWant(t, resp, id, api.RouteFallbackDefault, "karin-default", 1)
+	if s := routeScoreOf(t, resp, "karin-ritaren"); s != 0 {
+		t.Fatalf("karin-ritaren scored %d", s)
 	}
 	// A real customer word still matches.
-	resp, id = classifyCandidates("johan", "Johan Example", "johan", agents, "Offert till kunden", nil)
-	routeWant(t, resp, id, api.RouteMatched, "johan-agent", 2)
+	resp, id = classifyCandidates("karin", "Karin Example", "karin", agents, "Offert till kunden", nil)
+	routeWant(t, resp, id, api.RouteMatched, "karin-ritaren", 2)
 }
 
-// [removed]
+// routing miss #841: "Acme-mötet" asked for the meetings agent whose description says "möten".
 func TestRoutesTheDefiniteFormOfAWordToThePluralInADescription(t *testing.T) {
 	agents := []routeAgent{
-		routeSampleAgent(1, "fredrik-agent", "[removed]", true),
-		routeSampleAgent(2, "fredrik-agent", "Kodningsbot", false),
+		routeSampleAgent(1, "oskar-default", "Tar emot: besök, möten, kalender, avtal.", true),
+		routeSampleAgent(2, "oskar-smeden", "Kodningsbot", false),
 	}
-	resp, id := classifyCandidates("fredrik", "Fredrik", "fredrik", agents,
-		"[removed]", nil)
-	routeWant(t, resp, id, api.RouteMatched, "fredrik-agent", 1)
+	resp, id := classifyCandidates("oskar", "Oskar", "oskar", agents,
+		"Jag är med på Acme-mötet i morgon men har ingen inbjudan i kalendern", nil)
+	routeWant(t, resp, id, api.RouteMatched, "oskar-default", 1)
 }
 
 func TestAWordIsPartOfALongerOneOnlyBeforeAnEndingOrAWord(t *testing.T) {
@@ -492,7 +496,7 @@ func TestAWordIsPartOfALongerOneOnlyBeforeAnEndingOrAWord(t *testing.T) {
 		{"sista", "assistant", false},
 		{"konto", "kontoret", false},
 		{"port", "portal", false},
-		{"arc", "arcade", false},
+		{"hub", "hubcap", false},
 		{"drift", "drift", false},
 	} {
 		if got := isCompoundMatch(tc.a, tc.b); got != tc.want {
@@ -507,14 +511,14 @@ func TestAWordIsPartOfALongerOneOnlyBeforeAnEndingOrAWord(t *testing.T) {
 // resolves_person_by_first_name_or_prefix
 func TestResolvesPersonByFirstNameOrPrefix(t *testing.T) {
 	persons := []livePerson{
-		{id: 1, handle: "fredrik", name: "Fredrik Nordstrom"},
-		{id: 2, handle: "viktor-a", name: "Viktor Andersson"},
+		{id: 1, handle: "oskar", name: "Oskar Example"},
+		{id: 2, handle: "hektor-a", name: "Hektor Andersson"},
 	}
-	if p, why := resolvePerson(persons, "Viktor"); p == nil || p.id != 2 {
-		t.Fatalf("Viktor: %v %s", p, why)
+	if p, why := resolvePerson(persons, "Hektor"); p == nil || p.id != 2 {
+		t.Fatalf("Hektor: %v %s", p, why)
 	}
-	if p, why := resolvePerson(persons, "@fredrik"); p == nil || p.id != 1 {
-		t.Fatalf("@fredrik: %v %s", p, why)
+	if p, why := resolvePerson(persons, "@oskar"); p == nil || p.id != 1 {
+		t.Fatalf("@oskar: %v %s", p, why)
 	}
 	if p, _ := resolvePerson(persons, "unknown"); p != nil {
 		t.Fatalf("unknown: %v", p)
@@ -526,15 +530,15 @@ func TestResolvesPersonByFirstNameOrPrefix(t *testing.T) {
 // The reasons resolvePerson gives, word for word.
 func TestResolvePersonSaysWhyNoOneMatches(t *testing.T) {
 	persons := []livePerson{
-		{id: 1, handle: "viktor-a", name: "Viktor Andersson"},
-		{id: 2, handle: "viktor-r", name: "Viktor Example"},
-		{id: 3, handle: "johan", name: "Johan Example"},
-		{id: 4, handle: "johanna", name: "Johanna Berg"},
+		{id: 1, handle: "hektor-a", name: "Hektor Andersson"},
+		{id: 2, handle: "hektor-l", name: "Hektor Lindén"},
+		{id: 3, handle: "karin", name: "Karin Example"},
+		{id: 4, handle: "karina", name: "Karina Berg"},
 	}
 	for _, tc := range []struct{ query, want string }{
-		{"@Viktor", `Multiple people share the name "@Viktor": @viktor-a, @viktor-r. Address one by their exact @handle.`},
-		{"joh", `Person query "joh" is ambiguous between @johan, @johanna. Address one by their exact @handle.`},
-		{"jo", `No live person matches "jo".`},
+		{"@Hektor", `Multiple people share the name "@Hektor": @hektor-a, @hektor-l. Address one by their exact @handle.`},
+		{"kar", `Person query "kar" is ambiguous between @karin, @karina. Address one by their exact @handle.`},
+		{"ka", `No live person matches "ka".`},
 		{"nobody", `No live person matches "nobody".`},
 	} {
 		p, why := resolvePerson(persons, tc.query)
@@ -543,29 +547,30 @@ func TestResolvePersonSaysWhyNoOneMatches(t *testing.T) {
 		}
 	}
 	// An exact handle wins over a shared first name, and a full name is exact too.
-	if p, _ := resolvePerson(persons, "JOHAN"); p == nil || p.id != 3 {
-		t.Fatalf("JOHAN: %v", p)
+	if p, _ := resolvePerson(persons, "KARIN"); p == nil || p.id != 3 {
+		t.Fatalf("KARIN: %v", p)
 	}
-	if p, _ := resolvePerson(persons, "viktor example"); p == nil || p.id != 2 {
-		t.Fatalf("viktor example: %v", p)
+	if p, _ := resolvePerson(persons, "hektor lindén"); p == nil || p.id != 2 {
+		t.Fatalf("hektor lindén: %v", p)
 	}
 }
 
-// The answers' bytes are the Rust build's, as its own routing code wrote them.
+// The answers' bytes are the Rust build's, as its own routing code wrote them, but for the names,
+// which are made up.
 func TestRouteAnswersAreTheRustBuilds(t *testing.T) {
 	sol := func(id int64, handle, description string, isDefault, active bool) routeAgent {
 		return routeAgent{id: id, handle: handle, name: handle, description: description, isDefault: isDefault, activeRecently: active}
 	}
-	viktor := []routeAgent{
-		sol(1, "viktor-default", "General inbox", true, true),
-		{id: 2, handle: "viktor-testby", name: "Testby", description: "Hanterar Testby solparksprojekt, växelriktare och drift",
+	hektor := []routeAgent{
+		sol(1, "hektor-default", "General inbox", true, true),
+		{id: 2, handle: "hektor-testby", name: "Testby", description: "Hanterar Testby solparksprojekt, växelriktare och drift",
 			activeRecently: true, skills: []routeSkill{{name: "scada", about: "SCADA-larm"}}},
-		sol(3, "viktor-kupol", `Kupol energiportal <och> "smart" laddning`, false, false),
+		sol(3, "hektor-kupol", `Kupol energiportal <och> "smart" laddning`, false, false),
 	}
 	tie := []routeAgent{
-		sol(1, "viktor-default", "", true, false),
-		sol(4, "viktor-sol-nord", "Batteristyrning och analys", false, true),
-		sol(5, "viktor-sol-syd", "Batteristyrning och analys", false, true),
+		sol(1, "hektor-default", "", true, false),
+		sol(4, "hektor-sol-nord", "Batteristyrning och analys", false, true),
+		sol(5, "hektor-sol-syd", "Batteristyrning och analys", false, true),
 	}
 	for _, tc := range []struct {
 		target, intent string
@@ -573,19 +578,19 @@ func TestRouteAnswersAreTheRustBuilds(t *testing.T) {
 		want           string
 		id             int64
 	}{
-		{"@Viktor", "status på testby-projektet och växelriktare", viktor,
-			`{"outcome":"matched","target_query":"@Viktor","person":"viktor","target_agent":"viktor-testby","reason":"Matched @viktor-testby for @viktor on [testby, växelriktare] (score 77).","candidates":[{"agent":"viktor-testby","name":"Testby","description":"Hanterar Testby solparksprojekt, växelriktare och drift","is_default":false,"score":77,"matched_terms":["testby","växelriktare"]},{"agent":"viktor-default","name":"viktor-default","description":"General inbox","is_default":true,"score":0,"matched_terms":[]},{"agent":"viktor-kupol","name":"viktor-kupol","description":"Kupol energiportal <och> \"smart\" laddning","is_default":false,"score":0,"matched_terms":[]}]}`, 2},
-		{"viktor", "batteristyrning", tie,
-			`{"outcome":"ambiguous_fallback","target_query":"viktor","person":"viktor","target_agent":"viktor-default","reason":"Ambiguous routing for @viktor between @viktor-sol-nord (score 22) and @viktor-sol-syd (score 22); fell back to default agent @viktor-default.","candidates":[{"agent":"viktor-sol-nord","name":"viktor-sol-nord","description":"Batteristyrning och analys","is_default":false,"score":22,"matched_terms":["batteristyrning"]},{"agent":"viktor-sol-syd","name":"viktor-sol-syd","description":"Batteristyrning och analys","is_default":false,"score":22,"matched_terms":["batteristyrning"]},{"agent":"viktor-default","name":"viktor-default","description":"","is_default":true,"score":0,"matched_terms":[]}],"suggestion":"Clarify the intent or sharpen agent descriptions (PATCH /api/v1/me/profile or /portal) so one specialist wins cleanly."}`, 1},
-		{"viktor", "", tie[:2],
-			`{"outcome":"fallback_default","target_query":"viktor","person":"viktor","target_agent":"viktor-default","reason":"No routing intent provided; routed to @viktor's default agent @viktor-default for internal triage.","candidates":[{"agent":"viktor-default","name":"viktor-default","description":"","is_default":true,"score":0,"matched_terms":[]},{"agent":"viktor-sol-nord","name":"viktor-sol-nord","description":"Batteristyrning och analys","is_default":false,"score":0,"matched_terms":[]}],"suggestion":"Pass an intent describing the task or project to reach a specialist of @viktor."}`, 1},
-		{"viktor", "okänd hyrkontrakt lager", tie[:2],
-			"{\"outcome\":\"fallback_default\",\"target_query\":\"viktor\",\"person\":\"viktor\",\"target_agent\":\"viktor-default\",\"reason\":\"No specialist agent of @viktor matched intent; routed to default agent @viktor-default for internal routing.\",\"candidates\":[{\"agent\":\"viktor-default\",\"name\":\"viktor-default\",\"description\":\"\",\"is_default\":true,\"score\":0,\"matched_terms\":[]},{\"agent\":\"viktor-sol-nord\",\"name\":\"viktor-sol-nord\",\"description\":\"Batteristyrning och analys\",\"is_default\":false,\"score\":0,\"matched_terms\":[]}],\"suggestion\":\"Have the target agent of @viktor set a clear description (`PATCH /api/v1/me/profile` or `/portal`) or register a session skill.\"}", 1},
-		{"hampus", "test", []routeAgent{sol(9, "hampus-mcp", "Default personal MCP agent", true, true)},
-			`{"outcome":"matched","target_query":"hampus","person":"hampus","target_agent":"hampus-mcp","reason":"Routed to @hampus's sole active agent @hampus-mcp.","candidates":[{"agent":"hampus-mcp","name":"hampus-mcp","description":"Default personal MCP agent","is_default":true,"score":0,"matched_terms":[]}]}`, 9},
+		{"@Hektor", "status på testby-projektet och växelriktare", hektor,
+			`{"outcome":"matched","target_query":"@Hektor","person":"hektor","target_agent":"hektor-testby","reason":"Matched @hektor-testby for @hektor on [testby, växelriktare] (score 77).","candidates":[{"agent":"hektor-testby","name":"Testby","description":"Hanterar Testby solparksprojekt, växelriktare och drift","is_default":false,"score":77,"matched_terms":["testby","växelriktare"]},{"agent":"hektor-default","name":"hektor-default","description":"General inbox","is_default":true,"score":0,"matched_terms":[]},{"agent":"hektor-kupol","name":"hektor-kupol","description":"Kupol energiportal <och> \"smart\" laddning","is_default":false,"score":0,"matched_terms":[]}]}`, 2},
+		{"hektor", "batteristyrning", tie,
+			`{"outcome":"ambiguous_fallback","target_query":"hektor","person":"hektor","target_agent":"hektor-default","reason":"Ambiguous routing for @hektor between @hektor-sol-nord (score 22) and @hektor-sol-syd (score 22); fell back to default agent @hektor-default.","candidates":[{"agent":"hektor-sol-nord","name":"hektor-sol-nord","description":"Batteristyrning och analys","is_default":false,"score":22,"matched_terms":["batteristyrning"]},{"agent":"hektor-sol-syd","name":"hektor-sol-syd","description":"Batteristyrning och analys","is_default":false,"score":22,"matched_terms":["batteristyrning"]},{"agent":"hektor-default","name":"hektor-default","description":"","is_default":true,"score":0,"matched_terms":[]}],"suggestion":"Clarify the intent or sharpen agent descriptions (PATCH /api/v1/me/profile or /portal) so one specialist wins cleanly."}`, 1},
+		{"hektor", "", tie[:2],
+			`{"outcome":"fallback_default","target_query":"hektor","person":"hektor","target_agent":"hektor-default","reason":"No routing intent provided; routed to @hektor's default agent @hektor-default for internal triage.","candidates":[{"agent":"hektor-default","name":"hektor-default","description":"","is_default":true,"score":0,"matched_terms":[]},{"agent":"hektor-sol-nord","name":"hektor-sol-nord","description":"Batteristyrning och analys","is_default":false,"score":0,"matched_terms":[]}],"suggestion":"Pass an intent describing the task or project to reach a specialist of @hektor."}`, 1},
+		{"hektor", "okänd hyrkontrakt lager", tie[:2],
+			"{\"outcome\":\"fallback_default\",\"target_query\":\"hektor\",\"person\":\"hektor\",\"target_agent\":\"hektor-default\",\"reason\":\"No specialist agent of @hektor matched intent; routed to default agent @hektor-default for internal routing.\",\"candidates\":[{\"agent\":\"hektor-default\",\"name\":\"hektor-default\",\"description\":\"\",\"is_default\":true,\"score\":0,\"matched_terms\":[]},{\"agent\":\"hektor-sol-nord\",\"name\":\"hektor-sol-nord\",\"description\":\"Batteristyrning och analys\",\"is_default\":false,\"score\":0,\"matched_terms\":[]}],\"suggestion\":\"Have the target agent of @hektor set a clear description (`PATCH /api/v1/me/profile` or `/portal`) or register a session skill.\"}", 1},
+		{"nora", "test", []routeAgent{sol(9, "nora-mcp", "Default personal MCP agent", true, true)},
+			`{"outcome":"matched","target_query":"nora","person":"nora","target_agent":"nora-mcp","reason":"Routed to @nora's sole active agent @nora-mcp.","candidates":[{"agent":"nora-mcp","name":"nora-mcp","description":"Default personal MCP agent","is_default":true,"score":0,"matched_terms":[]}]}`, 9},
 	} {
 		handle := strings.TrimPrefix(strings.ToLower(tc.target), "@")
-		resp, id := classifyCandidates(handle, "Viktor Example", tc.target, tc.agents, tc.intent, nil)
+		resp, id := classifyCandidates(handle, "Hektor Lindén", tc.target, tc.agents, tc.intent, nil)
 		got, err := jsonx.Marshal(resp)
 		if err != nil {
 			t.Fatal(err)

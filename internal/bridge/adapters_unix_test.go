@@ -46,7 +46,7 @@ func TestAnExecWorkerGetsTheMessageAndItsEnvironment(t *testing.T) {
 	}
 	env := "\n" + readFile(t, filepath.Join(out, "env"))
 	for _, want := range []string{
-		"MYLLRA_MESSAGE_ID=42", "MYLLER_MESSAGE_ID=42", "MYLLRA_CHANNEL=ops", "MYLLRA_AUTHOR=johan-agent",
+		"MYLLRA_MESSAGE_ID=42", "MYLLER_MESSAGE_ID=42", "MYLLRA_CHANNEL=ops", "MYLLRA_AUTHOR=johan-hub",
 		"MYLLRA_AGENT=fredrik-claude", "MYLLER_AGENT=fredrik-claude", "MYLLRA_SESSION=macmini-bridge",
 		"MYLLRA_THREAD_ID=tid-1", "MYLLRA_UNTRUSTED_EXTERNAL=1", "MYLLRA_BRIEF=Do it well.", "MYLLER_BRIEF=Do it well.",
 		"OUT=" + out,

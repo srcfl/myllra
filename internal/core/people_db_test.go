@@ -507,7 +507,7 @@ func TestTheNameOfThePersonWhoseAgentAsksDoesNotRoute(t *testing.T) {
 	johan := w.person("johan", nil)
 	jr := w.agent("johan-robot", johan, "Allmänna frågor till Johan")
 	w.makeDefault(jr)
-	w.agent("johan-agent", johan, "Podcasten som Johan gör med Fredrik")
+	w.agent("johan-podden", johan, "Podcasten som Johan gör med Fredrik")
 
 	route := func(c *core.Caller, intent string) api.RouteResponse {
 		t.Helper()
@@ -518,7 +518,7 @@ func TestTheNameOfThePersonWhoseAgentAsksDoesNotRoute(t *testing.T) {
 		t.Fatalf("asked by fredrik: %+v", r)
 	}
 	if r := route(vb, "Fredrik undrar vilket datum som gäller"); r.Outcome != api.RouteMatched ||
-		*r.TargetAgent != "johan-agent" {
+		*r.TargetAgent != "johan-podden" {
 		t.Fatalf("asked by viktor: %+v", r)
 	}
 }

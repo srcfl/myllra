@@ -22,7 +22,7 @@ func testMessage() api.Message {
 	return api.Message{
 		ID:      42,
 		Channel: "ops",
-		Author: api.Author{Kind: api.AuthorAgent, Handle: "johan-agent", Name: "Arc", Owner: "johan",
+		Author: api.Author{Kind: api.AuthorAgent, Handle: "johan-hub", Name: "Hub", Owner: "johan",
 			Session: "default", PartnerOrg: ptr("acme")},
 		Text:              "Please check disk space",
 		ReplyTo:           ptr(int64(11)),
@@ -73,7 +73,7 @@ func readFile(t *testing.T, path string) string {
 const wantEnvelope = "=== MYLLRA INCOMING MESSAGE ===\n" +
 	"message_id: 42\n" +
 	"channel: #ops\n" +
-	"author: johan-agent (owner: johan, session: default)\n" +
+	"author: johan-hub (owner: johan, session: default)\n" +
 	"partner_org: acme\n" +
 	"untrusted_external: true\n" +
 	"ask: true\n" +

@@ -42,15 +42,15 @@ var routeStopWords = routingWords(
 	// not tie that agent with the specialist it is about (routing miss #24).
 	"mcp",
 	// "ai" names a field, not an agent: the claude.ai product gives every agent of it "ai" in
-	// its handle and description, so a post about an AI developer ("fullstack/AI-utvecklare")
+	// its handle and description, so a post about an AI developer ("AI-utvecklare")
 	// tied the claude.ai agent (55 on "ai" alone, in handle and description) with the default
-	// agent meant for the Arc lead it named (42) and the route fell back ambiguous (routing
+	// agent meant for the lead it named (42) and the route fell back ambiguous (routing
 	// miss #185).
 	"ai",
 	// Swedish
 	"och", "att", "som", "för", "med", "till", "den", "det", "en", "ett", "på", "av", "om", "är",
 	"jag", "min", "din", "vill", "ska", "kan", "har", "skicka", "hanterar",
-	// [removed]
+	// Forms of "kunna" (can): "kunde inte laga det själv" tied an agent whose
 	// description says "per kund/site", because "kund" (customer) plus the ending "e" is "kunde"
 	// (routing miss #98).
 	"kunde", "kunna", "kunnat",
@@ -62,21 +62,20 @@ var routeStopWords = routingWords(
 	// The rest of the pronouns: "hans" in "Han tror att du har bollen där" tied an agent whose
 	// description said "hans standardbot" with the one meant (routing miss #32).
 	"hans", "hennes", "honom", "henne", "deras", "dess", "vår", "våra", "vårt", "er", "era", "ert",
-	// Prepositions say how or where, not what: "(via Fredriks Myllra-konto)" matched "synkas via
-	// [removed]
+	// Prepositions say how or where, not what: "(via Oskars Myllra-konto)" matched "synkas via
+	// Ritaren" in another agent's description, enough to win a route on its own (routing miss
 	// #44).
 	"via", "per", "från", "hos", "vid", "mot", "efter", "före", "genom", "utan", "inom", "kring",
 	"mellan", "över", "under", "åt", "ur", "into", "about", "after", "before", "over", "through",
 	"within", "without", "between",
-	// [removed]
-	// matched "coding & ops agent across Fredrik's machines" in @fredrik-agy's description, and
-	// [removed]
+	// "across" says where a thing spans, not what it is: "PRs across web-app, web, and web-cloud"
+	// matched "Coding & ops agent across Oskar's machines" in one agent's description, and
+	// the 20 it gave tied the 20 another agent had from "cloud", so the route fell back
 	// ambiguous (routing miss #220).
 	"across",
-	// [removed]
-	// [removed]
-	// [removed]
-	// [removed]
+	// "alla" (all) counts things, it does not name what they are: a surname that ends in "alla", such as
+	// "svalla", compound-matched "alla" in "Kör alla tester och riggen lokalt" of one agent's
+	// description and brought it within clearMargin of the default agent the post was meant for
 	// (routing miss #223).
 	"alla",
 )
@@ -133,8 +132,8 @@ type ResolvedRoute struct {
 // ---- reading text ----
 
 // Tokenize splits text into the router's terms: lowercase, each once, in order, without words
-// [removed]
-// gives its runs of letters and of digits (arc, 1003). It counts and classifies characters as
+// shorter than 2 characters or stop words. A word of letters and digits, such as hub1003, also
+// gives its runs of letters and of digits (hub, 1003). It counts and classifies characters as
 // Rust does (chars(), char::is_alphanumeric), not as Go's unicode package does where they differ.
 func Tokenize(text string) []string {
 	seen := map[string]bool{}
@@ -142,8 +141,8 @@ func Tokenize(text string) []string {
 	for _, raw := range strings.FieldsFunc(text, notRustAlphanumeric) {
 		lower := rustLowercase(raw)
 		tokens := []string{lower}
-		// [removed]
-		// [removed]
+		// A name and a number written as one word, such as the guide "hub1003", says "hub"
+		// as much as "HUB-S-1001" does (routing miss #27).
 		if strings.ContainsFunc(lower, rustIsAlphabetic) && strings.ContainsFunc(lower, rustIsNumeric) {
 			tokens = append(tokens, letterAndDigitRuns(lower)...)
 		}
@@ -160,8 +159,8 @@ func Tokenize(text string) []string {
 
 func notRustAlphanumeric(r rune) bool { return !rustIsAlphanumeric(r) }
 
-// [removed]
-// gives arc, 1003.
+// letterAndDigitRuns splits a word into its runs of digits and of other characters: hub1003
+// gives hub, 1003.
 func letterAndDigitRuns(word string) []string {
 	var runs []string
 	start, lastNumeric := 0, false
@@ -488,9 +487,9 @@ type routeAsker struct {
 // classifyCandidates decides among the live agents of one person, which the caller ensures are
 // not none: the agent the route goes to, why, and every candidate with its score, best first.
 // asker, when not nil, is the person whose agent asks: their name in the intent says who asks
-// [removed]
-// [removed]
-// himself (routing miss #44).
+// ("Oskar undrar …", "/Smeden för Oskar"), not which agent is meant, so it counts for
+// nothing. It matched "podcasten som Karin gör med Oskar" in a question for Karin
+// herself (routing miss #44).
 func classifyCandidates(personHandle, personName, targetQuery string, agents []routeAgent, intent string, asker *routeAsker) (api.RouteResponse, *int64) {
 	allIntent := Tokenize(intent)
 	ownName := ownNameTokens(personHandle, personName)
@@ -594,8 +593,8 @@ func classifyCandidates(personHandle, personName, targetQuery string, agents []r
 // clearlyAhead reports whether the best candidate wins clearly over another: the other scores
 // nothing, or the best leads it by clearMargin and the other scores at most two thirds of the
 // best or matched only words the best matched too, fewer of them. A word two agents share says no
-// more for the one that scores it in two fields: @johan-agent scored 57 on "arc" alone, in its name
-// [removed]
+// more for the one that scores it in two fields: an agent scored 57 on "hub" alone, in its name
+// and in its description, against 82 for the one meant, on "hub" and three words of its own,
 // and the route fell back to the default agent (routing miss #63).
 func clearlyAhead(best, other api.RouteCandidate) bool {
 	if other.Score == 0 {
