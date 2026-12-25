@@ -428,7 +428,11 @@ type livePerson struct {
 // resolvePerson finds the person a query refers to, or says why there is none:
 //  1. an exact case-insensitive match on handle or full name;
 //  2. a unique exact case-insensitive match on the first word of the name;
-//  3. a unique case-insensitive prefix of handle or name, for a query of 3 characters or more.
+//  3. a unique case-insensitive prefix of handle or name, for a query of 3 characters or more;
+//  4. the part before a hyphen when the query reads as an agent handle, "<person handle>-<agent
+//     name>", and it is one person's exact handle or full name: the route resolves to that person
+//     and the intent picks the agent (routing miss #1825: a post addressed to an agent by its
+//     handle found no live person, so it went nowhere).
 func resolvePerson(persons []livePerson, rawQuery string) (*livePerson, string) {
 	q := rustLowercase(strings.TrimLeft(strings.TrimSpace(rawQuery), "@"))
 	for i, p := range persons {
@@ -464,6 +468,19 @@ func resolvePerson(persons []livePerson, rawQuery string) (*livePerson, string) 
 		case len(prefix) > 1:
 			return nil, fmt.Sprintf("Person query \"%s\" is ambiguous between %s. Address one by their exact @handle.",
 				rawQuery, atHandles(prefix))
+		}
+	}
+
+	if i := strings.Index(q, "-"); i > 0 {
+		seg := q[:i]
+		var hits []*livePerson
+		for j, p := range persons {
+			if rustLowercase(p.handle) == seg || rustLowercase(p.name) == seg {
+				hits = append(hits, &persons[j])
+			}
+		}
+		if len(hits) == 1 {
+			return hits[0], ""
 		}
 	}
 

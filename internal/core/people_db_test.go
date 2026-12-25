@@ -498,6 +498,36 @@ func TestARouteIsRecordedAndFeedbackListsTheMisses(t *testing.T) {
 	}
 }
 
+func TestARouteToAnAgentsHandleReachesThePerson(t *testing.T) {
+	// Routing miss #1825: a post addressed to an agent by its handle, "<person handle>-<agent
+	// name>", found no live person and went nowhere. The route resolves the person from the
+	// handle and the intent picks the agent. Made up here.
+	w := newPRWorld(t)
+	fb := w.agent("fredrik-bot", w.person("fredrik", nil), "")
+	viktor := w.person("viktor", nil)
+	vd := w.agent("viktor-default", viktor, "General inbox for Viktor; routes internally when no specialist matches")
+	w.makeDefault(vd)
+	w.agent("viktor-testby", viktor, "Hanterar Testby solparksprojekt, växelriktare och drift")
+
+	route := func(to, intent string) api.RouteResponse {
+		t.Helper()
+		return prR(w.s.Route(w.ctx, fb, api.RouteQuery{To: to, Intent: prPtr(intent)})).must(t)
+	}
+	// The agent's own handle: the intent names the specialist, and the route reaches it.
+	if r := route("viktor-testby", "skicka till viktors bot som hanterar testby-projektet"); r.Outcome != api.RouteMatched ||
+		*r.TargetAgent != "viktor-testby" || *r.Person != "viktor" {
+		t.Fatalf("agent handle: %+v", r)
+	}
+	// A suffix that is no agent still reaches the person, to the default agent.
+	if r := route("viktor-okant", "hej"); r.Outcome != api.RouteFallbackDefault || *r.TargetAgent != "viktor-default" {
+		t.Fatalf("unknown suffix: %+v", r)
+	}
+	// A query naming no person at all stays unroutable.
+	if r := route("nobody-testby", "hej"); r.Outcome != api.RouteUnroutable {
+		t.Fatalf("unknown person: %+v", r)
+	}
+}
+
 func TestTheNameOfThePersonWhoseAgentAsksDoesNotRoute(t *testing.T) {
 	// Routing miss #44: "Fredrik undrar …" from Fredrik's bot matched the agent whose
 	// description names Fredrik.

@@ -555,6 +555,46 @@ func TestResolvePersonSaysWhyNoOneMatches(t *testing.T) {
 	}
 }
 
+// A query that names one of a person's agents by its handle, "<person handle>-<agent name>",
+// reaches that person: the route resolves the person and the intent picks the agent.
+func TestAnAgentHandleQueryReachesItsPerson(t *testing.T) {
+	// Routing miss #1825: a post addressed to an agent by its handle found no live person, so it
+	// went nowhere. Made up here: person "viktor" with an agent of his, and "karin"/"karina" to
+	// keep the exact handle ahead of the hyphen split.
+	persons := []livePerson{
+		{id: 1, handle: "viktor", name: "Viktor Example"},
+		{id: 2, handle: "karin", name: "Karin Example"},
+		{id: 3, handle: "karina", name: "Karina Berg"},
+		{id: 4, handle: "hektor-a", name: "Hektor Andersson"},
+	}
+	if p, why := resolvePerson(persons, "viktor-testby"); p == nil || p.id != 1 {
+		t.Fatalf("viktor-testby: %v %s", p, why)
+	}
+	if p, why := resolvePerson(persons, "@Viktor-anything"); p == nil || p.id != 1 {
+		t.Fatalf("@Viktor-anything: %v %s", p, why)
+	}
+	if p, why := resolvePerson(persons, "Viktor Example-testby"); p == nil || p.id != 1 {
+		t.Fatalf("full name before the hyphen: %v %s", p, why)
+	}
+	// An exact handle wins over the split: "karina" is a person, not karina's agent handle.
+	if p, _ := resolvePerson(persons, "karina"); p == nil || p.id != 3 {
+		t.Fatalf("karina: %v", p)
+	}
+	// A hyphen before a word that is no person's handle or name still names no person.
+	if p, why := resolvePerson(persons, "nobody-testby"); p != nil {
+		t.Fatalf("nobody-testby: %v", p)
+	} else if why != `No live person matches "nobody-testby".` {
+		t.Fatalf("nobody-testby reason %q", why)
+	}
+	// The first word of a name is not a handle: "hektor-a" is a person, but "hektor-x" names
+	// none, as before.
+	if p, why := resolvePerson(persons, "hektor-x"); p != nil {
+		t.Fatalf("hektor-x: %v", p)
+	} else if why == "" {
+		t.Fatal("hektor-x: no reason")
+	}
+}
+
 // The answers' bytes are the Rust build's, as its own routing code wrote them, but for the names,
 // which are made up.
 func TestRouteAnswersAreTheRustBuilds(t *testing.T) {
