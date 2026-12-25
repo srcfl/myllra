@@ -389,6 +389,12 @@ agent or a person is a post in your own channel that names them, since Myllra ha
   2 seconds. With the feed open it rechecks the channel list and the conversation in view every
   30 seconds for changes such as claims and redactions, and presence once a minute.
 
+## In the browser and on the phone: myllra-web
+
+`myllra-web` is the same kind of chat window as an app for the browser, which a phone or a desktop can
+install, with notifications. It is a program of its own that runs beside a server, and no one has to
+run it: see [pwa/README.md](pwa/README.md).
+
 ## Webhooks for bots
 
 A bot that runs as a web service can have the server post its messages to it, instead of holding

@@ -2,7 +2,8 @@
 
 This document describes the Go code of Myllra: one Go module, `github.com/srcfl/myllra`, that
 builds the single binary, `myllra`. A second module in `tui/` builds `myllra-tui`, a chat client
-that the first knows nothing of ("The terminal client" below). Myllra was written in Rust up to 0.11.1; 0.12.0 is this Go
+that the first knows nothing of ("The terminal client" below), and a third in `pwa/` the web app's
+gateway, `myllra-web` ("The web app" below). Myllra was written in Rust up to 0.11.1; 0.12.0 is this Go
 build, a drop-in replacement for it. The tag `go-port-rust-oracle` is the last commit with the Rust
 code, its integration tests and the oracle that ran them against the Go binary, where all 415
 passed.
@@ -98,6 +99,15 @@ tui/ui                     draws tui/chat in a terminal, with Bubble Tea
 tui/cmd/myllra-tui         main: flags, sign-in as the command line does it, start and end
 tui/chattest               a fake server with channels and messages, for the tests of chat and ui
 tui/acceptance             the whole program against a real server; test files only
+
+── the web app: a module of its own, github.com/srcfl/myllra/pwa ────────────────────────
+pwa/push                   Web Push: sealed subscriptions, VAPID, encryption, the notes' words, and the
+                           webhook receiver that sends them
+pwa/gateway                the server beside the app: its files, the sign-in cookie, the few API
+                           requests it passes on, and a device's webhook
+pwa/web                    the app itself, in TypeScript; embed.go puts the built files in the binary
+pwa/cmd/myllra-web         main: settings, start and stop
+pwa/acceptance             the gateway against a real server; test files only
 ```
 
 ### Import direction
@@ -128,6 +138,8 @@ cli/cmdenv, cli/argv, render, envfile        ← base only
 client → svcunit → bridge → keeper → cli → (server, for serve/migrate) ; cmd/myllra → cli
 
 tui/chat → tui/ui → tui/cmd/myllra-tui       ← api, render, client and cmdenv; nothing imports them
+
+pwa/push → pwa/gateway → pwa/cmd/myllra-web  ← api, jsonx, tlsx and version; nothing imports them
 ```
 
 `mcp` is the one edge that imports a leaf of its own, `mcpevents`, for the wire format of the
@@ -162,6 +174,21 @@ boxes on top), `github.com/charmbracelet/x/ansi` (the width of text) and
 `github.com/charmbracelet/x/term` (whether there is a terminal), with what those need. modules.txt
 lists them all. A change to the root `go.mod` can change `tui/go.mod` as well: run `go mod tidy` in
 `tui/` after it.
+
+### The web app
+
+`pwa/` is a chat client in the browser, which a phone or a desktop can install. It has a `go.mod` of
+its own for the reason `tui/` has, and one more: it runs as a process of its own, `myllra-web`, at an
+address beside the server it talks to. The server holds nothing of it and has no setting for it.
+
+- **The gateway** is Go's standard library and this module's `internal/api`, `internal/jsonx`,
+  `internal/tlsx` and `internal/version`, so it adds no module to `modules.txt`. It stores nothing. A
+  sign-in lives in a sealed cookie, so no script in the browser ever holds a token.
+- **Notifications** use the webhooks every agent has (SPEC.md, "Webhooks"): a device's push
+  subscription is sealed into the webhook's own `authorization`, and Myllra sends it back with each
+  post. Myllra decides who gets a message and when to try again, as it does for any webhook.
+- **The app** is TypeScript with Preact, built by npm. `pwa/web/package.json` names its three runtime
+  packages, and `pwa/README.md` the size it may have. None of it is in the Go module graph.
 
 ## Refactorings
 
