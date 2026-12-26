@@ -17,18 +17,27 @@ const MaxHandleChars = 32
 // without trailing hyphens. A run that goes on into another letter, a digit of another script,
 // _ or @, or that is longer than a handle can be, is no mention at all. SPEC.md, "Messages",
 // gives the rule.
-func Parse(text string) []string {
-	found := []string{}
-	seen := map[string]bool{}
+// Span is one @handle mention in text, with byte offsets [Start, End) covering the '@' and the
+// handle (excluding any trailing hyphens that are punctuation rather than part of the handle).
+type Span struct {
+	Start, End int
+	Handle     string
+}
+
+// Spans returns every valid @handle mention in text in the order it appears, including repeats.
+// It applies the same boundary rules as Parse.
+func Spans(text string) []Span {
+	var found []Span
 	// A handle is ASCII. Only the two characters beside it need UTF-8 decoding.
 	for i := 0; i < len(text); {
 		at := strings.IndexByte(text[i:], '@')
 		if at < 0 {
 			break
 		}
-		i += at + 1
-		if i > 1 {
-			prev, _ := utf8.DecodeLastRuneInString(text[:i-1])
+		atPos := i + at
+		i = atPos + 1
+		if atPos > 0 {
+			prev, _ := utf8.DecodeLastRuneInString(text[:atPos])
 			if !mayPrecede(prev) {
 				continue
 			}
@@ -47,11 +56,23 @@ func Parse(text string) []string {
 			}
 		}
 		handle := strings.ToLower(strings.TrimRight(text[start:i], "-"))
-		if len(handle) > MaxHandleChars || seen[handle] {
+		if len(handle) > MaxHandleChars {
 			continue
 		}
-		seen[handle] = true
-		found = append(found, handle)
+		found = append(found, Span{Start: atPos, End: start + len(handle), Handle: handle})
+	}
+	return found
+}
+
+func Parse(text string) []string {
+	found := []string{}
+	seen := map[string]bool{}
+	for _, s := range Spans(text) {
+		if seen[s.Handle] {
+			continue
+		}
+		seen[s.Handle] = true
+		found = append(found, s.Handle)
 	}
 	return found
 }

@@ -716,3 +716,69 @@ func TestCharClassesAreRusts(t *testing.T) {
 		t.Fatalf("the character classes differ from Rust 1.95's (Go's unicode tables are %s): %s", unicode.Version, got)
 	}
 }
+
+// A query that is one of a person's agents' own handles goes to that agent, whatever the
+// intent says: v0.25.7 let such a query reach the person, and then the intent picked the
+// agent, so a plain "hej" to "hektor-generativet" fell back to the default agent.
+func TestAQueryNamingAnAgentsHandleGoesToThatAgent(t *testing.T) {
+	agents := []routeAgent{
+		routeSampleAgent(1, "hektor-rikke", "Hektors Rikke – Hektors stabschef: allmänna frågor till Hektor, kalender/tillgänglighet, koordinering.", true),
+		routeSampleAgent(2, "hektor-generativet", "Generativet: podden Generativet som Hektor gör med Oskar; avsnitt, innehåll, publicering.", false),
+		routeSampleAgent(3, "hektor-arc", "Arc: utveckling av Sourceful Arc: PR:er, issues, CI, releaser.", false),
+	}
+	asker := &routeAsker{handle: "oskar", name: "Oskar Example"}
+	for _, c := range []struct{ query, intent string }{
+		{"hektor-generativet", ""},
+		{"hektor-generativet", "hej"},
+		{"@Hektor-Generativet", "Kan du bekräfta tiden i morgon?"},
+		{"hektor-arc", "podden Generativet avsnitt"},
+	} {
+		resp, id := classifyCandidates("hektor", "Hektor Lindén", c.query, agents, c.intent, asker)
+		want := strings.ToLower(strings.TrimPrefix(c.query, "@"))
+		if resp.Outcome != api.RouteMatched || resp.TargetAgent == nil || *resp.TargetAgent != want || id == nil {
+			t.Errorf("%s / %q: outcome=%s target=%v, want matched %s", c.query, c.intent, resp.Outcome, resp.TargetAgent, want)
+		}
+	}
+	// The person's own handle is not an agent's: the intent still picks the agent.
+	resp, _ := classifyCandidates("hektor", "Hektor Lindén", "hektor", agents, "podden Generativet avsnitt", asker)
+	if resp.Outcome != api.RouteMatched || resp.TargetAgent == nil || *resp.TargetAgent != "hektor-generativet" {
+		t.Errorf("person handle: outcome=%s target=%v", resp.Outcome, resp.TargetAgent)
+	}
+	// A suffix that is no agent of the person still lets the intent pick, as in v0.25.7.
+	resp, _ = classifyCandidates("hektor", "Hektor Lindén", "hektor-okand", agents, "podden Generativet avsnitt", asker)
+	if resp.Outcome != api.RouteMatched || resp.TargetAgent == nil || *resp.TargetAgent != "hektor-generativet" {
+		t.Errorf("unknown suffix: outcome=%s target=%v", resp.Outcome, resp.TargetAgent)
+	}
+}
+
+func TestNamedAgentsRespectMentionBoundariesAndCheckAllNamedRivals(t *testing.T) {
+	agents := []routeAgent{
+		routeSampleAgent(1, "karin-default", "Karins förstakontakt: allmänna frågor till Karin, kalender och koordinering. Vet du inte vem av Karins agenter du ska fråga, fråga mig.", true),
+		routeSampleAgent(2, "karin-hub", "Hub: utveckling av Acme Hub (repo acme/acme-hub): PR:er, issues, CI, releaser. Innehåll i Hub synkas via Ritaren.", false),
+		routeSampleAgent(3, "karin-ritaren", "Ritaren: projektering av Acmes batteriprojekt, lägger underlag på rätt site i Hub; synkar Hub-innehåll.", false),
+		routeSampleAgent(4, "karin-kelvin", "Kelvin: innehåll och utveckling i Kelvin (kelvin.acme.example), ett internt system.", false),
+		routeSampleAgent(5, "karin-beta", "Drift och servrar.", false),
+	}
+
+	// Email addresses and invalid mention boundaries must not be parsed as @handle mentions.
+	for _, text := range []string{
+		"projektering och underlag för en site i Hub, hör av er till x@karin-beta.example",
+		"projektering och underlag för en site i Hub @karin-beta_extra",
+	} {
+		if named, content := namedAgents(agents, text); len(named) != 0 || content != text {
+			t.Fatalf("namedAgents(%q) = (%v, %q), want no named agents and unchanged text", text, named, content)
+		}
+		resp, id := classifyCandidates("karin", "Karin Example", "karin", agents, text, nil)
+		routeWant(t, resp, id, api.RouteMatched, "karin-ritaren", 3)
+	}
+
+	// When three or more agents are named, every lower-ranked named candidate is checked as a rival,
+	// not only namedRank[1]. Here Ritaren leads Hub (shared word "hub"), but Kelvin matched "kelvin"
+	// independently and fails clearlyAhead.
+	resp, id := classifyCandidates("karin", "Karin Example", "karin", agents,
+		"@karin-hub @karin-ritaren @karin-kelvin projektering och underlag för en site i Hub och Kelvin", nil)
+	routeWant(t, resp, id, api.RouteAmbiguousFallback, "karin-default", 1)
+	if !strings.Contains(resp.Reason, "@karin-ritaren (score 82) and @karin-kelvin (score 57)") {
+		t.Fatalf("unexpected reason: %s", resp.Reason)
+	}
+}
