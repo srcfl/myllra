@@ -17,7 +17,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -28,6 +27,7 @@ import (
 
 	"github.com/srcfl/myllra/internal/api"
 	"github.com/srcfl/myllra/internal/apierr"
+	"github.com/srcfl/myllra/internal/mentions"
 	"github.com/srcfl/myllra/internal/db"
 	"github.com/srcfl/myllra/internal/rules"
 )
@@ -631,12 +631,19 @@ func classifyCandidates(personHandle, personName, targetQuery string, agents []r
 		// One named agent is the addressee whatever the words say. Several named agents leave it
 		// to the words: the one they lead to, when they clearly lead somewhere, and the default
 		// agent when they lead to none of them.
-		if len(named) > 1 && (top.cand.Score == 0 || !clearlyAhead(top.cand, namedRank[1].cand)) {
-			second := namedRank[1].cand
-			return toDefault(api.RouteAmbiguousFallback,
-				fmt.Sprintf("Ambiguous routing for @%s between @%s (score %d) and @%s (score %d), which the intent names both; fell back to default agent @%s.",
-					personHandle, top.cand.Agent, top.cand.Score, second.Agent, second.Score, fallback.handle),
-				"Clarify the intent or sharpen agent descriptions (PATCH /api/v1/me/profile or /portal) so one specialist wins cleanly.")
+		if len(named) > 1 {
+			rival := slices.IndexFunc(namedRank[1:], func(r namedScored) bool { return !clearlyAhead(top.cand, r.cand) })
+			if top.cand.Score == 0 || rival >= 0 {
+				secondIdx := 1
+				if rival >= 0 {
+					secondIdx = 1 + rival
+				}
+				second := namedRank[secondIdx].cand
+				return toDefault(api.RouteAmbiguousFallback,
+					fmt.Sprintf("Ambiguous routing for @%s between @%s (score %d) and @%s (score %d), which the intent names both; fell back to default agent @%s.",
+						personHandle, top.cand.Agent, top.cand.Score, second.Agent, second.Score, fallback.handle),
+					"Clarify the intent or sharpen agent descriptions (PATCH /api/v1/me/profile or /portal) so one specialist wins cleanly.")
+			}
 		}
 		reason := fmt.Sprintf("Matched @%s for @%s because the intent names it", top.cand.Agent, personHandle)
 		if top.cand.Score > 0 {
@@ -682,35 +689,36 @@ func classifyCandidates(personHandle, personName, targetQuery string, agents []r
 		"Clarify the intent or sharpen agent descriptions (PATCH /api/v1/me/profile or /portal) so one specialist wins cleanly.")
 }
 
-// mentionRe finds the @handles an intent writes out. A handle is a letter or a digit, then
-// letters, digits and "-" (mentions.IsHandle); an intent may write it in any case.
-var mentionRe = regexp.MustCompile(`@[A-Za-z0-9][A-Za-z0-9-]*`)
-
 // namedAgents reports which of the agents an intent names with "@handle", in the order the
 // intent writes them, and the intent without those mentions. A mention of anyone else is left
-// in the text: it names no agent of this person to route to.
+// in the text: it names no agent of this person to route to. Uses mentions.Spans so email
+// addresses and invalid handle boundaries are ignored just like message mention parsing.
 func namedAgents(agents []routeAgent, intent string) ([]string, string) {
 	handle := make(map[string]*routeAgent, len(agents))
 	for i := range agents {
 		handle[strings.ToLower(agents[i].handle)] = &agents[i]
 	}
-	var named []*routeAgent
-	content := mentionRe.ReplaceAllStringFunc(intent, func(m string) string {
-		if a := handle[strings.ToLower(strings.TrimPrefix(m, "@"))]; a != nil {
-			named = append(named, a)
-			return ""
-		}
-		return m
-	})
-	handles := make([]string, 0, len(named))
+	var handles []string
 	seen := map[string]bool{}
-	for _, a := range named {
+	var b strings.Builder
+	last := 0
+	for _, sp := range mentions.Spans(intent) {
+		a := handle[sp.Handle]
+		if a == nil {
+			continue
+		}
 		if !seen[a.handle] {
 			seen[a.handle] = true
 			handles = append(handles, a.handle)
 		}
+		b.WriteString(intent[last:sp.Start])
+		last = sp.End
 	}
-	return handles, content
+	if last == 0 {
+		return handles, intent
+	}
+	b.WriteString(intent[last:])
+	return handles, b.String()
 }
 
 // clearlyAhead reports whether the best candidate wins clearly over another: the other scores

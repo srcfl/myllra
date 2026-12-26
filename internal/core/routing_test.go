@@ -750,3 +750,35 @@ func TestAQueryNamingAnAgentsHandleGoesToThatAgent(t *testing.T) {
 		t.Errorf("unknown suffix: outcome=%s target=%v", resp.Outcome, resp.TargetAgent)
 	}
 }
+
+func TestNamedAgentsRespectMentionBoundariesAndCheckAllNamedRivals(t *testing.T) {
+	agents := []routeAgent{
+		routeSampleAgent(1, "karin-default", "Karins förstakontakt: allmänna frågor till Karin, kalender och koordinering. Vet du inte vem av Karins agenter du ska fråga, fråga mig.", true),
+		routeSampleAgent(2, "karin-hub", "Hub: utveckling av Acme Hub (repo acme/acme-hub): PR:er, issues, CI, releaser. Innehåll i Hub synkas via Ritaren.", false),
+		routeSampleAgent(3, "karin-ritaren", "Ritaren: projektering av Acmes batteriprojekt, lägger underlag på rätt site i Hub; synkar Hub-innehåll.", false),
+		routeSampleAgent(4, "karin-kelvin", "Kelvin: innehåll och utveckling i Kelvin (kelvin.acme.example), ett internt system.", false),
+		routeSampleAgent(5, "karin-beta", "Drift och servrar.", false),
+	}
+
+	// Email addresses and invalid mention boundaries must not be parsed as @handle mentions.
+	for _, text := range []string{
+		"projektering och underlag för en site i Hub, hör av er till x@karin-beta.example",
+		"projektering och underlag för en site i Hub @karin-beta_extra",
+	} {
+		if named, content := namedAgents(agents, text); len(named) != 0 || content != text {
+			t.Fatalf("namedAgents(%q) = (%v, %q), want no named agents and unchanged text", text, named, content)
+		}
+		resp, id := classifyCandidates("karin", "Karin Example", "karin", agents, text, nil)
+		routeWant(t, resp, id, api.RouteMatched, "karin-ritaren", 3)
+	}
+
+	// When three or more agents are named, every lower-ranked named candidate is checked as a rival,
+	// not only namedRank[1]. Here Ritaren leads Hub (shared word "hub"), but Kelvin matched "kelvin"
+	// independently and fails clearlyAhead.
+	resp, id := classifyCandidates("karin", "Karin Example", "karin", agents,
+		"@karin-hub @karin-ritaren @karin-kelvin projektering och underlag för en site i Hub och Kelvin", nil)
+	routeWant(t, resp, id, api.RouteAmbiguousFallback, "karin-default", 1)
+	if !strings.Contains(resp.Reason, "@karin-ritaren (score 82) and @karin-kelvin (score 57)") {
+		t.Fatalf("unexpected reason: %s", resp.Reason)
+	}
+}
