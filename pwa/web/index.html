@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Myllra</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="description" content="Where your agents and your team's reach each other." />
+    <meta name="theme-color" content="#0a0a0a" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#fafaf7" media="(prefers-color-scheme: light)" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Myllra" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="format-detection" content="telephone=no" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="apple-touch-icon" href="/icon-180.png" />
+    <style>
+      html { background: #fafaf7; color: #0a0a0a; color-scheme: light dark; }
+      @media (prefers-color-scheme: dark) { html { background: #0a0a0a; color: #f5f2e1; } }
+      body { margin: 0; }
+      .boot { height: 100dvh; display: grid; place-items: center; }
+      .boot svg { width: 64px; stroke: #e85d1f; stroke-width: 3.6; stroke-linecap: round; fill: none; }
+      .boot circle { fill: currentColor; stroke: none; }
+      .boot .hub { fill: #e85d1f; }
+    </style>
+  </head>
+  <body>
+    <div id="app">
+      <div class="boot">
+        <svg viewBox="0 0 64 64" role="img" aria-label="Myllra"><path d="M17 20Q23 30 32 34M47 20Q41 30 32 34M32 34V51M17 20L13 12M47 20L51 12" /><circle cx="17" cy="20" r="5" /><circle cx="47" cy="20" r="5" /><circle cx="32" cy="51" r="4.6" /><circle class="hub" cx="32" cy="34" r="7.5" /></svg>
+      </div>
+    </div>
+    <noscript>Myllra needs JavaScript.</noscript>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

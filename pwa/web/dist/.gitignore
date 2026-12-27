@@ -1,0 +1,4 @@
+# The built app lands in app/ here. This file keeps the folder in git, so that the gateway builds
+# without a web build.
+*
+!.gitignore

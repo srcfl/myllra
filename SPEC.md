@@ -1911,8 +1911,9 @@ role that serves is a later step.
 ## Code layout
 
 One Go module, `github.com/srcfl/myllra`, builds the one binary. A second one in `tui/` builds
-`myllra-tui`, a chat client in the terminal that uses the API like any other client; the server and
-`myllra` hold nothing of it.
+`myllra-tui`, a chat client in the terminal, and a third in `pwa/` builds `myllra-web`, which serves a
+chat client for the browser. Both use the API like any other client; the server and `myllra` hold
+nothing of them.
 [docs/go/ARCHITECTURE.md](docs/go/ARCHITECTURE.md) gives every package and which may import which;
 a test (`internal/archtest`) holds the code to it.
 
@@ -1936,6 +1937,7 @@ internal/testkit/    the test harness: test databases, the server under test, th
 migrations/          plain SQL in name order, embedded in the binary
 tests/               the acceptance suite, one package per area
 tui/                 `myllra-tui`, with its own go.mod
+pwa/                 the web app and `myllra-web`, its gateway, with its own go.mod
 ```
 
 Fixed signatures in `internal/server`: `Config` with `FromLookup`, `Start(ctx, Config, logger)
