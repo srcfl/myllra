@@ -1,7 +1,7 @@
 # Pinned by digest: Docker uses the digest, the tag is for people and Dependabot, which updates both.
 # Keep this image's Go on the minor version of the go line in go.mod, which CI and releases build
 # with. The image sets GOTOOLCHAIN=local, so the build fails rather than fetch a newer Go.
-FROM golang:1.26-trixie@sha256:9d04cecbc3a5e9781700b86e19d52cb120f13a4bd201f5efb35de29e4c25ba1d AS build
+FROM golang:1.26-trixie@sha256:b2c8c53becd3d01a624909c470eb30447fd04bbdd6785b24dfc6ec9842f73045 AS build
 WORKDIR /src
 # Its own layer, so modules are fetched again only when go.mod or go.sum change. go.sum pins every
 # one, and the build fails on a module that does not match it.
